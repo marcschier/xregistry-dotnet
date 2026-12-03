@@ -24,9 +24,11 @@ security, permissions and qualification assertions remained unchanged.
 The user separately authorized peer-version-specific accounting/fixture
 expectation updates for source `10d3ce1f2280874930326aa02d11eb79152ae8cc`,
 publisher tag `20261011-10d3ce1`, and the image digest in
-`interop\upstream-lock.json`. The checker now has seven named suites
-(including `TestFilter`) and a `TestRegistry` wrapper. Forward qualification
-requires all 117 clean passes. The 17-check reverse functional slice retains
+`interop\upstream-lock.json`. The forward lane instead pins the public
+in-memory `xrserver` image at source `30fa45f4005a6c9b2646a113115bb5f363464dd2`
+in `interop\forward-peer-lock.json`. Its checker still requires seven named
+suites (including `TestFilter`), a `TestRegistry` wrapper, and all 117 clean
+passes. The 17-check reverse functional slice retains
 the exact `mutable`-capability limitation: exit code 1, 31 passes, 13 failures, no warnings
 or skips, and `qualified: false`. Every recorded passing/failing identity is
 required; a green accounting job is not successful reverse conformance.
