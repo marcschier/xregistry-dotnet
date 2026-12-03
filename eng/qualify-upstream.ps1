@@ -47,11 +47,6 @@ function Invoke-CheckedRequest {
 
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($Method), $Path)
     try {
-        & docker pull --platform $lock.platform $lock.image
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not pull the pinned upstream fixture image: $($lock.image)"
-        }
-
         if ($null -ne $Body) {
             $request.Content = [Net.Http.ByteArrayContent]::new($Body)
             if ($ContentType) {
@@ -77,6 +72,11 @@ function Invoke-CheckedRequest {
 }
 
 try {
+    & docker pull --platform $lock.platform $lock.image
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not pull the pinned upstream fixture image: $($lock.image)"
+    }
+
     foreach ($entry in @('/xrserver', '/xr')) {
         $version = (& docker run --rm --platform $lock.platform --entrypoint $entry $lock.image --version)
         if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -ne $lock.executableVersion) {
