@@ -96,7 +96,7 @@ public sealed class OpcUaRegistryEventDecoder
         var sourceName = ReadRequired<string>(fields[3], "SourceName");
         var time = ReadTime(fields[4]);
         var sourceUrl = ReadRequired<string>(fields[5], "SourceUrl");
-        if (!Uri.TryCreate(sourceUrl, UriKind.Absolute, out _))
+        if (!Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri) || !sourceUri.IsWellFormedOriginalString())
         {
             throw InvalidEvent("The notification SourceUrl is not an absolute URI.");
         }

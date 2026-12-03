@@ -153,9 +153,12 @@ public class OpcUaRegistryEventDecoderTests
         var wrongSubject = Notification(s_resourceUpdated, "/teams/g", eventId: [1], epoch: 1u, metaEpoch: 1u);
         var relativeSource = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1],
             sourceUrl: "/registry", epoch: 1u, metaEpoch: 1u);
+        var localPathSource = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1],
+            sourceUrl: @"C:\registry", epoch: 1u, metaEpoch: 1u);
 
         await Check.Error(() => decoder.TryDecode(wrongSubject, out _), FederationErrorCode.InvalidPackage);
         await Check.Error(() => decoder.TryDecode(relativeSource, out _), FederationErrorCode.InvalidPackage);
+        await Check.Error(() => decoder.TryDecode(localPathSource, out _), FederationErrorCode.InvalidPackage);
     }
 
     [Test]

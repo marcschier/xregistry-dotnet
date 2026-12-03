@@ -14,6 +14,7 @@ import os
 from pathlib import Path, PurePath
 import re
 import shutil
+import tempfile
 from typing import NamedTuple
 import zipfile
 
@@ -1095,11 +1096,14 @@ def main() -> None:
         output = root / "artifact-inventory.json"
         require(not os.path.lexists(output), "The embedding artifact inventory already exists.")
         contents = json_text(embedding_artifact_inventory(root))
-        try:
-            with output.open("x", encoding="utf-8") as stream:
-                stream.write(contents)
-        except FileExistsError as error:
-            raise EvidenceError("The embedding artifact inventory already exists.") from error
+        with tempfile.TemporaryDirectory(dir=root) as staging:
+            staged = Path(staging) / output.name
+            staged.write_text(contents, encoding="utf-8")
+            try:
+                # Publish a directory entry without opening or replacing the destination.
+                os.link(staged, output)
+            except FileExistsError as error:
+                raise EvidenceError("The embedding artifact inventory already exists.") from error
         print("Inventoried the embedding artifact payload.")
     elif args.command == "verify-artifact":
         validate_downloaded_artifact(args.summary, args.framework, args.rid)
