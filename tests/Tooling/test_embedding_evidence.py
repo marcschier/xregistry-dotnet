@@ -593,7 +593,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
 
     def test_retained_fixture_inventory_rejects_bad_metadata_and_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             self.create_fixture_inventory(root)
             result = tool.stage_fixtures(root, root / "fixtures")
             cases = (
@@ -1202,6 +1202,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
 
     def create_downloaded_embedding_artifact(self, root: Path, framework: str = "net8.0",
                                              rid: str = "win-x64") -> tuple[Path, dict]:
+        root = root.resolve()
         produced = root / "produced"
         produced.mkdir()
         assets, versions_path, feed, cache = self.package_fixture(produced, framework)
@@ -1943,7 +1944,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
 
     def test_artifact_inventory_preserves_a_link_created_during_inventory(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             downloaded, _ = self.create_downloaded_embedding_artifact(root)
             summary = downloaded / "summary.json"
             inventory_path = downloaded / "artifact-inventory.json"
@@ -2158,7 +2159,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
 
     def test_inventory_rechecks_retained_native_bytes_after_copying(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             assets, versions, feed, cache = self.package_fixture(root)
             native = "runtimes/win-x64/native/e_sqlite3.dll"
             self.add_package_asset(assets, feed, cache, native, b"expected native bytes", "native")
