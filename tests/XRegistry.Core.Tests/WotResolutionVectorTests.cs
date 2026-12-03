@@ -16,8 +16,9 @@ public class WotResolutionVectorTests
     private static string RegressionDirectory => Path.Combine(ResolutionDirectory, "regressions");
     private static string SharedDirectory => Path.Combine(ResolutionDirectory, "shared");
 
-    public static IEnumerable<string> ResolutionVectorFiles() =>
-        Directory.EnumerateFiles(RegressionDirectory, "*.json").Where(static path => IsVectorFile(Path.GetFileName(path)))
+    public static IEnumerable<string> ResolutionVectorNames() =>
+        Directory.EnumerateFiles(RegressionDirectory, "*.json").Select(static path => Path.GetFileName(path))
+            .Where(IsVectorFile)
             .Order(StringComparer.Ordinal);
 
     public static IEnumerable<string> SharedVectorNames()
@@ -57,9 +58,9 @@ public class WotResolutionVectorTests
 
     [Test]
     [CombinedDataSources]
-    public async Task ImplementationRegressionMatchesLiteralExpectation([MethodDataSource(nameof(ResolutionVectorFiles))] string path)
+    public async Task ImplementationRegressionMatchesLiteralExpectation([MethodDataSource(nameof(ResolutionVectorNames))] string name)
     {
-        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(path));
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(RegressionDirectory, name)));
         await CheckLiteralExpectation(document.RootElement);
     }
 
