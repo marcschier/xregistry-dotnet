@@ -1288,6 +1288,47 @@ public class HttpTests
     }
 
     [Test]
+    [Arguments("/export")]
+    [Arguments("/sets/g/items/item/versions")]
+    [Arguments("/sets/g/items/item/versions/v1$details")]
+    public async Task PublicationCoreMetadataChecksPolicyForAnAssociatedExternalUrl(string path)
+    {
+        const string version = "/sets/g/items/item/versions/v1";
+        const string url = "http://127.0.0.1/api-entry";
+        var persistence = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "captured",
+            PublicRoot = new("http://127.0.0.1"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"sets":{"singular":"set","resources":{"items":{"singular":"item"}}}}}""")),
+            DocumentReferencePolicy = new ExternalApiReferencePolicy()
+        };
+        var writer = new RegistryEngine(options, persistence, new PermitPolicy());
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("test")));
+        await writer.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version + "$details"))
+        {
+            Metadata = RegistryJson.Parse($$"""{"itemurl":"{{url}}"}""")
+        }, context);
+        var capture = await writer.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/export")), context);
+        var deny = false;
+        var (snapshot, _) = await CreateProjectionPublication(registryJson: capture.Metadata!.RootElement.GetRawText(),
+            documentVersion: version,
+            canReadVersion: pin => !deny || pin.Version != "/publications/team/objects/document/versions/content");
+        await using var host = await TestHost.StartAsync(publicationSnapshot: snapshot, useBoundPublicRoot: true,
+            createHostBackend: root => new RegistryEngine(options with { PublicRoot = root },
+                new ReadOnlyProjectionPersistence(persistence), new PermitPolicy()));
+
+        using var allowed = await host.Client.GetAsync(path);
+        await Assert.That(allowed.StatusCode).IsEqualTo(HttpStatusCode.OK)
+            .Because(await allowed.Content.ReadAsStringAsync());
+        await Assert.That(await allowed.Content.ReadAsStringAsync()).Contains(url);
+        deny = true;
+        using var forbidden = await host.Client.GetAsync(path);
+        await Assert.That(forbidden.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     [Arguments(false, """{"item":1}""", "application/json", false)]
@@ -2068,7 +2109,6 @@ public class HttpTests
             return;
         }
         await Assert.That(allowed.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        if (route == "alias-external-url") { return; }
         deny = true;
         using var forbidden = await host.Client.GetAsync(path);
         await Assert.That(forbidden.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);

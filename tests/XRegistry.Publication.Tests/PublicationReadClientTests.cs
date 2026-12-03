@@ -1849,9 +1849,10 @@ public class PublicationReadClientTests
     }
 
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task PinnedReadDoesNotRetryWhenBytesBecomeUnavailable(bool duringRead)
+    [Arguments("missing", "object_not_found")]
+    [Arguments("revoked", "policy_denied")]
+    [Arguments("corrupt", "digest_mismatch")]
+    public async Task PinnedReadDoesNotRetryWhenBytesBecomeUnavailable(string failureMode, string expectedCode)
     {
         var fixture = Fixture.Create();
         var binding = fixture.Binding();
@@ -1860,16 +1861,22 @@ public class PublicationReadClientTests
         binding.OpenOverride = version =>
         {
             if (version != selectedVersion) { return null; }
-            if (duringRead) { return revoked; }
+            if (failureMode == "revoked") { return revoked; }
+            if (failureMode == "corrupt")
+            {
+                var corrupted = (byte[])fixture.DocumentBytes.Clone();
+                corrupted[^1] ^= 1;
+                return new MemoryStream(corrupted, writable: false);
+            }
             throw new PublicationException("object_not_found", "", "The pinned object is no longer retained.");
         };
         var snapshot = await fixture.Client(binding).OpenChannelAsync(Access, ChannelResource);
 
         var failure = await Assert.That(async () => await snapshot.ReadDocumentAsync("/groups/g/resources/r/versions/v1"))
             .Throws<PublicationException>();
-        await Assert.That(failure!.Code).IsEqualTo(duringRead ? "policy_denied" : "object_not_found");
-        await Assert.That(revoked.BytesDelivered).IsEqualTo(duringRead ? 1 : 0);
-        if (duringRead) { await Assert.That(revoked.CanRead).IsFalse(); }
+        await Assert.That(failure!.Code).IsEqualTo(expectedCode);
+        await Assert.That(revoked.BytesDelivered).IsEqualTo(failureMode == "revoked" ? 1 : 0);
+        if (failureMode == "revoked") { await Assert.That(revoked.CanRead).IsFalse(); }
         await Assert.That(binding.ChannelReadCount).IsEqualTo(1);
         await Assert.That(binding.OpenedVersions.SequenceEqual([
             fixture.ManifestDescriptor.Reference.Version, fixture.RegistryDescriptor.Reference.Version, selectedVersion])).IsTrue();

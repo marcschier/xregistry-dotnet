@@ -11,7 +11,7 @@ not evidence that the client/server implements them. Keyword extraction can
 combine multiple obligations and miss procedural or artifact-only requirements;
 each family requires explicit semantic coverage review.
 
-Historical pinned files: **318**. Historical normative documents: **17**. Combined extracted blocks: **4466**.
+Historical pinned files: **318**. Historical normative documents: **17**. Combined requirement rows: **4468**.
 
 Historical sources and their reviews are retained separately from the
 successor composition; new source-qualified requirements do not inherit
@@ -57,7 +57,7 @@ it does not transfer historical qualification to a successor.
 | opcua | 205 | 205 | 0 |
 | openusd | 122 | 122 | 0 |
 | pagination | 94 | 94 | 0 |
-| publication | 70 | 70 | 0 |
+| publication | 72 | 72 | 0 |
 | registry | 145 | 145 | 0 |
 | schema | 47 | 47 | 0 |
 | wot | 134 | 134 | 0 |

@@ -1505,6 +1505,10 @@ makes at most eight attempts to publish or delete a channel. A changed channel
 epoch reports `mismatched_epoch`. If unrelated writes exhaust the attempts
 while the epoch still matches, the store reports `RegistryConcurrencyException`.
 It does not retry an uncertain commit outcome.
+After a channel-head update times out, read back the head and epoch before
+retrying. A matching head confirms the intended snapshot is selected, not
+which request selected it. If the head changed to a different snapshot,
+reconcile that change before issuing another conditional update.
 
 Publish and delete check cancellation after acquiring a persistence snapshot
 and after preparing a commit. If cancellation is observed at either point, the
@@ -2392,8 +2396,15 @@ Verified reads on an open HTTP source apply the same check to the bootstrap
 root before requesting projected metadata, exports, or Documents.
 `ReadVerifiedPublicationExportAsync` checks the projected graph and inline
 Document bytes before building the returned view. It rechecks access to the
-snapshot and verified Documents before returning that view. Matching metadata
+snapshot and associated Documents before returning that view, including when
+the export retains an external Document URL rather than inlining its bytes.
+Verified Version and Version-collection reads check access to these
+associations before requesting metadata and again before returning it.
+Neither path fetches the URL. Matching metadata
 does not make a malformed retained Document media type valid.
+For both engine-backed and custom HTTP projections, the host checks access
+to the supplying Version before returning an associated external URL.
+An alias uses the supplying Version of its retained target.
 Verified HTTP Publication reads charge comparisons of retained metadata
 and model values against the source's work budget. They check access before
 and after parsing the retained Registry bytes, without copying those bytes

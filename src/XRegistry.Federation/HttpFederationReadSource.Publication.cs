@@ -11,14 +11,14 @@ public sealed partial class HttpFederationReadSource
     private List<string> VerifyPublicationExport(JsonElement captured, JsonElement projected, PublicationOpenedSnapshot snapshot,
         CancellationToken token)
     {
-        var verifiedDocuments = new List<string>();
+        var checkedDocuments = new List<string>();
         var accountedAssociations = 0;
         CompareEntity(captured, projected, [], "/");
         if (accountedAssociations != snapshot.Manifest.Documents.Count)
         {
             throw FederationJson.Invalid("A Publication Document association has no document-bearing Version in the retained graph.");
         }
-        return verifiedDocuments;
+        return checkedDocuments;
 
         void CompareEntity(JsonElement retained, JsonElement observed, string[] parts, string xid,
             string? capturedDefault = null)
@@ -101,6 +101,7 @@ public sealed partial class HttpFederationReadSource
             if (!hasJson && !hasBase64)
             {
                 if (!external && association is not null) { throw MetadataMismatch(); }
+                if (association is not null) { CheckAssociationPolicy(); }
                 return;
             }
             if (hasJson && hasBase64 ||
@@ -110,7 +111,7 @@ public sealed partial class HttpFederationReadSource
                 throw FederationJson.Invalid("The HTTP export contains conflicting or invalid inline Document representations.");
             }
             if (association is null) { throw MetadataMismatch(); }
-            snapshot.CheckRetainedDocumentPolicy(xid, token);
+            CheckAssociationPolicy();
             if (hasBase64)
             {
                 var text = encoded.GetString()!;
@@ -123,7 +124,12 @@ public sealed partial class HttpFederationReadSource
                 _budget.ChargeWork(1L + text.Length);
                 PublicationIntegrity.VerifyUtf8Text(text, association.Content, token);
             }
-            verifiedDocuments.Add(xid);
+
+            void CheckAssociationPolicy()
+            {
+                snapshot.CheckRetainedDocumentPolicy(xid, token);
+                checkedDocuments.Add(xid);
+            }
         }
     }
 }

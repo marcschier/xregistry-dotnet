@@ -612,15 +612,21 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 var parent = versionCollection ? resource : LocatePublicationEntity(captured, request.Parts[..^1], token);
                 var collectionName = request.Parts[^1];
                 var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var associatedUrls = new List<string>();
                 foreach (var member in retained.EnumerateObject())
                 {
                     CheckRetainedCollectionMember(member, ids, token);
                     var id = member.Name;
-                    CheckRetainedPublicationIdentity(member.Value,
-                        request.Target + "/" + Uri.EscapeDataString(id), [.. request.Parts, id]);
+                    var memberXid = request.Target + "/" + Uri.EscapeDataString(id);
+                    CheckRetainedPublicationIdentity(member.Value, memberXid, [.. request.Parts, id]);
                     if (versionCollection && documentField is not null)
                     {
                         ValidateRetainedDocumentMediaType(member.Value, token);
+                        if (HasAssociatedUrl(member.Value, memberXid))
+                        {
+                            snapshot.CheckRetainedDocumentPolicy(memberXid, token);
+                            associatedUrls.Add(memberXid);
+                        }
                     }
                 }
                 if (parent.ValueKind == JsonValueKind.Object &&
@@ -650,11 +656,14 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     CheckPublicationDefaultMarker(value, member.Name, capturedDefault);
                 }
                 if (observedMembers.Count != 0) { throw MetadataMismatch(); }
+                foreach (var xid in associatedUrls) { snapshot.CheckRetainedDocumentPolicy(xid, token); }
                 snapshot.CheckRetainedContextPolicy(token);
                 return collection;
             }
             CheckRetainedPublicationIdentity(retained, request.Target, request.Parts);
             if (exactVersion && documentField is not null) { ValidateRetainedDocumentMediaType(retained, token); }
+            var associatedUrl = exactVersion && HasAssociatedUrl(retained, request.Target);
+            if (associatedUrl) { snapshot.CheckRetainedDocumentPolicy(request.Target, token); }
             var result = await EntityAsync(request, token, checkPolicy).ConfigureAwait(false);
             var meta = request.Parts.Length == 5;
             var observed = result.Metadata.GetProperty("entity");
@@ -664,8 +673,13 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 request.Parts.Length is 4 or 6 ? documentField : null, meta, ignoredFields,
                 verifyInlineSeparately: false, token);
             if (exactVersion) { CheckPublicationDefaultMarker(observed, request.Parts[^1], capturedDefault); }
+            if (associatedUrl) { snapshot.CheckRetainedDocumentPolicy(request.Target, token); }
             snapshot.CheckRetainedContextPolicy(token);
             return result;
+
+            bool HasAssociatedUrl(JsonElement version, string xid) =>
+                snapshot.HasVersionPolicy && documentField is not null &&
+                version.TryGetProperty(documentField + "url", out _) && snapshot.Manifest.FindDocument(xid) is not null;
         }
         catch (PublicationException exception) when (exception.Code == "policy_denied")
         {
@@ -933,10 +947,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         if (publication is null) { return MaterializeExport(); }
         try
         {
-            var verifiedDocuments = VerifyPublicationExport(captured, export, publication, token);
+            var checkedDocuments = VerifyPublicationExport(captured, export, publication, token);
             var result = MaterializeExport();
             publication.CheckRetainedContextPolicy(token);
-            foreach (var xid in verifiedDocuments)
+            foreach (var xid in checkedDocuments)
             {
                 publication.CheckRetainedDocumentPolicy(xid, token);
             }

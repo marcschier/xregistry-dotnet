@@ -192,9 +192,11 @@ public static class PublicationEndpointRouteBuilderExtensions
             if (response is { StatusCode: 200 } && result is not null)
             {
                 var metadata = result.Metadata?.RootElement ?? default;
-                if (backend is not RegistryEngine && !result.IsDocument && metadata.ValueKind == JsonValueKind.Object)
+                var verifyInlineBytes = backend is not RegistryEngine;
+                if ((verifyInlineBytes || snapshot.HasVersionPolicy) && !result.IsDocument &&
+                    metadata.ValueKind == JsonValueKind.Object)
                 {
-                    VerifyCustomMetadataDocuments(snapshot, capturedRoot.RootElement, exportModel, result, metadata, token);
+                    VerifyMetadataDocuments(snapshot, capturedRoot.RootElement, exportModel, result, metadata, verifyInlineBytes, token);
                 }
                 if (result.Path.Kind is RegistryPathKind.Model or RegistryPathKind.ModelSource)
                 {
@@ -580,8 +582,8 @@ public static class PublicationEndpointRouteBuilderExtensions
         return association.Content;
     }
 
-    private static void VerifyCustomMetadataDocuments(PublicationOpenedSnapshot snapshot, JsonElement captured,
-        JsonElement model, RegistryResult result, JsonElement metadata, CancellationToken token)
+    private static void VerifyMetadataDocuments(PublicationOpenedSnapshot snapshot, JsonElement captured,
+        JsonElement model, RegistryResult result, JsonElement metadata, bool verifyInlineBytes, CancellationToken token)
     {
         var path = result.Path;
         var groups = JsonChild(model, "groups");
@@ -616,7 +618,7 @@ public static class PublicationEndpointRouteBuilderExtensions
             case RegistryPathKind.Version:
                 if (DocumentSingular(path.GroupType!, path.ResourceType!) is { } versionSingular)
                 {
-                    VerifyCustomInlineDocument(snapshot, captured, metadata, versionSingular, () => SupplyingVersion(path), token);
+                    VerifyMetadataDocument(snapshot, captured, metadata, versionSingular, () => SupplyingVersion(path), verifyInlineBytes, token);
                 }
                 break;
         }
@@ -646,7 +648,7 @@ public static class PublicationEndpointRouteBuilderExtensions
         {
             if (resource.ValueKind != JsonValueKind.Object ||
                 DocumentSingular(groupType, resourceType) is not { } singular) { return; }
-            VerifyCustomInlineDocument(snapshot, captured, resource, singular, () =>
+            VerifyMetadataDocument(snapshot, captured, resource, singular, () =>
             {
                 var supplying = SupplyingVersion(RegistryPath.ForResource(groupType, RegistryId.Parse(groupId),
                     resourceType, RegistryId.Parse(resourceId)));
@@ -657,7 +659,7 @@ public static class PublicationEndpointRouteBuilderExtensions
                         "A Resource inline Document must identify its captured default Version.");
                 }
                 return supplying;
-            }, token);
+            }, verifyInlineBytes, token);
             CheckVersions(groupType, groupId, resourceType, resourceId, singular, JsonChild(resource, "versions"));
         }
 
@@ -667,8 +669,9 @@ public static class PublicationEndpointRouteBuilderExtensions
             foreach (var member in Members(versions))
             {
                 if (member.Value.ValueKind != JsonValueKind.Object) { continue; }
-                VerifyCustomInlineDocument(snapshot, captured, member.Value, singular,
-                    () => SupplyingVersion(VersionPath(groupType, groupId, resourceType, resourceId, member.Name)), token);
+                VerifyMetadataDocument(snapshot, captured, member.Value, singular,
+                    () => SupplyingVersion(VersionPath(groupType, groupId, resourceType, resourceId, member.Name)),
+                    verifyInlineBytes, token);
             }
         }
 
@@ -703,13 +706,13 @@ public static class PublicationEndpointRouteBuilderExtensions
             RegistryPath.ForVersion(groupType, RegistryId.Parse(groupId), resourceType, RegistryId.Parse(resourceId), RegistryId.Parse(id));
     }
 
-    private static void VerifyCustomInlineDocument(PublicationOpenedSnapshot snapshot, JsonElement captured, JsonElement metadata,
-        string singular, Func<RegistryPath> version, CancellationToken token)
+    private static void VerifyMetadataDocument(PublicationOpenedSnapshot snapshot, JsonElement captured, JsonElement metadata,
+        string singular, Func<RegistryPath> version, bool verifyInlineBytes, CancellationToken token)
     {
         var hasJson = metadata.TryGetProperty(singular, out var json);
         var hasBase64 = metadata.TryGetProperty(singular + "base64", out var encoded);
         var hasUrl = metadata.TryGetProperty(singular + "url", out _);
-        if (!hasJson && !hasBase64 && !hasUrl) { return; }
+        if (!hasUrl && (!verifyInlineBytes || !hasJson && !hasBase64)) { return; }
         RegistryPath supplying;
         try { supplying = version(); }
         catch (RegistryException exception) when (exception.Diagnostic.Code is "malformed_id" or "malformed_path" or "malformed_xid")
@@ -724,6 +727,11 @@ public static class PublicationEndpointRouteBuilderExtensions
         if (!hasJson && !hasBase64)
         {
             PublicationIntegrity.VerifyDocumentReference(retained, metadata, singular);
+            var xid = supplying.ToXid();
+            if (snapshot.HasVersionPolicy && snapshot.Manifest.FindDocument(xid) is not null)
+            {
+                snapshot.CheckRetainedDocumentPolicy(xid, token);
+            }
             return;
         }
         var descriptor = CheckInlineDocumentRead(snapshot, supplying.ToXid(), token);

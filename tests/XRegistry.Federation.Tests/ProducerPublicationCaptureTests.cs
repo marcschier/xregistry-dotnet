@@ -1528,11 +1528,20 @@ public class ProducerPublicationCaptureTests
         var access = StorageAccess();
         var preparedFirst = first.PrepareOffline("urn:example:release", access, "/publications/team/objects");
         var persistence = new InMemoryRegistryPersistence();
-        var store = new PublicationChannelStore(persistence, access);
+        var validations = 0;
+        var store = new PublicationChannelStore(persistence, access, candidateValidator: async (candidate, token) =>
+        {
+            var validated = await CapturedRegistryReadSource.FromPublicationAsync(candidate, cancellationToken: token);
+            await Assert.That(validated.GetExactRegistryBytes().SequenceEqual(candidate.GetExactRegistryBytes())).IsTrue();
+            validations++;
+        });
         const string channel = "/publications/team/channels/stable";
         var initial = await store.PublishAsync(channel, preparedFirst.Manifest.GetExactBytes(),
             Stored(preparedFirst), 0);
 
+        var baseline = await store.OpenChannelAsync(channel);
+        await Assert.That(baseline.Snapshot.Digest).IsEqualTo(initial.Snapshot.Digest);
+        await Assert.That(baseline.Channel!.Epoch).IsEqualTo(initial.Channel!.Epoch);
         var nextSource = Source("first");
         nextSource.Source.AddGroup("g");
         nextSource.Source.AddResource("g", "item", Versions("v1", "v2", "v3"), "v3");
@@ -1541,13 +1550,14 @@ public class ProducerPublicationCaptureTests
         {
             next = await view.CapturePublicationContentsAsync(ResolveOrigin);
         }
-        var preparedNext = next.PrepareOffline("urn:example:release", access, "/publications/team/objects");
+        var preparedNext = next.PrepareOffline(baseline.Scope, access, "/publications/team/objects");
         var advanced = await store.PublishAsync(channel, preparedNext.Manifest.GetExactBytes(),
-            Stored(preparedNext), initial.Channel!.Epoch);
+            Stored(preparedNext), baseline.Channel.Epoch);
         await Assert.That(advanced.Snapshot.Digest).IsNotEqualTo(initial.Snapshot.Digest);
         await Assert.That(advanced.Channel!.Epoch).IsEqualTo(initial.Channel.Epoch + 1);
         await Assert.That(async () => await store.PublishAsync(channel, preparedFirst.Manifest.GetExactBytes(),
-            Stored(preparedFirst), initial.Channel.Epoch)).Throws<PublicationChannelConflictException>();
+            Stored(preparedFirst), baseline.Channel.Epoch)).Throws<PublicationChannelConflictException>();
+        await Assert.That(validations).IsEqualTo(2);
         await Assert.That((await store.OpenChannelAsync(channel)).Snapshot.Digest).IsEqualTo(advanced.Snapshot.Digest);
 
         var retained = await store.ReplayOfflineBundleAsync(initial);

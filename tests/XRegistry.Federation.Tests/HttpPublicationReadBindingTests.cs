@@ -1098,6 +1098,50 @@ public class HttpPublicationReadBindingTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task VerifiedVersionMetadataChecksAccessBeforeRequestingAnAssociatedExternalUrl(
+        bool collection, bool revoked)
+    {
+        const string versions = "/sets/manual/documents/intro/versions";
+        const string url = "https://documents.example/retained";
+        const string version = """{"documenturl":"https://documents.example/retained"}""";
+        var capture = $$"""
+            {"registryid":"captured","sets":{"manual":{"documents":{"intro":{
+              "versions":{"1":{{version}} }
+            } } } } }
+            """;
+        await using var fixture = await Fixture.StartAsync(capture, "captured", projectedMetadata: version,
+            collectionXid: versions, collectionJson: $$"""{"1":{{version}} }""");
+        var deny = false;
+        var client = new PublicationReadClient(async (access, token) =>
+            await HttpPublicationReadBinding.OpenAsync(access, Loopback, cancellationToken: token),
+            canReadVersion: pin => !deny || pin.Version != DocumentVersion);
+        var snapshot = await client.OpenChannelAsync(fixture.Access, Channel);
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(fixture.Access.Endpoint + "/"), Loopback);
+        deny = revoked;
+        ValueTask<FederationReadResult> Read() => collection
+            ? source.ReadVerifiedPublicationVersionsAsync(snapshot, versions)
+            : source.ReadVerifiedPublicationEntityAsync(snapshot, ViewVersion);
+        if (revoked)
+        {
+            var failure = await Assert.That(async () => await Read()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        }
+        else
+        {
+            var result = await Read();
+            var entity = collection ? result.Metadata.GetProperty("entities").GetProperty("1")
+                : result.Metadata.GetProperty("entity");
+            await Assert.That(entity.GetProperty("documenturl").GetString()).IsEqualTo(url);
+        }
+        await Assert.That(fixture.Paths.Count(path => path.StartsWith("/mount" + versions, StringComparison.Ordinal)))
+            .IsEqualTo(revoked ? 0 : 1);
+    }
+
+    [Test]
     [Arguments("matching", null)]
     [Arguments("changed-epoch", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("matching-default-marker", null)]
@@ -1119,6 +1163,7 @@ public class HttpPublicationReadBindingTests
     [Arguments("missing-inline", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("orphaned-association", FederationErrorCode.InvalidPackage)]
     [Arguments("same-external", null)]
+    [Arguments("revoked-external", FederationErrorCode.PolicyDenied)]
     [Arguments("added-external", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("changed-external", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("missing-external", FederationErrorCode.InconsistentSnapshot)]
@@ -1141,7 +1186,7 @@ public class HttpPublicationReadBindingTests
             retained["sets"]!["manual"]!["documents"]!["intro"]!["versions"]!.AsObject().Clear();
             retained["sets"]!["manual"]!["documents"]!["intro"]!.AsObject().Remove("meta");
         }
-        if (scenario is "same-external" or "changed-external" or "missing-external")
+        if (scenario is "same-external" or "revoked-external" or "changed-external" or "missing-external")
         {
             retained["sets"]!["manual"]!["documents"]!["intro"]!["versions"]!["1"]!["documenturl"] = external;
         }
@@ -1160,7 +1205,8 @@ public class HttpPublicationReadBindingTests
         {
             case "orphaned-association":
             case "missing-inline":
-            case "same-external": break;
+            case "same-external":
+            case "revoked-external": break;
             case "matching-inline-null":
             case "corrupt-inline-null": versions["1"]!["document"] = null; break;
             case "added-external":
@@ -1191,7 +1237,7 @@ public class HttpPublicationReadBindingTests
             await HttpPublicationReadBinding.OpenAsync(access, Loopback, cancellationToken: token),
             canReadVersion: pin => !deny || pin.Version != DocumentVersion);
         var snapshot = await client.OpenChannelAsync(fixture.Access, Channel);
-        deny = scenario is "revoked-inline" or "revoked-inline-before-result";
+        deny = scenario is "revoked-inline" or "revoked-inline-before-result" or "revoked-external";
         var limits = scenario.EndsWith("-before-result", StringComparison.Ordinal)
             ? new FederationReadLimits(maxResultBytes: 1) : new FederationReadLimits();
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(fixture.Access.Endpoint + "/"), Loopback,

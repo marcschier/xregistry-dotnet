@@ -124,6 +124,93 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(tool.encoded(document))
 
+    def supplemental_obligation(self) -> dict:
+        path = "core/example.md"
+        return {
+            "path": path, "sha256": tool.sha256(self.files[path]), "lines": [3, 3],
+            "section": "Contract / Exact retrieval",
+            "text": "The reader MUST return exact bytes rather than reserialize the representation.",
+        }
+
+    def test_supplemental_obligation_preserves_existing_ids_and_requires_its_own_review(self) -> None:
+        baseline = tool.generate_ledger(self.root, self.lock)
+        self.write_json(tool.LEDGER, baseline)
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [self.supplemental_obligation()])
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.assertEqual(ledger["requirements"][:-1], baseline["requirements"])
+        row = ledger["requirements"][-1]
+        self.assertTrue(row["id"].startswith("core-semantic-"))
+        self.assertEqual(row["source"]["firstLine"], 3)
+        self.assertEqual(row["review"]["status"], "unreviewed")
+        self.assertEqual(row["implementation"]["status"], "pending")
+        scoped = tool.release_status(self.root, ledger, self.lock)["releaseScope"]["totals"]
+        self.assertEqual(scoped["requirements"], 2)
+        self.assertEqual(scoped["qualificationGaps"], 2)
+        self.write_json(tool.LEDGER, ledger)
+        (self.root / tool.SEMANTIC_OBLIGATIONS).unlink()
+        with self.assertRaisesRegex(tool.SpecificationError, "Existing requirements disappeared"):
+            tool.generate_ledger(self.root, self.lock)
+
+    def test_supplemental_obligation_rejects_stale_unknown_or_duplicate_sources(self) -> None:
+        entry = self.supplemental_obligation()
+        for entries, error in (
+            ([{**entry, "sha256": "0" * 64}], "stale, missing, or replaced"),
+            ([{**entry, "lines": [3, 4]}], "stale, missing, or replaced"),
+            ([{**entry, "path": "LICENSE"}], "active normative source"),
+            ([entry, entry], "Duplicate supplemental"),
+        ):
+            with self.subTest(error=error):
+                self.write_json(tool.SEMANTIC_OBLIGATIONS, entries)
+                with self.assertRaisesRegex(tool.SpecificationError, error):
+                    tool.generate_ledger(self.root, self.lock)
+
+    def test_supplemental_inventory_cannot_change_after_semantic_signoff(self) -> None:
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.write_json(tool.LEDGER, {**ledger, "semanticCoverageReviewed": True})
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [self.supplemental_obligation()])
+        with self.assertRaisesRegex(tool.SpecificationError, "Supplemental obligations changed"):
+            tool.generate_ledger(self.root, self.lock)
+
+    def test_release_selection_rejects_stale_supplemental_inventory(self) -> None:
+        baseline = tool.generate_ledger(self.root, self.lock)
+        entry = self.supplemental_obligation()
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [entry])
+        current = tool.generate_ledger(self.root, self.lock)
+        self.assertEqual(len(list(tool.selected_release_rows(self.root, current, self.lock))), 2)
+        with self.assertRaisesRegex(tool.SpecificationError, "supplemental obligation inventory"):
+            list(tool.selected_release_rows(self.root, baseline, self.lock))
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [{**entry, "section": "Contract / Revised section"}])
+        with self.assertRaisesRegex(tool.SpecificationError, "supplemental obligation inventory"):
+            list(tool.selected_release_rows(self.root, current, self.lock))
+
+    def test_supplemental_inventory_rejects_duplicate_provenance_fields(self) -> None:
+        entry = self.supplemental_obligation()
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [entry])
+        path = self.root / tool.SEMANTIC_OBLIGATIONS
+        path.write_bytes(path.read_bytes().replace(b'"path":', b'"path": "other.md", "path":'))
+        with self.assertRaisesRegex(tool.SpecificationError, "Duplicate JSON key: path"):
+            tool.generate_ledger(self.root, self.lock)
+
+    def test_supplemental_obligation_follows_the_selected_normative_source(self) -> None:
+        data = b"# Successor\n\nThe record contains a payload and its checksum.\n"
+        self.pin_baseline_successor("normative", data)
+        lock = tool.verify_corpus(self.root)
+        entry = self.supplemental_obligation()
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [entry])
+        with self.assertRaisesRegex(tool.SpecificationError, "active normative source"):
+            tool.generate_ledger(self.root, lock)
+
+        successor = tool.SUCCESSOR_CORPUS / "pr571" / entry["path"]
+        self.write_json(tool.SEMANTIC_OBLIGATIONS, [
+            {**entry, "path": successor.as_posix(), "sha256": tool.sha256(data),
+             "text": "The reader MUST verify the payload checksum."}
+        ])
+        ledger = tool.generate_ledger(self.root, lock)
+        selected = list(tool.selected_release_rows(self.root, ledger, lock))
+        row, = [row for row in selected if row["source"]["path"] == successor.as_posix()]
+        self.assertEqual(row["source"]["sourceId"], "pr571")
+        self.assertEqual(row["source"]["originalPath"], entry["path"])
+
     def test_verified_json_reads_are_bounded_before_hashing(self) -> None:
         path = self.root / "bounded.json"
         path.write_bytes(b"{}")

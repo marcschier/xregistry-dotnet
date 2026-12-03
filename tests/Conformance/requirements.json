@@ -142797,7 +142797,7 @@
       "text": "An authorized reader opens a channel by reading its Meta once, verifying the manifest at `head`, and establishing the immutable context described in [Open Context and Discovery](#open-context-and-discovery). Every subsequent read and page request uses that selected snapshot. It MUST NOT reread the channel to fill missing members. Refresh is a new open operation.",
       "review": {
         "status": "reviewed",
-        "note": "A channel open reads one coherent Meta record. Exact reads, offline replay, and HTTP projection pages preserve the selected snapshot. Missing retained data or an unavailable continuation does not reopen the channel. This evidence does not establish cross-binding equivalence.",
+        "note": "A channel open reads one coherent Meta record. Exact reads, offline replay, and HTTP projection pages preserve the selected snapshot. Missing, revoked, or corrupt retained data and unavailable continuations fail without reopening the channel. This evidence does not establish cross-binding equivalence.",
         "roles": [
           "client"
         ]
@@ -142807,6 +142807,7 @@
         "testIds": [
           "PublicationReadClientTests.OpenChannelReadsOneCoherentMetaAndSelectsExactBindingsAndVersions",
           "PublicationReadClientTests.PinnedDocumentAndExtensionReadsDoNotRereadChannelMetadata",
+          "PublicationReadClientTests.PinnedReadDoesNotRetryWhenBytesBecomeUnavailable",
           "ProducerPublicationCaptureTests.PreparedCandidateSurvivesPublicationChannelMovementAndOfflinePackageReplay",
           "HttpPublicationReadBindingTests.PublicationMissDoesNotReadTheProjectionOrReopenTheChannel",
           "HttpPublicationReadBindingTests.PublicationContinuationFailureDoesNotReopenTheChannel"
@@ -144196,7 +144197,7 @@
       "text": "Access authorization and retention are deployment policy. Integrity does not grant access or authenticate a publisher. Readers MUST apply Federation's destination, credential, traversal, and byte-limit policies. Model or schema validation alone cannot authorize publication.",
       "review": {
         "status": "reviewed",
-        "note": "Fixtures separately enforce access policy, credential-free locators, and local containment and byte budgets even for integrity-pinned data. Verified HTTP Document reads recheck access after response headers and bound buffering by the pinned decoded size as well as the aggregate byte budget. Composition readers preflight access to definition and source batches; the offline reader also preflights constituent objects. WoT graph capture, closure handling, local resolution, and projection preparation reject revoked retained access, including revocation during host callbacks. These scoped cases do not qualify every network traversal or publisher authentication policy.",
+        "note": "Fixtures separately enforce access policy, credential-free locators, and local containment and byte budgets even for integrity-pinned data. Verified HTTP Document reads recheck access after response headers and bound buffering by the pinned decoded size and aggregate byte budget. Verified exports recheck associated Document access even when returning a retained external URL instead of bytes. Composition readers preflight access to definition and source batches; the offline reader also preflights constituent objects. WoT graph capture, closure handling, local resolution, and projection preparation reject revoked retained access, including revocation during host callbacks. These scoped cases do not qualify every network traversal or publisher authentication policy.",
         "roles": [
           "client"
         ]
@@ -144222,6 +144223,10 @@
           "PublicationManifestTests.RejectsCredentialedBindingsAndMissingRequiredExtensions",
           "PublicationPackageTests.PackageRejectsSymbolicLinksThatResolveOutsideItsDirectory",
           "HttpPublicationReadBindingTests.HttpContextChecksThePinnedObjectBudgetsBeforeAcquiringThem",
+          "HttpPublicationReadBindingTests.VerifiedPublicationExportChecksGraphAndInlineDocuments",
+          "HttpPublicationReadBindingTests.VerifiedVersionMetadataChecksAccessBeforeRequestingAnAssociatedExternalUrl",
+          "HttpTests.PublicationCustomMetadataReadsVerifyInlineDocumentPolicy",
+          "HttpTests.PublicationCoreMetadataChecksPolicyForAnAssociatedExternalUrl",
           "HttpPublicationReadBindingTests.AdvertisedHttpContextReservesBothPinsBeforeOpeningEither",
           "HttpPublicationReadBindingTests.AdvertisedHttpContextChecksRequiredExtensionBudgetBeforeReadingRegistry",
           "HttpPublicationReadBindingTests.VerifiedPublicationDocumentRequiresThePinnedDecodedSizeToFitTheRemainingBudget",
@@ -157561,9 +157566,82 @@
         ],
         "nativeEvidence": []
       }
+    },
+    {
+      "id": "publication-semantic-b1a2d8fcc6d60e33cf71040f",
+      "source": {
+        "sha256": "fd9565bf4b09372f8884593712954990a8b6fcd48bb8b38e325fe06b392bd1f4",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "a20aed1520279903058200fc21e970ce98fc1398",
+        "status": "working-draft",
+        "sourceId": "pr571-a20aed15",
+        "role": "normative",
+        "path": "tests/Conformance/Successors/pr571-a20aed15/workingdrafts/publication/spec.md",
+        "originalPath": "workingdrafts/publication/spec.md",
+        "firstLine": 542,
+        "lastLine": 553,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Publishing a Snapshot"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "An authorized publisher MUST read channel Meta and retain scope, head, and epoch before preparing the snapshot. It MUST validate the captured graph and applicable domain requirements and store the necessary Version documents and manifest before conditionally replacing head on the same Meta with the epoch from the initial read.",
+      "review": {
+        "status": "reviewed",
+        "note": "The local producer workflow opens the current channel before preparing a replacement, reuses its scope and epoch, validates the captured graph before selection, and reopens the prior snapshot after the head moves. A stale epoch does not run candidate validation or move the head. Invalid graph and Catalog inputs leave the prior state unchanged. This does not establish all domain validators or equivalent publishing workflows for other bindings.",
+        "roles": [
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "ProducerPublicationCaptureTests.PreparedCandidateSurvivesPublicationChannelMovementAndOfflinePackageReplay",
+          "ProducerPublicationCaptureTests.CandidateGraphValidationRejectsInvalidDefaultsBeforePublication",
+          "ProducerPublicationCaptureTests.CandidateGraphValidationRejectsInvalidCatalogMetadataBeforePublishing"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-semantic-3318cc320753db08bcb2929d",
+      "source": {
+        "sha256": "fd9565bf4b09372f8884593712954990a8b6fcd48bb8b38e325fe06b392bd1f4",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "a20aed1520279903058200fc21e970ce98fc1398",
+        "status": "working-draft",
+        "sourceId": "pr571-a20aed15",
+        "role": "normative",
+        "path": "tests/Conformance/Successors/pr571-a20aed15/workingdrafts/publication/spec.md",
+        "originalPath": "workingdrafts/publication/spec.md",
+        "firstLine": 622,
+        "lastLine": 627,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "After an ambiguous channel-head update timeout, the publisher MUST read back the head and epoch and reconcile the observed selection before retrying. A matching head confirms the selection, not which request set it.",
+      "review": {
+        "status": "reviewed",
+        "note": "The local store surfaces an unknown commit outcome without retrying. A publisher-side fixture reads back the head digest and epoch in both outcomes. If another publisher moves the head after read-back, the stale conditional retry fails and preserves the competing head. This covers the local workflow, not an actual transport timeout.",
+        "roles": [
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "PublicationChannelLifecycleTests.UnknownPublishOutcomeCanBeReconciledByReadingBackHeadAndEpoch"
+        ],
+        "nativeEvidence": []
+      }
     }
   ],
   "successorsSha256": "8e8aa2ac8800efcf40574295c1c3b70dd82bb84f7febbd6d9dbe6d187b30818e",
+  "semanticObligationsSha256": "d59d10fd697d2dc569acf91e6b9100e8e95e82c041a44e25d46f3bfc2dfdb00c",
   "supersededReviews": [
     {
       "file": "tests/Conformance/Reviews/0c4ef8982c0ce7cb9884921c224a64d682ac39ccb9b8f6cb5d644088ae723615.json",

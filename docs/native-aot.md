@@ -329,6 +329,9 @@ feed. It recomputes the embedding input manifest from tracked
 checkout files and requires it to match the producer's manifest. The embedding
 matrix rechecks the producer archives and checkout proof after verifying the
 consumer cells.
+Pass `--expected-package-version` with the intended release version to
+reject a feed containing a different version, even if its hashes and
+consumer results otherwise agree. This check does not authorize publication.
 Add `--require-requirement-coverage` to reject native suite
 coverage gaps before emitting the combined development report.
 The native suite CI matrix passes `--check-discovery` and

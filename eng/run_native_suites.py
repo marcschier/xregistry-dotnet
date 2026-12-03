@@ -1276,6 +1276,8 @@ def verify_candidate_command(argv: list[str]) -> int:
     parser.add_argument("--sample-cell", action="append", nargs=3, metavar=("SAMPLE", "RID", "ARTIFACT"), required=True)
     parser.add_argument("--producer-run", type=Path, required=True)
     parser.add_argument("--require-requirement-coverage", action="store_true")
+    parser.add_argument("--expected-package-version",
+                        help="Require every verified producer package to have this exact release version.")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
@@ -1285,6 +1287,10 @@ def verify_candidate_command(argv: list[str]) -> int:
         if args.require_requirement_coverage:
             require_matrix_requirement_coverage(suites["requirementCoverage"])
         embedding = verify_embedding_matrix(resolve_cells(args.embedding_cell), args.producer_run.resolve(), source)
+        if args.expected_package_version is not None:
+            packages = embedding["packages"]
+            require(bool(packages) and all(package["version"] == args.expected_package_version for package in packages),
+                    "The verified producer feed does not match the expected release package version.")
         samples = verify_sample_matrix(sample_cells, source)
         require(source_inventory(ROOT) == source, "Source inputs changed while verifying the native candidate.")
         report = {

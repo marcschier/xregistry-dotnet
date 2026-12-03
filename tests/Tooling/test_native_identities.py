@@ -588,7 +588,10 @@ class ObservedIdentityReportTests(unittest.TestCase):
         for sample, rid, path in sample_cells:
             arguments.extend(("--sample-cell", sample, rid, str(path)))
         suites = {"requirementCoverage": runner.matrix_requirement_coverage({"unmapped": ()}, {"gaps": []})}
-        embedding = {"sourceSha256": "c" * 64, "packages": [{"id": "XRegistry", "sha256": "e" * 64}]}
+        embedding = {"sourceSha256": "c" * 64, "packages": [
+            {"id": "XRegistry", "version": "1.2.3", "sha256": "e" * 64},
+            {"id": "XRegistry.Client", "version": "1.2.3", "sha256": "d" * 64},
+        ]}
         samples = {"scope": "development-native-sample-reports"}
         with patch.object(runner, "verify_observed_matrix", return_value=suites) as verify_suites, \
                 patch.object(runner, "verify_embedding_matrix", return_value=embedding) as verify_embedding, \
@@ -600,6 +603,14 @@ class ObservedIdentityReportTests(unittest.TestCase):
                 verify_embedding.assert_not_called()
                 verify_samples.assert_not_called()
                 self.assertFalse(output.exists())
+
+            embedding["packages"][1]["version"] = "1.2.3-dev"
+            with patch.object(runner, "source_inventory", return_value=self.source):
+                self.assertEqual(runner.main([*arguments, "--expected-package-version", "1.2.3"]), 1)
+                self.assertIn("expected release package version", errors.getvalue())
+                verify_samples.assert_not_called()
+                self.assertFalse(output.exists())
+            embedding["packages"][1]["version"] = "1.2.3"
 
             verify_samples.side_effect = ValueError("sample matrix is incomplete")
             with patch.object(runner, "source_inventory", return_value=self.source):
@@ -617,7 +628,7 @@ class ObservedIdentityReportTests(unittest.TestCase):
             verify_suites.reset_mock()
             verify_embedding.reset_mock()
             with patch.object(runner, "source_inventory", return_value=self.source):
-                self.assertEqual(runner.main(arguments), 0)
+                self.assertEqual(runner.main([*arguments, "--expected-package-version", "1.2.3"]), 0)
                 self.assertEqual(runner.main(arguments), 1)
             self.assertEqual(verify_suites.call_args.args,
                              ([("net10.0", "win-x64", self.run.resolve())], self.source))

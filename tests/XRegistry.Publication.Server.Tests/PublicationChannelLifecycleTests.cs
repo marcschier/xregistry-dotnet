@@ -938,6 +938,53 @@ public class PublicationChannelLifecycleTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task UnknownPublishOutcomeCanBeReconciledByReadingBackHeadAndEpoch(bool committed, bool competingPublisher)
+    {
+        var fixture = CreateFixture();
+        var initial = await fixture.Store.PublishAsync(Channel, fixture.Manifest, fixture.Objects, 0);
+        var proposed = JsonNode.Parse(fixture.Manifest)!.AsObject();
+        proposed["capture"] = "live-observation";
+        var proposedBytes = Encoding.UTF8.GetBytes(proposed.ToJsonString());
+        var expectedDigest = "sha256:" + Convert.ToHexString(SHA256.HashData(proposedBytes)).ToLowerInvariant();
+        var unknown = new RegistryCommitOutcomeUnknownException("The update outcome could not be confirmed.");
+        var persistence = new MutationCleanupPersistence(fixture.Persistence, failCandidateDispose: false,
+            failSnapshotDispose: false, commitFailure: unknown, throwAfterCommit: committed);
+        var store = new PublicationChannelStore(persistence, StoreRegistry);
+
+        var failure = await CaptureFailureAsync(async () =>
+            await store.PublishAsync(Channel, proposedBytes, fixture.Objects, initial.Channel!.Epoch));
+        await Assert.That(ReferenceEquals(failure, unknown)).IsTrue();
+        await Assert.That(persistence.CommitCalls).IsEqualTo(1);
+
+        var readBack = await fixture.Store.OpenChannelAsync(Channel);
+        await Assert.That(readBack.Snapshot.Digest).IsEqualTo(committed ? expectedDigest : initial.Snapshot.Digest);
+        await Assert.That(readBack.Channel!.Epoch).IsEqualTo(committed ? new BigInteger(2) : BigInteger.One);
+        if (readBack.Snapshot.Digest != expectedDigest)
+        {
+            if (competingPublisher)
+            {
+                byte[] competingBytes = [.. fixture.Manifest, (byte)'\n'];
+                var winner = await fixture.Store.PublishAsync(Channel, competingBytes, fixture.Objects, readBack.Channel.Epoch);
+                await Assert.That(winner.Snapshot.Digest).IsNotEqualTo(expectedDigest);
+                await Assert.That(winner.Snapshot.Digest).IsNotEqualTo(initial.Snapshot.Digest);
+                await Assert.That(async () =>
+                    await fixture.Store.PublishAsync(Channel, proposedBytes, fixture.Objects, readBack.Channel.Epoch))
+                    .Throws<PublicationChannelConflictException>();
+                var retained = await fixture.Store.OpenChannelAsync(Channel);
+                await Assert.That(retained.Snapshot.Digest).IsEqualTo(winner.Snapshot.Digest);
+                await Assert.That(retained.Channel!.Epoch).IsEqualTo(winner.Channel!.Epoch);
+                return;
+            }
+            var retried = await fixture.Store.PublishAsync(Channel, proposedBytes, fixture.Objects, readBack.Channel.Epoch);
+            await Assert.That(retried.Snapshot.Digest).IsEqualTo(expectedDigest);
+            await Assert.That(retried.Channel!.Epoch).IsEqualTo(new BigInteger(2));
+        }
+    }
+
+    [Test]
     [Arguments("publish")]
     [Arguments("delete")]
     public async Task PersistenceReportedCommittedCleanupFailureKeepsTheChannelOutcome(string operation)

@@ -27,6 +27,7 @@ SCOPE = Path("eng") / "specification" / "scope.json"
 LEDGER = Path("tests") / "Conformance" / "requirements.json"
 REPORT = Path("docs") / "conformance.md"
 CORRECTIONS = Path("eng") / "specification" / "corrections.json"
+SEMANTIC_OBLIGATIONS = Path("eng") / "specification" / "semantic-obligations.json"
 CORRECTED_SOURCES = Path("tests") / "Conformance" / "Corrections"
 SUCCESSORS = Path("eng") / "specification" / "successors.json"
 SUCCESSOR_CORPUS = Path("tests") / "Conformance" / "Successors"
@@ -779,6 +780,50 @@ def validate_review(row: dict[str, Any]) -> None:
             raise SpecificationError(f"Invalid native evidence: {row.get('id')}")
 
 
+def semantic_requirement_rows(
+    entries: list[Any], sources: dict[str, tuple[bytes, dict[str, Any], str, set[tuple[int, int]]]]
+) -> Iterator[dict[str, Any]]:
+    seen: set[str] = set()
+    line_counts: dict[str, int] = {}
+    for entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"path", "sha256", "lines", "section", "text"}
+            or any(not isinstance(entry[key], str) or not entry[key].strip()
+                   for key in ("path", "sha256", "section", "text"))
+            or not valid_block_range(entry["lines"])
+        ):
+            raise SpecificationError("Invalid supplemental semantic obligation.")
+        path = entry["path"]
+        if path not in sources:
+            raise SpecificationError(f"Supplemental obligation must cite an active normative source: {path}")
+        source_bytes, source, owner, excluded = sources[path]
+        first, last = entry["lines"]
+        if path not in line_counts:
+            line_counts[path] = len(source_bytes.decode("utf-8").splitlines())
+        if (entry["sha256"] != source["sha256"] or last > line_counts[path]
+                or any(first <= end and start <= last for start, end in excluded)):
+            raise SpecificationError(f"Supplemental obligation cites a stale, missing, or replaced source range: {path}")
+        text = entry["text"]
+        strengths = sorted(set(STRENGTH.findall(text)))
+        if not strengths:
+            raise SpecificationError(f"Supplemental obligation needs an explicit requirement strength: {path}")
+        identity = sha256(encoded([path, first, last, text]))[:24]
+        row_id = f"{owner}-semantic-{identity}"
+        if row_id in seen:
+            raise SpecificationError(f"Duplicate supplemental semantic obligation: {row_id}")
+        seen.add(row_id)
+        yield {
+            "id": row_id,
+            "source": {**source, "firstLine": first, "lastLine": last, "section": entry["section"]},
+            "owner": owner,
+            "strengths": strengths,
+            "text": text,
+            "review": {"status": "unreviewed", "note": "", "roles": []},
+            "implementation": {"status": "pending", "testIds": [], "nativeEvidence": []},
+        }
+
+
 def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool = False) -> dict[str, Any]:
     previous: dict[str, dict[str, Any]] = {}
     archives: list[dict[str, str]] = []
@@ -788,6 +833,14 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     corrections, correction_hash = correction_snapshot(root, records)
     successors = successor_sources(root, lock)
     successor_hash = lock.get("successorsSha256")
+    semantic_path = contained(root, SEMANTIC_OBLIGATIONS.as_posix())
+    semantic_bytes = read_json_bytes(semantic_path) if semantic_path.exists() else None
+    semantic_hash = sha256(semantic_bytes) if semantic_bytes is not None else None
+    semantic_entries = parse_json_bytes(semantic_bytes) if semantic_bytes is not None else []
+    if not isinstance(semantic_entries, list) or semantic_bytes is not None and not semantic_entries:
+        raise SpecificationError("The supplemental semantic obligations must be a nonempty JSON array.")
+    semantic_sources: dict[str, tuple[bytes, dict[str, Any], str, set[tuple[int, int]]]] = {}
+    superseded_paths = {source["path"] for source in successors if source["role"] == "normative"}
     if (root / LEDGER).exists():
         old = read_json(root / LEDGER)
         if (
@@ -821,6 +874,8 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             raise SpecificationError("The corrected specification baseline changed; reset and repeat semantic coverage review explicitly.")
         if semantic_reviewed and old.get("successorsSha256") != successor_hash:
             raise SpecificationError("The successor source set changed; reset and repeat semantic coverage review explicitly.")
+        if semantic_reviewed and old.get("semanticObligationsSha256") != semantic_hash:
+            raise SpecificationError("Supplemental obligations changed; reset and repeat semantic coverage review explicitly.")
         for row in old["requirements"]:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                 raise SpecificationError("Malformed requirement entry.")
@@ -833,6 +888,8 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     rows: list[dict[str, Any]] = []
     for path, owner in lock["normative"].items():
         source_bytes, source_hash = active_source(root, path, records, corrections=corrections)
+        if semantic_entries and path not in superseded_paths:
+            semantic_sources[path] = (source_bytes, {"path": path, "sha256": source_hash}, owner, set())
         source = source_bytes.decode("utf-8")
         for row in extract_requirements(path, source, source_hash, owner):
             old = previous.pop(row["id"], None)
@@ -851,6 +908,11 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
         if source["role"] == "review-only" and blocks is None:
             continue
         data = verify_source(root, source["file"], source)
+        if semantic_entries and source["role"] == "normative":
+            provenance = {key: source[key] for key in ("sha256", "repository", "commit", "status", "sourceId", "role")}
+            semantic_sources[source["file"]] = (
+                data, {**provenance, "path": source["file"], "originalPath": source["path"]}, source["owner"], excluded
+            )
         extracted = extract_requirements(source["file"], data.decode("utf-8"), source["sha256"], source["owner"])
         if blocks is not None:
             spans = {(row["source"]["firstLine"], row["source"]["lastLine"]): row for row in extracted}
@@ -877,6 +939,14 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                 row["review"] = old["review"]
                 row["implementation"] = old["implementation"]
             rows.append(row)
+    for row in semantic_requirement_rows(semantic_entries, semantic_sources):
+        old = previous.pop(row["id"], None)
+        if old is not None:
+            if old["source"] != row["source"] and old["review"]["status"] != "unreviewed":
+                raise SpecificationError(f"Reviewed supplemental source changed: {row['id']}")
+            row["review"] = old["review"]
+            row["implementation"] = old["implementation"]
+        rows.append(row)
     if previous and retire_superseded:
         candidates = {source["file"]: source for source in successors
                       if source["role"] == "review-only" or "excludedBlocks" in source}
@@ -931,6 +1001,10 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     }
     if successor_hash is not None:
         result["successorsSha256"] = successor_hash
+    if (read_json_bytes(semantic_path) if semantic_path.exists() else None) != semantic_bytes:
+        raise SpecificationError("Supplemental obligations changed during generation.")
+    if semantic_hash is not None:
+        result["semanticObligationsSha256"] = semantic_hash
     if archives:
         result["supersededReviews"] = archives
     return result
@@ -956,10 +1030,11 @@ def render_report(ledger: dict[str, Any], lock: dict[str, Any]) -> bytes:
     ]
     if "successorInventory" in lock:
         successor = lock["successorInventory"]
+        row_label = "Combined requirement rows" if "semanticObligationsSha256" in ledger else "Combined extracted blocks"
         lines += [
             f"Historical pinned files: **{lock['fileCount']}**. "
             f"Historical normative documents: **{len(lock['normative'])}**. "
-            f"Combined extracted blocks: **{len(rows)}**.", "",
+            f"{row_label}: **{len(rows)}**.", "",
             "Historical sources and their reviews are retained separately from the",
             "successor composition; new source-qualified requirements do not inherit",
             "historical implementation claims.",
@@ -1145,6 +1220,10 @@ def selected_release_rows(root: Path, ledger: dict[str, Any], lock: dict[str, An
         or ledger.get("successorsSha256") != scope.get("successorsSha256")
     ):
         raise SpecificationError("The release ledger does not match the selected source scope.")
+    semantic_path = contained(root, SEMANTIC_OBLIGATIONS.as_posix())
+    semantic_hash = sha256(read_json_bytes(semantic_path)) if semantic_path.exists() else None
+    if ledger.get("semanticObligationsSha256") != semantic_hash:
+        raise SpecificationError("The release ledger does not match the supplemental obligation inventory.")
     superseded_paths = {
         source["path"] for source in successor_sources(root, scope)
         if source["role"] == "normative" and source["path"] in scope["normative"]

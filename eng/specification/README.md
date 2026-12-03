@@ -316,9 +316,21 @@ owners. Fenced examples and HTML comments are not keyword requirements.
 
 Extraction is deliberately **not semantic completeness**. One block can contain
 multiple obligations; algorithms, schemas and examples can impose requirements
-that keyword extraction misses. Review each family and its artifact inventory,
-split or supplement procedural cases through a reviewed tool/schema evolution,
+that keyword extraction misses. Review each family and its artifact inventory
 and map actual public test cases. Do not fabricate case IDs.
+
+Record a supplemental obligation in `semantic-obligations.json` when the
+keyword inventory misses behavior grounded in an active normative document.
+Each entry identifies the source `path`, whole-file `sha256`, inclusive
+`lines`, `section` and a reviewer-written `text` with explicit requirement
+strength. Use the ledger's source path, including the full retained corpus
+path for a successor. Cite the normative clause that gives a referenced
+schema or example its force; review-only material cannot introduce a
+requirement. Generation preserves existing keyword IDs and adds supplemental
+rows as unreviewed and pending. After semantic sign-off, any change to the
+supplemental inventory requires explicit reset and repeat review.
+Release scope selection and native evidence mapping reject a ledger that
+does not match the current supplemental inventory.
 
 Edit each requirement's `review` and `implementation` fields in
 `tests/Conformance/requirements.json`. Reviewed rows need a rationale and
