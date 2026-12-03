@@ -46,8 +46,11 @@ rejects a changed descriptor at an existing reference, and commits new objects
 with an epoch-checked channel head in one batch. Channel scope cannot change
 after creation. Offline replay verifies and returns the manifest and all
 referenced objects for an `offline-complete` publication. Durability follows
-the supplied persistence provider. Binding-backed reads belong to
-`XRegistry.Publication`, not the channel store.
+the supplied persistence provider. An in-process read binding exposes the
+store's retained channel metadata and exact Version bytes to
+`XRegistry.Publication` through its explicit resolver. The caller authorizes
+each channel and Version and routes other Registry access contexts. The binding
+is not a network endpoint or a complete captured-graph validator.
 
 `XRegistry.AspNetCore` maps a `PublicationOpenedSnapshot` to a read-only Core
 HTTP view. The caller must build its backend from the snapshot's captured

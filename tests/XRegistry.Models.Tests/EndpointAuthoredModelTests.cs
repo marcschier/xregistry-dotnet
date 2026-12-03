@@ -31,7 +31,7 @@ public class EndpointAuthoredModelTests
     [Arguments("HTTP/1.1")]
     [Arguments("HTTP/2")]
     [Arguments("HTTP/3")]
-    public async Task VersionedHttpEndpointOptionsPassAuthoredModelAdmission(string protocol)
+    public async Task VersionedCustomEndpointOptionsPassTheWildcardModelBoundary(string protocol)
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Endpoint);
         var input = RegistryJson.Parse($$$"""
@@ -49,10 +49,10 @@ public class EndpointAuthoredModelTests
     [Arguments("HTTP/1.1")]
     [Arguments("HTTP/2")]
     [Arguments("HTTP/3")]
-    public async Task VersionedHttpSelectorsAreAdmittedAndPreserved(string protocol)
+    public async Task VersionedCustomEndpointSelectorsAndOptionsArePreserved(string protocol)
     {
         var metadata = RegistryJson.Parse(
-            "{\"usage\":[\"producer\"],\"protocol\":" + JsonSerializer.Serialize(protocol) +
+            "{\"usage\":[\"producer\"],\"protocol\":" + JsonSerializer.Serialize(protocol, ModelsTestJsonContext.Default.String) +
             ",\"protocoloptions\":{\"headers\":{\"content-type\":\"application/json\"},\"query\":{\"tenant\":\"north\"},\"path\":\"/orders/{orderid}\",\"method\":\"POST\"}}");
         var authoredOptions = metadata.RootElement.GetProperty("protocoloptions").GetRawText();
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Endpoint);

@@ -85,6 +85,91 @@ public class RegistryDocumentlessExtensionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FormatValidationTreatsModeledUrlNamesAsMetadataWithoutADocument(bool hasPriorVersion)
+    {
+        var validator = new MetadataOnlyValidator();
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false,
+             "validateformat":true,"strictvalidation":true,"attributes":{"rurl":"any"}}}}}}
+            """));
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "metadata-validation",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = model,
+            ResourceValidator = validator
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        const string resource = "/gs/g/rs/x";
+        if (hasPriorVersion)
+        {
+            await Send(engine, RegistryAction.Replace, resource, """{"format":"test/v1"}""");
+        }
+
+        var created = await Send(engine, hasPriorVersion ? RegistryAction.Post : RegistryAction.Replace, resource,
+            """{"format":"test/v1","rurl":{"extension":"not a document reference"}}""");
+        var metadata = created.Metadata!.RootElement;
+        await Assert.That(metadata.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+        await Assert.That(metadata.GetProperty("rurl").GetProperty("extension").GetString()).IsEqualTo("not a document reference");
+        await Assert.That(validator.ObservedExtension).IsTrue();
+        var xid = metadata.GetProperty("versionid").GetString();
+        var view = (await Send(engine, RegistryAction.Read, resource + "/versions/" + xid, null,
+            new KeyValuePair<string, string?>("doc", null))).Metadata!.RootElement;
+        await Assert.That(view.GetProperty("self").GetString()).IsEqualTo("#");
+        await Assert.That(view.TryGetProperty("formatvalidated", out _)).IsFalse();
+        await Assert.That(view.GetProperty("rurl").GetRawText()).IsEqualTo(metadata.GetProperty("rurl").GetRawText());
+    }
+
+    private sealed class MetadataOnlyValidator : IRegistryResourceValidator
+    {
+        public IReadOnlyList<string> Formats => ["test/v1"];
+        public IReadOnlyDictionary<string, IReadOnlyList<string>> Compatibilities { get; } =
+            new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        public bool ObservedExtension { get; private set; }
+
+        public ValueTask<IReadOnlyDictionary<string, RegistryVersionValidation>> ValidateAsync(
+            RegistryResourceValidationContext context, CancellationToken cancellationToken = default)
+        {
+            var results = new Dictionary<string, RegistryVersionValidation>(StringComparer.Ordinal);
+            foreach (var version in context.Versions)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (version.ExternalDocument is not null || version.Document.Length != 0)
+                {
+                    throw new InvalidOperationException("Documentless metadata must not become a validation document.");
+                }
+                ObservedExtension |= version.Metadata.RootElement.TryGetProperty("rurl", out _);
+                results.Add(version.VersionId, new(RegistryValidationStatus.Valid, RegistryValidationStatus.NotRequested));
+            }
+            return ValueTask.FromResult<IReadOnlyDictionary<string, RegistryVersionValidation>>(results);
+        }
+    }
+
+    [Test]
+    public async Task StructuredDocumentlessMetadataSurvivesPersistenceAboveDefaultJsonDepth()
+    {
+        var model = ModelWithAttributes("""{"r":{"type":"any"}}""");
+        var limits = new RegistryLimits { Json = new RegistryJsonLimits { MaxDepth = 96 } };
+        var store = new InMemoryRegistryPersistence();
+        const string path = "/gs/g/rs/x";
+        var value = new string('[', 70) + "1.2300e+4" + new string(']', 70);
+        var input = RegistryJson.Parse("{\"r\":" + value + "}", limits.Json);
+        var created = await Open().ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path)) { Metadata = input }, Writer());
+        await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
+        var retained = await Send(Open(), RegistryAction.Read, path + "/versions/1");
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("r").GetRawText()).IsEqualTo(value);
+
+        RegistryEngine Open() => new(new()
+        {
+            RegistryId = "depth",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = model,
+            Limits = limits
+        }, store, new PermitPolicy());
+    }
+
+    [Test]
     public async Task WildcardStringAdmissionDoesNotCreateDocumentSemantics()
     {
         var model = ModelWithAttributes("""{"*":{"type":"string"}}""");

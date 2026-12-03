@@ -59,6 +59,23 @@ public class PublicationOpenRecordTests
     }
 
     [Test]
+    public async Task CreatingAnOpenRecordRejectsOversizedScopeWithoutAllocatingTheOutput()
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var snapshot = SnapshotDescriptor(manifest);
+        var scope = "urn:example:" + new string('x', 1024 * 1024);
+        var limits = new RegistryJsonLimits { MaxBytes = 1024 };
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        RegistryException? rejection = null;
+        try { PublicationOpenRecord.Create(scope, snapshot, manifest.Registry, manifest.Completeness, limits: limits); }
+        catch (RegistryException exception) { rejection = exception; }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        await Assert.That(rejection?.Diagnostic.Code).IsEqualTo("byte_limit");
+        await Assert.That(allocated).IsLessThan(scope.Length / 2L);
+    }
+
+    [Test]
     [Arguments("-1")]
     [Arguments("-0.1")]
     [Arguments("12.01")]
@@ -121,18 +138,38 @@ public class PublicationOpenRecordTests
     }
 
     [Test]
-    public async Task RejectsOpenRecordsThatMismatchManifestOrSelectedHead()
+    [Arguments("scope")]
+    [Arguments("completeness")]
+    [Arguments("registry-digest")]
+    [Arguments("registry-size")]
+    public async Task RejectsOpenRecordsThatMismatchManifest(string field)
     {
         var manifest = PublicationManifest.Parse(ManifestBytes);
         var snapshot = SnapshotDescriptor(manifest);
         var json = JsonNode.Parse(CreateOpenRecord(manifest, snapshot))!.AsObject();
-        json["scope"] = "urn:example:other";
+        switch (field)
+        {
+            case "scope": json["scope"] = "urn:example:other"; break;
+            case "completeness": json["completeness"] = manifest.Completeness == "linked" ? "offline-complete" : "linked"; break;
+            case "registry-digest": json["registry"]!["digest"] = "sha256:" + new string('0', 64); break;
+            case "registry-size": json["registry"]!["size"] = (long)manifest.Registry.Size + 1; break;
+            default: throw new ArgumentOutOfRangeException(nameof(field));
+        }
         var mismatchedOpen = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
-        var contextError = await Assert.That(() => mismatchedOpen.ValidateAgainstManifest(manifest))
-            .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected scope mismatch.");
-        await Assert.That(contextError.Code).IsEqualTo("open_context_mismatch");
+        var error = await Assert.That(() => mismatchedOpen.ValidateAgainstManifest(manifest))
+            .Throws<PublicationException>();
+        await Assert.That(error!.Code).IsEqualTo("open_context_mismatch");
+    }
 
-        var wrongHead = snapshot with { Digest = "sha256:" + new string('0', 64) };
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RejectsOpenRecordsThatMismatchSelectedHead(bool sizeMismatch)
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var snapshot = SnapshotDescriptor(manifest);
+        var wrongHead = sizeMismatch ? snapshot with { Size = snapshot.Size + 1 } :
+            snapshot with { Digest = "sha256:" + new string('0', 64) };
         var headError = await Assert.That(() => PublicationOpenRecord.Parse(CreateOpenRecord(manifest, snapshot))
                 .ValidateSelectedHead(wrongHead))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected selected head mismatch.");
@@ -140,7 +177,7 @@ public class PublicationOpenRecordTests
     }
 
     [Test]
-    public async Task RejectsSourceAccessContextThatDiffersFromItsPinnedSnapshotReference()
+    public async Task RetainsSourceAccessContextSeparatelyFromManifestStorage()
     {
         var sourceAccess = new PublicationRegistryAccess("http", "https://source.example.test",
             new Dictionary<string, string>(StringComparer.Ordinal));
@@ -174,11 +211,9 @@ public class PublicationOpenRecordTests
             }
         });
 
-        var error = await Assert.That(() =>
-                PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString())))
-            .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected source context rejection.");
-
-        await Assert.That(error.Code).IsEqualTo("source_context_mismatch");
+        var source = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString())).Sources.Single();
+        await Assert.That(source.Registry.Endpoint).IsEqualTo(sourceAccess.Endpoint);
+        await Assert.That(source.Snapshot.Reference.Registry.Endpoint).IsEqualTo(snapshotAccess.Endpoint);
     }
 
     [Test]
@@ -219,12 +254,214 @@ public class PublicationOpenRecordTests
         await Assert.That(PublicationReferenceComparer.ReferencesEqual(encoded, decoded)).IsTrue();
         await Assert.That(PublicationReferenceComparer.ReferencesEqual(encoded, differentVersionCase)).IsFalse();
         await Assert.That(PublicationReferenceComparer.ResourceReferencesEqual(empty,
-            "/publications/TEAM/channels/Stable", parameters, "/publications/team/channels/stable")).IsTrue();
+            "/publications/TEAM/channels/Stable", parameters, "/publications/team/channels/stable")).IsFalse();
 
         var otherEndpoint = new PublicationRegistryAccess("http", "https://publisher.example.test:443",
             new Dictionary<string, string>(StringComparer.Ordinal));
         await Assert.That(PublicationReferenceComparer.ReferencesEqual(encoded,
             new PublicationVersionReference(otherEndpoint, decoded.Version))).IsFalse();
+    }
+
+    [Test]
+    [Arguments("/groups/main/resources/item/versions/v1", true)]
+    [Arguments("/groups/%6dain/resources/item/versions/v1", true)]
+    [Arguments("/groups/main/resources/%69tem/versions/v1", true)]
+    [Arguments("/groups/main/resources/item/versions/%761", true)]
+    [Arguments("/groups/Main/resources/item/versions/v1", false)]
+    [Arguments("/groups/%4dain/resources/item/versions/v1", false)]
+    [Arguments("/groups/main/resources/Item/versions/v1", false)]
+    [Arguments("/groups/main/resources/%49tem/versions/v1", false)]
+    [Arguments("/groups/main/resources/item/versions/V1", false)]
+    [Arguments("/groups/main/resources/item/versions/%561", false)]
+    public async Task VersionReferenceKeysAndDescriptorsUseExactDecodedIdentity(string candidate, bool equivalent)
+    {
+        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        var original = new PublicationVersionReference(access, "/groups/main/resources/item/versions/v1");
+        var other = new PublicationVersionReference(access, candidate);
+        var originalDescriptor = new PublicationByteDescriptor(original, "sha256:" + new string('a', 64), 12);
+        var otherDescriptor = originalDescriptor with { Reference = other };
+
+        await Assert.That(PublicationReferenceComparer.ReferencesEqual(original, other)).IsEqualTo(equivalent);
+        await Assert.That(PublicationReferenceComparer.GetReferenceIdentityKey(original) ==
+            PublicationReferenceComparer.GetReferenceIdentityKey(other)).IsEqualTo(equivalent);
+        await Assert.That(PublicationReferenceComparer.DescriptorsEqual(originalDescriptor, otherDescriptor))
+            .IsEqualTo(equivalent);
+        await Assert.That(PublicationReferenceComparer.DescriptorsEqual(originalDescriptor,
+            otherDescriptor with { Size = 13 })).IsFalse();
+    }
+
+    [Test]
+    [Arguments("/groups/main/resources/item", true)]
+    [Arguments("/groups/%6dain/resources/item", true)]
+    [Arguments("/groups/main/resources/%69tem", true)]
+    [Arguments("/groups/Main/resources/item", false)]
+    [Arguments("/groups/%4dain/resources/item", false)]
+    [Arguments("/groups/main/resources/Item", false)]
+    [Arguments("/groups/main/resources/%49tem", false)]
+    public async Task ResourceReferenceKeysUseExactDecodedGroupAndResourceIds(string candidate, bool equivalent)
+    {
+        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        const string original = "/groups/main/resources/item";
+
+        await Assert.That(PublicationReferenceComparer.ResourceReferencesEqual(access, original, access, candidate))
+            .IsEqualTo(equivalent);
+        await Assert.That(PublicationReferenceComparer.GetResourceIdentityKey(original) ==
+            PublicationReferenceComparer.GetResourceIdentityKey(candidate)).IsEqualTo(equivalent);
+    }
+
+    [Test]
+    public async Task UppercaseEntityIdsAreValidWhenTheirDecodedSpellingMatchesExactly()
+    {
+        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        var original = new PublicationVersionReference(access, "/groups/Main/resources/Item/versions/V1");
+        var encoded = new PublicationVersionReference(access, "/groups/%4dain/resources/%49tem/versions/%561");
+
+        await Assert.That(PublicationReferenceComparer.ReferencesEqual(original, encoded)).IsTrue();
+        await Assert.That(PublicationReferenceComparer.GetReferenceIdentityKey(original))
+            .IsEqualTo(PublicationReferenceComparer.GetReferenceIdentityKey(encoded));
+        foreach (var different in new[]
+                 {
+                     "/groups/main/resources/Item/versions/V1",
+                     "/groups/Main/resources/item/versions/V1",
+                     "/groups/Main/resources/Item/versions/v1"
+                 })
+        {
+            await Assert.That(PublicationReferenceComparer.ReferencesEqual(original, new(access, different))).IsFalse();
+        }
+        await Assert.That(PublicationReferenceComparer.ResourceReferencesEqual(access,
+            "/groups/Main/resources/Item", access, "/groups/%4dain/resources/%49tem")).IsTrue();
+        await Assert.That(PublicationReferenceComparer.ResourceReferencesEqual(access,
+            "/groups/Main/resources/Item", access, "/groups/Main/resources/item")).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false, "invalid_version_xid")]
+    [Arguments(true, "invalid_resource_xid")]
+    public async Task ReferenceIdentityKeysRejectDetailsRequestPaths(bool resource, string expectedCode)
+    {
+        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        var error = resource
+            ? await Assert.That(() =>
+                    PublicationReferenceComparer.GetResourceIdentityKey("/groups/main/resources/item$details"))
+                .Throws<PublicationException>()
+            : await Assert.That(() => PublicationReferenceComparer.GetReferenceIdentityKey(
+                    new(access, "/groups/main/resources/item/versions/v1$details")))
+                .Throws<PublicationException>();
+
+        await Assert.That(error!.Code).IsEqualTo(expectedCode);
+        await Assert.That(error.Path).IsEqualTo("");
+    }
+
+    [Test]
+    [Arguments("/publications/team/objects/registry/versions/content", true)]
+    [Arguments("/publications/%74eam/objects/registry/versions/content", true)]
+    [Arguments("/publications/team/objects/%72egistry/versions/content", true)]
+    [Arguments("/publications/team/objects/registry/versions/%63ontent", true)]
+    [Arguments("/publications/Team/objects/registry/versions/content", false)]
+    [Arguments("/publications/team/objects/Registry/versions/content", false)]
+    [Arguments("/publications/team/objects/registry/versions/Content", false)]
+    public async Task OpenRecordRegistryDescriptorMatchesExactDecodedIds(string candidate, bool equivalent)
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var json = JsonNode.Parse(CreateOpenRecord(manifest, SnapshotDescriptor(manifest)))!.AsObject();
+        json["registry"]!["reference"]!["version"] = candidate;
+        var bytes = Encoding.UTF8.GetBytes(json.ToJsonString());
+        var open = PublicationOpenRecord.Parse(bytes);
+
+        if (equivalent)
+        {
+            open.ValidateAgainstManifest(manifest);
+            await Assert.That(open.Registry.Reference.Version).IsEqualTo(candidate);
+        }
+        else
+        {
+            var error = await Assert.That(() => open.ValidateAgainstManifest(manifest))
+                .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected context mismatch.");
+            await Assert.That(error.Code).IsEqualTo("open_context_mismatch");
+        }
+
+        await Assert.That(open.GetExactBytes().SequenceEqual(bytes)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("encoded-group", true)]
+    [Arguments("encoded-snapshot", true)]
+    [Arguments("encoded-version", true)]
+    [Arguments("group-case", false)]
+    [Arguments("snapshot-case", false)]
+    [Arguments("version-case", false)]
+    public async Task OpenRecordSelectedHeadMatchesExactDecodedIds(string variation, bool equivalent)
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var snapshot = SnapshotDescriptor(manifest);
+        var open = PublicationOpenRecord.Parse(CreateOpenRecord(manifest, snapshot));
+        var id = manifest.SnapshotId;
+        await Assert.That(id.Any(static character => character is >= 'a' and <= 'f')).IsTrue();
+        var encodedFirst = "%" + ((int)id[0]).ToString("X2", CultureInfo.InvariantCulture) + id[1..];
+        var candidate = variation switch
+        {
+            "encoded-group" => $"/publications/%74eam/snapshots/{id}/versions/manifest",
+            "encoded-snapshot" => $"/publications/team/snapshots/{encodedFirst}/versions/manifest",
+            "encoded-version" => $"/publications/team/snapshots/{id}/versions/%6danifest",
+            "group-case" => $"/publications/Team/snapshots/{id}/versions/manifest",
+            "snapshot-case" => $"/publications/team/snapshots/{id.ToUpperInvariant()}/versions/manifest",
+            _ => $"/publications/team/snapshots/{id}/versions/Manifest"
+        };
+        var selected = snapshot with { Reference = snapshot.Reference with { Version = candidate } };
+
+        if (equivalent)
+        {
+            open.ValidateSelectedHead(selected);
+            await Assert.That(open.Snapshot.Digest).IsEqualTo("sha256:" + id);
+        }
+        else
+        {
+            var error = await Assert.That(() => open.ValidateSelectedHead(selected))
+                .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected head mismatch.");
+            await Assert.That(error.Code).IsEqualTo("open_head_mismatch");
+        }
+
+        await Assert.That(open.Channel!.Epoch).IsEqualTo(new BigInteger(12));
+    }
+
+    [Test]
+    public async Task OpenRecordRejectsNonChannelResourcesAsChannelProvenance()
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var json = JsonNode.Parse(CreateOpenRecord(manifest, SnapshotDescriptor(manifest)))!.AsObject();
+        json["channel"]!["reference"]!["resource"] = "/publications/team/objects/stable";
+
+        var error = await Assert.That(() => PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString())))
+            .Throws<PublicationException>();
+        await Assert.That(error!.Code).IsEqualTo("invalid_channel_resource");
+        await Assert.That(error.Path).IsEqualTo("/channel/reference/resource");
+    }
+
+    [Test]
+    [Arguments("channel", "invalid_resource_xid", "/channel/reference/resource")]
+    [Arguments("snapshot", "invalid_version_xid", "/reference/version")]
+    [Arguments("registry", "invalid_version_xid", "/reference/version")]
+    public async Task OpenRecordRejectsDetailsRequestPathsAsEntityReferences(
+        string location, string expectedCode, string expectedPath)
+    {
+        var manifest = PublicationManifest.Parse(ManifestBytes);
+        var json = JsonNode.Parse(CreateOpenRecord(manifest, SnapshotDescriptor(manifest)))!.AsObject();
+        var reference = location == "channel"
+            ? json["channel"]!["reference"]!
+            : json[location]!["reference"]!;
+        var property = location == "channel" ? "resource" : "version";
+        reference[property] = reference[property]!.GetValue<string>() + "$details";
+
+        var error = await Assert.That(() =>
+                PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString())))
+            .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected entity XID rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(expectedCode);
+        await Assert.That(error.Path).IsEqualTo(expectedPath);
     }
 
     [Test]
@@ -316,48 +553,6 @@ public class PublicationOpenRecordTests
             ["sources"] = new JsonArray()
         };
         return Encoding.UTF8.GetBytes(document.ToJsonString());
-    }
-
-    [Test]
-    [Arguments("binding")]
-    [Arguments("endpoint")]
-    [Arguments("parameter-key")]
-    [Arguments("parameter-value")]
-    [Arguments("parameter-missing")]
-    [Arguments("parameter-extra")]
-    public async Task SourceParsingRejectsEachIndependentlyDifferentAccessContextField(string field)
-    {
-        var json = SourceContextRecord();
-        var access = json["sources"]![0]!["registry"]!;
-        switch (field)
-        {
-            case "binding":
-                access["binding"] = "other-vendor";
-                break;
-            case "endpoint":
-                access["endpoint"] = "https://other.example.test";
-                break;
-            case "parameter-key":
-                access["parameters"]!.AsObject().Remove("tenant");
-                access["parameters"]!["Tenant"] = "blue";
-                break;
-            case "parameter-value":
-                access["parameters"]!["tenant"] = "Blue";
-                break;
-            case "parameter-missing":
-                access["parameters"]!.AsObject().Remove("tenant");
-                break;
-            case "parameter-extra":
-                access["parameters"]!["extra"] = "value";
-                break;
-        }
-
-        var error = await Assert.That(() =>
-                PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString())))
-            .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected source context rejection.");
-
-        await Assert.That(error.Code).IsEqualTo("source_context_mismatch");
-        await Assert.That(error.Path).IsEqualTo("/sources/0/registry");
     }
 
     [Test]

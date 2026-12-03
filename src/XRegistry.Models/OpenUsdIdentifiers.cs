@@ -94,6 +94,64 @@ public static class OpenUsdIdentifiers
         return identifier[start..];
     }
 
+    internal static bool IsUsdzPackage(string? format, string? assetKind = null) =>
+        format is null ? assetKind == "Package" : string.Equals(format, "USDZ/1.0", StringComparison.OrdinalIgnoreCase);
+
+    internal static string? RequiredPluginArtifactFormat(string assetKind) => assetKind switch
+    {
+        "SchemaPlugin" => "USD-PlugInfo/1.0",
+        "GeneratedSchema" => "USD-GeneratedSchema/1.0",
+        _ => null
+    };
+
+    internal static RegistryPath? ParseVersionReference(string identifier)
+    {
+        if (!identifier.StartsWith('/')) { return null; }
+        try
+        {
+            var path = RegistryPath.Parse(identifier);
+            return path is { Kind: RegistryPathKind.Version, IsDetails: false } ? path : null;
+        }
+        catch (RegistryException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsModeledVersionReference(string identifier, RegistryModel model) =>
+        ParseVersionReference(identifier) is { } path &&
+        model.Groups.TryGetValue(path.GroupType!, out var group) && group.Resources.ContainsKey(path.ResourceType!);
+
+    internal static string? ParsePackageMemberSelector(ReadOnlySpan<char> selector, Action<int> checkDepth,
+        List<string>? members, CancellationToken cancellationToken)
+    {
+        var depth = 0;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var boundary = selector.IndexOfAny('[', ']');
+            if (boundary <= 0 || selector[boundary - 1] == '/')
+            {
+                return "The OpenUSD package selector must name a non-directory member at each level.";
+            }
+
+            checkDepth(++depth);
+            var member = selector[..boundary];
+            members?.Add(member.ToString());
+            if (selector[boundary] == ']')
+            {
+                var close = selector[boundary..];
+                return close.Length != depth || close.ContainsAnyExcept(']')
+                    ? "The OpenUSD package selector has unbalanced brackets." : null;
+            }
+            if (!member.EndsWith(".usdz", StringComparison.OrdinalIgnoreCase))
+            {
+                return "A nested OpenUSD package selector must name a USDZ member.";
+            }
+            selector = selector[(boundary + 1)..];
+        }
+    }
+
     /// <summary>Derives an OpenUSD symbolic candidate without resolving sibling collisions.</summary>
     /// <remarks>
     /// Uses original URI spelling and percent-decodes path segments once. Normalized source labels remain

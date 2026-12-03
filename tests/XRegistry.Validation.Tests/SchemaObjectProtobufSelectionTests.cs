@@ -18,6 +18,35 @@ public class SchemaObjectProtobufSelectionTests
         """;
 
     [Test]
+    public async Task ProtobufSourceTreeCaptureKeepsVirtualImportsSeparateFromTheSchemaReference()
+    {
+        var supplied = "syntax='proto3'; message Value {}"u8.ToArray();
+        var requests = new List<string>();
+        var result = await SchemaObjectSelector.SelectAsync("Protobuf/3", """
+            syntax='proto3'; import 'schema.proto'; message Root { Value value = 1; }
+            """u8.ToArray(), "schema.proto#Root", new()
+            {
+                Validation = new()
+                {
+                    DocumentUri = new Uri("https://registry.example/revisions/schema.proto"),
+                    ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
+                    ProtobufSourceTree = new("app/root.proto", (name, _) =>
+                    {
+                        requests.Add(name);
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(supplied);
+                    })
+                }
+            });
+
+        Array.Clear(supplied);
+        await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
+        await Assert.That(result.Selection!.TypeName).IsEqualTo("Root");
+        await Assert.That(requests.SequenceEqual(["schema.proto"])).IsTrue();
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.References["schema.proto"].Span))
+            .IsEqualTo("syntax='proto3'; message Value {}");
+    }
+
+    [Test]
     public async Task ProtobufExactGlobalMessageTakesPrecedenceOverNestedShortNames()
     {
         var result = await SchemaObjectSelector.SelectAsync("Protobuf/3", """
@@ -131,7 +160,7 @@ public class SchemaObjectProtobufSelectionTests
     {
         var calls = new List<string>();
         var result = await SchemaObjectSelector.SelectAsync("Protobuf/3", """
-            syntax="proto3"; import "child.proto"; import "child.proto";
+            syntax="proto3"; import "bridge.proto"; import "child.proto";
             message Root { Child child=1; }
             """u8.ToArray(), "https://SCHEMAS.test/root.proto#Root", new()
         {
@@ -141,9 +170,14 @@ public class SchemaObjectProtobufSelectionTests
                 ResolveReference = (reference, _) =>
                 {
                     calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                        reference == "https://schemas.test/child.proto"
-                            ? """syntax="proto3"; import "root.proto"; message Child { Root parent=1; }"""u8.ToArray() : null);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(reference switch
+                    {
+                        "https://schemas.test/bridge.proto" =>
+                            """syntax="proto3"; import "child.proto";"""u8.ToArray(),
+                        "https://schemas.test/child.proto" =>
+                            """syntax="proto3"; import "root.proto"; message Child { Root parent=1; }"""u8.ToArray(),
+                        _ => null
+                    });
                 },
             },
         });
@@ -152,8 +186,9 @@ public class SchemaObjectProtobufSelectionTests
         await Assert.That(result.Selection!.DocumentReference).IsEqualTo("https://SCHEMAS.test/root.proto");
         await Assert.That(result.Selection.DocumentUri!.OriginalString).IsEqualTo("https://schemas.test/root.proto");
         await Assert.That(result.Selection.References.ContainsKey("https://schemas.test/child.proto")).IsTrue();
-        await Assert.That(calls.Count).IsEqualTo(1);
-        await Assert.That(calls[0]).IsEqualTo("https://schemas.test/child.proto");
+        await Assert.That(calls.SequenceEqual([
+            "https://schemas.test/bridge.proto", "https://schemas.test/child.proto"
+        ])).IsTrue();
     }
 
     [Test]

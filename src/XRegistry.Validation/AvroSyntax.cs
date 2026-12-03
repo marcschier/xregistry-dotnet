@@ -7,18 +7,21 @@ using System.Text.Json;
 
 namespace XRegistry.Validation;
 
-internal sealed class AvroSyntax(string format, ValidationContext context)
+internal sealed class AvroSyntax(string format, ValidationContext context, AvroSyntax? parent = null)
 {
     private readonly Dictionary<string, AvroType> _names = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AvroType> _protocolNameOwners = new(StringComparer.Ordinal);
-    private readonly Dictionary<AvroField, (JsonElement Value, string Path)> _defaults = [];
+    private readonly Dictionary<AvroField, (JsonElement Value, string Path, bool IdlDeclaration)> _defaults = [];
     private readonly bool _enumDefaults = format.Equals("Avro/1.11.0", StringComparison.OrdinalIgnoreCase);
-    private readonly bool _protocol = format == "AvroProtocol/1.12.0";
+    private readonly bool _protocol = IsProtocolFormat(format);
     internal IReadOnlyDictionary<string, AvroType> NamedTypes => _names;
 
     internal static bool IsFormat(string format)
         => format.Equals("Avro/1.8.2", StringComparison.OrdinalIgnoreCase)
         || format.Equals("Avro/1.11.0", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsProtocolFormat(string format) =>
+        format.Equals("AvroProtocol/1.12.0", StringComparison.OrdinalIgnoreCase);
 
     internal AvroType Parse(ReadOnlyMemory<byte> bytes, Action<JsonElement, AvroType>? validatedRoot = null)
     {
@@ -29,44 +32,129 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
         return schema;
     }
 
-    internal void ReadProtocol(JsonElement root)
+    internal void ReadProtocol(JsonElement root, JsonElement? importedMainSchemas = null,
+        JsonElement? validationTypeSchemas = null, IReadOnlyDictionary<string, string>? messageNamespaces = null,
+        IReadOnlySet<int>? idlTypeIndices = null, IReadOnlySet<string>? idlMessageNames = null,
+        Action<AvroSyntax>? validateImportedProtocols = null)
     {
-        var protocol = root.GetProperty("protocol").GetString()!;
+        SchemaJson.Object(root, "$");
+        var protocol = SchemaJson.String(SchemaJson.Member(root, "protocol", "$"), "$/protocol");
+        ValidationContext.Require(FullName(protocol), "$/protocol", "avro.protocol",
+            "An Avro protocol name must be a valid fullname.");
+        var declaredNamespace = root.TryGetProperty("namespace", out var namespaceValue)
+            ? SchemaJson.String(namespaceValue, "$/namespace") : "";
         var lastDot = protocol.LastIndexOf('.');
-        var ns = lastDot >= 0 ? protocol[..lastDot]
-            : root.TryGetProperty("namespace", out var namespaceValue) ? namespaceValue.GetString()! : "";
+        var ns = ProtocolNamespace(protocol, declaredNamespace);
+        ValidationContext.Require(lastDot >= 0 || ns.Length == 0 || FullName(ns), "$/namespace", "avro.namespace",
+            "An Avro protocol namespace must be a dot-separated sequence of names.");
+        if (root.TryGetProperty("doc", out var documentation)) { SchemaJson.String(documentation, "$/doc"); }
         if (root.TryGetProperty("types", out var types))
         {
+            SchemaJson.Array(types, "$/types");
             var index = 0;
             foreach (var type in types.EnumerateArray())
             {
-                Read(type, ns, "$/types/" + (index++).ToString(CultureInfo.InvariantCulture));
+                var typeIndex = index++;
+                var path = "$/types/" + typeIndex.ToString(CultureInfo.InvariantCulture);
+                ValidationContext.Require(type.ValueKind == JsonValueKind.Object &&
+                    type.TryGetProperty("type", out var kind) && kind.ValueKind == JsonValueKind.String &&
+                    kind.GetString() is "record" or "error" or "enum" or "fixed", path, "avro.type_declaration",
+                    "A protocol type must declare a record, error, enum, or fixed type.");
+                if (validationTypeSchemas is null) { Read(type, ns, path, idlTypeIndices?.Contains(typeIndex) == true); }
             }
         }
+        if (validationTypeSchemas is { } sourceSchemas)
+        {
+            SchemaJson.Array(sourceSchemas, "$/import/schema");
+            var index = 0;
+            foreach (var schema in sourceSchemas.EnumerateArray())
+            {
+                var typeIndex = index++;
+                Read(schema, "", "$/import/schema/" + typeIndex.ToString(CultureInfo.InvariantCulture),
+                    idlTypeIndices?.Contains(typeIndex) == true);
+            }
+        }
+        validateImportedProtocols?.Invoke(this);
         if (root.TryGetProperty("messages", out var messages))
         {
+            SchemaJson.Object(messages, "$/messages");
             foreach (var message in messages.EnumerateObject())
             {
-                var path = SchemaJson.Path("$/messages", message.Name);
-                ReadFields(new("record"), message.Value.GetProperty("request"), ns, path + "/request");
-                Read(message.Value.GetProperty("response"), ns, path + "/response");
-                if (message.Value.TryGetProperty("errors", out var errors))
-                {
-                    var names = new HashSet<string>(StringComparer.Ordinal);
-                    var index = 0;
-                    foreach (var error in errors.EnumerateArray())
-                    {
-                        var errorPath = path + "/errors/" + (index++).ToString(CultureInfo.InvariantCulture);
-                        var type = Read(error, ns, errorPath);
-                        ValidationContext.Require(type.IsError, errorPath, "avro.error",
-                            "A declared protocol error must resolve to an error type.");
-                        ValidationContext.Require(names.Add(type.Name!), errorPath, "avro.union",
-                            "A declared error union cannot repeat a fullname.");
-                    }
-                }
+                var messageNamespace = messageNamespaces is not null &&
+                    messageNamespaces.TryGetValue(message.Name, out var sourceNamespace) ? sourceNamespace : ns;
+                ReadProtocolMessage(message.Name, message.Value, messageNamespace,
+                    idlMessageNames?.Contains(message.Name) == true);
+            }
+        }
+        if (importedMainSchemas is { } schemas)
+        {
+            var index = 0;
+            foreach (var schema in schemas.EnumerateArray())
+            {
+                Read(schema, "", "$/import/schema/" + (index++).ToString(CultureInfo.InvariantCulture));
             }
         }
         ValidateDefaults();
+    }
+
+    internal AvroSyntax CreateImportedProtocolScope() => new(format, context, this);
+
+    internal void ReadImportedProtocolType(JsonElement schema, int index, bool idlDeclaration)
+        => Read(schema, "", "$/import/schema/" + index.ToString(CultureInfo.InvariantCulture), idlDeclaration);
+
+    internal void ReadProtocolMessage(string name, JsonElement message, string ns, bool idlDeclaration)
+    {
+        var path = SchemaJson.Path("$/messages", name);
+        ValidationContext.Require(SchemaJson.Identifier(name), path, "avro.message",
+            "An Avro message name must be a valid identifier.");
+        SchemaJson.Object(message, path);
+        if (message.TryGetProperty("doc", out var documentation))
+        {
+            SchemaJson.String(documentation, path + "/doc");
+        }
+        ReadFields(new("record"), SchemaJson.Member(message, "request", path), ns,
+            path + "/request", idlDeclaration);
+        var response = Read(SchemaJson.Member(message, "response", path), ns, path + "/response");
+        var errorCount = 0;
+        if (message.TryGetProperty("errors", out var errors))
+        {
+            SchemaJson.Array(errors, path + "/errors");
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            var index = 0;
+            foreach (var error in errors.EnumerateArray())
+            {
+                var errorPath = path + "/errors/" + (index++).ToString(CultureInfo.InvariantCulture);
+                ValidationContext.Require(error.ValueKind == JsonValueKind.String, errorPath, "avro.error",
+                    "A declared protocol error must reference an error type by name.");
+                var type = Read(error, ns, errorPath);
+                ValidationContext.Require(type.IsError, errorPath, "avro.error",
+                    "A declared protocol error must resolve to an error type.");
+                ValidationContext.Require(names.Add(type.Name!), errorPath, "avro.union",
+                    "A declared error union cannot repeat a fullname.");
+            }
+            errorCount = index;
+        }
+        if (message.TryGetProperty("one-way", out var oneWay))
+        {
+            SchemaJson.Boolean(oneWay, path + "/one-way");
+            ValidationContext.Require(!oneWay.GetBoolean() || response.Kind == "null" && errorCount == 0,
+                path + "/one-way", "avro.one_way",
+                "A one-way message requires a null response and no declared errors.");
+        }
+    }
+
+    internal static string ProtocolNamespace(JsonElement protocol)
+    {
+        var name = protocol.GetProperty("protocol").GetString()!;
+        var declaredNamespace = protocol.TryGetProperty("namespace", out var namespaceValue)
+            ? namespaceValue.GetString()! : "";
+        return ProtocolNamespace(name, declaredNamespace);
+    }
+
+    private static string ProtocolNamespace(string name, string declaredNamespace)
+    {
+        var separator = name.LastIndexOf('.');
+        return separator >= 0 ? name[..separator] : declaredNamespace;
     }
 
     private void RegisterProtocolName(string name, AvroType type, string path)
@@ -77,15 +165,15 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
         _protocolNameOwners.TryAdd(name, type);
     }
 
-    private void ValidateDefaults()
+    internal void ValidateDefaults()
     {
         foreach (var (field, value) in _defaults)
         {
-            Default(field.Type, value.Value, value.Path, 1);
+            Default(field.Type, value.Value, value.Path, 1, value.IdlDeclaration);
         }
     }
 
-    private AvroType Read(JsonElement schema, string ns, string path)
+    private AvroType Read(JsonElement schema, string ns, string path, bool idlDeclaration = false)
     {
         context.Work(1, path);
         if (schema.ValueKind == JsonValueKind.String)
@@ -100,7 +188,8 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
             foreach (var element in schema.EnumerateArray())
             {
                 ValidationContext.Require(element.ValueKind != JsonValueKind.Array, path, "avro.union", "Unions cannot directly contain unions.");
-                var branch = Read(element, ns, path + "/" + union.Branches.Count.ToString(CultureInfo.InvariantCulture));
+                var branch = Read(element, ns, path + "/" + union.Branches.Count.ToString(CultureInfo.InvariantCulture),
+                    idlDeclaration);
                 ValidationContext.Require(keys.Add(branch.Name ?? branch.Kind), path, "avro.union", "A union cannot repeat a type or fullname.");
                 union.Branches.Add(branch);
             }
@@ -168,7 +257,7 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
         {
             case "record":
                 var fields = SchemaJson.Member(schema, "fields", path);
-                ReadFields(type, fields, ns, path + "/fields");
+                ReadFields(type, fields, ns, path + "/fields", idlDeclaration);
                 break;
             case "enum":
                 var symbols = SchemaJson.Member(schema, "symbols", path);
@@ -190,10 +279,10 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
                 type.Size = size.GetInt32();
                 break;
             case "array":
-                type.Item = Read(SchemaJson.Member(schema, "items", path), ns, path + "/items");
+                type.Item = Read(SchemaJson.Member(schema, "items", path), ns, path + "/items", idlDeclaration);
                 break;
             case "map":
-                type.Item = Read(SchemaJson.Member(schema, "values", path), ns, path + "/values");
+                type.Item = Read(SchemaJson.Member(schema, "values", path), ns, path + "/values", idlDeclaration);
                 break;
         }
         ApplyDecimal(type, schema, path);
@@ -257,7 +346,7 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
         }
     }
 
-    private void ReadFields(AvroType type, JsonElement fields, string ns, string path)
+    private void ReadFields(AvroType type, JsonElement fields, string ns, string path, bool idlDeclaration = false)
     {
         SchemaJson.Array(fields, path);
         var owners = _protocol ? new Dictionary<string, AvroField>(StringComparer.Ordinal) : null;
@@ -268,13 +357,14 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
             SchemaJson.Object(fieldValue, fieldPath);
             var name = SchemaJson.String(SchemaJson.Member(fieldValue, "name", fieldPath), fieldPath + "/name");
             ValidationContext.Require(SchemaJson.Identifier(name), fieldPath + "/name", "avro.field_name", "Invalid record field name.");
-            var fieldType = Read(SchemaJson.Member(fieldValue, "type", fieldPath), ns, fieldPath + "/type");
+            var fieldType = Read(SchemaJson.Member(fieldValue, "type", fieldPath), ns, fieldPath + "/type",
+                idlDeclaration);
             var field = new AvroField(name, fieldType, fieldValue.TryGetProperty("default", out var defaultValue));
             ValidationContext.Require(type.Fields.TryAdd(name, field), fieldPath, "avro.duplicate_field", "Record field names must be unique.");
             RegisterName(name, field, fieldPath + "/name");
             if (field.HasDefault)
             {
-                _defaults.Add(field, (defaultValue, fieldPath + "/default"));
+                _defaults.Add(field, (defaultValue, fieldPath + "/default", idlDeclaration));
             }
             if (fieldValue.TryGetProperty("aliases", out var aliases))
             {
@@ -319,12 +409,13 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
             return new(name);
         }
         var fullName = name.Contains('.') || ns.Length == 0 ? name : ns + "." + name;
-        ValidationContext.Require(_names.TryGetValue(fullName, out var type), path, "avro.unknown_name",
+        ValidationContext.Require(_names.TryGetValue(fullName, out var type) ||
+            parent is not null && parent._names.TryGetValue(fullName, out type), path, "avro.unknown_name",
             $"'{name}' is not a primitive or a previously declared fullname.");
-        return type;
+        return type!;
     }
 
-    private void Default(AvroType type, JsonElement value, string path, int depth)
+    private void Default(AvroType type, JsonElement value, string path, int depth, bool firstUnionBranchOnly = false)
     {
         context.Work(1, path);
         if (depth > context.Options.MaxDepth)
@@ -352,7 +443,7 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
         switch (type.Kind)
         {
             case "union":
-                if (!_protocol)
+                if (!_protocol || firstUnionBranchOnly)
                 {
                     Default(type.Branches[0], value, path, depth + 1);
                     break;
@@ -390,7 +481,9 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
                 {
                     if (!value.TryGetProperty(field.Name, out var fieldValue))
                     {
-                        ValidationContext.Require(_defaults.TryGetValue(field, out var fieldDefault), SchemaJson.Path(path, field.Name),
+                        ValidationContext.Require(_defaults.TryGetValue(field, out var fieldDefault) ||
+                            parent is not null && parent._defaults.TryGetValue(field, out fieldDefault),
+                            SchemaJson.Path(path, field.Name),
                             "avro.default", "A record default is missing a field with no default.");
                         fieldValue = fieldDefault.Value;
                     }
@@ -400,7 +493,7 @@ internal sealed class AvroSyntax(string format, ValidationContext context)
         }
     }
 
-    private static bool FullName(string name) => name.Split('.').All(SchemaJson.Identifier);
+    internal static bool FullName(string name) => name.Split('.').All(SchemaJson.Identifier);
     internal static bool Primitive(string name) => name is "null" or "boolean" or "int" or "long" or "float" or "double" or "bytes" or "string";
 }
 

@@ -38,6 +38,10 @@ public sealed record RegistryMetadataValidationOptions
     public JsonElement RetainedMetadata { get; init; }
     /// <summary>Gets bounded input/output and node-validation budgets.</summary>
     public RegistryJsonLimits Limits { get; init; } = new();
+    /// <summary>Charges validation work to the caller's cumulative budget.</summary>
+    public Action<long>? ChargeWork { get; init; }
+    internal bool PreserveStoredValues { get; init; }
+    internal bool RequireKnownReadonlyConditionals { get; init; }
 }
 
 /// <summary>Normalized, owned metadata with explicit cross-entity obligations still belonging to the host.</summary>
@@ -58,6 +62,9 @@ public sealed class RegistryMetadataValidationResult
 /// <summary>Checks model-defined metadata shapes without performing lifecycle, storage, or remote resolution.</summary>
 public static class RegistryMetadataValidator
 {
+    internal static bool IsApiResource(RegistryGroupDefinition group, RegistryResourceDefinition resource) =>
+        group.Singular == "apigroup" && resource.Singular == "api";
+
     /// <summary>Compares API Version format values using the draft's case-insensitive equality rule.</summary>
     public static bool ApiVersionFormatsEqual(JsonNode? first, JsonNode? second) =>
         first is JsonValue left && left.TryGetValue<string>(out var leftText) &&
@@ -91,7 +98,28 @@ public static class RegistryMetadataValidator
     {
         ArgumentNullException.ThrowIfNull(resource);
         ArgumentNullException.ThrowIfNull(attributePath);
+        var firstMissing = first.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null;
+        var secondMissing = second.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null;
+        if (firstMissing || secondMissing)
+        {
+            return firstMissing && secondMissing;
+        }
         return ScalarValues.Equal(type, first, second);
+    }
+
+    /// <summary>Merges a Group instance's constraints with its Group type constraints.</summary>
+    /// <remarks>
+    /// The caller supplies the authorized Group's constraints; an absent or null value means no instance constraints.
+    /// The returned Group retains the original Resource definitions. Work can be charged to a caller's cumulative budget.
+    /// </remarks>
+    public static RegistryGroupDefinition ApplyGroupInstanceConstraints(RegistryGroupDefinition group,
+        JsonElement constraints, RegistryJsonLimits? limits = null, Action<long>? chargeWork = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(group);
+        limits ??= new();
+        limits.Validate();
+        return ModelCompiler.ApplyInstanceConstraints(group, constraints, limits, chargeWork, cancellationToken);
     }
 
     /// <summary>Normalizes and validates one modeled object, throwing exact-pointer diagnostics on invalid input.</summary>
@@ -102,8 +130,11 @@ public static class RegistryMetadataValidator
     /// ordinary extension string enumerations remain case-sensitive. Timestamp enumerations compare
     /// normalized instants without truncating fractional seconds. Specification-defined name, format,
     /// documentation and icon values must be nonempty; ordinary extension strings may be empty.
+    /// System deprecation removal times cannot precede their effective times.
     /// Scalar attribute names plus values are limited to 4096 UTF-8 bytes before binding-specific escaping.
     /// This is not an aggregate or collection-item limit and does not apply to any values or inline Documents.
+    /// Opaque JSON attributes still obey the configured JSON depth limit.
+    /// Input work is charged by the entity's encoded UTF-8 byte count before validation materializes its members.
     /// </remarks>
     public static RegistryMetadataValidationResult Validate(
         RegistryJson metadata, IReadOnlyDictionary<string, RegistryAttributeDefinition> definitions,
@@ -125,7 +156,17 @@ public static class RegistryMetadataValidator
             throw Diagnostics.Error("invalid_attribute", "", "An entity must be a JSON object.");
         }
 
-        var bounded = RegistryJson.FromElement(metadata.RootElement, options.Limits);
+        if (options.ChargeWork is not null)
+        {
+            options.ChargeWork(metadata.EncodedByteCount);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        if (metadata.EncodedByteCount > options.Limits.MaxBytes)
+        {
+            throw Diagnostics.Error("byte_limit", "", "The JSON exceeds its encoded byte budget.");
+        }
+        RegistryJson.ValidateElement(metadata.RootElement, options.Limits);
+        cancellationToken.ThrowIfCancellationRequested();
         var retained = options.RetainedMetadata;
         if (retained.ValueKind != JsonValueKind.Undefined)
         {
@@ -134,16 +175,58 @@ public static class RegistryMetadataValidator
                 throw new ArgumentException("Retained metadata must be an object.", nameof(options));
             }
 
+            if (options.ChargeWork is not null)
+            {
+                options.ChargeWork(retained.GetRawText().Length);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
             retained = RegistryJson.FromElement(retained, options.Limits).RootElement;
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
-        var input = JsonNode.Parse(bounded.RootElement.GetRawText())!.AsObject();
-        var validator = new Validator(options, cancellationToken);
+        var input = JsonObject.Create(metadata.RootElement)!;
+        var validator = new Validator(options, cancellationToken, options.ChargeWork);
         validator.ApplyConstraintDefaults(input);
         var output = validator.Object(input, definitions, "", false, 1, retained);
         validator.CheckConstraints(output);
+        CheckSystemDeprecationRange(output, definitions, options.ChargeWork, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         var normalized = RegistryJson.Create(writer => output.WriteTo(writer), options.Limits);
+        cancellationToken.ThrowIfCancellationRequested();
         return new(normalized, validator.Obligations);
+    }
+
+    private static void CheckSystemDeprecationRange(JsonObject output,
+        IReadOnlyDictionary<string, RegistryAttributeDefinition> definitions, Action<long>? chargeWork,
+        CancellationToken cancellationToken)
+    {
+        if (!definitions.TryGetValue("deprecated", out var definition) || !definition.IsSystemDefined ||
+            output["deprecated"] is not JsonObject deprecated ||
+            deprecated["effective"] is not JsonValue effective || !effective.TryGetValue<string>(out var effectiveText) ||
+            deprecated["removal"] is not JsonValue removal || !removal.TryGetValue<string>(out var removalText))
+        {
+            return;
+        }
+
+        ValidateSystemDeprecationRange(effectiveText, removalText, chargeWork, cancellationToken);
+    }
+
+    internal static void ValidateSystemDeprecationRange(string effective, string removal, Action<long>? chargeWork = null,
+        CancellationToken cancellationToken = default)
+    {
+        chargeWork?.Invoke((long)effective.Length + removal.Length + 1);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!ScalarValues.TryTimestamp(effective, out var effectiveUtc) ||
+            !ScalarValues.TryTimestamp(removal, out var removalUtc))
+        {
+            throw Diagnostics.Error("invalid_attribute", "/deprecated", "The deprecation times must be valid timestamps.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (ScalarValues.CompareTimestamps(removalUtc, effectiveUtc) < 0)
+        {
+            throw Diagnostics.Error("invalid_attribute", "/deprecated/removal",
+                "The deprecation removal time cannot precede its effective time.");
+        }
     }
 
     /// <summary>Checks only the owning Group's constraints against already-populated Resource or Version metadata.</summary>
@@ -151,10 +234,12 @@ public static class RegistryMetadataValidator
     /// Both metadata inputs must be JSON objects. The host supplies the retained and derived values to check.
     /// The Resource definition must be an actual member of the Group, including shared imported definitions.
     /// This method does not apply defaults, normalize values, validate unrelated attributes, mutate inputs, or resolve references.
+    /// Work can be charged to a caller's cumulative budget.
     /// </remarks>
     public static void ValidateGroupConstraints(
         RegistryJson metadata, RegistryGroupDefinition group, RegistryResourceDefinition resource,
-        JsonElement groupMetadata, RegistryJsonLimits? limits = null, CancellationToken cancellationToken = default)
+        JsonElement groupMetadata, RegistryJsonLimits? limits = null, Action<long>? chargeWork = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentNullException.ThrowIfNull(group);
@@ -176,6 +261,8 @@ public static class RegistryMetadataValidator
             throw new ArgumentException("Group metadata must be an object.", nameof(groupMetadata));
         }
 
+        chargeWork?.Invoke(1L + metadata.RootElement.GetRawText().Length + groupMetadata.GetRawText().Length);
+        cancellationToken.ThrowIfCancellationRequested();
         var bounded = RegistryJson.FromElement(metadata.RootElement, limits);
         var options = new RegistryMetadataValidationOptions
         {
@@ -186,11 +273,12 @@ public static class RegistryMetadataValidator
         };
         var input = JsonNode.Parse(bounded.RootElement.GetRawText(),
             documentOptions: new JsonDocumentOptions { MaxDepth = limits.MaxDepth })!.AsObject();
-        new Validator(options, cancellationToken).CheckConstraints(input);
+        new Validator(options, cancellationToken, chargeWork).CheckConstraints(input);
         cancellationToken.ThrowIfCancellationRequested();
     }
 
-    private sealed class Validator(RegistryMetadataValidationOptions options, CancellationToken cancellationToken)
+    private sealed class Validator(RegistryMetadataValidationOptions options, CancellationToken cancellationToken,
+        Action<long>? chargeWork = null)
     {
         private int _work;
         internal List<RegistryValidationObligation> Obligations { get; } = [];
@@ -203,6 +291,15 @@ public static class RegistryMetadataValidator
             {
                 throw Diagnostics.Error("node_limit", "", "The metadata validation budget was exceeded.");
             }
+            chargeWork?.Invoke(1);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        private void ChargeComparison(int depth, JsonElement left, JsonElement right)
+        {
+            Work(depth);
+            chargeWork?.Invoke((long)left.GetRawText().Length + right.GetRawText().Length);
+            cancellationToken.ThrowIfCancellationRequested();
         }
 
         internal JsonObject Object(JsonObject input, IReadOnlyDictionary<string, RegistryAttributeDefinition> declared,
@@ -210,20 +307,52 @@ public static class RegistryMetadataValidator
             string invalidNameCode = "unknown_attribute")
         {
             Work(depth);
-            var definitions = RegistryConditionalAttributes.Resolve(declared, (definition, _) =>
+            var unresolved = Submitted && depth == 1 && options.RequireKnownReadonlyConditionals
+                ? new Stack<(RegistryAttributeDefinition Definition, int Depth)>() : null;
+            var definitions = RegistryConditionalAttributes.Resolve(declared, (definition, conditionalDepth) =>
             {
                 Work(depth);
+                var value = ConditionalValue(definition);
+                if (unresolved is not null && definition.ReadOnly && value.ValueKind == JsonValueKind.Undefined &&
+                    definition.IfValues.Count != 0)
+                {
+                    unresolved.Push((definition, conditionalDepth));
+                }
+                return value;
+            }, path);
+
+            var uncertain = new HashSet<string>(StringComparer.Ordinal);
+            while (unresolved is not null && unresolved.TryPop(out var next))
+            {
+                foreach (var branch in next.Definition.IfValues.Values)
+                {
+                    foreach (var sibling in branch.Values)
+                    {
+                        Work(depth + next.Depth + 1);
+                        uncertain.Add(sibling.Name);
+                        if (sibling.IfValues.Count != 0)
+                        {
+                            unresolved.Push((sibling, next.Depth + 1));
+                        }
+                    }
+                }
+            }
+
+            JsonElement ConditionalValue(RegistryAttributeDefinition definition)
+            {
                 if (Submitted && retained.ValueKind == JsonValueKind.Object && definition.IfValues.Count != 0 &&
                     definition.Name != "*")
                 {
-                    if (!definition.ReadOnly && input.TryGetPropertyValue(definition.Name, out var submitted))
+                    var defaultValue = RegistryConditionalAttributes.EffectiveDefault(definition, options.Group, options.Resource);
+                    var hasRetained = retained.TryGetProperty(definition.Name, out var previous) && ModelCompiler.HasValue(previous);
+                    if (!definition.ReadOnly && !(definition.Immutable && hasRetained) &&
+                        input.TryGetPropertyValue(definition.Name, out var submitted))
                     {
-                        return submitted is null ? definition.DefaultValue :
+                        return submitted is null ? defaultValue :
                             JsonSerializer.SerializeToElement(submitted, RegistryMetadataJsonContext.Default.JsonNode);
                     }
 
-                    return retained.TryGetProperty(definition.Name, out var previous) && ModelCompiler.HasValue(previous)
-                        ? previous : definition.DefaultValue;
+                    return hasRetained ? previous : definition.ReadOnly ? default : defaultValue;
                 }
 
                 if (definition.Name == "*" || Submitted && definition.ReadOnly)
@@ -232,7 +361,8 @@ public static class RegistryMetadataValidator
                 }
 
                 input.TryGetPropertyValue(definition.Name, out var value);
-                if (value is null && !Submitted && ModelCompiler.HasValue(definition.DefaultValue))
+                if (value is null && !Submitted && !options.PreserveStoredValues &&
+                    ModelCompiler.HasValue(definition.DefaultValue))
                 {
                     value = JsonNode.Parse(definition.DefaultValue.GetRawText());
                     input[definition.Name] = value;
@@ -244,7 +374,7 @@ public static class RegistryMetadataValidator
                 }
 
                 return JsonSerializer.SerializeToElement(value, RegistryMetadataJsonContext.Default.JsonNode);
-            }, path);
+            }
 
             var output = new JsonObject();
             foreach (var property in input)
@@ -254,6 +384,13 @@ public static class RegistryMetadataValidator
                 {
                     throw Diagnostics.Error(invalidNameCode, at,
                         "The attribute name does not conform to its name character set.");
+                }
+
+                if (uncertain.Contains(property.Key) ||
+                    !definitions.ContainsKey(property.Key) && uncertain.Contains("*"))
+                {
+                    throw Diagnostics.Error("invalid_attribute", at,
+                        "Conditional metadata requires the effective discriminator value.");
                 }
 
                 if (!definitions.TryGetValue(property.Key, out var definition) &&
@@ -309,11 +446,6 @@ public static class RegistryMetadataValidator
                 return node.DeepClone();
             }
 
-            if (definition.Type == RegistryValueType.Binary)
-            {
-                throw Diagnostics.Error("unsupported_type", path, "The pinned core prose does not define binary attribute serialization.");
-            }
-
             if (definition.Type == RegistryValueType.Object)
             {
                 if (node is not JsonObject obj)
@@ -351,7 +483,20 @@ public static class RegistryMetadataValidator
                     foreach (var property in map)
                     {
                         var at = Diagnostics.At(path, property.Key);
-                        if (!RegistryNames.IsAttribute(property.Key, extended: true) || property.Value is null)
+                        if (property.Value is null)
+                        {
+                            throw Diagnostics.Error("invalid_attribute", at, "A map needs valid nonempty keys and typed non-null values.");
+                        }
+                        if (definition.IsConstraints)
+                        {
+                            try { _ = ModelPaths.ParseAttributePath(property.Key, at); }
+                            catch (RegistryException exception)
+                            {
+                                throw new RegistryException(new("invalid_attribute", at,
+                                    "A Group constraint key must be a valid attribute path."), exception);
+                            }
+                        }
+                        else if (!RegistryNames.IsAttribute(property.Key, extended: true))
                         {
                             throw Diagnostics.Error("invalid_attribute", at, "A map needs valid nonempty keys and typed non-null values.");
                         }
@@ -370,6 +515,8 @@ public static class RegistryMetadataValidator
                 throw Diagnostics.Error("invalid_attribute", path, "The attribute has the wrong scalar type or is outside its allowed enumeration.");
             }
 
+            chargeWork?.Invoke(value.GetRawText().Length);
+            cancellationToken.ThrowIfCancellationRequested();
             var maximumBytes = attributeName is not null &&
                 !(definition.IsDocument && definition.Type == RegistryValueType.String)
                 ? ScalarValues.MaxAttributeBytes - Encoding.UTF8.GetByteCount(attributeName)
@@ -385,7 +532,11 @@ public static class RegistryMetadataValidator
                 throw Diagnostics.Error("invalid_attribute", path, "The specification-defined attribute must not be empty.");
             }
 
-            if (!ScalarValues.Matches(definition.Type, value, out var nonStringBytes, text) || !ScalarValues.Allowed(definition, value))
+            var matches = ScalarValues.Matches(definition.Type, value, out var nonStringBytes, text);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!matches ||
+                definition.Strict && definition.EnumValues.Count != 0 &&
+                !ScalarValues.Allowed(definition, value, item => ChargeComparison(depth, item, value)))
             {
                 throw Diagnostics.Error("invalid_attribute", path, "The attribute has the wrong scalar type or is outside its allowed enumeration.");
             }
@@ -502,17 +653,22 @@ public static class RegistryMetadataValidator
 
         internal void ApplyConstraintDefaults(JsonObject input)
         {
-            if (Submitted || options.Group is null || options.Resource is null)
+            if (Submitted || options.PreserveStoredValues || options.Group is null || options.Resource is null)
             {
                 return;
             }
 
-            foreach (var constraint in options.Group.Constraints.Values.Where(constraint =>
-                constraint.ResourceType == options.Resource.Plural && ModelCompiler.HasValue(constraint.DefaultValue)))
+            foreach (var constraint in options.Group.Constraints.Values)
             {
+                Work(1);
+                if (constraint.ResourceType != options.Resource.Plural || !ModelCompiler.HasValue(constraint.DefaultValue))
+                {
+                    continue;
+                }
                 var owner = input;
                 for (var index = 0; index + 1 < constraint.AttributePath.Count; index++)
                 {
+                    Work(1);
                     if (owner[constraint.AttributePath[index]] is not JsonObject child)
                     {
                         owner = null;
@@ -524,7 +680,10 @@ public static class RegistryMetadataValidator
 
                 if (owner is not null && owner[constraint.AttributePath[^1]] is null)
                 {
-                    owner[constraint.AttributePath[^1]] = JsonNode.Parse(constraint.DefaultValue.GetRawText());
+                    var defaultJson = constraint.DefaultValue.GetRawText();
+                    chargeWork?.Invoke(defaultJson.Length);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    owner[constraint.AttributePath[^1]] = JsonNode.Parse(defaultJson);
                 }
             }
         }
@@ -558,7 +717,7 @@ public static class RegistryMetadataValidator
                 if (value is not null && constraint.EnumValues.Count > 0 &&
                     !constraint.EnumValues.Any(allowed =>
                     {
-                        Work(1);
+                        ChargeComparison(1, allowed, actual);
                         return ScalarValues.Equal(definition.Type, allowed, actual);
                     }))
                 {
@@ -589,14 +748,15 @@ public static class RegistryMetadataValidator
 
                 if (ModelCompiler.HasValue(expected))
                 {
-                    Work(1);
-                    var apiFormatEquals = options.Group.Singular == "apigroup" && options.Group.Plural == "apigroups" &&
-                        options.Resource.Singular == "api" && options.Resource.Plural == "apis" &&
-                        constraint.AttributePath is ["format"] && constraint.EqualsPath is ["format"] &&
-                        expected.ValueKind == JsonValueKind.String && actual.ValueKind == JsonValueKind.String
-                            ? string.Equals(expected.GetString(), actual.GetString(), StringComparison.OrdinalIgnoreCase)
-                            : value is not null && ScalarValues.Equal(definition.Type, expected, actual);
-                    if (value is null || !apiFormatEquals)
+                    if (value is not null)
+                    {
+                        ChargeComparison(1, expected, actual);
+                    }
+                    else
+                    {
+                        Work(1);
+                    }
+                    if (value is null || !ScalarValues.Equal(definition.Type, expected, actual))
                     {
                         throw Diagnostics.Error("constraint_failure", path, "The value differs from its owning Group's equals constraint.");
                     }

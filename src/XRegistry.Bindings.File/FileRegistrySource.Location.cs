@@ -6,6 +6,13 @@ using XRegistry.Federation;
 
 namespace XRegistry.Bindings.File;
 
+internal enum FileRegistryPlatform
+{
+    Windows,
+    Linux,
+    Unsupported
+}
+
 internal static class FileRegistryLocation
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
@@ -23,7 +30,11 @@ internal static class FileRegistryLocation
         return uri;
     }
 
-    internal static string Parse(Uri endpoint)
+    internal static string Parse(Uri endpoint) => Parse(endpoint,
+        OperatingSystem.IsWindows() ? FileRegistryPlatform.Windows :
+        OperatingSystem.IsLinux() ? FileRegistryPlatform.Linux : FileRegistryPlatform.Unsupported);
+
+    internal static string Parse(Uri endpoint, FileRegistryPlatform platform)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeFile || endpoint.UserInfo.Length != 0 ||
@@ -76,16 +87,22 @@ internal static class FileRegistryLocation
             }
             components.Add(component);
         }
-        var drive = components.Count > 0 && components[0].Length == 2 &&
-            char.IsAsciiLetter(components[0][0]) && components[0][1] == ':';
-        if (OperatingSystem.IsWindows())
+        var first = components.Count == 0 ? "" : components[0];
+        var drivePrefix = first.Length >= 2 && char.IsAsciiLetter(first[0]) &&
+            first[1] is ':' or '|';
+        if (drivePrefix && (first[1] == '|' || first.Length > 2))
+        {
+            throw Unsupported("A drive-relative or legacy Windows File URI cannot select a native root.");
+        }
+        var drive = drivePrefix && first[1] == ':';
+        if (platform == FileRegistryPlatform.Windows)
         {
             if (!drive) { throw Unsupported("This host requires an absolute ordinary Windows drive File URI."); }
             foreach (var component in components.Skip(1)) { WindowsComponent(component); }
             return Path.TrimEndingDirectorySeparator(components.Count == 1 ? components[0] + "\\" : string.Join('\\', components));
         }
-        if (!OperatingSystem.IsLinux()) { throw Unsupported("Handle-anchored File sources support Windows and Linux."); }
-        if (drive || components.Count > 0 && components[0].Contains('|', StringComparison.Ordinal))
+        if (platform != FileRegistryPlatform.Linux) { throw Unsupported("Handle-anchored File sources support Windows and Linux."); }
+        if (drive)
         {
             throw Unsupported("A Windows drive File URI cannot be reinterpreted on this host.");
         }

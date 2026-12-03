@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
-using Newtonsoft.Json.Linq;
+using System.Text.Json;
 using XRegistry.Models;
 
 namespace XRegistry.Federation;
+
+internal readonly record struct WotNestedLinkRequirement(string Iri, JsonElement Value);
 
 public static partial class WotJsonLdBaseResolver
 {
@@ -19,82 +21,114 @@ public static partial class WotJsonLdBaseResolver
     /// Results also include describedby candidates for subsequent Schema exclusion; describedby does not
     /// authorize a closure binding. This method does not classify targets or apply reference floors.
     /// </remarks>
-    public static async ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> DiscoverLinkReferencesAsync(
+    public static ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> DiscoverLinkReferencesAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
         IReadOnlyDictionary<Uri, FederationDocument> capturedContexts,
-        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(DiscoverExpandedLinkReferences(document, documentUri, sourceKind, capturedContexts,
+            budget ?? new(), cancellationToken));
+
+    internal static IReadOnlyList<WotAuthoredReferenceOccurrence> DiscoverExpandedLinkReferences(
+        FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
+        IReadOnlyDictionary<Uri, FederationDocument> contexts, FederationReadBudget budget, CancellationToken token,
+        Dictionary<(string Pointer, string Name), string?>? meanings = null,
+        Dictionary<string, List<WotNestedLinkRequirement>>? nestedLinkRequirements = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(documentUri);
-        ArgumentNullException.ThrowIfNull(capturedContexts);
+        ArgumentNullException.ThrowIfNull(contexts);
         if (!Enum.IsDefined(sourceKind)) { throw new ArgumentOutOfRangeException(nameof(sourceKind)); }
-        var readBudget = budget ?? new();
-        var contextDocuments = CaptureContextDocuments(capturedContexts, readBudget, cancellationToken);
-        var contexts = ContextSnapshot(contextDocuments);
-        var root = await ParseDocumentAsync(document, readBudget, cancellationToken).ConfigureAwait(false);
-        var documentBase = FederationJson.AbsoluteUri(document.Base ?? documentUri.AbsoluteUri);
-        ExpandCapturedDocument(root, documentBase, contextDocuments, new(), readBudget, cancellationToken);
-        var candidates = new List<(string Pointer, JProperty Property)>();
-        CollectAuthoredMembers(root, "", candidates, readBudget, cancellationToken);
+
         var occurrences = new List<WotAuthoredReferenceOccurrence>();
-        foreach (var (pointer, property) in candidates)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            readBudget.ChargeWork();
-            var iri = await ExpandMemberIriAsync(document, pointer, property.Name, documentUri,
-                contexts, readBudget, cancellationToken).ConfigureAwait(false);
-            if (iri != HasLinkIri) { continue; }
-            if (property.Value is not JArray links)
-            {
-                throw FederationJson.Invalid("A WoT links member must contain an authored array.");
-            }
-            var collectionPointer = pointer + "/" +
-                property.Name.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
-            for (var index = 0; index < links.Count; index++)
-            {
-                readBudget.ChargeWork();
-                if (links[index] is not JObject link)
-                {
-                    throw FederationJson.Invalid("A WoT links array must contain link objects.");
-                }
-                var linkPointer = collectionPointer + "/" + index.ToString(CultureInfo.InvariantCulture);
-                var relations = new List<JProperty>();
-                var targets = new List<JProperty>();
-                foreach (var member in link.Properties())
-                {
-                    if (member.Name.StartsWith('@')) { continue; }
-                    var meaning = await ExpandMemberIriAsync(document, linkPointer, member.Name, documentUri,
-                        contexts, readBudget, cancellationToken).ConfigureAwait(false);
-                    if (meaning == RelationTypeIri) { relations.Add(member); }
-                    else if (meaning == LinkTargetIri) { targets.Add(member); }
-                }
-                if (relations.Any(relation => relation.Value.Type != JTokenType.String))
-                {
-                    throw FederationJson.Invalid("A WoT link relation must be an authored string.");
-                }
-                var selectedRelations = relations.Where(relation =>
-                    IsReferenceRelation(relation.Value.Value<string>()!, sourceKind)).ToArray();
-                if (selectedRelations.Length == 0) { continue; }
-                if (relations.Count != 1 || targets.Count != 1)
-                {
-                    throw FederationJson.Invalid("A reference link must have one relation member and one href member.");
-                }
-                var target = targets[0];
-                if (target.Value.Type != JTokenType.String)
-                {
-                    throw FederationJson.Invalid("A reference link href must be an authored string.");
-                }
-                var href = target.Value.Value<string>()!;
-                var resolved = await ResolveReferenceUriAsync(document, linkPointer, target.Name, href,
-                    documentUri, contexts, readBudget, cancellationToken).ConfigureAwait(false);
-                occurrences.Add(new(linkPointer, target.Name, selectedRelations[0].Value.Value<string>()!, href, resolved));
-            }
-        }
-        cancellationToken.ThrowIfCancellationRequested();
+        _ = DiscoverExpandedReferences(document, documentUri, contexts, budget, token, meanings: meanings,
+            links: (sourceKind, occurrences), includeOrdinary: false, nestedLinkRequirements: nestedLinkRequirements);
         return occurrences.AsReadOnly();
     }
 
     private static bool IsReferenceRelation(string relation, WotReferenceTargetKind sourceKind) =>
         relation is "tm:extends" or "tm:submodel" or "td:extends" or "td:subthing" or "describedby" ||
         relation == "type" && sourceKind == WotReferenceTargetKind.ThingDescription;
+
+    private static void AddExpandedLinkOccurrences(ExpandedAuthoredMember collection,
+        Dictionary<string, List<ExpandedAuthoredMember>> members, WotReferenceTargetKind sourceKind,
+        List<WotAuthoredReferenceOccurrence> occurrences, Dictionary<string, List<WotNestedLinkRequirement>>? nestedLinkRequirements,
+        Uri documentUri, CapturedContextSource source,
+        FederationReadBudget budget, CancellationToken cancellationToken, ref long occurrenceBytes)
+    {
+        if (collection.Value.ValueKind != JsonValueKind.Array)
+        {
+            throw FederationJson.Invalid("A WoT links member must contain an authored array.");
+        }
+        var collectionPointer = AppendPointer(collection.ObjectPointer, collection.Name, budget, cancellationToken);
+        var index = 0;
+        foreach (var link in collection.Value.EnumerateArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.ChargeWork(12);
+            if (link.ValueKind != JsonValueKind.Object)
+            {
+                throw FederationJson.Invalid("A WoT links array must contain link objects.");
+            }
+            var linkPointer = AppendPointer(collectionPointer, index.ToString(CultureInfo.InvariantCulture),
+                budget, cancellationToken);
+            index++;
+            if (!members.TryGetValue(linkPointer, out var fields)) { continue; }
+            var relations = 0;
+            var targets = 0;
+            string? selected = null;
+            ExpandedAuthoredMember? target = null;
+            foreach (var member in fields)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                budget.ChargeWork(1L + linkPointer.Length + member.Name.Length);
+                if (member.ExpandedIri == RelationTypeIri)
+                {
+                    if (member.Value.ValueKind != JsonValueKind.String)
+                    {
+                        throw FederationJson.Invalid("A WoT link relation must be an authored string.");
+                    }
+                    var relation = member.Value.GetString()!;
+                    budget.ChargeWork(1L + relation.Length);
+                    if (IsReferenceRelation(relation, sourceKind)) { selected = relation; }
+                    relations++;
+                }
+                else if (member.ExpandedIri == LinkTargetIri)
+                {
+                    target = member;
+                    targets++;
+                }
+            }
+            if (selected is null) { continue; }
+            if (relations != 1 || targets != 1 || target is not { } targetMember)
+            {
+                throw FederationJson.Invalid("A reference link must have one relation member and one href member.");
+            }
+            if (targetMember.Value.ValueKind != JsonValueKind.String)
+            {
+                throw FederationJson.Invalid("A reference link href must be an authored string.");
+            }
+            var href = targetMember.Value.GetString()!;
+            var resolved = ResolveExpandedReference(targetMember, href, documentUri, source, budget, cancellationToken);
+            var nestedMember = targetMember.ObjectPointer == linkPointer ? null : targetMember.ObjectPointer;
+            budget.ChargeWork(2L + linkPointer.Length + (nestedMember?.Length ?? 0));
+            ReserveOccurrenceBytes(ref occurrenceBytes, linkPointer, targetMember.Name, selected, href, resolved, budget, nestedMember);
+            if (nestedLinkRequirements is not null)
+            {
+                List<WotNestedLinkRequirement>? requirements = null;
+                foreach (var member in fields)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    budget.ChargeWork();
+                    if (member.ExpandedIri is not { } iri || iri is RelationTypeIri or LinkTargetIri) { continue; }
+                    ReserveAuthoredValueBytes(ref occurrenceBytes, iri, member.Value, budget);
+                    (requirements ??= []).Add(new(iri, member.Value));
+                }
+                if (requirements is not null) { nestedLinkRequirements.Add(linkPointer, requirements); }
+            }
+            occurrences.Add(new(linkPointer, targetMember.Name, selected, href, resolved)
+            {
+                NestedMemberObjectPointer = nestedMember
+            });
+        }
+    }
 }

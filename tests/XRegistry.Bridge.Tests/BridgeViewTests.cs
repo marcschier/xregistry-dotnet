@@ -13,6 +13,54 @@ namespace XRegistry.Bridge.Tests;
 public class BridgeViewTests
 {
     [Test]
+    [Arguments("/", "", "")]
+    [Arguments("/dirs/g", "/dirs/g", "dirs/g")]
+    [Arguments("/dirs/g/files/shared$details", "/dirs/g/files/shared$details", "dirs/g/files/shared")]
+    [Arguments("/dirs/g/files/shared/meta", "/dirs/g/files/shared/meta", "dirs/g/files/shared/meta")]
+    [Arguments("/dirs/g/files/shared/versions/v1$details", "/dirs/g/files/shared/versions/v1$details", "dirs/g/files/shared/versions/v1")]
+    public async Task ProducerApiSelfIsStableAcrossNativeMetadataChangesAndInlineViews(
+        string route, string suffix, string inlinePath)
+    {
+        var source = new ControlledSource("local", "v1", ["shared"]);
+        await using var app = await BridgeFixture.StartAsync([source.Registration()]);
+        using var client = BridgeFixture.Client(app);
+        var expected = "https://bridge.example/registry" + suffix;
+        using var before = await client.GetAsync("/registry" + (route == "/" ? "" : route));
+        await Assert.That(before.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await BridgeFixture.Json(before)).GetProperty("self").GetString()).IsEqualTo(expected);
+
+        var changedEntities = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+        source.Override = async (request, _) =>
+        {
+            var read = await source.ReadDefault(request);
+            if (request.Operation != FederationOperation.Entity) { return read; }
+            var body = JsonNode.Parse(read.Metadata.GetRawText())!.AsObject();
+            var entity = body["entity"]!.AsObject();
+            entity["self"] = "https://changed.example" + request.Target;
+            entity["epoch"] = 2;
+            changedEntities.TryAdd(request.Target, 0);
+            return FederationReadResult.FromMetadata(read.SelectedXid, read.Context,
+                RegistryJson.Parse(body.ToJsonString()).RootElement);
+        };
+        using var after = await client.GetAsync("/registry" + (route == "/" ? "" : route));
+        await Assert.That(after.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await BridgeFixture.Json(after)).GetProperty("self").GetString()).IsEqualTo(expected);
+        if (route != "/")
+        {
+            await Assert.That(changedEntities.ContainsKey("/" + inlinePath)).IsTrue();
+        }
+
+        using var expanded = await client.GetAsync("/registry?inline=*");
+        await Assert.That(expanded.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var inlined = await BridgeFixture.Json(expanded);
+        foreach (var segment in inlinePath.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            inlined = inlined.GetProperty(segment);
+        }
+        await Assert.That(inlined.GetProperty("self").GetString()).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task DocumentViewUsesResponseLocalPointersWithoutDefaultVersionDuplication()
     {
         var local = new ControlledSource("local", "v1", ["shared"]);
@@ -42,14 +90,32 @@ public class BridgeViewTests
         await Assert.That(resource.TryGetProperty("versionid", out _)).IsFalse();
         await Assert.That(resource.TryGetProperty("epoch", out _)).IsFalse();
         await Assert.That(resource.TryGetProperty("filebase64", out _)).IsFalse();
+        await Assert.That(resource.GetProperty("meta").GetProperty("fileid").GetString()).IsEqualTo("shared");
+        await Assert.That(resource.GetProperty("meta").GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/shared/meta");
+        await Assert.That(resource.GetProperty("meta").TryGetProperty("shortself", out _)).IsFalse();
+        await Assert.That(resource.GetProperty("meta").GetProperty("createdat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(resource.GetProperty("meta").GetProperty("modifiedat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(resource.GetProperty("meta").GetProperty("epoch").GetUInt64()).IsEqualTo(1UL);
         await Assert.That(resource.GetProperty("meta").GetProperty("defaultversionurl").GetString())
             .IsEqualTo("#/dirs/g/files/shared/versions/v1");
         var version = resource.GetProperty("versions").GetProperty("v1");
+        await Assert.That(version.GetProperty("versionid").GetString()).IsEqualTo("v1");
+        await Assert.That(version.GetProperty("fileid").GetString()).IsEqualTo("shared");
+        await Assert.That(version.GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/shared/versions/v1");
+        await Assert.That(version.GetProperty("epoch").GetUInt64()).IsEqualTo(1UL);
+        await Assert.That(version.GetProperty("createdat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(version.GetProperty("modifiedat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(version.TryGetProperty("shortself", out _)).IsFalse();
         await Assert.That(version.GetProperty("filebase64").GetString()).IsEqualTo("AP8NCkE=");
         await Assert.That(version.GetProperty("self").GetString()).IsEqualTo("#/dirs/g/files/shared/versions/v1");
         await Assert.That(version.GetProperty("domain").GetProperty("self").GetString()).IsEqualTo("https://local.example/opaque");
         await Assert.That(root.TryGetProperty("model", out _)).IsFalse();
         await Assert.That(root.TryGetProperty("modelsource", out _)).IsFalse();
+
+        using var directMeta = await client.GetAsync("/registry/dirs/g/files/shared/meta?doc");
+        await Assert.That(directMeta.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await BridgeFixture.Json(directMeta)).GetProperty("defaultversionurl").GetString())
+            .IsEqualTo("https://bridge.example/registry/dirs/g/files/shared/versions/v1$details");
     }
 
     [Test]
@@ -181,9 +247,23 @@ public class BridgeViewTests
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/shared/versions");
         await Assert.That(value.GetProperty("versionscount").GetInt32()).IsEqualTo(1);
         await Assert.That(string.Join(",", value.GetProperty("versions").EnumerateObject().Select(property => property.Name))).IsEqualTo("v1");
+        await Assert.That(value.GetProperty("meta").GetProperty("fileid").GetString()).IsEqualTo("shared");
+        await Assert.That(value.GetProperty("meta").GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/shared/meta");
+        await Assert.That(value.GetProperty("meta").TryGetProperty("shortself", out _)).IsFalse();
+        await Assert.That(value.GetProperty("meta").GetProperty("createdat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(value.GetProperty("meta").GetProperty("modifiedat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(value.GetProperty("meta").GetProperty("epoch").GetUInt64()).IsEqualTo(1UL);
         await Assert.That(value.GetProperty("meta").GetProperty("defaultversionurl").GetString())
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/shared/versions/v1$details");
-        await Assert.That(value.GetProperty("versions").GetProperty("v1").GetProperty("self").GetString())
+        var version = value.GetProperty("versions").GetProperty("v1");
+        await Assert.That(version.GetProperty("versionid").GetString()).IsEqualTo("v1");
+        await Assert.That(version.GetProperty("fileid").GetString()).IsEqualTo("shared");
+        await Assert.That(version.GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/shared/versions/v1");
+        await Assert.That(version.GetProperty("epoch").GetUInt64()).IsEqualTo(1UL);
+        await Assert.That(version.GetProperty("createdat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(version.GetProperty("modifiedat").GetString()).IsEqualTo("2026-09-04T00:00:00Z");
+        await Assert.That(version.TryGetProperty("shortself", out _)).IsFalse();
+        await Assert.That(version.GetProperty("self").GetString())
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/shared/versions/v1$details");
 
         using var rootResponse = await client.GetAsync("/registry?inline=*");
@@ -247,6 +327,7 @@ public class BridgeViewTests
 
     [Test]
     [Arguments("", "")]
+    [Arguments("7B", "ew==")]
     [Arguments("00FF", "AP8=")]
     public async Task EmptyAndInvalidJsonDocumentsUseExactBase64Fallback(string hex, string expected)
     {
@@ -255,7 +336,9 @@ public class BridgeViewTests
         using var client = BridgeFixture.Client(app);
         using var response = await client.GetAsync("/registry/dirs/g/files/shared/versions/v1?doc&inline=file");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That((await BridgeFixture.Json(response)).GetProperty("filebase64").GetString()).IsEqualTo(expected);
+        var metadata = await BridgeFixture.Json(response);
+        await Assert.That(metadata.GetProperty("filebase64").GetString()).IsEqualTo(expected);
+        await Assert.That(metadata.TryGetProperty("file", out _)).IsFalse();
     }
 
     [Test]
@@ -309,23 +392,69 @@ public class BridgeViewTests
     }
 
     [Test]
-    public async Task ExternalInlineDescriptorRemainsAUrlRatherThanEmptyOrFetchedBytes()
+    public async Task ModeledExternalInlineUrlIsRetainedWithoutAcquiringDescriptor()
+    {
+        const string url = "https://documents.example/item?sig=%41+%2B";
+        var source = new ControlledSource("local", "v1", ["shared"]);
+        source.Override = async (request, _) =>
+        {
+            if (request.Operation == FederationOperation.Document)
+            {
+                return FederationReadResult.FromExternalDocument("/dirs/g/files/shared/versions/v1", source.Context,
+                    RegistryJson.Parse("""{"kind":"external","uri":"https://documents.example/item?sig=%41+%2B"}""").RootElement);
+            }
+            var result = await source.ReadDefault(request);
+            if (request.Operation != FederationOperation.Entity ||
+                request.Target != "/dirs/g/files/shared/versions/v1")
+            {
+                return result;
+            }
+            var envelope = JsonNode.Parse(result.Metadata.GetRawText())!.AsObject();
+            envelope["entity"]!["fileurl"] = url;
+            return FederationReadResult.FromMetadata(result.SelectedXid, result.Context,
+                RegistryJson.Parse(envelope.ToJsonString()).RootElement);
+        };
+        await using var app = await BridgeFixture.StartAsync([source.Registration()]);
+        using var client = BridgeFixture.Client(app);
+        const string version = "/registry/dirs/g/files/shared/versions/v1";
+        foreach (var suffix in new[] { "$details", "?doc&inline=file&binary" })
+        {
+            using var response = await client.GetAsync(version + suffix);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            var metadata = await BridgeFixture.Json(response);
+            await Assert.That(metadata.GetProperty("fileurl").GetString()).IsEqualTo(url);
+            await Assert.That(metadata.TryGetProperty("file", out _)).IsFalse();
+            await Assert.That(metadata.TryGetProperty("filebase64", out _)).IsFalse();
+        }
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+        using var redirect = await client.GetAsync(version);
+        await Assert.That(redirect.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("/registry/dirs/g/files/shared/versions/v1?doc&inline=file&binary", 501, "source_unsupportedoperation")]
+    [Arguments("/registry/dirs/g/files/shared/versions/v1$details?filter=file", 502, "query_source_incomplete")]
+    public async Task UnmodeledExternalDescriptorCannotProduceInlineOrQueryFacts(
+        string path, int status, string code)
     {
         var source = new ControlledSource("local", "v1", ["shared"]);
         source.Override = (request, _) => request.Operation == FederationOperation.Document
             ? ValueTask.FromResult(FederationReadResult.FromExternalDocument("/dirs/g/files/shared/versions/v1", source.Context,
-                RegistryJson.Parse("""{"kind":"external","uri":"https://documents.example/item?sig=%41+%2B"}""").RootElement))
+                RegistryJson.Parse("""{"kind":"external","uri":"https://documents.example/item"}""").RootElement))
             : source.ReadDefault(request);
-        await using var app = await BridgeFixture.StartAsync([source.Registration()]);
+        var later = new ControlledSource("later", "v1", ["shared"]);
+        await using var app = await BridgeFixture.StartAsync([source.Registration(), later.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var response = await client.GetAsync("/registry/dirs/g/files/shared/versions/v1?doc&inline=file&binary");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        var metadata = await BridgeFixture.Json(response);
-        await Assert.That(metadata.GetProperty("fileurl").GetString()).IsEqualTo("https://documents.example/item?sig=%41+%2B");
-        await Assert.That(metadata.TryGetProperty("file", out _)).IsFalse();
-        await Assert.That(metadata.TryGetProperty("filebase64", out _)).IsFalse();
-        using var redirect = await client.GetAsync("/registry/dirs/g/files/shared/versions/v1");
-        await Assert.That(redirect.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+
+        using var response = await client.GetAsync(path);
+
+        await Assert.That((int)response.StatusCode).IsEqualTo(status);
+        var problem = await BridgeFixture.Json(response);
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo(code);
+        await Assert.That(problem.TryGetProperty("fileurl", out _)).IsFalse();
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        await Assert.That(later.Opens).IsEqualTo(0);
     }
 
     private static ControlledSource DocumentSource(byte[] bytes, string contentType)

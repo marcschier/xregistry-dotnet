@@ -178,7 +178,8 @@ public sealed partial class RegistryEngine
             var meta = new JsonObject
             {
                 [definition.Singular + "id"] = path.ResourceId!.Value,
-                ["self"] = DocumentView ? Relative(path.Kind == RegistryPathKind.Meta ? pointer : pointer + "/meta") : _engine.Url(key + "/meta"),
+                ["self"] = NavigationAttribute("self", DocumentView
+                    ? Relative(path.Kind == RegistryPathKind.Meta ? pointer : pointer + "/meta") : NavigationUrl(key + "/meta")),
                 ["xid"] = key + "/meta",
                 ["xref"] = source.Attributes["xref"]!.DeepClone()
             };
@@ -187,7 +188,7 @@ public sealed partial class RegistryEngine
                 meta["epoch"] = source.Attributes["epoch"]?.DeepClone();
             }
 
-            if (_capabilities.ShortSelf && !DocumentView)
+            if (EmitShortSelf && !DocumentView)
             {
                 meta["shortself"] = ShortSelf(RegistryPath.Parse(key + "/meta"));
             }
@@ -200,9 +201,10 @@ public sealed partial class RegistryEngine
             var resource = new JsonObject
             {
                 [definition.Singular + "id"] = path.ResourceId!.Value,
-                ["self"] = DocumentView ? Relative(pointer) : _engine.Url(key, definition.HasDocument),
+                ["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(key, definition.HasDocument)),
                 ["xid"] = key,
-                ["metaurl"] = DocumentView ? Relative(pointer + "/meta") : _engine.Url(key + "/meta"),
+                ["metaurl"] = NavigationAttribute("metaurl",
+                    DocumentView ? Relative(pointer + "/meta") : NavigationUrl(key + "/meta")),
                 ["meta"] = meta
             };
             if (!DocumentView)

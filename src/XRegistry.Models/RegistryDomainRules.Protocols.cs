@@ -28,7 +28,7 @@ public static partial class RegistryDomainRules
 
         var protocol = OptionalText(message, "protocol", "/protocol");
         string[] textFields = HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
-            protocol?.ToUpperInvariant() switch
+            AsciiCase.ToUpper(protocol) switch
         {
             "MQTT/3.1.1" => ["topic_name"],
             "MQTT/5.0" => ["topic_name", "response_topic", "content_type"],
@@ -41,7 +41,7 @@ public static partial class RegistryDomainRules
             _ = OptionalText(options, name, At("/protocoloptions", name), nonempty: false);
         }
         string[] fields = HttpProtocolSemantics.IsHttp(protocol) ? ["headers", "path", "method", "status"] :
-            protocol?.ToUpperInvariant() switch
+            AsciiCase.ToUpper(protocol) switch
         {
             "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "header", "footer"],
             "MQTT/3.1.1" => ["topic_name"],
@@ -101,18 +101,36 @@ public static partial class RegistryDomainRules
             if (Present(options, "query"))
             {
                 var query = options.GetProperty("query");
-                if (query.ValueKind != JsonValueKind.Object)
+                if (query.ValueKind != JsonValueKind.Array)
                 {
-                    throw Invalid("HTTP query declarations must be a map of string values.", "/protocoloptions/query");
+                    throw Invalid("HTTP query declarations must be an array of name and value objects.", "/protocoloptions/query");
                 }
-                foreach (var parameter in query.EnumerateObject())
+                var index = 0;
+                foreach (var parameter in query.EnumerateArray())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (parameter.Value.ValueKind != JsonValueKind.String)
+                    var path = "/protocoloptions/query/" + index.ToString(CultureInfo.InvariantCulture);
+                    if (parameter.ValueKind != JsonValueKind.Object)
                     {
-                        throw Invalid("An HTTP query value must be a string.", At("/protocoloptions/query", parameter.Name));
+                        throw Invalid("An HTTP query declaration must be an object.", path);
                     }
-                    _ = TemplateLiteral(parameter.Value.GetString()!, At("/protocoloptions/query", parameter.Name), false);
+                    if (!parameter.TryGetProperty("name", out var parameterName) ||
+                        parameterName.ValueKind != JsonValueKind.String || parameterName.GetString()!.Length == 0)
+                    {
+                        throw Invalid("An HTTP query declaration requires a nonempty name.", path + "/name");
+                    }
+                    _ = TemplateLiteral(parameterName.GetString()!, path + "/name", false);
+                    if (OptionalText(parameter, "value", path + "/value", nonempty: false) is { } parameterValue)
+                    {
+                        _ = TemplateLiteral(parameterValue, path + "/value", false);
+                    }
+                    _ = OptionalText(parameter, "description", path + "/description");
+                    if (parameter.TryGetProperty("required", out var requiredFlag) &&
+                        requiredFlag.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+                    {
+                        throw Invalid("The HTTP query declaration's required flag must be boolean.", path + "/required");
+                    }
+                    index++;
                 }
             }
             if (OptionalText(options, "status", "/protocoloptions/status", nonempty: false) is { } status)

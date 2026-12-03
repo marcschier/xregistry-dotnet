@@ -18,7 +18,7 @@ public static partial class RegistryDomainRules
     private static void ValidateCatalogBinding(JsonElement advertisement, string path)
     {
         var name = advertisement.GetProperty("binding").GetString();
-        if (name is not ("http" or "git" or "oci" or "file" or "opcua"))
+        if (name is not ("http" or "git" or "oci" or "file" or "opcua" or "mqtt"))
         {
             return;
         }
@@ -100,6 +100,16 @@ public static partial class RegistryDomainRules
                     {
                         CatalogAbsoluteUri(CatalogText(value, At(parametersPath, parameter)), At(parametersPath, parameter));
                     }
+                }
+                break;
+            case "mqtt":
+                if (!CatalogBindingSyntax.IsMqttTlsEndpoint(uri))
+                {
+                    throw Invalid("Expected an MQTT TLS broker URI with only a host and optional port.", endpointPath);
+                }
+                if (!CatalogBindingSyntax.IsMqttTopicName(CatalogRequiredText(parameters, "requesttopic", parametersPath)))
+                {
+                    throw Invalid("Expected a concrete MQTT Topic Name.", At(parametersPath, "requesttopic"));
                 }
                 break;
         }

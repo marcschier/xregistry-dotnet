@@ -1169,6 +1169,247 @@ public class XmlSchemaValidationTests
     }
 
     [Test]
+    [Arguments("https://127.1/types.xsd", "", "")]
+    [Arguments("//127.1/types.xsd", "", "")]
+    [Arguments("https://0x7f000001/types.xsd", "", "")]
+    [Arguments("//2130706433/types.xsd", "", "")]
+    [Arguments("types.xsd", "https://127.1/", "")]
+    [Arguments("types.xsd", "https://0177.0.0.1/", "")]
+    [Arguments("types.xsd", "", "//127.1/")]
+    [Arguments("types.xsd", "https://127.1/", "nested/")]
+    public async Task SchemaLocationsRejectReinterpretedNumericHostsBeforeResolverDispatch(
+        string location, string rootBase, string declarationBase)
+    {
+        var calls = 0;
+        var schema = Encoding.UTF8.GetBytes($"""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xml:base="{rootBase}">
+              <xs:include xml:base="{declarationBase}" schemaLocation="{location}"/>
+            </xs:schema>
+            """);
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", schema, new()
+        {
+            DocumentUri = new Uri("https://schemas.test/root.xsd"),
+            ResolveReference = (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(
+                    """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>"""));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics[0].Code).IsEqualTo("reference.unresolved");
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ReinterpretedNumericSchemaLocationCannotReuseAnIpv4CachedDocument()
+    {
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", Encoding.UTF8.GetBytes("""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:include schemaLocation="https://127.0.0.1/types.xsd"/>
+              <xs:include schemaLocation="https://127.1/types.xsd"/>
+            </xs:schema>
+            """), new()
+        {
+            DocumentUri = new Uri("https://schemas.test/root.xsd"),
+            ResolveReference = (reference, _) =>
+            {
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(
+                    """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>"""));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics[0].Code).IsEqualTo("reference.unresolved");
+        await Assert.That(calls.SequenceEqual(["https://127.0.0.1/types.xsd"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments(-1, "limit.work", 0)]
+    [Arguments(0, "reference.unresolved", 1)]
+    public async Task SchemaLocationAuthorityWorkIsReservedBeforeResolverDispatch(
+        int delta, string code, int expectedCalls)
+    {
+        const string reference = "types.xsd";
+        var schema = Encoding.UTF8.GetBytes("""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:include schemaLocation="types.xsd"/>
+            </xs:schema>
+            """);
+        var calls = 0;
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", schema, new()
+        {
+            MaxWork = 2L * schema.Length + 3L + 4L * reference.Length + delta,
+            ResolveReference = (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics[0].Code).IsEqualTo(code);
+        await Assert.That(calls).IsEqualTo(expectedCalls);
+    }
+
+    [Test]
+    [Arguments("https://127.1/parts/", "https://other.test/base/", "types.xsd", "https://other.test/base/types.xsd")]
+    [Arguments("https://127.1/parts/", "//other.test/base/", "types.xsd", "https://other.test/base/types.xsd")]
+    [Arguments("https://127.1/parts/", "nested/", "https://other.test/types.xsd", "https://other.test/types.xsd")]
+    [Arguments("https://127.1/parts/", "nested/", "//other.test/types.xsd", "https://other.test/types.xsd")]
+    [Arguments("https://127.1/parts/", "https://127.0.0.1/", "types.xsd", "https://127.0.0.1/types.xsd")]
+    public async Task SchemaLocationsAllowAuthoritiesThatOverrideAReinterpretedXmlBase(
+        string rootBase, string declarationBase, string location, string expected)
+    {
+        var calls = new List<string>();
+        var schema = Encoding.UTF8.GetBytes($"""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xml:base="{rootBase}">
+              <xs:include xml:base="{declarationBase}" schemaLocation="{location}"/>
+              <xs:element name="person" type="Name"/>
+            </xs:schema>
+            """);
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", schema, new()
+        {
+            DocumentUri = new Uri("https://schemas.test/root.xsd"),
+            ResolveReference = (reference, _) =>
+            {
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes("""
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                      <xs:simpleType name="Name"><xs:restriction base="xs:string"/></xs:simpleType>
+                    </xs:schema>
+                    """));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(calls.SequenceEqual([expected])).IsTrue();
+    }
+
+    [Test]
+    public async Task NumericNamespaceCatalogIdentifiersArePassedToTheResolverWithoutUriNormalization()
+    {
+        const string catalog = "https://127.1/person";
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", Encoding.UTF8.GetBytes("""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:import namespace="https://127.1/person"/>
+            </xs:schema>
+            """), new()
+        {
+            DocumentUri = new Uri("https://schemas.test/root.xsd"),
+            ResolveReference = (reference, _) =>
+            {
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes("""
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://127.1/person"/>
+                    """));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(calls.SequenceEqual([catalog])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("types.xsd", false)]
+    [Arguments("https://other.test/types.xsd", true)]
+    [Arguments("//other.test/types.xsd", true)]
+    public async Task SchemaLocationsRespectTheAuthoredOriginUnlessTheirAuthorityOverridesIt(
+        string location, bool overridden)
+    {
+        var calls = new List<string>();
+        var schema = Encoding.UTF8.GetBytes($"""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:include schemaLocation="{location}"/>
+              <xs:element name="person" type="Name"/>
+            </xs:schema>
+            """);
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", schema, new()
+        {
+            DocumentUri = new Uri("https://127.1/root.xsd"),
+            ResolveReference = (reference, _) =>
+            {
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes("""
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                      <xs:simpleType name="Name"><xs:restriction base="xs:string"/></xs:simpleType>
+                    </xs:schema>
+                    """));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(overridden
+            ? DocumentValidationStatus.Valid : DocumentValidationStatus.Indeterminate);
+        if (overridden)
+        {
+            await Assert.That(calls.SequenceEqual(["https://other.test/types.xsd"])).IsTrue();
+        }
+        else
+        {
+            await Assert.That(result.Diagnostics[0].Code).IsEqualTo("reference.unresolved");
+            await Assert.That(calls.Count).IsEqualTo(0);
+        }
+    }
+
+    [Test]
+    public async Task CanonicalIpv4SchemaLocationDoesNotAliasAnOriginAuthoredAsARegisteredName()
+    {
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", Encoding.UTF8.GetBytes("""
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:include schemaLocation="https://127.0.0.1/root.xsd"/>
+              <xs:element name="person" type="Name"/>
+            </xs:schema>
+            """), new()
+        {
+            DocumentUri = new Uri("https://127.1/root.xsd"),
+            ResolveReference = (reference, _) =>
+            {
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes("""
+                    <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                      <xs:simpleType name="Name"><xs:restriction base="xs:string"/></xs:simpleType>
+                    </xs:schema>
+                    """));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(calls.SequenceEqual(["https://127.0.0.1/root.xsd"])).IsTrue();
+    }
+
+    [Test]
+    public async Task FragmentOnlyReferencesReuseACapturedDocumentWithANumericRegisteredNameOrigin()
+    {
+        var calls = 0;
+        var result = await new BuiltInDocumentValidator().ValidateAsync("XSD/1.0", Encoding.UTF8.GetBytes("""
+            <container xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:schema xml:id="first"><xs:include schemaLocation="#second"/>
+                <xs:element name="person" type="Name"/>
+              </xs:schema>
+              <xs:schema xml:id="second">
+                <xs:simpleType name="Name"><xs:restriction base="xs:string"/></xs:simpleType>
+              </xs:schema>
+            </container>
+            """), new()
+        {
+            DocumentUri = new Uri("https://127.1/root.xml#first"),
+            ResolveReference = (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task ImportedSchemaDependenciesUseTheirOwnRetrievedOrigin()
     {
         var calls = new List<string>();

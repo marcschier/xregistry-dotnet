@@ -69,7 +69,9 @@ relationship Resource XIDs. Known bindings require their specified endpoint,
 revision/reference, directory-path, and layout syntax. Git's portable
 directory-component rules apply to its storage-root locator, not to Core IDs.
 OCI repository spelling is checked before URI normalization can hide invalid
-components. URI validation does not rewrite retained endpoint text.
+components. URI validation does not rewrite retained endpoint text. The
+HTTP connection policy separately rejects a numeric host if connecting
+would change its authored identity.
 
 Priority follows Core `uinteger` value semantics: integer-valued decimal and
 exponent notation and negative zero are accepted. `RegistryNumber` validation
@@ -95,7 +97,605 @@ Unknown profile names and relationship types retain their exact spelling.
 Unknown parameters can remain catalog data, including in built-in profiles;
 they do not waive known required parameters. Selecting a built-in profile with
 unknown parameters still reports `unsupported_operation`, without stripping
-parameters or trying a fallback. `XRegistry.Bindings.OpcUa` validates a
+parameters or trying a fallback. An `mqtt` profile requires a TLS broker
+locator (`mqtts://host[:port]`) and a concrete `requesttopic`. Selection retains
+the topic as supplied, without percent decoding. This validates advertisement
+syntax only; it does not provide an MQTT transport.
+Internal short-read validation checks the delivered MQTT envelope, authorizes
+the reply topic before dispatch, and keeps origin data separate from Core
+metadata. A document-bytes reply requires a model verified for that reply.
+The internal MQTT 5 PUBLISH decoder checks frame and property lengths against
+configured bounds. It does not negotiate inbound topic aliases.
+Stream framing handles partial reads and distinguishes clean EOF from a
+truncated packet. The declared packet size is checked before reading its body.
+The reply encoder preserves the request's correlation bytes and checks the
+complete outbound packet against its byte limit before allocating it.
+QoS 1 acknowledgment framing checks the exact MQTT packet identifier.
+Broker acceptance is not an xRegistry result.
+Packet-level short-read dispatch keeps acknowledgments separate from
+application replies, and derives the JSON response limit from the full
+outbound packet budget. It does not read Registry data for a denied
+Response Topic or when even a minimal JSON error cannot fit.
+For an admitted envelope with an authorized Response Topic, a request that
+exceeds the JSON byte, nesting, or value-count limit gets a `200` reply with
+`limit_exceeded` when the error fits. No Registry operation runs.
+The internal MQTT 5 handshake runs over a caller-authenticated stream. It
+advertises an inbound packet bound and validates CONNACK before accepting
+the broker's outbound packet limit, receive maximum, and keepalive.
+Subscription framing uses literal topics and requires a matching SUBACK
+that grants QoS 1.
+The internal short-read session ties these steps together over a
+caller-authenticated stream. It defers a single early QoS 1 delivery until
+subscription acceptance, then waits for each reply's matching PUBACK.
+The internal TLS connector authenticates one explicitly configured broker
+with normal certificate and host checks. The caller owns the connection and
+deadlines and schedules explicit keepalive exchanges between reads. An invalid
+PINGRESP makes the session unusable. The internal requester uses fresh
+network-order UUID correlation data and accepts an application result only
+from a matching, conforming `200` reply. A non-`200` envelope status and a
+broker acknowledgment are not application results. `MqttRegistryReader`
+exposes model, capabilities, collection and entity short reads against an
+explicitly configured broker and topic pair. It opens a fresh bounded TLS
+session for each read. Protect its Response Topic with broker ACLs and use
+separate response topics for concurrent exchanges. Use `ReadDocumentAsync`
+for a Resource or exact Version when a deployment guarantee or independently
+verified immutable snapshot binds the effective model to the reply. A model
+read from the same broker is not enough. `ReadNativeCollectionAsync` sends a
+native collection read and validates the reply. Short and native collection
+replies reject case-only duplicate member IDs. Any `order` or `memberorigins`
+entries must still match the member IDs exactly. Supply the original request
+when continuing a page sequence; this API does not keep a broker session
+open between calls. When a reply supplies a page offset, all records on that
+page must fit in the unsigned 64-bit offset range. `ReadNativeAsync` sends a
+native noncollection read or `options` request. An exact Version read
+reply, short or native, must not contradict the requested Version in its metadata,
+whether the metadata appears directly or in a Document wrapper. The
+origin of a metadata reply must identify the same kind of entity, but its
+path can belong to a different source Registry. The
+reader validates an external Document URL as written and returns it without
+fetching it. Serving a Document returns `unsupported_operation` if its
+media type or native redirect cannot be represented in MQTT.
+Set `MqttRegistryReader.CatalogOriginExpectation` when independently
+verified serving-side evidence establishes a catalog selection (or its
+absence). The reader checks reported result and member origins against that
+evidence. It does not use opaque labels as identity and still permits
+omitted native origins.
+An origin revision is either an opaque nonempty pin or `null` when the
+source has no pin. The reader does not interpret it as a Version ID.
+The same check applies to native mutation replies. A contradiction after
+sending a mutation leaves its outcome unknown; the reader does not retry.
+`DeleteVersionAsync` sends one native delete of an exact Version
+and can include a Core epoch precondition. `ReplaceVersionMetadataAsync` and
+`UpdateVersionMetadataAsync` send one native write with an exact Version XID
+and a metadata body, where an optional epoch precondition belongs.
+Use `MutateVersionMetadataAsync` to supply a native replace or update with
+applicable flags. With `doc: true`, the reply's root `self` is `#`;
+any creation links still identify a separately retrievable Version.
+`MutateResourceMetadataAsync` accepts native metadata replace or update
+requests for a Resource or its Meta. It likewise checks projected `self`
+separately from Resource and Version creation links.
+`ReplaceVersionDocumentAsync` sends one replace at the exact Version's
+document address, with a separate Document object and optional metadata.
+`ReplaceVersionDocumentWithFlagsAsync`, `ReplaceResourceDocumentWithFlagsAsync`,
+and `ProcessResourceDocumentWithFlagsAsync` accept native `view: "document"`
+requests with applicable flags. `doc: true` projects only the reply's
+`metadata`; the separate `document` member still carries the bytes or URL.
+`ProcessResourceMetadataAsync` and `ProcessResourceDocumentAsync` send one
+`process` request at a Resource's selected address. They check that the
+reply's Version belongs to that Resource and matches any supplied Version ID.
+Use `ProcessResourceMetadataWithFlagsAsync` to supply a native metadata
+`process` request with applicable flags. With `doc: true`, the returned
+Version has `self: "#"`, and any creation link still identifies that Version.
+`ReplaceResourceMetadataAsync`, `UpdateResourceMetadataAsync`,
+`ReplaceResourceDocumentAsync`, and `DeleteResourceAsync` send one native
+mutation to the Resource. The requester checks the Resource result and any
+Version creation link separately.
+`ReplaceResourceMetaAsync` and `UpdateResourceMetaAsync` address the
+Resource's Meta entity, not the Resource's default Version.
+`MutateContainerAsync` accepts a native Registry-root, Group, or typed
+collection mutation request. The requester validates returned entity
+identities and checks that processed collection members came from the
+submitted batch.
+With `doc: true`, each returned entity's `self` points to its position
+within `result.value`; a Group creation link remains a retrievable address.
+With `collections: true` on Registry or Group replacement or update,
+the requester accepts collection maps instead of top-level entity metadata.
+`DeleteVersionWithFlagsAsync` and `DeleteResourceWithFlagsAsync` accept a
+native delete request with applicable flags, such as `epoch` or `ignore`.
+A lost or invalid reply leaves the deletion outcome unknown.
+`MutateRegistryServiceWithFlagsAsync` accepts a native model source replacement
+or capabilities replacement or update with applicable request flags.
+Engine-backed native Registry service reads accept `specversion`, using the
+same version comparison and `unsupported_specversion` error as Core.
+Engine-backed `options` requests accept the same flag and still report
+operations without requiring an entity instance to exist.
+An unpaged Group, Resource, or Version collection read can negotiate
+`specversion` without enabling pagination or sorting.
+Source-backed native Model reads report the selected Registry in `origin`.
+If the serving Registry selected that source through a catalog, the origin
+also identifies the catalog description Version and its selected advertisement.
+For a source-backed Model or unpaged Document-view collection read with
+`specversion`, the source must advertise only the supported revision
+(`1.0-rc4`, ignoring numeric patch and case).
+If that evidence is absent or ambiguous, the reader receives
+`unsupported_specversion` instead of an unverified representation.
+`ReplaceModelSourceAsync` sends one replacement to the Registry's
+`modelsource` service and rejects creation links in the reply.
+`ReplaceCapabilitiesAsync` and `UpdateCapabilitiesAsync` address the
+Registry's `capabilities` service and return the binding-specific profile.
+The reader validates the result and any creation links without following
+them, and returns exact bytes when the Document reply supplies them.
+If both the native Document wrapper and Core metadata specify a media
+type, their values must be equivalent. If only Core metadata specifies a
+valid media type, the reader uses it for the returned Document bytes.
+MQTT Document writes and replies
+reject malformed media types, including parameters without a value or
+names repeated regardless of case.
+On writes, put `contenttype` in `document`, not `metadata`. The reader
+preserves valid external URI references as authored; the server's Core
+policy decides whether to accept them.
+In an exact-Version mutation reply, `versionid` must match the Version
+component of `xid` with the same case.
+Collection mutation replies must preserve the exact submitted member IDs
+for any returned subset; a Version member's `versionid` must also agree
+with its `xid`.
+A non-200 MRPC status establishes no Core outcome. A missing or invalid
+reply after dispatch leaves the outcome unknown; the reader does not retry
+the write.
+`MqttRegistryReadHost` serves short reads from one caller-authorized Registry
+source. It checks the response-topic policy before accessing the source and
+reports broker acknowledgment separately from whether a reply was published.
+Configure broker ACLs for both topics: MQTT delivery metadata does not
+authenticate the original publisher. Enable `enableNativeModelReads` to
+serve native `read` and `options` for the model service on a source that
+supports model reads. This is not a full native RPC profile; other native
+operations are not executed by default. `enableNativeDocumentViewCollections`
+also serves complete, unpaginated native collection reads with `flags.doc`
+as their sole flag. These replies retain origin and member order and use
+document-view pointers rather than inventing API-view URLs.
+The internal native request decoder checks wire shape before target syntax
+and preserves the authored target and exact page limit. Native address mapping
+uses the effective model to distinguish metadata from document paths without
+looking up entities. Continuation comparison checks the original target
+spelling and structurally compares decoded flags, preserving filter order.
+It does not execute native requests or implement cursor storage and authorization.
+The native MQTT navigation codec keeps the broker authority, encoded topic,
+and Core target separate. It preserves the target path for Core parsing and
+rejects noncanonical topic encodings, fragments, and unsupported query forms.
+Native collection reply validation checks member order and page shape,
+including exact page counters and any `next` link implied by the reported
+count and offset. If the current position is known, the next cursor's
+advertised offset cannot skip records, and a last cursor's offset must
+agree with the page's position. The validator does not fetch another page.
+An empty native page cannot advertise its own offset, but can include a
+`next` offset for a nonempty continuation. If the empty reply answers the
+initial limit request, the continuation offset must be zero.
+A terminal `last` offset can establish the page's starting position when
+the reply has no `self` offset and the request used a cursor.
+On a nonterminal page, `next` and `last` offsets must leave room for every
+returned record, even when the reply omits its own offset. If both are
+advertised, `last` cannot precede `next`.
+Configure `MqttRegistryPagination` on the host to use Core's bounded cursor
+store for paginated `doc: true` reads. Enabling the native Group and child
+read routes also enables API-view pagination with native MQTT links.
+With these routes configured, flagged API-view collection reads work
+without a `page` even if Core pagination is disabled. They return the
+complete result or a limit error.
+Nested collection links identify the unqualified MQTT collection. MQTT
+addresses do not carry filters; counts and inlined members still reflect
+the filter applied to the current request.
+The pager also accepts enabled `filter`,
+`sort`, `binary`, `inline`, and `specversion` flags.
+Each filter group combines its expressions with AND; the groups combine with
+OR. Each filter expression and each inline path is a separate array entry,
+not a comma-separated list.
+When both the native document-view collection option and pagination are
+configured, unpaginated `doc: true` reads use the same flags and trusted
+caller resolver. They return the entire authorized result or a limit error,
+never a partial page.
+The host checks the response route before resolving trusted caller evidence.
+MQTT-specific tokens protect the Core cursor and bind it to the request topic,
+exact target spelling, decoded flags (including filter array order), and
+caller scope. A reply that cannot fit does not retain a cursor.
+The internal native entity and service reply codec separates metadata from
+Document bytes or external URLs. Native `options` validation rejects
+operations that cannot use the queried address.
+The internal mutation reply preparer constructs MQTT metadata navigation for
+created entities and Versions and bounds the complete reply packet before
+commit. The internal exact-Version metadata bridge uses Core authorization,
+model revision checks and the response preparation hook. The public MQTT
+host remains read-only unless configured with `MqttVersionDeletion`,
+which enables deletion of an exact metadata-only Version. Configure
+a trusted caller mapping backed by broker ACLs for that operation.
+The host rejects a requested `epoch` when Core disables the flag, without
+deleting the Version. Authorized, unflagged `options` at the same metadata
+address reports `delete` and `options` without looking up the Version.
+Set `MqttVersionDeletion.EnableMetadataReads` to also serve unflagged reads
+of these Versions in either native view. The reply returns Core metadata
+with a native MQTT `self` URI; `options` on the metadata address also lists
+`read` when enabled.
+Set `MqttVersionDeletion.EnableMetadataWrites` with `EnableMetadataReads` to
+also serve unflagged `replace` and `update` on exact metadata-only Versions.
+Creation replies link to the new Version's readable MQTT metadata address.
+If the reply cannot fit in a packet, the host rejects the operation before
+committing it.
+Set `MqttVersionDeletion.EnableDocumentReads` to serve reads of
+document-bearing exact Versions. The document address returns exact Base64
+bytes or the authorized external URL alongside separate metadata. The host
+does not fetch that URL and does not send a partial document if the reply
+exceeds its packet limit. The metadata address returns metadata alone.
+With `EnableDocumentReads`, `MqttVersionDeletion.EnableDocumentWrites` also
+enables `replace` at the exact Version's document address. The
+body carries bytes or a URL in `document` and an optional epoch in
+`metadata`. Core authorizes the write and any external reference. The host
+prepares the complete reply before committing and never fetches the URL.
+On the Document address, `doc: true` changes only the accompanying
+metadata. The Document still appears separately, and the same Document
+is not repeated in inlined metadata.
+`EnableDocumentMetadataWrites` separately enables `replace`, `update`, and
+`delete` on a document-bearing exact Version's metadata address. The
+Document's bytes are retained when a metadata write does not supply new
+content. Metadata `options` lists these operations; Document `options`
+does not.
+Set `MqttVersionDeletion.EnableResourceReads` to serve unflagged Resource,
+Resource Meta, and Version collection reads for resource types with native
+Version reads enabled. These reads use native MQTT navigation and return
+the whole Version collection or a limit error when no page is requested.
+`MqttVersionDeletion.EnableGroupReads` also serves unflagged Group, Group
+collection, and Resource collection reads. It requires Resource reads and
+both Version read types so every generated child link has a native route.
+The host leaves authored URL attributes unchanged and does not start
+pagination on these requests.
+With Group reads enabled, `MqttVersionDeletion.EnableRegistryReads` also
+serves Registry-root and `export` reads. Root metadata links to the native
+Group collections. Export defaults to document view with all collections,
+capabilities, and model source inlined. An explicit `inline` array replaces
+that default; included entities use pointers within the returned document.
+Native entity metadata reads accept enabled `doc`, `binary`, `inline`,
+`filter`, and `specversion` flags where Core permits them. `collections`
+can select the collection-only view of a Registry or Group.
+`MqttVersionDeletion.EnableRegistryServiceReads` adds unflagged trusted
+`model`, `modelsource`, `capabilities`, `capabilitiesoffered`, and
+`discovery` reads and `options`. Each service
+uses its own Core authorization path. Default discovery lists the served
+MQTT Registry root; explicit discovery peers remain data and are not fetched.
+The native, short, and inlined enabled capability objects omit unsupported
+MQTT flags and disable HTTP-only short links. Pagination is advertised only
+when both the host route and Core pagination are enabled. These projections
+do not change the persisted or HTTP capabilities.
+`EnableGroupMutations` serves Group `replace`, `update`, `process`, and
+`delete`; `EnableRegistryMutations` separately serves `replace`, `update`,
+and `process` at `/`. Both require the corresponding native read routes.
+Owner `process` replies contain only the processed collection members.
+Registry-root writes do not enable capability or model-source writes.
+`EnableModelSourceMutation` separately enables `replace` on the
+`modelsource` service. Core checks authorization and validates the model.
+The host prepares the reply before committing and reports mutability only
+when both the MQTT route and Core allow replacement.
+`EnableCapabilityMutations` separately enables `replace` and `update` on
+the `capabilities` service. These writes change the shared Registry
+configuration, not a private MQTT copy. Replace resets omitted capabilities
+to Core defaults; update replaces only the supplied top-level capabilities.
+The host rejects settings it cannot serve and checks the projected reply
+before committing.
+`EnableCollectionMutations` serves `process`, `update`, and `delete` on
+typed Group, Resource, and Version collections. Processing and updating
+return only the submitted members. A delete body can select members and
+provide an `epoch` for each; a mismatched epoch rejects the entire batch.
+Native mutations accept enabled `ignore`, `setdefaultversionid`, and
+`specversion` flags where Core permits them. Each `ignore` array entry
+must name one value. A Resource `process` request can use
+`setdefaultversionid: "request"` to make its newly created Version the
+sticky default.
+Mutation requests also accept applicable Core response flags, including
+`inline` and `binary`. Sorted collection mutation replies include `order`
+for the processed members.
+With Resource reads enabled, `MqttVersionDeletion.EnableResourceProcess`
+also serves unflagged `process` in each supported Resource view. Core
+selects or allocates the Version. A newly created Version has a
+`contentlocation` that points to its readable MQTT metadata address;
+updating an existing Version does not add a creation link.
+`MqttVersionDeletion.EnableResourceMutations` separately enables `replace`,
+`update`, and `delete` on the Resource metadata address, plus `replace` on
+the Document address of a document-bearing Resource. Core decides when
+creation links are needed. The host checks both links and the reply size
+before committing the mutation.
+`MqttVersionDeletion.EnableMetaMutations` separately enables `replace` and
+`update` on the Resource Meta address. If Core creates an entity or a
+Version, the reply includes the corresponding readable MQTT navigation.
+
+The internal `https-deploy/1` request decoder checks route and control-data
+syntax and enforces byte limits while reading raw chunks. The sender
+confirms profile limits, validates deployment replies, and sends requests to
+one configured HTTPS entry point without following redirects. If commit does
+not return a usable result, recovery requires retaining an authorized abort
+result before inspecting the exact target. Neither a lost reply nor an abort
+that returns `removed: false` proves that no write occurred. If inspection
+fails after a confirmed abort, resume inspection using the original receipt;
+another abort cannot recover a lost `removed: true` result. The sender's
+target review requires read and write permission for every selected field
+and uses a verified baseline before recommending replacement. The sender
+does not allocate a stage unless target review permits the write. It
+verifies source length and digest even when resuming an upload. Before
+dispatching commit, it reinspects the target, keeps the stage's write mode,
+and requires a caller-owned callback to retain the attempt. The library does
+not allow a completed upload to dispatch a second commit. The internal file
+journal can record an attempt and its first confirmed abort result across
+restart. Recovery can discover retained attempts for an exact target after
+the caller re-establishes the same configured destination and grant generation.
+A recorded stage cannot be committed again through that journal, even if a
+caller supplies a different mode. The journal also blocks commits on a
+different stage for the same target until the prior outcome is confirmed
+or an authorized abort and target inspection are recorded. An automatic
+first-create retry requires that the abort removed the stage and that
+recovery never observed the Version present.
+The journal records a validated commit
+reply separately from convergence, which still requires authorized
+inspection. If the journal cannot record the reply, the in-process caller
+receives the confirmed result and the journal failure. The journal needs a
+trusted local directory. It stores no credentials or tokens and does not
+establish continuity after backup restore. An authorized inspection that
+confirms convergence can persist the observed descriptor and selected fields
+as a baseline for that destination, grant, exact Version, and mapping. A
+commit reply alone does not establish a baseline. Lost or restored history
+requires independent continuity evidence before the sender uses a baseline
+to authorize automatic replacement.
+Configure `HttpsDeploymentSender` with an explicit HTTPS deployment entry
+point, a private journal directory, a stable non-secret grant incarnation
+identity, and a comparer for the applicable model's field values. Build exact
+Version mappings with `HttpsDeploymentMapping.FromCapturedVersion` or
+`FromPublicationAsync`. Supply source redistribution authorization and set
+continuity flags only when supported by independent evidence. Call `RunAsync`
+to synchronize one batch. The sender rejects mappings
+that collide at a destination Version before dispatch, reconciles older
+uncertain commits, and reports written, converged, blocked, review,
+unresolved, and retryable items separately.
+A Publication-backed mapping retains its exact open record and selected
+Version. It checks redistribution separately from deployment authorization,
+then verifies and uploads only the selected Document. An unavailable or
+corrupt source stops that item without a commit or channel reselection.
+Publication-backed mappings also recheck access to the retained manifest,
+Registry, required extensions, and selected Document at deployment
+authorization and before delivering source bytes. Captured Federation reads
+and producer caches also recheck the retained context before delivery.
+These checks do not reopen the channel. The sender rechecks source
+authorization after destination inspection, before sending the Document
+descriptor to open a stage. It also checks before appending each chunk and
+before recording and sending the commit. This does not recall bytes already
+uploaded to staging.
+For either mapping type, cancellation stops waiting for the redistribution
+decision and prevents a late decision from authorizing a Document read.
+Cancellation while the sender awaits its final source check or attempt
+journal callback prevents it from dispatching the commit.
+HTTPS and MQTT deployment descriptors require a concrete `contenttype` or
+`null`. Media-type parameters must have values and distinct names, ignoring
+case. Mapping preparation validates the descriptor before any upload.
+The receiver does not use ambiguous stored media types as evidence
+that a target Document matches.
+If a caller-supplied captured Document opener returns a stream after
+cancellation, the sender disposes the stream without uploading it.
+
+The ASP.NET Core TLS fixture deploys a pinned Publication Version's metadata
+and exact binary Document bytes over certificate-pinned HTTPS. The loopback
+proxy drops the successful commit reply, marks it as a byte range, or adds
+a second `Content-Type` field. A sender
+reopened with the same journal and grant converges by inspection without
+sending another commit.
+Before reading the body, the HTTPS sender rejects byte-range replies,
+missing or invalid UTF-8 JSON `Content-Type`, and replies without
+`Cache-Control: no-store`. `Content-Encoding` must be absent or a single
+`identity` value. If a commit was sent and its reply is unusable, the outcome remains
+indeterminate. The sender uses recovery rather than sending another commit.
+When recovery uses a caller callback to retain the abort receipt,
+cancellation stops the wait without sending the inspection. Once the receipt
+is retained, the caller can resume inspection without repeating the abort.
+
+The internal MQTT deployment codec uses `xreg-deploy/1` independently of
+`mrpc/1.0`. It checks the configured topic pair, MQTT request properties,
+and canonical Base64 chunks. Request encoding bounds both the chunk bytes
+and the expanded JSON. It matches reply properties, correlation, and
+expiry before interpreting the result or error; a transport acknowledgment
+is not an operation result. PUBLISH encoding bounds the whole packet,
+including wire properties, and adds no MRPC user properties. The codec
+alone does not provide a broker connection. The shared receiver can prepare
+an MQTT reply within the packet limit before publishing a Version or consuming
+its stage. MQTT execution requires an exact configured grant generation. It
+does not reuse another grant or stage even when both belong to the same
+principal.
+An internal reservation records both topics with the grant in one storage
+generation. The request topic maps to that exact generation only while the
+grant remains active. Revocation does not release either topic for reuse on
+the same configured broker identity. The internal dispatcher accepts frames
+from a verified broker session, resolves caller context from that mapping,
+and rechecks the grant and request expiry before writing a reply. This does
+not choose a broker or verify broker ACLs. The internal deployment session
+subscribes on a caller-supplied authenticated stream using retain handling
+`2` and retain-as-published `1`, and accounts for time queued before dispatch.
+An incoming delivery acknowledgment is separate from the broker's
+acknowledgment of an outgoing reply.
+The deployment connector verifies the broker certificate and host before
+sending MQTT CONNECT credentials. Configure separate broker credentials for
+the sender and receiver; rejected credentials do not trigger a subscription.
+Use `MqttDeploymentReceiverHost.ProvisionGrantAsync` to reserve a topic pair,
+then `OpenAsync` with the same broker endpoint and the returned grant. Run
+`ProcessNextAsync` on the host. Configure the broker to enforce the exact
+sender and receiver topic ACLs; the host cannot establish those guarantees.
+Use `MqttDeploymentSender.OpenAsync` with the sender credentials and the
+same broker and topic pair. It accepts the same Version mappings as the
+HTTPS sender. Reopen with the same grant identity and private journal after
+a failed connection so the next batch can recover an unresolved commit.
+`eng/test-mqtt-deployment.ps1` runs an opt-in TLS qualification against an
+isolated Mosquitto container. By default it runs the managed test project.
+Pass `-NativeTestHost` with the absolute path to a published Federation test
+executable to run the same broker cases in that executable. This option does
+not qualify the executable's build or linker diagnostics.
+The pagination fixture sends a native read
+and its continuation through `MqttRegistryReader` and `MqttRegistryReadHost`
+and checks record order, count, and the terminal page. The fixture also
+follows `first`, `prev`, and `last` after a Registry write and verifies
+that they still return the retained pages. Revoking read access rejects the
+continuation and invalidates its cursor. At expiry, the cursor returns an
+xRegistry `bad_request` error without a page result. Both APIs accept
+optional `MqttConnectCredentials`. Keep the password bytes valid and
+unchanged while the reader is in use. Use broker ACLs to protect request
+and response topics; CONNECT credentials do not authorize Registry
+operations. The broker fixture confirms that an invalid login returns
+`PolicyDenied` before the reader sends a Registry request.
+To also qualify the short-read consumer against an independently authored
+responder, install `paho-mqtt==2.1.0` in a separate package directory and set
+`XREGISTRY_TEST_MQTT_PAHO` to that directory before running the script. The
+Python responder covers all five short-read forms, the three native root reads,
+and a native exact-Version Document read over the same authenticated TLS
+broker. It also checks native pagination with an unchanged opaque cursor,
+ordered pages, and Collection member origins distinct from their exposed paths.
+An exact-Version metadata update carries its epoch in the body. The responder
+rejects a second update with the stale epoch, and a read confirms the first
+update's metadata remains in place. Document replacement and readback verify
+that an empty Base64 value is present zero-byte content. An exact-Version
+delete carries its epoch in `flags`, not in a body. The fixture verifies that a
+stale delete fails and a successful delete leaves the Version absent.
+The fixture also reads a Version assigned by a Resource `process` request
+using the returned native `contentlocation`.
+In the reverse direction, an independent Python requester checks all five
+short reads, the three native root reads, and a native Document read from the
+same .NET host. It checks MQTT response properties and verifies that the same
+Version path returns captured bytes for a short read and live bytes for a
+native read. The requester also follows a .NET-issued pagination cursor,
+verifies that a stale conditional update leaves the prior update in place,
+and reads a zero-byte replacement until a guarded delete removes it. It then
+processes a new Resource Document and reads the assigned Version through the
+returned `contentlocation`. A stale epoch in one member of a collection delete
+leaves the entire collection unchanged; a subsequent selective delete removes
+only the requested member.
+`MqttRegistryPagination` retains a cursor for single-page and
+empty results by default so they can return a replayable `self` link. This
+uses the same cursor quota and expiry as a multi-page result. Set
+`RetainSinglePageCursor` to `false` to omit this link and avoid retaining
+state for those results. If the prepared reply exceeds the packet limit,
+the server rejects it without retaining its cursor.
+
+The deployment fixture disconnects the sender after the destination
+commits but before the reply is published, then verifies that reopening
+with the same journal converges without writing the Version again.
+It requires a running Podman engine and the
+cached broker image. On Windows with Podman backed by Windows Subsystem for
+Linux (WSL), use `-PodmanWslLoopback` if the published port is not reachable
+from Windows.
+
+The internal `opcua-deploy/1` codec writes and checks the native argument
+shapes of all seven deployment Methods and preserves `UInt64` offsets and
+ByteString chunks. It checks the Call and operation statuses separately and
+requires the operation status to match the JSON result. The shared receiver
+can prepare a bounded result before publishing a Version. This does not
+create a UA node or establish native deployment conformance. The
+internal OPC UA client resolves qualified components beneath the configured
+Registry root on the verified `SignAndEncrypt` Session. It checks exact Variant
+types, so a `UInt32` cannot stand in for an operation `StatusCode`.
+`OpcUaDeploymentSender` runs the shared batch and recovery workflow on a
+caller-owned verified connection. Configure the expected server Application
+URI and a private journal. Reopen on a fresh verified Session with the same
+endpoint, portable Registry root, and grant identity to recover a lost
+commit result.
+The loopback fixture cancels a Call after publication while its reply is
+held, then recovers by inspection on a fresh encrypted Session without a
+second commit. It uses the fixture's address space, not the OPC 30460-1 RC2
+NodeSet.
+`OpcUaDeploymentMethodHandler.Bind` attaches a handler to a Method declared
+by the server on a configured Deployment Object. It checks the owning
+Object, qualified BrowseName, encrypted channel, and authenticated Session
+before looking up the grant principal. Alternatively, register the
+`OpcUaDeploymentAddressSpace.NamespaceUri` on the NodeManager, use
+`CreateType` and `Attach` to declare the optional Object and all seven
+Method signatures, then register the type and Registry subtree. The
+NodeManager must dispatch Calls asynchronously. A `CustomNodeManager2`
+subclass can opt in by implementing `ICallAsyncNodeManager`.
+The internal requester confirms limits for one topic pair before sending
+operations. It requires a durable attempt callback before sending a commit
+and waits for an application reply. A commit error other than
+`stale_precondition` may be from a duplicate delivery, so the sender waits
+within the exchange budget for a usable success. If none arrives, the
+requester reports an indeterminate commit and does not resend it.
+The shared sender journal scopes MQTT attempts to the broker, exact topic
+pair, grant, and target Version. Recovery reconnects to that same scope and
+records the authorized abort before inspecting the exact target.
+MQTT uploads cap each chunk at the smaller of the sender, stage, and
+destination limits and the space available after MQTT and Base64 overhead.
+
+The internal receiver precondition
+codec binds tokens and state markers to the Registry, binding, authenticated
+principal, grant generation, exact Version, and write mode. A receiver must
+supply state evidence from the same atomic operation as its write and rotate
+the codec on restore. The internal staging-file code flushes each accepted
+chunk and verifies the declared size and SHA-256 using a bounded buffer.
+It uses the persisted offset to discard uncommitted bytes after reopening.
+The internal stage index uses generation-checked Registry persistence for
+offsets, fixed expiry, and byte and stage reservations. An internal Core
+commit can publish an exact Version and consume its completed stage in
+one generation. It rejects a stage that is missing or expired, a stale
+generation, and writes that would remove an existing entity. Newly
+deployed Resources and Versions carry internal owner and incarnation
+records. A normal delete and recreate does not inherit ownership, and a
+different grant cannot adopt the existing entity. Internal grants reserve
+explicit Resource IDs and reject case-insensitive scope overlaps. Revoking
+a grant removes its stages in the same generation, so a concurrent commit
+prepared from the old grant cannot publish. Target preconditions derive
+from pinned Core model, Group, Resource, and Version records, not the
+staging generation. Commits recheck token and stage expiry before
+publication. Target inspection computes the size, SHA-256, and media type
+of retained Documents without fetching external references. It reports
+only requested, granted fields and distinguishes an absent field from an
+unreadable one. Commits also reject fields controlled by Core, even if a
+grant lists them. An internal HTTPS response encoder bounds UTF-8 JSON
+and uses the deployment status mapping, decimal counters, UTC times, and
+`Cache-Control: no-store`. The internal receiver coordinates all seven
+operations over one Registry and a private staging directory. Durable
+upload progress survives reopen; a restarted receiver requires a fresh
+precondition before commit.
+
+To expose `https-deploy/1`, create an `HttpsDeploymentReceiver` with a
+private staging directory and provision grants through `ProvisionGrantAsync`.
+Map it separately from Core CRUD with `MapHttpsDeployment`, using an
+explicit machine authentication scheme and a stable principal mapping.
+Do not use a browser cookie scheme. When terminating TLS at a proxy, configure
+trusted forwarding so the endpoint can verify the HTTPS request scheme.
+`RevokeGrantAsync` is an administrative API, not an HTTP deployment route.
+Deployment grants exclude the built-in `publications` Group type. When a
+`PublicationChannelStore` publishes a linked snapshot, it also excludes exact
+linked Versions whose bytes were not supplied with the snapshot, that exist in
+its persistence, and whose Registry access matches the store's access. A link
+to an absent Version does not reserve that XID or prevent creation.
+If the store already retains an object at the exact reference, a new link
+must agree with its retained descriptor, and the store verifies the
+retained bytes before advancing the channel. If a commit retry finds that
+a previously verified object is no longer available, the update fails.
+This applies when the store and receiver share Registry persistence. For links
+outside that path, an administrator can call `ProtectPublicationVersionAsync`
+on the owning Registry. That administrative exclusion alone does not retain
+the Document or restrict ordinary Core writes. If the publication store
+uses an existing local Core Document rather than retaining a separate
+copy, it verifies the bytes and protects the Version in the same commit
+that advances the head. If that commit must retry, a verified local
+Document that changed or disappeared aborts the update.
+Core operations cannot replace the bytes or delete
+the Version, including through parent deletion or automatic Version
+pruning. A metadata-only update that leaves the Document intact can still
+succeed. Deleting the channel does not release that protection.
+For discovery, set `RegistryHttpOptions.DeploymentReceiver` to the mapped
+receiver on the same engine and supply a `DeploymentPrincipalMapper` that
+uses the same trusted identity as the deployment endpoint. On HTTPS,
+enabled capabilities advertise `https-deploy/1` only to a caller with a
+live grant when Core entities are mutable. These responses are not cacheable.
+The profile does not disclose the deployment endpoint or authorize a write.
+After backup restore, keep deployment traffic stopped, call
+`InvalidateAfterRestoreAsync` for each restored binding, and review the
+restored grants before resuming traffic. This retires pending stages and
+discards their upload files and tokens without changing committed Versions.
+Use `CollectExpiredStagesAsync` to remove expired stages and orphaned upload
+files from an entry point's private staging directory. Expired stages no
+longer reserve shared quota, even before cleanup. Cleanup leaves live
+uploads and other bindings untouched.
+
+`XRegistry.Bindings.OpcUa` validates a
 selected OPC UA advertisement, maps its portable Registry root into a supplied
 `NamespaceTable`, and selects one discovered endpoint only when caller policy
 permits it. `CatalogDescription.Parse` does not apply those binding-specific
@@ -247,6 +847,76 @@ each returned view. Document reads return exact local FileType bytes or an
 unfetched external ExpandedNodeId descriptor; the source does not fetch remote
 content.
 
+Use `ReadExportAsync` for an offline export of local Version documents or
+`ReadLinkedExportAsync` to retain mapped external document URLs. To select
+subtrees, use `ReadInlineExportAsync` or `ReadInlineLinkedExportAsync` with Core
+inline paths. Export rechecks metadata, document bytes, links, and the selected
+Session's ServerArray and NamespaceArray. A Registry view or export also rejects
+a RegistryId that differs from the one read when the source opened. These
+checks do not provide an atomic snapshot. The final JSON response has a
+separate byte limit, so base64 expansion can exceed that limit even when the
+raw document bytes fit the transfer budget. A caller can name a domain
+String Property with `OpcUaSessionConnection.OpenAsync` or `OpcUaRegistryReader`
+using `modelSourceProperty` and request
+`modelsource` explicitly. The Property supplies a JSON object (`{}` for an
+unset source); the effective `Model` file is never used as a fallback.
+`OpcUaRegistryWriter.ReplaceModelSourceAsync` sends the full JSON object to that
+same Property in one Write. The server validates and commits the replacement;
+the writer does not open the effective `Model` file.
+Use `ReadCapabilitiesOfferedAsync` with the name of a documented domain String
+Property or a member of the raw `Capabilities` file. The selected value must
+be a JSON object; a missing mapping target does not return enabled capabilities.
+
+`NativeRegistryAccessType` typed document reads, updates and Session-bound
+snapshot methods are not implemented. FileType reads and collection snapshots
+do not provide those optional native document views.
+
+The reader resolves named conditional Model attributes from the projected
+discriminator before reading the selected siblings. `isdefault` can come from
+the logical Resource's `VersionId`, a mapped `IsDefault` Property or evidence
+from a complete Versions collection. Mapped flags are checked against the
+selected Version and rechecked after projection.
+
+An active wildcard does not identify which OPC UA Variables are domain
+attributes. The `wildcardPropertyMapping` supplied to `OpcUaRegistryReader` or
+`OpcUaSessionConnection.OpenAsync` selects candidates using their Session-local
+entity, owner, reference and converted attribute name. A rejected candidate is
+not classified or read. A selected `HasProperty` target must have `PropertyType`
+and its value must satisfy the active wildcard definition. Named definitions
+take precedence. Without a mapping, an eligible Property reports
+`unsupported_operation` rather than silently omitting a possible attribute.
+Fixed and binding-specific Properties, including `EventSourceUrl`,
+`CollectionName`, `OriginRegistry`, `ExternalReference` and `ResourceUrl`,
+are not domain attributes by default. A domain that reuses one of those
+BrowseNames supplies `bindingNameDomainMapping` to distinguish its Property
+from the binding Property by the browsed reference. When a wildcard applies,
+both mappings must select the domain Property. The reader still uses binding
+Properties needed for their own roles, such as a Group's `CollectionName`.
+`resourceUrlMapping` separately interprets a binding `ResourceUrl` as a
+document URL or provider locator. A same-named domain Property is metadata
+and does not establish a document retrieval mechanism. Distinct selected
+Properties that map to the same attribute report `ambiguous`, including a
+domain Property and a document URL that both map to `resourceurl`.
+
+Metadata-only Resources use their pinned `Metadata` file rather than these
+Property selectors. Values under a Model `any` definition remain opaque: the
+reader preserves their member names. It does not determine whether an object
+under `any` represents structured attributes or map keys.
+
+For a nonempty Versions collection with mapped flags or an `isdefault`
+condition, one `true` flag identifies the default. If every Version except one
+is known to be `false`, the remaining Version is selected. An observed logical
+`VersionId` takes precedence. A conflicting flag or a default ID outside the
+collection reports `inconsistent_snapshot`. Multiple true flags and a fully
+determined set without a default also report `inconsistent_snapshot`. Multiple
+undetermined candidates report `unsupported_operation`. The reader checks
+whether mapped Properties changed or appeared during the read. The federation
+source carries this selection into each Version document and rechecks the
+collection. These observations do not establish an immutable Registry snapshot.
+Metadata-only snapshots classify the selected fixed Properties before merging
+the `Metadata` file. Unrelated domain Properties are not used for those
+mappings.
+
 After local document Read and Close succeed, the source rereads the selected
 Version's entity Properties, including Epoch and ContentType, and compares
 them with the values obtained before file access. Changed Properties report
@@ -361,6 +1031,11 @@ declarations are reported rather than filtered out. Returned identities and
 the selected notifier must map within the supplied Session namespace table;
 discovery does not extend that table. The traversal budgets permit 31 type
 edges and 63 notifier edges, with the next edge rejected.
+Recognized EventTypes must use the xRegistry companion namespace for both their
+BrowseNames and NodeIds. Each must directly inherit `XRegistryEventType`, whose
+supertype must be `BaseEventType`. Discovery ignores same-named vendor events
+and rejects ambiguous companion identities. These checks do not qualify the
+companion model version or every event field declaration.
 Event discovery also shares page, returned-reference and queued-notifier
 budgets across the complete traversal. The defaults are 10,000 pages,
 1,000,000 references and 10,000 notifiers, including the selected notifier.
@@ -371,9 +1046,10 @@ notifier budget by staying within the depth limit. Budget exhaustion reports
 failures on the original error. `DiscoverEventTypesAsync` accepts caller limits;
 Subscription creation uses the defaults.
 `CreateAsync` pins the Session identity before reading `NamespaceArray` and uses
-that identity through event discovery. A changed Session is rejected before
-Subscription registration; discovery does not apply the previous Session's
-namespace mappings to the replacement Session.
+that identity through event discovery and Subscription setup. A changed Session
+is rejected rather than applying the previous Session's namespace mappings to
+the replacement Session. The checks do not make SDK calls atomic with Session
+recovery.
 
 The reader, writer and read source have fake-Session coverage. An in-process
 OPC UA Stack server also verifies Session establishment, SpecVersion gating,
@@ -395,6 +1071,49 @@ in the compiled Model, including collections with no observed instances. Missing
 mappings or a document/metadata-only mapping that contradicts the Model report
 `unsupported_operation`; the source does not defer these checks until an entity
 is requested. An empty Model requires no collection mappings.
+For `XREG-Collections`, supply the Session-local `GroupCollectionType` NodeId
+in `OpcUaRegistryTypeMap`. Direct `OpcUaRegistryReader` calls accept the same
+NodeId. The reader selects a view by its ObjectType or subtype and exact String
+`CollectionName`, not by the view's BrowseName. It requires
+each Group's `CollectionName` to match that view and keeps equal Group IDs in
+different collections distinct. The direct layout remains the default. When a
+direct Group declares `CollectionName`, the reader checks it against the
+requested collection. A named view or its Groups without valid matching
+`CollectionName` values are rejected. Duplicate views and duplicate Group IDs
+are reported rather than merged.
+Group, logical Resource and exact Version reads accept an absent `Name`
+Property, but a present `Name` must be a String.
+The compiled Model supplies the singular names for Group, Resource, Version
+and Resource Meta identifiers. `GroupId` becomes `<GROUP>id`, and `ResourceId`
+becomes `<RESOURCE>id`. A projected metadata-only Meta receives that
+identifier and its XID from the selected Resource. A conflicting value in the
+Metadata file is rejected.
+Resource document views do not copy default-Version attributes onto the
+Resource. Meta retains the default selection, and Version entries contain their
+own attributes. If Resource and Meta observations select different Version
+IDs during projection, the source reports `inconsistent_snapshot`.
+Resource and Meta aliases retain their source identity and `meta.xref` without
+copying target attributes. Alias Version and Versions-collection document
+views report `unsupported_operation` with `cannot_doc_xref`. A document read
+is a separate operation and can follow one local alias hop.
+
+The caller declares whether `ResourceUrl` identifies a domain document or a
+provider locator. A selected domain-document URI is projected using the
+Model's `<RESOURCE>url` name. A provider locator remains outside Core document
+metadata. A relative document URI requires an explicit absolute base, and
+embedded credentials are rejected. When `ResourceUrl` and `ExternalReference`
+are both present, the caller's conflict policy selects one or reports
+ambiguity. An OPC UA ExpandedNodeId remains an unfetched native descriptor,
+not a Core URL.
+
+The source rejects an immutable Registry context because Browse and Read
+observe live state. Its rechecks can detect changed observations, but do not
+establish a Registry-wide transaction or detect every intervening change.
+The reader shares its page and reference budgets across the Registry root and
+all candidate views during collection selection. It completes each view's
+Browse before selecting its Groups and releases an outstanding continuation
+when a budget is exhausted. This supports reads, but the base Group creation
+Methods do not select a collection-qualified domain creation operation.
 An absent Model FileType, malformed Model JSON or Model compilation failure also
 reports `unsupported_operation`, retaining the original failure and diagnostic.
 Transport, access, integrity, budget and capture failures, cancellation and
@@ -410,10 +1129,22 @@ selection requires an observed `VersionId`, and the source does not invent a
 its ExtensionObject encoding resolves to `DeprecationDataType`; its optional
 fields retain their JSON types. Other model-defined Properties are projected
 when their BrowseNames map to non-system attributes in the compiled Registry
-Model. ExtensionObject values must resolve to a DataType; the reader normalizes
-structured fields to lowercase xRegistry names and validates each JSON value
-against the model. Unmodelled extension Properties are not projected. The
-source preserves OPC UA `ExternalReference` values as unfetched descriptors.
+Model. For `ResourceType` metadata, the reader excludes the inherited
+namespace-zero FileType `Size`, `Writable`, `UserWritable`, `OpenCount`,
+`MimeType`, `MaxByteStringLength` and `LastModifiedTime` Properties from
+modelled attributes. A Property with the same BrowseName text in a domain
+namespace can supply the attribute, but an inherited FileType Property cannot
+satisfy a required model attribute. FileTransfer still reads the
+namespace-zero `Size`. The reader uses `ContentType` for `contenttype` and
+does not substitute `MimeType`.
+On a logical Resource, the reader excludes `Meta`-prefixed Properties from the
+delegated Version attributes. Resource Meta reads accept only the
+exact `Meta` prefix and remove it before mapping the attribute name. Exact
+Versions and structured fields retain that prefix when present. ExtensionObject
+values must resolve to a DataType. The reader converts ASCII uppercase letters
+in structured field names to lowercase and validates each JSON value against the
+model. Unmodelled extension Properties are not projected. The source preserves
+OPC UA `ExternalReference` values as unfetched descriptors.
 Federation can resolve external Resource and Version targets only through a
 caller-injected trusted provider lease; it verifies the target Registry, model
 and node roles,
@@ -499,28 +1230,101 @@ Both native deprecation transitions map to Core's
 `io.xregistry.<entity>.deprecated` action. Decoded events retain the concrete
 `EventType` NodeId, so a consumer can distinguish setting or changing deprecation
 from removing it without inventing a Core `undeprecated` action.
+Before decoding and before delivering a recognized notification, the wrapper
+checks the original Session and Subscription identity. If either has changed
+or cannot be read, it raises `NotificationFailed` with `unavailable` instead of
+using the old discovery results. SDK recovery does not repeat discovery. The
+caller must create a new wrapper for the replacement Session. These checks do
+not make the final identity check and the event handler invocation atomic.
+
+Creation registers a nonpublishing Subscription before creating its event
+MonitoredItem and retains the returned Subscription ID and Session token.
+The wrapper validates the MonitoredItem Service, operation and `EventFilter`
+select-clause results. A null filter result is accepted. A rejected common field
+prevents creation. `Epoch` and `MetaEpoch` are required when the discovered
+EventTypes need them. Rejections of other fields are available in
+`FilterIssues`, including the field name, index, native status and diagnostic
+information. If a selected field is unavailable for an individual event, the
+wrapper reports the field and native status through `NotificationFailed`
+instead of delivering an incomplete event.
+The SDK updates its local publishing state without exposing an uncertain
+publishing result, so the wrapper repeats the enable request with the retained
+token and requires a Good result before returning. The SDK's first publishing
+request is not token-pinned and can race Session recovery.
+If MonitoredItem creation or publishing fails, cleanup is attempted without
+the caller's cancellation token. When cleanup also fails, an `AggregateException`
+retains both errors. If an ID was observed, its `Exception.Data` contains the
+`OpcUa.SubscriptionId` and an `OpcUa.PendingSubscription` wrapper that the
+caller can stop again while the original Session remains available. Cancellation
+remains an `OperationCanceledException`, with a cleanup failure retained under
+`OpcUa.SubscriptionCleanupFailure` and, when available, the same pending metadata.
+If the creation response is lost before the ID is known, the exception has
+`OpcUa.SubscriptionCreationOutcomeUnknown` set to true. A remote Subscription
+may then remain until its lifetime expires or the Server removes it.
+The connection remembers each event Subscription ID it observes, including IDs
+from failed setup, for the lifetime of the connection. The default limit is
+65,536 distinct IDs. An `OpenAsync` overload accepts a different positive limit.
+When the limit is reached, creation reports `limit_exceeded` before sending
+another CreateSubscription request.
+If the Server returns an ID already remembered by this connection, creation
+reports `unavailable` and includes `OpcUa.SubscriptionId`,
+`OpcUa.SubscriptionIdReused` and `OpcUa.SubscriptionCreationOutcomeUnknown`
+in the exception data. The wrapper detaches its local Subscription without
+deleting that ID, because the response may identify an existing Subscription.
+The newly created remote Subscription, if any, may remain until it expires or
+the Server removes it.
+
 Pre-cancelled Subscription removal leaves the Subscription and its notification
-handler intact. The real-server test verifies live delivery after repeated
-pre-cancelled attempts. Once deletion reaches the SDK, a failure or cancellation
-can clear the SDK's local Subscription ID without establishing remote removal.
-The wrapper retains that ID and retries remote deletion before removing its
-local Subscription. Only a Good result or `Bad_SubscriptionIdInvalid` confirms
-the remote Subscription no longer needs deletion; other failures remain
-explicit and permit another attempt. The original native status is retained.
+handler intact. Each deletion request issued by the wrapper carries the retained
+Subscription ID and original Session authentication token. A Good result confirms deletion.
+`Bad_SubscriptionIdInvalid` means the original Session no longer owns that ID,
+which can also indicate a transfer to another Session. Other failures retain
+their native status and permit another attempt while the original Session
+remains available. If the Server still owns the Subscription, notifications can
+continue after a failed deletion.
+After a confirmed removal or loss of ownership, the wrapper detaches and disposes
+the local SDK Subscription without issuing another deletion.
+`OpcUaSessionConnection` keeps the SDK's default Subscription manager and
+guards its unresolved-response path. When neither that manager nor the Session
+can dispatch a response that reaches the guard, the guard ignores a remembered
+event Subscription ID instead of allowing an orphan deletion under the current
+Session. Other unknown IDs still use the SDK's orphan cleanup. The connection's
+`IgnoredEventSubscriptionPublishResponses` counter records responses consumed
+by the guard. Responses discarded earlier by the SDK are not counted.
+A retained reference to the disposed SDK object can still show its old ID and
+`Created` state, but it is no longer in the Session's Subscription collection.
+The guard cannot distinguish an old response from an unrelated Subscription
+that later uses the same ID. It can therefore suppress cleanup for that
+unrelated Subscription, or the SDK can dispatch an old response to a live
+Subscription before the guard sees it. New event wrappers reject remembered
+IDs, but other Session users and SDK recovery are not subject to that check.
+IDs assigned by SDK recreation are not necessarily remembered.
 When the caller's token is cancelled, SDK `Bad_RequestInterrupted` becomes
 cancellation with that token and the native failure retained as its cause.
 Without caller cancellation, the same status remains a native failure.
+If the wrapper observes a changed Session identity or a different native
+Subscription ID before stopping, Stop and Dispose report `unavailable` without
+replacing the retained ID. This also applies when the SDK transferred the
+Subscription. The wrapper does not yet distinguish transfer from recreation.
+It does not delete a recreated Subscription in that case, and the original may
+remain on the Server until its lifetime expires. Session recovery can also race
+the identity checks and local detachment, so the wrapper cannot establish cleanup
+for every creation or recovery race.
 Real-server cases cover one and repeated Service failures, cancellation while
 the server holds the deletion request, an already-removed remote Subscription,
-and subsequent Stop/disposal without another deletion. Retrying deletion does
-not restore event delivery after the SDK has cleared its local Subscription,
-nor establish recovery across a lost or replaced Session.
+Session replacement and first and repeated deletion attempts racing replacement.
+They check that deletion uses the original Session token. Other cases cover
+failed setup, cleanup and cancellation, including a lost creation response.
 Concurrent Stop and Dispose calls await the same deletion task rather than
 returning while deletion is still in progress. The initiating caller's token
 controls deletion; a later caller can cancel its own wait without cancelling
 that deletion. A failed deletion permits a later retry; a completed deletion
 remains completed. A real-server test pauses `DeleteSubscriptions` to verify
-these waiting and cancellation boundaries and exactly one deletion request.
+these waiting and cancellation boundaries. Another holds a Publish response
+until after deletion and verifies that the guard consumes it without a second
+request. A separate test injects a remembered ID into a response after Session
+replacement. It does not establish that a response issued under the old Session
+can arrive after replacement.
 
 A two-server test resolves a caller-authorized metadata-only Resource to an
 exact target Version, reads its FileType bytes, and verifies the selected XID,
@@ -545,15 +1349,184 @@ reports `policy_denied`.
 
 ## Publication snapshots and channels
 
+Loading the Publication model into a Core-only HTTP host exposes its modeled
+collections, not Publication support. The host does not advertise or serve a
+Publication context unless an adapter explicitly configures it.
+
 `PublicationChannelStore` in `XRegistry.Publication.Server` stores exact
-manifest bytes and the supplied objects named by their descriptors. It verifies
-byte size and SHA-256 before commit, rejects a changed object at an existing
+manifest bytes and the supplied objects named by their descriptors. It checks
+the manifest size before parsing and the object size before copying. It
+verifies SHA-256 against the retained copy. Candidate
+validation and storage preparation use independent read-only streams over
+that copy. When publication only needs to verify an existing object, the
+store checks it in chunks without buffering the full document. Replay grows
+its buffer as bytes arrive, up to the pinned size. The store rejects a changed
+object at an existing
 reference, and commits new objects with the channel-head update in one
 `IRegistryPersistence` batch. A channel update must supply the current epoch;
 the publication scope remains fixed after channel creation.
+A persistence provider must implement generation-checked atomic commits to
+support writes. With read-only persistence, the store can open an existing
+head but rejects publication and channel deletion.
 An epoch mismatch raises `PublicationChannelConflictException` with Core's
 `mismatched_epoch` diagnostic and both epoch values. A channel that has not
-been created has comparison epoch zero.
+been created has comparison epoch zero. Zero is not a wildcard for an
+existing head, and there is no unconditional update option. When a valid replacement also changes
+scope, a stale epoch reports the mismatch before the scope check. A stale
+epoch is also reported before prospective storage-access validation or
+extension validation.
+
+The store validates the selected storage access and the complete open record
+before committing. Invalid storage access leaves an existing head and retained
+objects unchanged, or leaves an uncreated channel absent. The store captures
+its access parameters at construction. `PublicationStoredObject` also copies
+the parameters in its supplied descriptor. Later changes to the caller's
+dictionaries cannot change those retained references. The store does not
+authorize the publisher or automatically validate the captured Core graph.
+
+For a manifest with `requiredExtensions`, or when a `candidateValidator` is
+configured, the store checks the channel epoch and releases that persistence
+snapshot before invoking validators. Each required extension must have a
+registered `IPublicationExtensionValidator` and supplied bytes. The validators
+read the candidate manifest, Registry and documents from the supplied objects,
+not from a network binding. Validators for optional extensions are not invoked
+automatically. For `source-snapshot`, at least one required validator must
+implement `IPublicationAtomicSourceCaptureValidator`. The library supplies no
+source-specific provenance validator. The caller must trust its validator to
+check the source evidence. Supplying bytes for another Registry's Version does
+not establish that the referenced Registry can serve those bytes.
+
+The optional `candidateValidator` runs after required extensions, including
+when no extension is required. Cancellation stops waiting for either
+asynchronous validator. A late result cannot open the snapshot or advance
+the channel. A host can use the callback to run the existing captured graph
+checks before publication:
+
+```csharp
+var store = new PublicationChannelStore(persistence, storageAccess,
+    candidateValidator: async (candidate, cancellationToken) =>
+    {
+        await CapturedRegistryReadSource.FromPublicationAsync(candidate,
+            budget: new FederationReadBudget(), cancellationToken: cancellationToken);
+    });
+```
+
+That reader checks model, containment and several metadata constraints. It also
+checks Catalog metadata on every Version whose Resource model explicitly
+declares the exact Catalog compatibility URI, including metadata-only Versions.
+These checks use the Federation work budget and do not contact advertised
+Registries or verify the compatibility declaration. The reader also checks an
+API Group's format when its model singular is `apigroup`, and each `api`
+Version in that Group for a valid format and agreement with the Group. For a
+resolvable API alias, it also checks the target Versions against the referring
+Group. A non-null Group format must be a valid identifier string. It does not
+validate API document languages.
+It checks Message Group selectors and context-free Message
+Version metadata when the corresponding model declares the exact Message
+compatibility URI. It checks local base Message and Schema Resource reference
+types against the captured model and applies owning Message or Endpoint Group
+constraints when both model declarations select that contract. It does not
+resolve referenced Resources, compare a Schema URI with the Resource's
+binding-specific self URL, materialize inherited definitions or verify model
+compatibility.
+For Groups whose model declares the exact Endpoint compatibility URI, it
+checks authored usage, option shapes and templates after excluding contained
+Resource collections. Known media-specific protocols receive their authored
+media checks. HTTP alone does not establish that an Endpoint is for media.
+The reader does not resolve template variables, acquire endpoints or establish
+runtime media compatibility. The direct `CapturedRegistryReadSource`
+constructor does not run these Catalog, API format-identifier, Message or
+Endpoint checks. The reader does not establish complete Core graph or domain
+conformance. The host must await all applicable checks and propagate their
+failures. Omitting the callback leaves graph and domain validation to the
+publisher. A linked
+candidate must supply every associated object the callback reads. This path
+does not fetch missing bytes from the origin.
+
+Candidate validation permits 4,096 Version reads and 64 MiB in total by
+default, including manifest and Registry reads. `maxValidationReads` and
+`maxValidationBytes` configure those limits. `maxDocumentBytes` still limits
+each object. These limits cover reads through the candidate snapshot, not a
+validator's own processing or independently acquired resources. A missing
+candidate object, unsupported extension, failed validator, cancellation or
+exceeded limit prevents the head update. The store rereads the channel after
+validation, so an intervening update reports an epoch mismatch. Validation runs
+once per `PublishAsync` call. Unrelated persistence retries do not rerun it.
+
+`PublicationChannelStore.OpenReadBinding()` creates an in-process
+`IPublicationReadBinding` for the store's captured Registry access context. It
+selects channel scope, head and epoch from one persistence snapshot and verifies
+the retained manifest. An exact Version read opens a persistence snapshot and
+checks the retained reference, byte size and digest. Equivalent encoded XIDs
+match, but identifier case remains significant. The caller owns the returned
+read-only stream, which remains usable after the binding is disposed. A
+selected head remains readable after channel movement, deletion and a durable
+store reopen while its objects remain retained.
+An overload accepts a thread-safe Version policy callback. It checks the
+stored reference before loading retained bytes, after each chunk it buffers,
+and before each read from the returned stream.
+A denial reports `policy_denied`, even when the stream was already open.
+The same callback protects the manifest selected by a channel read, including
+while the store buffers it. If access is denied, the binding does not report
+a head.
+The deployment supplies the revocation state and still authorizes channel
+and Registry access separately.
+Pinned offline bundle replay also accepts a Version policy. It checks the
+stored manifest and every required object before reading and before returning
+the bundle. It cannot revoke bytes already delivered to the caller.
+
+Channel opens, offline replays and binding Version reads check cancellation after
+snapshot acquisition, each retained-byte read and snapshot disposal.
+Cancellation at those points prevents returning a channel, replay bundle or
+Version stream even if persistence returns normally. These reads attempt to
+dispose every opened stream and snapshot. If reading or cancellation fails, a
+later disposal failure is retained on that exception under
+`Publication.StreamDisposeFailure` or `Publication.SnapshotDisposeFailure`.
+When reading succeeds but disposal fails, the disposal failure is reported.
+
+The binding serves only the store's own Registry access context. It does not
+resolve other Registries or expose a network endpoint. The caller must authorize
+each selected channel, Version and referenced Registry, and must route other
+access contexts through separately authorized bindings. The binding does not
+validate the complete captured Core graph.
+
+`PublicationReadClient` checks cancellation after binding acquisition, channel
+metadata and document reads, and disposal of its stream and binding. A binding
+or stream that returns normally after cancellation cannot cause the reader to
+return document bytes. The reader attempts to dispose a binding received after
+cancellation and a stream returned by an interrupted open. If an operation has
+already failed, a later disposal failure is retained on that exception under
+`Publication.StreamDisposeFailure` or `Publication.BindingDisposeFailure`.
+When reading succeeds but disposal fails, the disposal failure is reported.
+
+When an unrelated write changes the persistence generation, the store rereads
+the channel before retrying, and publication also rechecks retained objects. It
+makes at most eight attempts to publish or delete a channel. A changed channel
+epoch reports `mismatched_epoch`. If unrelated writes exhaust the attempts
+while the epoch still matches, the store reports `RegistryConcurrencyException`.
+It does not retry an uncertain commit outcome.
+
+Publish and delete check cancellation after acquiring a persistence snapshot
+and after preparing a commit. If cancellation is observed at either point, the
+store attempts cleanup without committing. Once persistence confirms a commit,
+later cancellation does not report the mutation as uncommitted. If candidate or
+snapshot disposal fails after that confirmation, the store raises
+`PublicationChannelCommittedCleanupException` with the channel identity and the
+cleanup failure. This exception is a `RegistryCommittedCleanupException`. If
+persistence reports a confirmed commit followed by cleanup failure, the channel
+exception retains the persistence exception as its inner exception. The channel
+change remains committed.
+
+When a read, preparation, commit or cancellation has already failed, later
+candidate and snapshot cleanup failures remain on that exception under
+`Publication.CommitDisposeFailure` and `Publication.SnapshotDisposeFailure`.
+If a concurrency conflict has a persistence or engine cleanup failure,
+`RegistryConcurrencyException.HasCleanupFailure` identifies it, and the store
+retains the conflict and does not retry. It also stops when disposing a
+candidate or snapshot after a conflict fails. If the final conflict reread fails,
+its exception retains the original conflict under
+`Publication.PreviousConcurrencyConflict`, and a separate reread-snapshot
+cleanup failure is retained under `Publication.ConflictSnapshotDisposeFailure`.
 
 Manifest and open-record parsers interpret byte sizes and channel epochs as
 exact, non-negative integer values under Core's numeric rules. Decimal and
@@ -563,17 +1536,39 @@ floating-point conversion; fractional and negative values are rejected.
 Parsing retains the received bytes. Equivalent numeric values do not imply
 equal Snapshot IDs because manifest identity covers exact bytes.
 
-Snapshot references use Core's Resource identity comparison, while the
-`manifest` Version ID remains case-sensitive. Accepting an equivalent Resource
-spelling does not rewrite the manifest, descriptor or open record, and does
-not change the lowercase Snapshot ID or digest.
+Reference comparison decodes XID segments once and compares Group, Resource
+and Version IDs case-sensitively. Equivalent percent-encoded spellings identify
+the same entity. Different-case IDs do not. Snapshot Resource IDs must match the
+manifest's lowercase SHA-256 hex value, and the Version ID must be `manifest`.
+Parsing does not rewrite the manifest, descriptor or open record. Captured
+view-Version uniqueness remains case-insensitive.
 
-Publication Git references require complete commit object IDs. OCI references,
-including File OCI layouts, require lowercase SHA-256 digests instead of tags.
-The parsers reject mutable or missing selectors, and the reader checks again
-before opening a binding for a programmatically supplied channel head.
-These checks do not authorize acquisition or select an alternate binding.
-Document-tree and extension bindings retain their own selection rules.
+The channel store keeps case-insensitive uniqueness indexes for its own Group
+and channel identities, while opening and updating a channel requires the exact
+IDs. A conflicting creation cannot replace an existing channel, and a rejected
+case collision does not advance its head or epoch. These indexes do not create or
+validate Core Group entities through `RegistryEngine`.
+
+`DeleteChannelAsync` removes the channel and records its exact decoded Resource
+identity in the same persistence batch. The store rejects recreation of that
+identity, including equivalent percent-encoded spellings, and retains the
+manifest and object bytes. A different-case Resource ID is a distinct identity
+and can be created after deletion. Active sibling IDs remain case-insensitively
+unique. The caller supplies the current epoch, and a stale deletion leaves the
+channel unchanged. This operation does not delete a Core Resource or enforce an
+adapter's authorization policy.
+
+Publication byte descriptors using Git require complete commit object IDs.
+Descriptors using OCI, including File OCI layouts, require lowercase SHA-256
+digests instead of tags. The parsers reject mutable or missing selectors, and
+the reader checks again before opening a programmatically supplied channel
+head. These checks do not authorize acquisition or select an alternate
+binding. Document-tree and extension bindings retain their own selection rules.
+
+A channel selection is a Resource reference, not a byte descriptor. It can use
+a Git ref or OCI tag, subject to the selected binding's rules. The open record
+retains that selection and its observed epoch. Replay uses the pinned manifest
+and document descriptors without resolving the channel selection again.
 
 Parsed references and programmatic channel access use the same endpoint
 guard before the binding resolver runs. Endpoints must be well-formed absolute
@@ -592,16 +1587,99 @@ the resolver is not invoked for that access context. Parsed descriptors and
 offline contexts also reject unknown built-in parameters without acquiring the
 referenced object. OPC UA access requires a host-bearing endpoint without a
 query or fragment and a non-empty `registryroot`; optional `applicationuri`
-and `transportprofileuri` values must be absolute URIs. The adapter still
+and `transportprofileuri` values must be well-formed, credential-free
+absolute URIs. The adapter preserves their spelling for endpoint matching. It still
 validates the selected transport and portable NodeId grammar.
 
-`XRegistry.Bindings.OpcUa` does not provide a built-in `IPublicationReadBinding`.
-The generic `PublicationReadClient` accepts a caller-supplied binding resolver,
-but this repository does not implement an OPC UA mapping for the structured
-`head` value in Resource Meta. Under the working draft, an adapter that cannot
-represent Meta extensions or obtain a coherent head must report the operation
-as unsupported or inconsistent rather than substitute the default Version or
-a live view.
+`HttpPublicationReadBinding.OpenAsync` opens one explicitly selected HTTP
+Registry through `HttpFederationReadSource`. HTTP access has no supported
+parameters. `XRegistryHttpClientOptions` supplies destination-scoped credentials
+and network policy. The binding retains the selected endpoint spelling even
+when the HTTP client normalizes the root for requests, and owns its HTTP source.
+A caller can share a `FederationReadBudget` across binding sessions.
+
+The binding reads `scope`, the complete `head` and `epoch` in one HTTP Meta
+response. It reads document bytes by exact Version XID and reports an external
+document redirect as unsupported without fetching its target. The caller owns
+the returned stream, including after the binding is disposed.
+`PublicationReadClient` checks subsequently retrieved bytes against the
+selected descriptors. The Meta response does not establish a Registry-wide
+transaction. The reader copies the channel access parameters before acquiring
+the binding and copies the selected head descriptor before disposing that
+binding. Later changes to those dictionaries cannot redirect retrieval or alter
+the retained open record.
+
+`FilePublicationReadBinding.OpenAsync` requires an explicitly authorized local
+boundary for the selected File endpoint. The access parameters select
+`document-tree` or `oci-layout`. The latter also requires a reference. The
+binding reads channel Meta and exact Version documents through that selected
+source and retains the original access parameters. The caller owns returned
+streams after the binding is disposed.
+
+An OCI layout tag is resolved again when a new binding session opens. Use a
+digest reference when the same OCI root must be selected across openings.
+Missing or changed Version bytes are rejected instead of substituted for a
+pinned descriptor.
+
+`GitPublicationReadBinding.OpenAsync` acquires the selected Git reference using
+the configured transport, credentials and trust options. `OpenSnapshotAsync`
+accepts a caller-acquired snapshot. The caller must authorize the repository and
+acquire the requested mutable ref. Both expose the resolved commit ID and reject
+a complete object ID that does not name that commit. An annotated-tag object ID
+is not a commit pin. SHA-1 snapshots require an independently trusted lowercase
+SHA-256 of the selected `registry.json`. A supplied commitment is checked
+against that root. The binding reads channel Meta and exact Version bytes
+without a checkout. The caller owns returned streams after disposal. These checks
+do not establish authorship or retention of the selected objects.
+
+`OciPublicationReadBinding.OpenAsync` uses a caller-authorized, caller-owned
+Distribution transport for the selected repository. It resolves the
+selected reference once per binding session and exposes the verified root
+digest. Disposing the binding closes its snapshot, not the caller's transport
+or streams already returned to the caller. A later binding session resolves
+the recorded reference again.
+
+Publication scope and provenance URIs are checked as authored absolute
+URIs. Their spelling is preserved for comparison and replay.
+OPC UA Publication references require a portable, non-null Registry root
+NodeId. A decoded namespace URI must be absolute, and its spelling is
+preserved when matching the Session's `NamespaceArray`.
+Optional Application and Transport Profile URIs must be absolute
+and cannot contain credentials.
+MQTT references must name a TLS broker and a concrete `requesttopic`.
+Validating a reference does not open a broker connection.
+`MqttPublicationReadBinding` can use a caller-authorized native reader for
+that exact broker and topic. Supply a model independently verified for
+the selected Registry and its replies. The binding reads Channel Meta or
+an exact Version, checks the returned XID, and never fetches an external
+Document URL. `PublicationReadClient` still verifies the size and digest
+of each retrieved Version document.
+The authenticated broker fixture exercises this path end to end: it reads
+Channel Meta, advances the channel, and reopens the original pinned
+manifest, Registry, and Document through the native host. A same-size
+change to the retained Document fails digest verification.
+
+`OpcUaPublicationReadBinding.OpenAsync` uses a caller-authorized connection and
+type map. Its access context must match the connection's selected endpoint,
+Registry root and any selected application or transport profile. The binding
+does not acquire another connection or choose a fallback.
+If the verified Session is replaced, the binding rejects subsequent reads
+and discards an in-flight result rather than reusing a Session-local root.
+
+For a channel mapped to `MetadataResourceType`, the binding reads `scope`, the
+complete `head` and the Meta epoch from the same pinned `Metadata` file.
+Missing extensions or another metadata-only representation report
+`unsupported_operation`. Invalid metadata is reported as an error. Exact
+Version reads return local FileType bytes only when the selected Version XID
+matches the requested XID. An external document descriptor is not fetched,
+and an alias that selects a different Version XID is rejected.
+
+`PublicationReadClient` can use this binding through its caller-supplied
+resolver and returns the checked open record to the caller. The resolver must
+authorize each referenced Registry independently. Disposing the binding does
+not dispose the connection. The caller retains it until all reads finish.
+This read path does not provide OPC UA Publication writes or a Registry-wide
+snapshot.
 
 A `source-snapshot` manifest must declare at least one included mandatory
 extension. Missing or empty `requiredExtensions` rejects before a channel
@@ -610,12 +1688,82 @@ that an extension retains a source identity or establishes an immutable
 capture guarantee. Generic readers still reject unsupported mandatory
 extension semantics; the parser does not assign a provenance vocabulary.
 
+Setting `requireAtomicSourceCapture` on `PublicationReadClient` or either
+`PublicationPackage` open method rejects `live-observation` and `assembled`
+before acquiring the captured Registry. A `source-snapshot` can be opened
+only when a required extension has an
+`IPublicationAtomicSourceCaptureValidator` registered for its exact URI and
+all required validators succeed. The caller must trust that validator to check
+the source identity and atomic capture evidence. The reader cannot determine
+whether the validator performed those checks, and registering a validator for
+an optional extension does not satisfy the policy. Without this option, the
+reader does not require an atomic capture. The library supplies no
+source-specific provenance format or validator.
+`PublicationReadClient` and `PublicationPackage` check all required extension
+sizes before reading the Registry, including required atomic capture provenance.
+If the caller denies access to any required extension Version, the reader
+also stops before opening the Registry. It rechecks all required extension
+permissions after reading the Registry, before opening any extension.
+An offline package must also index every required extension before the reader
+opens the Registry, even when the package is `linked`.
+
+Federation's ordinary publication preparation APIs emit `live-observation`,
+even when the package is offline-complete or records pinned composition inputs.
+Use `PrepareSourceSnapshotOffline` only for an authorized producer view
+configured with exactly one immutable source. A multi-source view does not
+qualify even if only one source returned data. The method checks the
+captured source context against the expected context and retains the caller's
+nonempty provenance bytes under the named required extension. The encoder
+is called only after the scope, storage reference, and extension URI pass
+syntax checks and the producer reserves one object and at least one byte
+for the evidence. It receives the publication scope, exact Registry descriptor, and Version
+associations so its evidence can bind the immutable source to this specific
+output. The trusted validator must check
+that binding using the selected provenance format. Neither the method nor
+the manifest label authenticates the evidence. Preparation charges work for
+hashing the retained bytes and for comparing objects that share a digest.
+
 `PublicationReadClient` accepts explicit `IPublicationExtensionValidator`
 registrations, keyed by exact extension URI. It retains the registrations at
 construction and checks that every required extension is supported before
 acquiring the captured Registry or extension documents. Duplicate registrations
 reject rather than replacing a validator. Registering a validator does not
 cause an optional extension to be interpreted.
+
+When a caller requests a specific profile, pass its extension URI in
+`requiredProfileExtensions` and register its validator. For example, use
+`WotPublicationClosure.ExtensionUri` with a trusted `WotPublicationGraphValidator`.
+Online and offline opens reject a selected snapshot that omits the extension
+or declares it only as optional, before opening its Registry Document.
+This request applies to the selected snapshot, not to constituent manifests
+retained for composition.
+
+Hosts can also give `PublicationReadClient` a thread-safe `canReadVersion`
+policy for exact Version references. The reader checks it before binding
+acquisition, before and after each stream read, and before returning checked
+bytes. If access is revoked during an incomplete read, the reader reports the
+denial rather than the size mismatch.
+A revoked read reports `policy_denied` and never reopens the channel or
+substitutes another Version. This is separate from the binding's own
+authorization and cannot revoke bytes the caller already received.
+Before returning a newly opened snapshot, the reader rechecks its manifest,
+Registry, and required extension references after validation completes.
+It also checks access between required extension validators, so a revocation
+of the manifest, Registry, or extension being validated stops admission
+before the next extension is opened.
+Later Document and extension reads check the same context before opening
+the object and before returning its bytes. Copies of the retained manifest
+and Registry bytes also check the full context.
+An alternate binding mapping checks access to all alternate Version references
+before opening any and again before returning the mapping. It checks the
+original retained context throughout verification, so alternate access does
+not bypass revocation of that context.
+Composition input reads recheck the original retained context throughout
+acquisition, including between policy, Model, and constituent reads. They
+recheck the composition definition and admitted constituents before returning
+combined inputs.
+Reconstructed producer views also recheck the composition definition before
+serving a new result, including model-only reads that open no constituent.
 
 For each required extension, the reader verifies the descriptor's size and
 digest, then awaits its validator with those exact bytes and the pinned
@@ -627,21 +1775,344 @@ validator returns normally after cancellation.
 
 `PublicationPackage.OpenDirectoryAsync` and `OpenSnapshotAsync` accept the same
 registrations and use the same validation path with local verified objects.
+A supplied `canReadVersion` policy applies before reading each local object,
+before returning the package snapshot, and when replaying retained objects.
+Package completeness does not grant a retention lease.
+Federation sources built from a Publication snapshot recheck that policy
+before returning a retained exact Document or Registry metadata; they do not
+reopen the binding. Asking an opened snapshot for a new copy of its exact
+manifest or Registry bytes also rechecks access.
+A producer view backed by a captured Publication rechecks access before
+serving cached Registry metadata or exact Documents.
 A linked package cannot omit a required extension merely because optional
 document bytes may be absent. Unknown required extensions still reject before
 Registry or domain object reads. This registration path does not itself
 implement WoT closure or source-snapshot provenance validation; those require
 validators for the selected domain contracts.
+`WotRegistryResolver.ReadCapturedThingModelVersionLineageAsync` gives a
+Producer the exact retained Document bytes for a selected Thing Model Version
+and its Core `ancestorid` chain, nearest first. It does not choose the default
+Version, follow `tm:extends`, or acquire a missing Document from a live source.
+The object budget is checked before each read, and the result byte limit
+applies to the combined length of every Document in the lineage.
+`ValidateCapturedThingModelVersionStructureAsync` uses those exact
+Versions and a captured graph to reject affordance removal
+and new mandatory affordances relative to any ancestor.
+Callers can supply the graph, or supply captured contexts and exact-Version
+`DocumentBase` associations so the validator builds the graph from the
+retained lineage. The latter requires a retained base on each Document.
+When a captured Registry has a Publication policy, the Versions used
+from it must remain authorized. The validator checks dependency Versions
+before use and again before returning, using the policy source retained
+when each captured node was resolved. This includes observed submodels
+that did not need a structural comparison. It does not reopen bindings.
+Graph capture does not merge otherwise identical Version nodes obtained
+under distinct retained Publication policies.
+The validator checks
+that every ancestor's authored root `@type` is retained after JSON-LD
+expansion. The check compares affordances that have one declaration on
+each Version's captured extension chain and that do not overlap an
+ordinary reference in their declaring model. References scoped to a different
+authored affordance do not disable comparison, even in another model on the
+extension chain. References outside known affordances can still affect the
+comparison. Inherited declarations use their own
+document's JSON-LD scope.
+For scalar overrides on an extension chain, when ordinary references do not
+overlap the property, the check compares the base type and merges replacements
+that preserve the authored member name and its expanded meaning. It also checks
+new scalar constraints that have no inherited declaration of the same expanded
+term. If a presentation annotation shadows a constraint under the same name,
+the check does not assume the inherited constraint still applies. For these
+scalar properties it also retains local URI variable schemas from each layer.
+Repeated local declarations use the same bounded scalar merge as repeated
+root declarations. Other repetitions retain the name without assuming a
+merged schema. An override that reuses the same authored name for a URI
+variable map and another member falls outside this comparison.
+Scalar constraint overrides also retain inherited property access and Form
+operations unless an override shadows the declarations needed for comparison.
+For array properties, the bounded check compares length overrides and a new
+`items` declaration when no inherited one exists. Item schemas use the
+JSON-LD scope of the layer that declares them.
+For object properties, the check compares newly declared members in the
+layer that defines them, and checks additions to the required-name list.
+It also compares inherited property access and Form operations for these
+member overrides.
+For bounded scalar, array, and object overrides, the check retains inherited
+semantic types when a later layer leaves `@type` alone or supplies the same
+expanded type set. It does not infer a merged type set otherwise.
+It does not interpret overrides that replace an inherited member schema or
+change the authored spelling of an inherited `properties` or `required` term.
+Adding recognized presentation annotations or replacing them without changing
+their expanded meaning does not hide inherited DataSchemas or access and
+operation declarations on properties, actions, or events. A member that shadows a differently mapped inherited
+member is not treated as presentation-only.
+For imported properties, the check follows captured `tm:ref` chains and
+compares the terminal DataSchema in its declaring scope. It applies
+scalar constraint replacements and removals when the authored member
+name and expanded meaning match an existing terminal member. For a pure
+import whose terminal target is a directly authored property, the check
+also compares declared access, recognized Form operations and semantic
+types. These additional comparisons do not apply to patched imports.
+It checks primitive DataSchema type changes on
+otherwise unconstrained properties with recognized expanded types: an
+`integer` can widen to `number`, but not the reverse. For `number`
+and `integer` properties with no other constraints, it compares expanded
+numeric bounds, including whether each boundary is inclusive. Integer
+bounds compare the allowed whole numbers, including when a Version widens
+the type from `integer` to `number`. For strings with no other constraints,
+it checks `minLength` and `maxLength`; an omitted minimum is equivalent
+to zero. When an ancestor declares scalar `enum` or `const` values, the
+check selects those admitted by its type and bounds, then checks each
+against the candidate's constraints. The finite-value check also covers
+`multipleOf`. Both integer ranges and number ranges can include
+`multipleOf`. The candidate must preserve the admitted endpoints and
+spacing of the ancestor's values, with exact decimal arithmetic. A change
+from `number` to `integer` preserves the type for this comparison only
+when the supported ancestor constraints admit no fractional values.
+Changing to a disjoint type is rejected when the supported constraints
+establish that the ancestor admits at least one value. For objects, the
+check looks for an admitted value for each required member. For arrays,
+it checks that the shortest allowed array can satisfy its item schema
+or the corresponding declared tuple positions.
+The check compares scalar `enum` and `const` with or without a declared
+type. When the candidate adds a finite set, the check compares it against
+numeric ranges, booleans, null, and strings with or without length bounds.
+Untyped value sets containing arrays or objects remain outside this check.
+Recognized WoT titles, descriptions, and DataSchema defaults, including
+aliases, do not prevent these comparisons. Other properties can still make
+the DataSchema comparison unsupported. For `oneOf` with distinct JSON
+types, the check compares alternatives by type, not position. It also
+checks changes between such a `oneOf` and a single supported type or an
+untyped scalar value set.
+For overlapping branches that each declare a finite scalar set and no
+additional semantic type, the check compares values that match exactly
+one branch. Other overlapping alternatives remain outside the check.
+Forms, security declarations and URI template variables do not disable
+comparison of directly declared property value constraints. URI variables
+on the base property also do not hide supported scalar inheritance overrides.
+The check compares root URI variable schemas declared once across the
+captured extension chain.
+If a root URI variable map or named DataSchema map shares an authored name
+with a differently mapped member in another layer, the check defers that map
+comparison rather than assuming the inherited declarations still apply.
+For repeated root variables in the same authored map, it compares supported
+scalar overrides that preserve existing constraint names or add a new
+expanded constraint term. Other repetitions retain the variable name without
+comparing the merged schema. For comparable affordances, it checks
+local variable schemas and uses the known root map for names without a local
+declaration.
+For object properties with no other constraints, the check rejects removal
+of a declared member or addition of a mandatory member. Adding a mandatory
+member does not narrow an ancestor object schema already proven to admit no
+values. An unknown required schema is not proof of an empty object schema.
+The check also rejects
+a new member schema that excludes values the ancestor's open object
+accepted for that member, even if the ancestor already required it. It checks
+supported scalar and array-length constraints in nested object member
+schemas, using their own JSON-LD scope and a shared depth budget. It also
+compares expanded semantic types at those schema positions and at supported
+array item, payload and named schema positions. It checks length bounds
+for arrays with a single `items` schema, tuple items, or no item schema.
+Reducing `maxItems` does not narrow an ancestor array if a supported item schema
+is proven to admit no values and already prevents longer arrays.
+Neither length bound narrows the ancestor if such a schema makes its required
+item prefix impossible. The same check applies to nested arrays with a
+positive minimum length; a nested array that allows `[]` is not empty as a
+value domain.
+It compares homogeneous item schemas unless the ancestor cannot admit any
+items. If either Version declares
+tuple items, it compares declared positions that a valid ancestor array can
+reach. When the ancestor declares a tuple, the check also rejects new
+constraints on reachable positions beyond its prefix, whether the revision
+extends the tuple or replaces it with a single `items` schema.
+A shorter tuple or a tuple replacing a homogeneous schema cannot remove an
+item schema at a position the ancestor could reach.
+The check uses the ancestor's length bounds and known admissible item values.
+A minimum length larger than the tuple's declared prefix is
+not, by itself, proof that the array admits no values. The check still compares
+reachable positions in that prefix.
+If the ancestor permits nonempty arrays, removing its item schema is
+rejected. If a provably empty item schema makes the ancestor's nonempty arrays
+impossible, removing the item schema does not trigger that check.
+Introducing a recognized item type is also rejected where the
+ancestor allowed unrestricted items at that position.
+An empty property or nested DataSchema is unrestricted. A schema without a
+specific type and with only recognized non-value annotations, such as a
+default, is also unrestricted. Replacing it with a recognized type or a disjoint
+`oneOf` that excludes a JSON type is narrowing. Even when all JSON types
+are present, supported bounds, finite value sets, object member constraints,
+or array item constraints can narrow a branch.
+The same schema comparisons apply to action inputs and outputs and event
+subscription, notification, response, and cancellation
+schemas, including supported `tm:ref` imports within a payload slot.
+Removing a previously declared payload schema is rejected. References
+that import an entire action or event without merge-patch fields are
+checked when their terminal target is a directly authored affordance
+of the same kind. The check uses that target's JSON-LD scope.
+Named `schemaDefinitions` are compared by name across captured extension
+chains. Each definition uses its declaring scope, including supported
+`tm:ref` imports, and sibling references do not prevent comparison.
+For imported named and payload schemas, the check compares semantic types
+in the terminal schema's own scope.
+References that replace the entire model or schema map remain outside
+the check. Extension layers cannot replace an inherited name.
+The check also rejects new `readOnly` or `writeOnly` restrictions and loss
+of declared `observable` support on directly authored properties. It
+compares recognized operations across an affordance's Forms, including
+[TD 1.1 operation defaults](https://www.w3.org/TR/wot-thing-description11/#sec-default-values)
+for Forms with a concrete target. It does not infer operations for incomplete
+Forms or compare endpoints, general merged overrides, other schema
+constraints, or inherited root types. It matches submodels by a unique
+`instanceName` across each Version's captured extension chain and compares
+affordance membership and authored root types on the exact child models.
+Each matched child uses the same supported affordance and named schema
+checks as the main model, including supported extensions and imports.
+The comparison follows nested matches within the shared depth and hop
+limits. It does not match unnamed, ambiguous, or removed submodels.
+
+`WotPublicationClosure.ReadAssociatedAsync` checks the closure record against
+the selected manifest: every entry, binding source, and binding target must
+name an exact Version with an associated document. Before retrieval, the
+reader charges one request, one object, and the declared extension size to
+the supplied read budget. This check alone does not
+verify authored reference occurrences or establish domain completeness.
+`WotPublicationGraphValidator` checks the supplied closure bytes against
+the manifest's size and digest before building the graph. Those bytes count
+against the same byte budget the graph builder uses.
+`ValidatePublicationGraph` checks an independently established graph
+against the closure bindings and verifies each graph node's bytes and
+document base against its exact manifest association. The resolved Version's
+digest must agree with the digest in that association.
+Entries and edge endpoints must use the same graph nodes that undergo these
+checks; an identical XID does not authorize replacing a node. Each node's
+XID must identify the Version and Resource that own its Document. Every graph
+node must be a closure entry or reachable by following outgoing dependency
+edges from an entry. Each node must have exactly the outgoing edges in its
+source-derived inventory of external occurrences. This check compares the
+graph with its inventory; it does not rediscover references from the bytes.
+An edge must target the inventoried captured Registry and Resource. For a
+Resource alias, the captured `xref` identifies the Document owner. If the
+URI identifies an exact Version, the edge must target that Version.
+When opening a snapshot, `WotPublicationGraphValidator` also checks the
+graph against the snapshot's retained Registry model and Version metadata.
+A manifest association alone does not establish an exact Version's existence
+or the identity of the Resource that owns the Document.
+When a reader has a Version policy, closure entry and binding Documents
+and the closure record itself must remain authorized across graph construction
+and projection validation. `ReadAssociatedAsync` also checks these permissions
+without reading the associated Documents.
+When a node supplies a media type, the validator rejects malformed types
+and the standard media type for the other WoT Resource kind. It does not
+verify deployment registration of alternative media types.
+Producers can use `WotPublicationClosure.Encode` to author the record from
+independently discovered occurrences and their exact selected Versions.
+Encoding checks retained Publication access before returning the record.
+`ProducerPublicationCapture.PrepareWotClosureOffline` retains that record as
+a required extension and checks graph nodes against the captured manifest.
+Each graph node's WoT Resource kind and `wotid` must also agree with the
+retained Registry model and exact Version metadata. When both supply a media
+type, their types and parameters must agree. The WoT Version profile must
+match, and Incremental Versions must preserve their exact compatibility line.
+A Version that declares `format` in the retained Registry must use
+`JSON-LD/1.1`, compared case-insensitively.
+If the exact Document declares an `id`, it must match the Version's `wotid`
+verbatim.
+An authored `version.model` (TM) or `version.instance` (TD) must match the
+exact Version ID if it is a canonical positive integer in the Incremental
+profile or a valid SemVer in the SemVer profile. Authored revisions that
+exceed Core's ID length limit or include SemVer build metadata are rejected.
+When retained metadata declares `versionorigin`, it must
+agree with whether the Document provides a revision under that profile.
+A SemVer Version marked `generated` must use `0.0.0-N` with a canonical
+positive integer `N`. The validator does not reconstruct which `N` was
+available when the Version was created.
+For a materialized composition, `PrepareComposedWotClosureOffline` includes
+both records and leaves the composition extension optional.
+When the graph contains projection plans, use
+`PrepareValidatedWotClosureOfflineAsync` or
+`PrepareValidatedComposedWotClosureOfflineAsync` instead.
+The host must still enforce domain admission before advancing a channel.
+Hosts can opt in to `WotPublicationGraphValidator` for required closure
+extension admission. The host supplies an independently captured graph for
+the selected snapshot and must enforce its domain and projection rules.
+For consumers, `WotPublicationGraphValidator.ForBoundSources` verifies
+authored occurrences from retained inputs before following the exact Version
+pins, without selecting a new default. Reference pointers retain their authored
+location, including `@nest` paths, while type checks apply to the expanded node.
+To admit snapshots containing projection
+plans, use `ForBoundSourcesWithProjectionValidation` and supply an ordinary WoT
+validator. Neither mode is registered by default.
+`WotPublicationGraphInputs.FromSnapshotAsync` builds those retained inputs
+from the selected Publication and caller-selected entry Versions. Extra URI
+associations and JSON-LD contexts must come from independently retained input;
+the helper snapshots the supplied context map before reading the Publication
+and does not fetch another Registry or a remote context.
+JSON-LD input keeps timestamp-shaped strings as strings, without normalizing
+their spelling or offset before expansion.
+The reader applies the session's JSON depth limit when parsing input and
+checks expanded values against the same limit before cloning or serializing.
+It validates each captured context's base URI before parsing or caching the
+context.
+The validator reuses the already checked Registry when inputs were captured
+from the same snapshot with its supplied budget.
+If a graph Document came from a different opened Publication, the validator
+also checks that Publication's retained context and exact Version access
+before using the graph and again before accepting it. Producer preparation
+performs the same checks before returning a candidate.
+After graph verification, `SelectGraphProjectionAffordancesAsync` uses the
+graph's exact projection source Versions to select affordance membership.
+It rejects a missing source edge instead of selecting another Version. It
+rechecks retained Publication access for the plan and the sources it visits.
+It does not produce a final resolved TD or TM. Bound consumer admission runs
+this membership check before accepting a required WoT closure extension.
+
+For a WoT publication closure, producer preparation and bound consumer
+verification check the exact bytes of each graph document. Link discovery
+recognizes relation, href, minimum-version, and compatibility-line members
+contributed by JSON-LD `@nest`. It rejects competing floors or lines on the
+same link. The
+closure key still identifies the original link object, while exact href
+validation uses the authored object containing the href. A Thing Description
+or Thing Model must include `https://www.w3.org/2022/wot/td/v1.1` in its
+top-level `@context`. Explicit resolved Thing Description publication also
+requires this context. A captured-model producer checks these same markers on
+every reached source Document before deriving the view. A Thing Model must
+include `tm:ThingModel` in its top-level `@type`, and that term must expand to
+the WoT Thing Model IRI in the captured context. These checks do not replace
+WoT format validation or change what generic Registry storage accepts.
+When the closure supplies a Document or Version media type, it must be
+`application/json` or an `application/*+json` subtype. The media type for the
+other WoT Resource kind is not accepted.
+
+For Thing Model lookup within one captured Group, use
+`WotRegistryResolver.ResolvePreferredThingModelAsync` to rank candidates after
+checking writer trust. Supply a writer policy based on the captured source and
+Resource XID, not on authored provenance fields. Both an alias and its target
+must pass that policy. An optional canonical URL policy breaks maturity ties
+using URLs you already trust. The resolver does not fetch those URLs. If
+preferences are equal, lookup reports ambiguity. Ordinary lookup does not rank
+competing Resources.
 
 Opening a channel reads the retained manifest and checks its descriptor, scope
 and completeness. Offline replay is limited to `offline-complete` manifests,
-which must supply every referenced object; replay verifies each object again
-and returns the original manifest and object bytes. Durability depends on the
-selected persistence provider. The store does not resolve external references
-through binding adapters.
+which must supply every referenced object. Replay verifies each object again
+and rechecks access after each chunk and before returning the bundle.
+Replay retains the verified bytes without copying each object again.
+Public byte accessors return independent copies. Passing a retained open
+record to `ReplayOfflineBundleAsync` selects its exact snapshot without
+reopening the channel, even after the channel moves or is deleted. Replay
+rejects mismatched context, missing objects and records with constituent
+sources. It does not substitute the current head. Replay checks extension
+bytes, but the package reader validates required extension semantics when the
+package is opened. Durability depends on the selected persistence provider.
+The store does not resolve external references through binding adapters.
 
 `PublicationBundle.WritePackageAsync` writes the selected manifest and required
-objects to a directory containing `publication-package.json`.
+objects to a directory containing `publication-package.json`. It writes from
+the bundle's retained bytes without copying each object into a second buffer.
+It creates each file exclusively. After writing all objects, it moves the
+completed index into place without replacing an existing index. An interrupted
+export can leave object files without a published index.
 `PublicationPackage.OpenDirectoryAsync` reads that package without network
 access. It keeps the selected directory anchored while opening each path,
 rejects symbolic links and Windows reparse points during traversal, and checks
@@ -650,24 +2121,453 @@ from redirecting a read outside the package root. Handle-anchored package reads
 support Windows and Linux x64/arm64. Other operating systems and Linux
 architectures throw `PlatformNotSupportedException`.
 Readers apply object and traversal limits and verify bytes against their
-descriptors.
+descriptors. They check the JSON byte limit before opening manifest and
+composition files. They reuse verified manifest buffers, including those for
+constituents, and return copies through public byte accessors. Readers grow
+object buffers as bytes arrive, up to each declared
+size, rather than allocating the full size from the file length alone. They
+recheck access after each read, before retaining any bytes from that read. After
+validating the package's snapshot manifest, the reader
+checks that all indexed objects referenced by it fit the remaining aggregate
+byte budget together and pass the caller's access policy before opening them.
+It rechecks access during each read. Multiple references to the same
+local file count once and must agree on size and digest. If an indexed object passes those checks
+but its file is missing, opening reports
+`unavailable`; if its bytes have the expected size but a different digest,
+opening reports `digest_mismatch`. Neither case falls back to a live source
+or a newer channel head.
+
+`PublicationOpenedSnapshot.ReadCompositionAsync` verifies the composition
+extension's bytes against the manifest and checks any repeated source list
+against the extension in order. It returns the checked source list and the
+policy and model descriptors. `OpenCompositionInputsAsync` also verifies the
+exact policy and model bytes and opens the pinned constituent snapshots
+without reading their channels. Both definition objects must pass access
+and size checks before the reader fetches either. The reader also checks
+access and size for all constituent manifest pins before opening any, and
+rechecks authorization as it reads.
+The caller must support and interpret the recorded policy and model;
+neither method reconstructs the composed view.
+`OrderedPublicationComposition.OpenViewAsync` checks the composition
+record's declared size against the caller's object limit before reading it.
+The reader checks the source count before decoding individual source pins.
+The record, policy, and model share the caller's byte, request, and object
+budgets. The reader reserves against all three limits together and checks
+that the policy and model both fit before fetching either.
+It reserves source slots and the bytes and requests for all distinct
+constituent manifests before fetching any of them. Materializing a reserved
+source does not consume another slot. Once a constituent manifest is
+verified, the reader reserves the Registry and all mandatory extension reads
+before fetching any of those objects. The same budget does not charge those
+Registry bytes or object slot again when the read source is materialized.
+Document associations are charged before the source reads their bytes.
+Use `PrepareComposedOffline` for a capture already materialized from pinned
+sources. It writes the optional composition extension with the supplied
+source, policy, and model descriptors. Before advancing a channel, the
+store validates any supplied composition record and rejects an
+offline-complete manifest that marks it as required. Retain the inputs separately if
+readers need to reconstruct the view rather than read the materialized copy.
+To export those inputs alongside a retained snapshot, pass the authorized
+reader's `OpenCompositionInputsAsync` result to `WriteCompositionPackageAsync`.
+Open the resulting package with
+`includeCompositionInputs: true` to verify and retain them locally. This mode
+checks the policy, model, and each direct constituent's manifest, Registry,
+documents, and extensions. It checks both definition sizes against the
+per-object and remaining aggregate limits before reading either definition,
+and applies the same limits to each constituent manifest before reading any.
+After validating all constituent manifests, it checks their referenced objects
+against the remaining budget. The reader also checks authorization for each
+batch before opening files in that batch. It does not recursively reconstruct
+constituents.
+
+`OrderedPublicationComposition.OpenViewAsync` reconstructs a producer view
+from the local policy format `urn:xregistry-dotnet:publication-policy:ordered-sources:1`.
+Record the public HTTP Registry `root`, the `registryid`, and `precedence` as
+an ordered array of entries with a zero-based `source` index and unique `name`.
+The recorded `root` must be well formed as written; the reader does not trim
+whitespace or repair invalid escapes.
+Every source must appear exactly once. `precedence`, not the source list,
+decides which source supplies an entire Resource and its Versions. Supply the
+exact view model source, including resolvable local model definitions. This
+format preserves source XIDs and does not support identifier remapping.
+To replay external includes without network access, use the local
+`urn:xregistry-dotnet:publication-model:retained-includes:1` model format.
+The pinned model object contains `format`, the original `sourceUri`, the
+authored `model`, and an `includes` array of `{ "uri": ..., "document": ... }`
+entries. Each URI must be absolute and fragment-free. Missing or duplicate
+documents are rejected. The reconstructed view uses the include-resolved
+source. It compares each constituent's include-resolved source and
+effective model, so local includes can use different layouts without
+losing import identity. This format does not supply missing external
+includes for an individual constituent's captured Registry.
+
+The reader checks both declared byte sizes
+against the Federation object limit before fetching either document. It
+then validates the policy and compiles the model before opening constituent
+snapshots. The same limit applies to constituent manifests and their Registry
+documents.
+
 Limits supplied to `PublicationPackage.Parse` or `OpenDirectoryAsync` also
 govern the captured manifest during replay. Tightened numeric budgets reject
 before accepting its bytes; relaxed budgets remain in effect when opening the
 verified snapshot. Replay uses that checked manifest without a second parse
 under different limits, and rejects unsupported mandatory extensions before
 reading captured Registry or domain objects.
-`PublicationReadClient.OpenRecordAsync` and package readers accept `sources` as
-pinned provenance. They read the materialized top-level snapshot and do not
-fetch or reconstruct constituent sources; source composition remains
-unsupported.
+Use `PublicationReadClient.OpenSnapshotAsync` if you have the exact manifest
+descriptor but no open record. It checks the digest-named manifest Version,
+verifies both descriptors, and returns a record without channel provenance.
+Online reads check the JSON byte limit before opening bindings for manifests
+or composition records. Before opening any constituent, the reader checks
+the declared sizes of all constituent manifests.
+`PublicationOpenedSnapshot.OpenAlternateBindingAsync` checks an explicit
+mapping to a pinned alternate binding. Supply the Version holding the
+Registry JSON and one exact alternate Version for each authored
+`viewVersion` in the manifest. The reader verifies sizes and digests without
+changing the original manifest or selecting a channel. It verifies exact-byte
+Registry and Document pins in chunks without retaining their bodies during
+mapping. If an independently pinned Registry differs from the original pin,
+both must fit the JSON byte limit before the reader opens the alternate binding.
+The returned
+snapshot reads Documents through the alternate binding and verifies the
+bytes again on each read. Extension and composition access still use the
+original references. The open record does not persist the alternate mapping.
+An overload accepts a separately pinned Registry JSON serialization. It
+allows different object member order, whitespace, and equivalent numeric
+spellings, but rejects changes to metadata, models, or array order. It retains
+the original Registry bytes. Mapped Document bytes must still match exactly.
+If several mappings name equivalent alternate Version XIDs, they must agree
+on the byte pin. Conflicting pins and objects above the reader's byte limit
+are rejected before any alternate read.
+Opening a channel also checks the scope syntax and digest-named `head`
+Version before fetching any snapshot object.
+Reopening an existing record checks its manifest pin before contacting the
+binding. When present, channel provenance must name a channel Resource,
+not an object, snapshot, or Version.
+By default, `PublicationReadClient.OpenRecordAsync` and package readers open
+only the materialized top-level snapshot. They do not use repeated `sources`
+to fetch constituents.
+
+`CapturedRegistryReadSource.FromPublicationAsync` reconstructs the captured
+document-view graph from the retained Registry JSON and its model. It validates
+modeled Registry, Group, non-alias Meta and Version attributes, including
+nested values, enumerations, conditional attributes and read-only values.
+Except for document-view omissions, required modeled values and Group-defaulted
+values must already exist when their containing object exists. The reader does
+not insert defaults into the capture.
+Values of type `any` remain opaque. References constrained by `target` are
+checked against the captured model without resolving dangling XIDs.
+Metadata responses use a byte-bounded JSON writer. A collection writes one
+member at a time and returns no partial result if the response exceeds the
+limit. Model and capability responses write the retained JSON values directly
+without building a separate mutable JSON tree.
+Collection label selection requires exactly one match. It charges the shared
+work budget for label keys and the selected value comparisons without building
+a list of matching members.
+
+When no model is supplied, or the manifest is `offline-complete`, the factory
+compiles the retained `modelsource` without external acquisition. If that field
+is explicitly `{}` and the capture includes an effective `model`, the factory
+compiles the effective model and retains `{}` in the model response. A
+supplied model for an offline-complete snapshot must match the reconstructed
+effective model and any nonempty retained source. The reconstruction supplies
+Resource type identity. Missing
+source or external model-document includes reject before domain Documents are
+acquired. Resolving external includes from immutable checked references remains
+unsupported. A linked snapshot can use a caller-supplied compiled model. The
+caller retains its external-include provenance.
+
+Producer capture describes the view's capabilities, not the capabilities of
+its input Registries. An explicitly supplied view capability that advertises
+writes rejects capture before any Version documents are read.
+
+A Federation `model` read on the captured source returns the interpreted model
+and any retained original model source. If Registry JSON lacks `model`, the
+read uses the compiled model without changing the retained Registry bytes.
+Comparing captured model material and constructing this read use the shared
+Federation work budget.
+
+Every captured Group, Resource and Meta must include its ID. Each Version must
+include both its Resource ID and `versionid`. These values must match their
+containing collection keys exactly, including case. The same rule applies to
+alias identity. The Registry must include `registryid`.
+
+For a document-bearing Version, at most one inline, Base64 or external URL
+representation can be supplied. An inline JSON `null` is a Document value;
+null Base64 and URL fields do not supply a representation. The reader checks Base64 syntax
+before acquiring associated Documents. When an associated Document is present,
+its exact bytes must match the decoded Base64 value. An empty Base64 string
+represents empty bytes. Inline JSON is compared by value, ignoring object member
+order and numeric spelling but retaining array order. Inline text is compared
+using its declared charset, or UTF-8 when no charset is declared. Unsupported
+or ambiguous charsets report an unsupported operation when text interpretation
+is needed. JSON comparison accepts UTF-8 bytes. An inline JSON `null` cannot be
+distinguished from an absent representation. Neither an inline value nor a URL
+replaces a missing association, and the original Document bytes are retained.
+When a version access policy is configured, the reader checks every
+association before opening any Document payload. It checks access again
+during acquisition and before returning the captured view.
+
+The `available` capability must include `capabilities`, `entities` and `model`.
+Every available entry must declare `mutable: false`. The reader checks Core
+Boolean and list shapes and required list values, and rejects request wildcards
+in responses. Extension capabilities and additional fields on available entries
+are retained. Each compatibility key must match an enabled format. Matching is
+case-insensitive. `*` matches zero or more characters and `?` is literal. The
+reader does not check whether the original server offered each compatibility
+mode.
+
+Registry, Group, non-alias Meta and Version entities must contain an unsigned
+`epoch` and valid `createdat` and `modifiedat` timestamps. Alias Meta omits
+these target attributes. A Resource can contain its model-defined identity and
+navigation attributes but cannot copy default-Version attributes. Collection
+counts must equal the captured membership as exact unsigned integers, including
+integer-valued decimal and exponent spellings. The reader currently rejects
+Version validation statuses and their reasons. Core explicitly removes the
+statuses in document view, but whether it also removes the reasons remains
+unclear. Identical names within modeled extension values are not treated as
+Version validation fields. These checks occur before associated Documents are
+acquired and do not change the retained Registry bytes.
+
+Each captured Version must have a Boolean `isdefault` that agrees with its
+Resource Meta's `defaultversionid`. A root's `ancestorid` identifies itself.
+Other ancestry links must resolve within the Resource and cannot form a cycle.
+The Version set must satisfy the captured model's retention and single-root limits. For
+`createdat`, `modifiedat` and `semver` modes, ancestry must form a single chain
+ordered by the selected mode. A present, non-sticky default must identify the
+newest leaf. If `defaultversionsticky` is absent, the reader does not infer its
+value. Static `matchversions` attributes are compared across the captured
+Versions using their typed values. For a Resource with multiple Versions, a
+required or defaulted matching attribute must be present when its containing
+object is present. The reader does not reconstruct an omitted value from the
+current model or Group default. The formats of `api` Versions in an `apigroup`
+are compared case-insensitively, including those exposed through a resolvable
+API alias. An `api` Resource in another Group follows its model-declared rules.
+Core document view removes `formatvalidated` and
+`compatibilityvalidated`, so their cross-Version equality cannot be established
+from the captured graph. The reader does not establish Group constraints on
+omitted validation fields, complete Registry configuration semantics or full
+Core graph conformance.
+For an `offline-complete` manifest, the factory rejects a document-bearing
+Version without an association before requesting domain bytes. Aliases use
+their included target's document. Metadata-only Versions need no association.
+A linked snapshot may omit documents. Reads of omitted content return
+`not_found` without acquiring it from the origin. This check does not establish
+domain closure or reconstruct constituent sources.
+
+Captured graphs retain the source identity and `meta.xref` of dangling aliases
+and aliases whose target is another alias. Their metadata remains readable.
+A document-view alias Meta cannot contain target metadata. A logical document
+read returns `not_found` without following a second hop.
+WoT and CloudEvents collection lookup skips these aliases and can select an
+independent matching Resource. A resolvable alias uses one same-type target.
+Two matching Resource identities report ambiguity. Access denial, source
+failure, changed context and cancellation remain errors. A captured URI pinned
+to an unavailable alias does not fall back to another Resource.
+
+`PublicationHttpContext.OpenAdvertisedSnapshotAsync` reads the context Link
+from an HTTP root response using a caller-authorized callback, then verifies
+the bounded open record and its pinned manifest and Registry. The context
+reserves one request and one object together and charges the received bytes
+against the work budget before parsing. The same budget bounds Link field
+enumeration and parsing, including empty fields. If the callback
+denies access, no pinned binding is opened. Cancellation
+stops waiting for the callback without using a late response. This does not certify
+that the projected response or its navigation matches those bytes.
+Both discovery methods check the advertised manifest and Registry Document
+sizes against the object limit and reserve their combined bytes, requests,
+objects, and work together before opening either. After parsing the
+manifest, they apply the same limits to required extensions before reading
+the Registry.
+If the HTTP context callback reports a media type or effective origin, the
+reader checks that it is JSON and that the origin is a credential-free
+HTTP(S) URI without a fragment. The callback still authorizes each redirect.
+Context Link resolution preserves a scoped IPv6 authority and rejects IPv4
+host spellings the URI parser would reinterpret.
+Use `OpenVerifiedAdvertisedSnapshotAsync` with the metadata from the same
+root response to verify that its Registry ID matches the capture. It also
+rejects conflicting `specversion`, `epoch`, `createdat`, and `modifiedat`
+values when both roots supply them. Matching values do not prove equivalence
+for later responses or their navigation.
+Verified reads on an open HTTP source apply the same check to the bootstrap
+root before requesting projected metadata, exports, or Documents.
+`ReadVerifiedPublicationExportAsync` checks the projected graph and inline
+Document bytes before building the returned view. It rechecks access to the
+snapshot and verified Documents before returning that view. Matching metadata
+does not make a malformed retained Document media type valid.
+Verified HTTP Publication reads charge comparisons of retained metadata
+and model values against the source's work budget. They check access before
+and after parsing the retained Registry bytes, without copying those bytes
+for the comparison.
+For exact Version, paged Version collection, and export reads, a supplied
+`isdefault` marker must agree with the captured Resource's default.
+Verified exports also reject collection counts that disagree with their
+inlined maps, in either the retained graph or the HTTP response.
+Scoped collection reads reject inconsistent retained counts, invalid members,
+IDs that differ only by case, and retained XIDs or entity identifiers
+that don't match their positions before fetching any pages.
+A default declared in the retained graph must identify a Version in that
+Resource's captured Version collection. Scoped metadata reads reject an
+inconsistent retained Version collection or malformed retained Document
+media type on a selected Version before fetching the projection.
+Verified raw Document reads also reject an associated Version missing from
+a retained Version collection, or a retained Version whose identity
+contradicts its position, before fetching the Document.
+Malformed retained `contenttype` metadata also rejects the read before
+requesting projected Meta or Document bytes.
+The pinned decoded size must fit the remaining aggregate byte budget before
+the reader checks projected Meta and again before it opens the Document URL.
+It must also fit the result byte limit. An unencoded `Content-Length` is
+checked against the object, result and remaining aggregate byte limits before
+buffering. HTTP Document reads also check those limits as decoded bytes arrive.
+The reader rechecks access after receiving the response headers and checks
+the projected media type and any unencoded `Content-Length` before
+buffering a Document. The decoded body must reach the exact size declared
+by the retained descriptor: the reader stops buffering if it exceeds that
+size and rejects a short body before returning bytes.
+An HTTP context destination cannot include user information, even an empty
+userinfo field. An absolute Link target must include an HTTP authority.
+The loopback fixture follows the projected root's real Link to its
+context endpoint and reopens the exact snapshot the fixture serves.
+
+Use `MapPublicationChannelRedirect` to expose a moving channel root. Supply an
+opener that checks the caller's access and returns the verified channel
+selection. Mount each admitted snapshot under the configured prefix followed by
+its manifest digest, without `sha256:`. The channel returns a noncacheable
+307 redirect that preserves the query. Only the snapshot root advertises the
+context Link. Advancing the channel changes new redirects, not the snapshot
+URLs already returned. Don't reuse a snapshot mount for another snapshot.
 
 `MapPublicationSnapshot` exposes a read-only Core HTTP view for a
 `PublicationOpenedSnapshot`. The caller must build its backend from that
 snapshot's captured Registry bytes and matching model; the mapper cannot verify
-that provenance. It enforces read-only persistence and the open-record
-response-size budget, serves the context at `/.well-known/xregistry-open`, and
-adds the Publication context relation to root responses.
+that provenance. Projected GET and HEAD responses and the context endpoint
+recheck access to the retained manifest, Registry, and required extension
+Versions separately from the backend's HTTP authorization. A recheck does
+not reopen a binding or rerun extension validation. These responses use
+`Cache-Control: private, no-store`.
+The host rejects a captured Registry without a valid `registryid` or with
+an `xid` other than `/`.
+The root advertises the context only when its `registryid` and retained
+root attributes match the captured Registry, even when the capture has no
+Group model. If the projected root includes an `xid`, it must be `/`.
+When the retained model identifies Group collections, the host
+doesn't require their captured maps, counts, or navigation in a standalone
+root response. Returned Groups, Resources, and non-alias Versions in an
+inlined collection must belong to the corresponding captured collection
+and preserve their retained attributes. If the capture omits a modeled
+collection, the projection may show it as empty but can't add members.
+The host rejects invalid members or IDs that differ only by case in the
+captured collection, even when the response returns only a subset.
+If the capture supplies a count alongside a collection map, that count
+must match the captured members.
+A count accompanying an inlined map must match the number of members
+returned in that map, including a filtered subset.
+Inlined Meta for a non-alias Resource also preserves its retained attributes,
+including the default Version ID; the default Version URL may vary by view.
+Direct and inlined Meta must preserve the captured `xref` for aliases and
+must not introduce one for ordinary Resources.
+Standalone reads of modeled Groups, Resources, and non-alias Versions
+also reject successful backend responses for entities outside the capture.
+A standalone Meta response requires its modeled Resource to be in the
+capture. The same membership checks apply when the capture includes the
+Group collection but omits the Model.
+A Version returned through an alias, whether read directly or included in
+a standalone or inlined Version collection, must exist at the captured
+target reached in one hop. Its retained attributes must match the target
+Version, but its `xid` and Resource identifier identify the alias.
+When the captured Registry retains `model` or `modelsource`, the host compares
+the corresponding model endpoint and any inlined copy with the retained
+JSON. Object member order does not matter; an empty Model Source stays empty.
+For `/export` and its equivalent root query `?doc&inline=*,capabilities,modelsource`,
+the host also checks the Registry ID and, when an effective
+Model is retained or can be compiled from the retained Model Source without
+external includes, the case-sensitive Group, Resource, and Version membership
+of its model-defined collections. Supplied counts must match the inlined
+members. Supplied XIDs and entity identifiers must match their positions
+in the graph.
+The host checks retained attributes at each level, including the presence
+of Resource Meta and its default Version or alias selection. A malformed
+retained Document media type prevents export even if the backend repeats it.
+Supplied document-view
+pointers must identify their inlined entities, collections, or default
+Versions rather than a different or omitted target. Binding capabilities
+may differ; the host does not fetch links to check retrievability.
+Exported aliases preserve their reference without including the target's
+Meta attributes or Version collection members.
+The Core backend reports the supplying Versions, original byte lengths, and
+SHA-256 digests for inlined JSON or Base64 Documents, including in retained
+query pages. The projection checks access and integrity before sending a
+response. It uses inline JSON only when the serialized value preserves the
+associated bytes exactly; reformatted JSON and mapped text use exact Base64.
+The host verifies either representation against the same captured association.
+For custom backend
+metadata, the host walks model-defined collections and Versions, verifies
+canonical Base64 and the exact UTF-8 bytes of inline JSON in fixed-size
+chunks. A Resource-level inline value must identify the default Version
+in the capture; the host does not guess an identity
+when the capture has no default. Inline Documents read through an alias
+use the exact Version and access policy of the captured one-hop target.
+A custom backend cannot inline bytes in place of a retained external
+Document URL. Any external Document URL it reports must match the captured
+supplying Version, including when the response projects an alias.
+Nested checks require the retained effective Model or a
+locally resolvable Model Source.
+Standalone Group, Resource, Meta, and exact Version metadata reads also
+check retained attributes when the entity is in the captured graph.
+The host rejects a successful metadata response if the backend reports a
+different entity or collection than the request selected. A supplied
+metadata `xid` or modeled entity identifier must identify the projected
+entity, including in collection members and inlined Meta. A
+Resource API view that reports a default Version must agree with the
+captured Resource Meta and that Version's retained attributes. An alias
+applies this check to the default Version of its captured one-hop target.
+If the capture includes a Version collection, the reported default must
+belong to it. In metadata reads and exports, a supplied `isdefault`
+marker must agree with the captured default selection.
+Standalone reads can omit Document fields that were inlined in the export.
+Collection reads check each returned member against its captured collection
+when that collection is retained. A page or filtered result can return a
+subset, but cannot add or change a captured member. This check does not
+reconstruct an alias's Version collection from its target.
+Version metadata and exports cannot add, remove, or change a retained
+external Document URL. The host checks the reference without fetching it.
+An export must inline an associated Document when its Version has no
+retained external URL. The model-based export check also rejects manifest
+Document associations that do not identify a document-bearing Version in
+the captured graph.
+The backend still authorizes each projected read. If the snapshot has a
+Version policy, the host also checks the retained object for the exact Version
+that supplied a raw Document or redirect, including reads through aliases.
+A custom backend must identify that Version in `RegistryResult.DocumentVersion`;
+the host denies a policy-controlled Document read without a matching
+manifest association. The backend's result path must also identify the
+requested Resource or Version. If the retained graph identifies the requested Version,
+default, or one-hop alias target, the supplying Version must match it even
+when another Version contains identical bytes. For a Group type identified
+by the capture, a Document cannot come from an unrelated Version when the
+requested Resource has no captured selection. A manifest association can't
+substitute for a missing Version in the captured Resource. When a retained
+alias cannot resolve to a Version in one hop, the host rejects a successful Document
+response rather than accepting a substitute. Supplied Document metadata
+headers must agree with the requested XID and selected Version, including
+its epoch when retained. Before serving local Documents
+or their HEAD responses, the host checks the bytes against the association's
+length and digest, and the prepared `Content-Type` against any retained media
+type. Matching declarations do not establish agreement if either uses
+wildcards, repeated parameter names, or parameters without values.
+An external redirect must exactly match the retained, credential-free
+absolute URL, and any Document URL response header must agree with `Location`.
+A local response cannot advertise an external Document URL or replace a
+retained redirect, even if its bytes match the manifest. The host does not retrieve the target or verify
+equivalence of the whole graph. If the open record repeats
+constituent `sources`, use
+`MapPublicationSnapshotAsync`. It checks the repeated list against the
+verified composition record without opening constituent snapshots.
+The mapper enforces read-only persistence and the open-record
+response-size budget, serves the context at `/.well-known/xregistry-open` on
+GET and HEAD (other methods receive 405 with `Allow: GET, HEAD`), and
+adds the Publication context relation only to successful Registry root
+metadata responses to GET or HEAD.
 
 ## No acquisition authority
 
@@ -707,6 +2607,17 @@ working-draft clause coverage, native qualification, or a release claim.
 description Version with one explicitly authorized binding factory. Selection
 uses the existing priority, exact-profile and access-policy rules. The factory
 is called once; its failure never tries another advertisement.
+Access policy evaluates supported candidates, or a specific advertisement
+chosen by position so that an explicit denial remains visible.
+A denied candidate is never contacted. Selection may still use another
+permitted candidate unless the caller chose the denied one by position.
+Cancellation stops selection before the next policy decision or acquisition.
+For Git, the returned source must retain the advertised revision selector
+and mapping path, plus an immutable full commit ID. An omitted path selects
+`xregistry`; an empty path selects the repository root.
+For File, the acquired source must retain the selected layout. For OCI and
+File OCI layouts, it must retain the advertised tag or digest and an immutable
+root digest. A digest selection must resolve to that exact digest.
 
 ```csharp
 // Read the description under catalogContext first; select its explicit or

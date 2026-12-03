@@ -16,6 +16,8 @@ public class OpenUsdModelSharingTests
         var asset = model.Groups["usdassetgroups"].Resources["usdassets"];
         var plugin = model.Groups["usdschemaplugingroups"].Resources["usdassets"];
 
+        await Assert.That(model.Groups.Values.Where(group => group.Resources.ContainsKey("usdassets"))
+            .Select(group => group.Plural)).IsEquivalentTo(["usdassetgroups", "usdschemaplugingroups"], StringComparer.Ordinal);
         await Assert.That(ReferenceEquals(asset, plugin)).IsTrue();
         await Assert.That(plugin.HasDocument).IsTrue();
         await Assert.That(plugin.Attributes["assetidentifier"].Required).IsTrue();

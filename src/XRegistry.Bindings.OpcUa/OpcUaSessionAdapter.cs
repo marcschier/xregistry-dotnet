@@ -12,7 +12,7 @@ using XRegistry.Federation;
 namespace XRegistry.Bindings.OpcUa;
 
 /// <summary>Implements the OPC UA operations used by Registry reads and document replacement.</summary>
-public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
+public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
 {
     private const int MaxSubtypeDepth = 32;
     private const int MaxReferencesPerBrowse = 1_000_000;
@@ -38,6 +38,9 @@ public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
         this.maxReferencesPerNode = maxReferencesPerNode;
         this.maxBrowsePages = maxBrowsePages;
     }
+
+    /// <inheritdoc />
+    public NodeId? SessionIdentity => session.SessionId;
 
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<string>> ReadServerArrayAsync(CancellationToken cancellationToken) =>
@@ -146,8 +149,17 @@ public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
     }
 
     /// <inheritdoc />
-    public async ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
-        CancellationToken cancellationToken)
+    public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
+        CancellationToken cancellationToken) =>
+        IsTypeOrSubtypeAsync(actualType, declaredType, NodeClass.ObjectType, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask<bool> IsReferenceTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
+        CancellationToken cancellationToken) =>
+        IsTypeOrSubtypeAsync(actualType, declaredType, NodeClass.ReferenceType, cancellationToken);
+
+    private async ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
+        NodeClass nodeClass, CancellationToken cancellationToken)
     {
         var current = actualType;
         var visited = new HashSet<NodeId>();
@@ -160,30 +172,35 @@ public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
             if (!visited.Add(current))
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "The OPC UA ObjectType hierarchy contains a cycle.");
+                    $"The OPC UA {nodeClass} hierarchy contains a cycle.");
             }
             var parents = await BrowseOnce(current, BrowseDirection.Inverse, ReferenceTypeIds.HasSubtype,
                 cancellationToken).ConfigureAwait(false);
             if (parents.Count == 0)
             {
+                if (nodeClass == NodeClass.ReferenceType && current != ReferenceTypeIds.References)
+                {
+                    throw new FederationException(FederationErrorCode.InvalidPackage,
+                        "The OPC UA ReferenceType hierarchy is missing a supertype.");
+                }
                 return false;
             }
             if (parents.Count != 1)
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "An OPC UA ObjectType has competing supertypes.");
+                    $"An OPC UA {nodeClass} has competing supertypes.");
             }
-            if (parents[0].NodeClass != NodeClass.ObjectType)
+            if (parents[0].NodeClass != nodeClass)
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "The OPC UA ObjectType hierarchy contains a non-ObjectType supertype.");
+                    $"The OPC UA {nodeClass} hierarchy contains a supertype of a different NodeClass.");
             }
             current = Local(parents[0].NodeId);
         }
         if (!current.IsNull)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded,
-                "The OPC UA ObjectType hierarchy exceeds the subtype-depth budget.");
+                $"The OPC UA {nodeClass} hierarchy exceeds the subtype-depth budget.");
         }
         return false;
     }
@@ -839,14 +856,17 @@ public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
     }
 
     private async ValueTask<IReadOnlyList<Variant>> CallAsync(NodeId target, NodeId method, Variant[] input,
+        CancellationToken cancellationToken) =>
+        (await CallWithStatusAsync(target, method, input, cancellationToken).ConfigureAwait(false)).OutputArguments.ToArray() ?? [];
+
+    private async ValueTask<CallMethodResult> CallWithStatusAsync(NodeId target, NodeId method, Variant[] input,
         CancellationToken cancellationToken)
     {
         var response = await InvokeAsync(() => session.CallAsync(new RequestHeader(),
             [new CallMethodRequest { ObjectId = target, MethodId = method, InputArguments = input }],
             cancellationToken)).ConfigureAwait(false);
-        var result = Single(response.Results, static result => result.StatusCode,
+        return Single(response.Results, static result => result.StatusCode,
             response.DiagnosticInfos, response.ResponseHeader);
-        return result.OutputArguments.ToArray() ?? [];
     }
 
     private static BrowseDescription Describe(NodeId node, BrowseDirection direction, NodeId referenceType) => new()
@@ -863,7 +883,8 @@ public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
     {
         var references = (result.References.ToArray() ?? [])
             .Select(r => new OpcUaReference(Local(r.NodeId), r.BrowseName, r.NodeClass,
-                r.TypeDefinition.IsNull ? null : Local(r.TypeDefinition)))
+                r.TypeDefinition.IsNull ? null : Local(r.TypeDefinition),
+                r.ReferenceTypeId.IsNull ? null : r.ReferenceTypeId))
             .ToArray();
         return new OpcUaBrowsePage(references,
             result.ContinuationPoint.Length == 0 ? null : result.ContinuationPoint.ToArray());
@@ -935,7 +956,7 @@ public sealed class OpcUaSessionAdapter : IOpcUaRegistrySession
         return result;
     }
 
-    private static FederationException StatusFailure(StatusCode status,
+    internal static FederationException StatusFailure(StatusCode status,
         ArrayOf<DiagnosticInfo> diagnostics = default, ResponseHeader? responseHeader = null,
         ServiceResultException? innerException = null)
     {

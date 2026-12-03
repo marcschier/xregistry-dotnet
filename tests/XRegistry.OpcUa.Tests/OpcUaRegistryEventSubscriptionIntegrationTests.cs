@@ -1,24 +1,1356 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Opc.Ua;
 using Opc.Ua.Configuration;
+using Opc.Ua.Identity;
 using Opc.Ua.Security.Certificates;
 using Opc.Ua.Server;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.OpcUa;
+using XRegistry.Bindings.OpcUa.Server;
 using XRegistry.Federation;
+using XRegistry.Publication;
+using XRegistry.Server;
 
 namespace XRegistry.OpcUa.Tests;
 
 public class OpcUaRegistryEventSubscriptionIntegrationTests
 {
+    private const string ChannelMetadataType = "ChannelMetadataType";
     private static readonly byte[] ExpectedVersionDocument = [0x00, 0x7f, 0x80, 0xff];
     private static readonly byte[] InitialWritableDocument = "initial document"u8.ToArray();
+    private const string EventCorrelationId = "integration-interaction";
+    private const string EventSourceUrl = "https://registry.example.test";
+    private const string EventTime = "2026-09-15T12:30:45Z";
+    private static readonly DateTimeOffset FixedEventTime = new(2026, 9, 15, 12, 30, 45, TimeSpan.Zero);
+
+    [Test]
+    public async Task ServerStartupRetriesAnOccupiedLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Server.ExclusiveAddressUse = true;
+        listener.Start();
+        var occupiedPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var attempts = 0;
+
+        await using var server = await InProcessRegistryServer.StartAsync(
+            host: "127.0.0.1",
+            portSelector: () => Interlocked.Increment(ref attempts) == 1
+                ? occupiedPort : InProcessRegistryServer.GetFreePort());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+
+        await Assert.That(attempts).IsEqualTo(2);
+        await Assert.That(new Uri(server.Endpoint).Port).IsNotEqualTo(occupiedPort);
+        await Assert.That(connection.SpecVersion).IsEqualTo("1.0");
+    }
+
+    [Test]
+    public async Task PublicationBindingReadsLiveChannelAndExactVersionAndRetainsConnectionOwnership()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            alternateModelLayout: true, includePublicationChannel: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        var root = $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry";
+        var access = new PublicationRegistryAccess("opcua", server.Endpoint,
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["registryroot"] = root });
+        var wrongAccess = access with
+        {
+            Parameters = new Dictionary<string, string>(StringComparer.Ordinal) { ["registryroot"] = "i=85" }
+        };
+        var typeMap = new OpcUaRegistryTypeMap(
+            new Dictionary<string, NodeId>(StringComparer.Ordinal) { ["departments"] = server.GroupType },
+            new Dictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding>
+            {
+                [("departments", "metadata")] = OpcUaResourceTypeBinding.ForMetadataOnly(server.MetadataResourceType),
+                [("departments", "channels")] = OpcUaResourceTypeBinding.ForMetadataOnly(
+                    new NodeId(ChannelMetadataType, server.GroupType.NamespaceIndex)),
+                [("departments", "artifacts")] = new(server.VersionedResourceType, server.ResourceVersionsType)
+            }, new NodeId("AttributesType", server.GroupType.NamespaceIndex));
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaPublicationReadBinding.OpenAsync(
+                wrongAccess, connection, typeMap, deadline.Token));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+
+        var binding = await OpcUaPublicationReadBinding.OpenAsync(
+            access, connection, typeMap, deadline.Token);
+        await using (binding)
+        {
+            var channel = await binding.ReadChannelMetadataAsync(
+                "/departments/team-a/channels/stable", deadline.Token);
+            await Assert.That(channel.Scope).IsEqualTo("urn:example:release");
+            await Assert.That(channel.Epoch).IsEqualTo(17);
+            await Assert.That(channel.Head.Reference.Version)
+                .IsEqualTo($"/publications/team/snapshots/{new string('a', 64)}/versions/manifest");
+            await using var stream = await binding.OpenVersionDocumentAsync(
+                "/departments/team-a/artifacts/versioned-a/versions/v1", deadline.Token);
+            var actual = new byte[ExpectedVersionDocument.Length];
+            await stream.ReadExactlyAsync(actual, deadline.Token);
+            await Assert.That(actual).IsEquivalentTo(ExpectedVersionDocument);
+            await Assert.That(stream.ReadByte()).IsEqualTo(-1);
+        }
+
+        var specVersion = await connection.Reader.ReadSpecVersionAsync(
+            connection.RegistryRoot, static version => version == "1.0", deadline.Token);
+        await Assert.That(specVersion).IsEqualTo("1.0");
+    }
+
+    [Test]
+    public async Task ServerStartupDoesNotRetryNonCollisionFailures()
+    {
+        var attempts = 0;
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await InProcessRegistryServer.StartAsync(portSelector: () =>
+            {
+                attempts++;
+                throw new InvalidOperationException("port-selection-failure");
+            }));
+
+        await Assert.That(failure!.Message).IsEqualTo("port-selection-failure");
+        await Assert.That(attempts).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ServerStartupReportsRepeatedPortCollisions()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Server.ExclusiveAddressUse = true;
+        listener.Start();
+        var occupiedPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var attempts = 0;
+
+        var failure = await Assert.ThrowsAsync<ServiceResultException>(async () =>
+            await InProcessRegistryServer.StartAsync(
+                host: "127.0.0.1",
+                portSelector: () =>
+                {
+                    Interlocked.Increment(ref attempts);
+                    return occupiedPort;
+                }));
+
+        await Assert.That(failure!.StatusCode.CodeBits).IsEqualTo(StatusCodes.BadNoCommunication.CodeBits);
+        await Assert.That(attempts).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task InlineExportReadsMixedResourceKindsThroughLiveOpcUaServices()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            alternateModelLayout: true, includePublicationChannel: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, modelSourceProperty: "AuthoredModel");
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        var types = new OpcUaRegistryTypeMap(
+            new Dictionary<string, NodeId>(StringComparer.Ordinal) { ["departments"] = server.GroupType },
+            new Dictionary<(string, string), OpcUaResourceTypeBinding>
+            {
+                [("departments", "metadata")] = OpcUaResourceTypeBinding.ForMetadataOnly(server.MetadataResourceType),
+                [("departments", "channels")] = OpcUaResourceTypeBinding.ForMetadataOnly(
+                    new NodeId(ChannelMetadataType, server.GroupType.NamespaceIndex)),
+                [("departments", "artifacts")] = new(server.VersionedResourceType, server.ResourceVersionsType)
+            }, ObjectTypeIds.BaseObjectType);
+        var source = await OpcUaRegistryReadSource.OpenAsync(connection.Reader, connection.RegistryRoot,
+            new("opcua", server.Endpoint), types, deadline.Token);
+
+        var result = await source.ReadInlineExportAsync(ExpectedVersionDocument.Length,
+            ["departments.channels.*", "departments.artifacts.*", "modelsource"], deadline.Token);
+        var registry = result.Metadata.GetProperty("entity");
+        var group = registry.GetProperty("departments").GetProperty("team-a");
+        var channel = group.GetProperty("channels").GetProperty("stable");
+        var artifact = group.GetProperty("artifacts").GetProperty("versioned-a");
+        var version = artifact.GetProperty("versions").GetProperty("v1");
+
+        await Assert.That(channel.GetProperty("meta").GetProperty("scope").GetString()).IsEqualTo("urn:example:release");
+        await Assert.That(channel.TryGetProperty("channelbase64", out _)).IsFalse();
+        await Assert.That(channel.TryGetProperty("versions", out _)).IsFalse();
+        await Assert.That(group.TryGetProperty("metadata", out _)).IsFalse();
+        await Assert.That(version.GetProperty("artifactbase64").GetString())
+            .IsEqualTo(Convert.ToBase64String(ExpectedVersionDocument));
+        await Assert.That(artifact.GetProperty("meta").GetProperty("defaultversionurl").GetString())
+            .IsEqualTo(version.GetProperty("self").GetString());
+        await Assert.That(registry.GetProperty("modelsource").GetRawText()).IsEqualTo("{}");
+        await Assert.That(registry.TryGetProperty("model", out _)).IsFalse();
+        await Assert.That(result.Context.IsImmutable).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ModelSourceReplacementUsesNativeWriteWithoutChangingEffectiveModel(bool secured)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            alternateModelLayout: true, includePublicationChannel: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, requireEncryption: secured,
+            modelSourceProperty: "AuthoredModel");
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        var root = connection.RegistryRoot;
+        using var effectiveBefore = await reader.ReadModelAsync(root, deadline.Token);
+        var writer = new OpcUaRegistryWriter(reader);
+        const string replacement = """{"description":"replacement source"}""";
+
+        if (secured)
+        {
+            await writer.ReplaceModelSourceAsync(root, replacement, deadline.Token);
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(
+                async () => await writer.ReplaceModelSourceAsync(root, replacement, deadline.Token));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        }
+
+        var modelSource = await reader.ReadModelSourceAsync(root, deadline.Token);
+        using var effectiveAfter = await reader.ReadModelAsync(root, deadline.Token);
+        await Assert.That(modelSource.GetRawText()).IsEqualTo(secured ? replacement : "{}");
+        await Assert.That(effectiveAfter.RootElement.GetRawText()).IsEqualTo(effectiveBefore.RootElement.GetRawText());
+    }
+
+    [Test]
+    public async Task NamedGroupCollectionIsReadThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var groups = await connection.Reader.ReadGroupCollectionAsync(connection.RegistryRoot, "teams",
+            server.GroupType, server.GroupCollectionType, deadline.Token);
+        var groupNode = await connection.Reader.ResolveGroupNodeAsync(connection.RegistryRoot, "teams", "team-a",
+            server.GroupType, server.GroupCollectionType, deadline.Token);
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(groupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+
+        await Assert.That(groups.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(groups[0].GetProperty("teamid").GetString()).IsEqualTo("team-a");
+        await Assert.That(groups[0].TryGetProperty("groupid", out _)).IsFalse();
+        await Assert.That(groups[0].GetProperty("xid").GetString()).IsEqualTo("/teams/team-a");
+        await Assert.That(groups[0].TryGetProperty("name", out _)).IsFalse();
+        await Assert.That(groups[0].GetProperty("region").GetString()).IsEqualTo("west");
+        await Assert.That(groupNode).IsEqualTo(server.GroupNode);
+        await Assert.That(resource.GetProperty("schemaid").GetString()).IsEqualTo("schema-a");
+        await Assert.That(resource.TryGetProperty("resourceid", out _)).IsFalse();
+        await Assert.That(resource.GetProperty("xid").GetString()).IsEqualTo("/teams/team-a/schemas/schema-a");
+    }
+
+    [Test]
+    public async Task WildcardDomainMappingFlowsThroughLiveSessionConnection()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            useNamedGroupCollection: true, includeWildcardExtensions: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var contexts = new List<OpcUaPropertyMappingContext>();
+        var client = await OpenEventClientAsync(server, deadline.Token, wildcardPropertyMapping: context =>
+        {
+            contexts.Add(context);
+            return context.Reference.BrowseName.Name is "VendorCode" or "Policy" or "MetaPolicy";
+        });
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var registry = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
+        var group = await connection.Reader.ReadGroupPropertiesAsync(connection.RegistryRoot, "teams", "team-a",
+            server.GroupType, server.GroupCollectionType, deadline.Token);
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+        var meta = await connection.Reader.ReadResourceMetaPropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, deadline.Token);
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
+
+        await Assert.That(registry.GetProperty("vendorcode").GetString()).IsEqualTo("registry-vendor");
+        await Assert.That(registry.TryGetProperty("eventsourceurl", out _)).IsFalse();
+        await Assert.That(group.GetProperty("vendorcode").GetString()).IsEqualTo("group-vendor");
+        await Assert.That(group.GetProperty("region").GetString()).IsEqualTo("west");
+        await Assert.That(group.TryGetProperty("unrelated", out _)).IsFalse();
+        await Assert.That(group.TryGetProperty("groupid", out _)).IsFalse();
+        await Assert.That(resource.GetProperty("policy").GetString()).IsEqualTo("version-policy");
+        await Assert.That(resource.TryGetProperty("metapolicy", out _)).IsFalse();
+        await Assert.That(meta.GetProperty("policy").GetString()).IsEqualTo("meta-policy");
+        await Assert.That(version.GetProperty("metapolicy").GetString()).IsEqualTo("exact-policy");
+        foreach (var owner in new[]
+                 {
+                     OpcUaAttributeOwnerKind.Registry, OpcUaAttributeOwnerKind.Group,
+                     OpcUaAttributeOwnerKind.Resource, OpcUaAttributeOwnerKind.ResourceMeta,
+                     OpcUaAttributeOwnerKind.Version
+                 })
+        {
+            await Assert.That(contexts.Any(context => context.Owner == owner)).IsTrue();
+        }
+        await Assert.That(contexts.Any(context => context.Reference.BrowseName.Name == "EventSourceUrl")).IsFalse();
+    }
+
+    [Test]
+    public async Task BindingNameDomainMappingFlowsThroughLiveSessionConnection()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(includeWildcardExtensions: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var bindingContexts = new List<OpcUaPropertyMappingContext>();
+        var wildcardContexts = new List<OpcUaPropertyMappingContext>();
+        var client = await OpenEventClientAsync(server, deadline.Token, wildcardPropertyMapping: context =>
+        {
+            wildcardContexts.Add(context);
+            return context.AttributeName == "eventsourceurl";
+        }, bindingNameDomainMapping: context =>
+        {
+            bindingContexts.Add(context);
+            return context.Reference.Target.IdentifierAsString == "Registry.DomainEventSourceUrl";
+        });
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var registry = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
+
+        await Assert.That(registry.GetProperty("eventsourceurl").GetString()).IsEqualTo("domain-value");
+        await Assert.That(bindingContexts.Count).IsEqualTo(2);
+        await Assert.That(bindingContexts.All(context =>
+            context.Entity == connection.RegistryRoot && context.Owner == OpcUaAttributeOwnerKind.Registry &&
+            context.AttributeName == "eventsourceurl")).IsTrue();
+        await Assert.That(wildcardContexts.Count(context => context.AttributeName == "eventsourceurl")).IsEqualTo(1);
+        await Assert.That(wildcardContexts.Single(context => context.AttributeName == "eventsourceurl")
+            .Reference.Target.IdentifierAsString).IsEqualTo("Registry.DomainEventSourceUrl");
+    }
+
+    [Test]
+    public async Task ResourceUrlRolesRemainSeparateThroughLiveSessionConnection()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            includeWildcardExtensions: true, includeResourceUrlPair: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var bindingContexts = new List<OpcUaPropertyMappingContext>();
+        var client = await OpenEventClientAsync(server, deadline.Token,
+            wildcardPropertyMapping: context => context.AttributeName == "resourceurl",
+            bindingNameDomainMapping: context =>
+            {
+                bindingContexts.Add(context);
+                return context.Reference.Target.IdentifierAsString.EndsWith(
+                    ".DomainResourceUrl", StringComparison.Ordinal);
+            },
+            resourceUrlMapping: _ => new(OpcUaResourceUrlKind.ProviderLocator));
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var resource = await connection.Reader.ReadResourceProjectionAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+        var version = await connection.Reader.ReadResourceProjectionAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
+
+        foreach (var projection in new[] { resource, version })
+        {
+            await Assert.That(projection.Metadata.GetProperty("resourceurl").GetString()).IsEqualTo("domain-value");
+            await Assert.That(projection.ResourceUrl?.Value).IsEqualTo("opc.tcp://provider.example:4840");
+            await Assert.That(projection.Metadata.TryGetProperty("schemaurl", out _)).IsFalse();
+        }
+        foreach (var owner in new[] { OpcUaAttributeOwnerKind.Resource, OpcUaAttributeOwnerKind.Version })
+        {
+            var contexts = bindingContexts.Where(context => context.Owner == owner &&
+                context.Reference.BrowseName.Name == "ResourceUrl").ToArray();
+            await Assert.That(contexts.Select(context => context.Reference.Target).Distinct().Count()).IsEqualTo(2);
+            await Assert.That(contexts.Select(context => context.Reference.BrowseName.NamespaceIndex)
+                .Distinct().Count()).IsEqualTo(2);
+        }
+    }
+
+    [Test]
+    public async Task ResourceAndMetaExtensionsStaySeparateThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(includeResourceMetaExtensions: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+        var meta = await connection.Reader.ReadResourceMetaPropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, deadline.Token);
+
+        await Assert.That(resource.GetProperty("policy").GetString()).IsEqualTo("version-policy");
+        await Assert.That(resource.GetProperty("schemaid").GetString()).IsEqualTo("schema-a");
+        await Assert.That(resource.TryGetProperty("metapolicy", out _)).IsFalse();
+        await Assert.That(meta.GetProperty("schemaid").GetString()).IsEqualTo("schema-a");
+        await Assert.That(meta.GetProperty("policy").GetString()).IsEqualTo("meta-policy");
+    }
+
+    [Test]
+    public async Task ResourceFixedMappingCollisionIsRejectedThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(includeResourceIdCollision: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+                "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
+    }
+
+    [Test]
+    public async Task FileTypeSizeAndDomainSizeRemainDistinctThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(includeFileNamedExtension: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
+        var resourceBytes = await connection.Reader.ReadFileAsync(server.DocumentFile, deadline.Token);
+        var versionBytes = await connection.Reader.ReadFileAsync(server.DocumentVersionFile, deadline.Token);
+
+        await Assert.That(resource.GetProperty("size").GetString()).IsEqualTo("domain-size");
+        await Assert.That(version.GetProperty("size").GetString()).IsEqualTo("domain-size");
+        await Assert.That(resourceBytes).IsEquivalentTo(InitialWritableDocument);
+        await Assert.That(versionBytes).IsEquivalentTo(InitialWritableDocument);
+    }
+
+    [Test]
+    public async Task ConditionalDefaultAttributesUseLogicalVersionThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(includeConditionalModel: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
+
+        await Assert.That(resource.GetProperty("isdefault").GetBoolean()).IsTrue();
+        await Assert.That(resource.GetProperty("size").GetString()).IsEqualTo("domain-size");
+        await Assert.That(version.GetProperty("isdefault").GetBoolean()).IsTrue();
+        await Assert.That(version.GetProperty("size").GetString()).IsEqualTo("domain-size");
+    }
+
+    [Test]
+    public async Task SameNamedDataVariablesDoNotReplacePropertiesThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            includeFileNamedExtension: true, includeDataVariableDecoys: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
+
+        var rootReferences = await connection.Reader.BrowseAllAsync(connection.RegistryRoot, deadline.Token);
+        var resourceReferences = await connection.Reader.BrowseAllAsync(server.DocumentFile, deadline.Token);
+        var registry = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
+
+        await Assert.That(rootReferences.Count(reference => reference.BrowseName.Name == "SpecVersion" &&
+            reference.ReferenceType == ReferenceTypeIds.HasProperty)).IsEqualTo(1);
+        await Assert.That(rootReferences.Count(reference => reference.BrowseName.Name == "SpecVersion" &&
+            reference.ReferenceType == ReferenceTypeIds.HasComponent)).IsEqualTo(1);
+        await Assert.That(resourceReferences.Count(reference => reference.BrowseName.Name == "ResourceId" &&
+            reference.ReferenceType == ReferenceTypeIds.HasProperty)).IsEqualTo(1);
+        await Assert.That(resourceReferences.Count(reference => reference.BrowseName.Name == "ResourceId" &&
+            reference.ReferenceType == ReferenceTypeIds.HasComponent)).IsEqualTo(1);
+        await Assert.That(registry.GetProperty("specversion").GetString()).IsEqualTo("1.0");
+        await Assert.That(resource.GetProperty("schemaid").GetString()).IsEqualTo("schema-a");
+        await Assert.That(resource.GetProperty("size").GetString()).IsEqualTo("domain-size");
+        await Assert.That(version.GetProperty("schemaid").GetString()).IsEqualTo("schema-a");
+        await Assert.That(version.GetProperty("size").GetString()).IsEqualTo("domain-size");
+    }
+
+    [Test]
+    public async Task CustomHasPropertySubtypeIsResolvedThroughTheOpcUaSessionAdapter()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(
+            includeDataVariableDecoys: true, useCustomHasPropertySubtype: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        var customType = new NodeId("CustomHasProperty", connection.RegistryRoot.NamespaceIndex);
+        var references = await connection.Reader.BrowseAllAsync(connection.RegistryRoot, deadline.Token);
+        var registry = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
+
+        await Assert.That(references.Count(reference => reference.BrowseName.Name == "SpecVersion" &&
+            reference.ReferenceType == customType && reference.TypeDefinition == VariableTypeIds.PropertyType))
+            .IsEqualTo(1);
+        await Assert.That(references.Count(reference => reference.BrowseName.Name == "SpecVersion" &&
+            reference.ReferenceType == ReferenceTypeIds.HasComponent)).IsEqualTo(1);
+        await Assert.That(registry.GetProperty("specversion").GetString()).IsEqualTo("1.0");
+    }
+
+    [Test]
+    public async Task SinkMaterializesCanonicalEventFieldsAndOptionalEpochRules()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var routes = new TestEventRouteResolver(server.RegistryRootState);
+        var cases = new[]
+        {
+            ("io.xregistry.registry.created", "/", Data(epoch: 1u), true, false, false),
+            ("io.xregistry.registry.updated", "/", Data(epoch: 2u, changed: ["name"]), true, false, true),
+            ("io.xregistry.registry.deleted", "/", null, false, false, false),
+            ("io.xregistry.model.updated", "/model", null, false, false, false),
+            ("io.xregistry.modelsource.updated", "/modelsource", null, false, false, false),
+            ("io.xregistry.capabilities.updated", "/capabilities", Data(changed: ["pagination"]), false, false, true),
+            ("io.xregistry.group.created", "/teams/g1", Data(epoch: 3u), true, false, false),
+            ("io.xregistry.group.updated", "/teams/g2", Data(epoch: 4u, changed: ["name"]), true, false, true),
+            ("io.xregistry.group.deprecated", "/teams/g3", null, false, false, false),
+            ("io.xregistry.group.deleted", "/teams/g4", null, false, false, false),
+            ("io.xregistry.resource.created", "/teams/g/files/r1", Data(epoch: 5u, metaEpoch: 5u), true, true, false),
+            ("io.xregistry.resource.updated", "/teams/g/files/r2", Data(epoch: 6u, metaEpoch: 7u, changed: ["description"]), true, true, true),
+            ("io.xregistry.resource.deprecated", "/teams/g/files/r3", null, false, false, false),
+            ("io.xregistry.resource.deleted", "/teams/g/files/r4", null, false, false, false),
+            ("io.xregistry.version.created", "/teams/g/files/r/versions/v1", Data(epoch: 8u), true, false, false),
+            ("io.xregistry.version.updated", "/teams/g/files/r/versions/v2", Data(epoch: 9u, changed: ["contenttype"]), true, false, true),
+            ("io.xregistry.version.deleted", "/teams/g/files/r/versions/v3", null, false, false, false),
+        };
+
+        for (var index = 0; index < cases.Length; index++)
+        {
+            var (type, subject, data, hasEpoch, hasMetaEpoch, hasChanged) = cases[index];
+            var id = $"core-event:{index}";
+            var notification = (await server.CaptureEventsAsync(
+                Batch(Event(type, id, subject, data)), routes)).Single();
+
+            await Assert.That(notification.EventType!.Value)
+                .IsEqualTo(new NodeId($"EventType:{type}", server.RegistryRootState.NodeId.NamespaceIndex));
+            await Assert.That(Convert.ToBase64String(notification.EventId!.Value.ToArray()))
+                .IsEqualTo(EncodedEventId(id));
+            await Assert.That(notification.SourceNode!.Value)
+                .IsEqualTo(new NodeId($"Source:{subject}", server.RegistryRootState.NodeId.NamespaceIndex));
+            await Assert.That(notification.SourceName!.Value).IsEqualTo(subject);
+            await Assert.That(notification.Time!.Value.ToDateTimeOffset()).IsEqualTo(
+                DateTimeOffset.Parse(EventTime, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind));
+            await Assert.That(server.ReadEventField(notification, "SourceUrl")).IsEqualTo(EventSourceUrl);
+            await Assert.That(server.ReadEventField(notification, "Subject")).IsEqualTo(subject);
+            await Assert.That(server.ReadEventField(notification, "Epoch") is not null).IsEqualTo(hasEpoch);
+            await Assert.That(server.ReadEventField(notification, "MetaEpoch") is not null).IsEqualTo(hasMetaEpoch);
+            await Assert.That(server.ReadEventField(notification, "Changed") is not null).IsEqualTo(hasChanged);
+            await Assert.That(server.ReadEventField(notification, "CorrelationId")).IsNull();
+        }
+        await Assert.That(routes.Requests.Count).IsEqualTo(cases.Length);
+    }
+
+    [Test]
+    [Arguments("https://registry.example.test/")]
+    [Arguments("https://REGISTRY.example.test:443/root/")]
+    public async Task SinkPreservesTheExactEventSourceUrl(string sourceUrl)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var batch = Batch(Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 1u),
+            source: sourceUrl));
+
+        var eventState = (await server.CaptureEventsAsync(batch, resolver,
+            eventSourceUrl: new Uri(sourceUrl))).Single();
+
+        await Assert.That(resolver.Requests.Single().SourceUrl).IsEqualTo(sourceUrl);
+        await Assert.That(server.ReadEventField(eventState, "SourceUrl")).IsEqualTo(sourceUrl);
+    }
+
+    [Test]
+    [Arguments("https://registry.example.test/", "https://registry.example.test")]
+    [Arguments("https://REGISTRY.example.test:443/root/", "https://registry.example.test/root")]
+    public async Task SinkRejectsSourceUrlsThatDifferFromTheConfiguredValue(
+        string eventSourceUrl, string source)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var batch = Batch(Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 1u),
+            source: source));
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await server.CaptureEventsAsync(batch, resolver, eventSourceUrl: new Uri(eventSourceUrl)));
+
+        await Assert.That(resolver.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("relative/path")]
+    [Arguments("https://user:password@registry.example.test/")]
+    [Arguments("https://registry.example.test/?query=value")]
+    [Arguments("https://registry.example.test/#fragment")]
+    public async Task SinkRejectsInvalidConfiguredEventSourceUrls(string eventSourceUrl)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var batch = Batch(Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 1u)));
+
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await server.CaptureEventsAsync(batch, resolver,
+                eventSourceUrl: new Uri(eventSourceUrl, UriKind.RelativeOrAbsolute)));
+
+        await Assert.That(resolver.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SinkOmitsChangedWhenTheFullSetCannotBeDisclosed()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, _ => null);
+        var eventState = (await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.resource.updated", "id:1", "/teams/g/files/r",
+                Data(epoch: 12u, metaEpoch: 13u, changed: ["secret", "name"]))), resolver)).Single();
+        await Assert.That(server.ReadEventField(eventState, "Changed")).IsNull();
+        var sourceChanged = resolver.Requests.Single().Changed!;
+        await Assert.That(sourceChanged.Count).IsEqualTo(2);
+        await Assert.That(sourceChanged[0]).IsEqualTo("secret");
+        await Assert.That(sourceChanged[1]).IsEqualTo("name");
+    }
+
+    [Test]
+    public async Task SinkDisclosesTheCompleteChangedSetInAnyOrder()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, _ => ["name", "description"]);
+        var eventState = (await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.resource.updated", "id:1", "/teams/g/files/r",
+                Data(epoch: 12u, metaEpoch: 13u, changed: ["description", "name"]))), resolver)).Single();
+        var changed = server.ReadEventField(eventState, "Changed");
+
+        var changedNames = changed switch
+        {
+            string[] names => names,
+            ArrayOf<string> names => names.ToArray() ?? [],
+            _ => []
+        };
+        await Assert.That(changedNames.Length).IsEqualTo(2);
+        await Assert.That(changedNames[0]).IsEqualTo("name");
+        await Assert.That(changedNames[1]).IsEqualTo("description");
+    }
+
+    [Test]
+    public async Task SinkRejectsPartialChangedDisclosureBeforeReportingAnyEvent()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState,
+            request => request.Changed is null ? null : ["name"]);
+        var batch = Batch(
+            Event("io.xregistry.registry.created", "id:root", "/", Data(epoch: 1u)),
+            Event("io.xregistry.group.updated", "id:group", "/teams/g",
+                Data(epoch: 1u, changed: ["secret", "name"])));
+        var reported = 0;
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await server.CaptureEventsAsync(batch, resolver, (_, _) => reported++));
+
+        await Assert.That(resolver.Requests.Count).IsEqualTo(2);
+        await Assert.That(reported).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SinkSnapshotsChangedDisclosureBeforeValidation()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var disclosure = new ChangingDisclosure();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, _ => disclosure);
+
+        var eventState = (await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.updated", "id:1", "/teams/g",
+                Data(epoch: 1u, changed: ["name"]))), resolver)).Single();
+        var changed = server.ReadEventField(eventState, "Changed");
+        var changedNames = changed switch
+        {
+            string[] names => names,
+            ArrayOf<string> names => names.ToArray() ?? [],
+            _ => []
+        };
+
+        await Assert.That(changedNames.Length).IsEqualTo(1);
+        await Assert.That(changedNames[0]).IsEqualTo("name");
+    }
+
+    [Test]
+    public async Task SinkResolvesCompleteBatchBeforeReportingAndOrdersDeletesLeafFirst()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var trace = new List<string>();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, onResolve: request =>
+            trace.Add($"resolve:{request.Subject}"));
+        var batch = Batch(
+            Event("io.xregistry.group.deleted", "id:group", "/teams/g"),
+            Event("io.xregistry.registry.updated", "id:registry", "/", Data(epoch: 15u)),
+            Event("io.xregistry.resource.deleted", "id:resource", "/teams/g/files/r"),
+            Event("io.xregistry.version.deleted", "id:version", "/teams/g/files/r/versions/v"));
+
+        var published = await server.CaptureEventsAsync(batch, resolver, (_, eventState) =>
+            trace.Add($"report:{eventState.SourceName!.Value}"));
+
+        await Assert.That(string.Join("\n", resolver.Requests.Select(static request => request.Subject)))
+            .IsEqualTo("/teams/g/files/r/versions/v\n/teams/g/files/r\n/teams/g\n/");
+        await Assert.That(string.Join("\n", trace.Take(4)))
+            .IsEqualTo("resolve:/teams/g/files/r/versions/v\nresolve:/teams/g/files/r\nresolve:/teams/g\nresolve:/");
+        await Assert.That(string.Join("\n", trace.Skip(4)))
+            .IsEqualTo("report:/teams/g/files/r/versions/v\nreport:/teams/g/files/r\nreport:/teams/g\nreport:/");
+        await Assert.That(published.Count).IsEqualTo(4);
+    }
+
+    [Test]
+    [Arguments("io.xregistry.group.created", "/teams/g", "/teams/g")]
+    [Arguments("io.xregistry.group.created", "/teams/g", "/teams/%67")]
+    [Arguments("io.xregistry.group.deprecated", "/teams/g", "/teams/%67")]
+    [Arguments("io.xregistry.resource.updated", "/teams/g/files/r", "/teams/%67/files/%72")]
+    [Arguments("io.xregistry.version.deleted", "/teams/g/files/r/versions/v", "/teams/%67/files/r/versions/%76")]
+    [Arguments("io.xregistry.model.updated", "/model", "/%6Dodel")]
+    public async Task SinkRejectsDuplicateEventTypesForEquivalentSubjects(
+        string type, string firstSubject, string secondSubject)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        JsonObject? EventData() => type switch
+        {
+            "io.xregistry.group.created" => Data(epoch: 1u),
+            "io.xregistry.resource.updated" => Data(epoch: 1u, metaEpoch: 2u),
+            _ => null
+        };
+        var batch = Batch(
+            Event(type, "id:1", firstSubject, EventData()),
+            Event(type, "id:2", secondSubject, EventData()));
+        var reported = 0;
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await server.CaptureEventsAsync(batch, resolver, (_, _) => reported++));
+
+        await Assert.That(resolver.Requests.Count).IsEqualTo(0);
+        await Assert.That(reported).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("created", "updated")]
+    [Arguments("updated", "created")]
+    [Arguments("created", "deleted")]
+    [Arguments("deleted", "created")]
+    [Arguments("updated", "deleted")]
+    [Arguments("deleted", "updated")]
+    public async Task SinkRejectsConflictingLifecycleActionsForOneSubject(string firstAction, string secondAction)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        JsonObject? EventData(string action) => action == "deleted" ? null : Data(epoch: 1u);
+        var batch = Batch(
+            Event($"io.xregistry.group.{firstAction}", "id:1", "/teams/g", EventData(firstAction)),
+            Event($"io.xregistry.group.{secondAction}", "id:2", "/teams/%67", EventData(secondAction)));
+        var reported = 0;
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await server.CaptureEventsAsync(batch, resolver, (_, _) => reported++));
+
+        await Assert.That(resolver.Requests.Count).IsEqualTo(0);
+        await Assert.That(reported).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SinkAllowsDeprecationWithAnUpdateAndDistinctSubjects()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var batch = Batch(
+            Event("io.xregistry.group.updated", "id:updated", "/teams/g",
+                Data(epoch: 1u, changed: ["deprecated"])),
+            Event("io.xregistry.group.deprecated", "id:deprecated", "/teams/%67"),
+            Event("io.xregistry.group.created", "id:other", "/teams/other", Data(epoch: 1u)));
+
+        var reported = await server.CaptureEventsAsync(batch, resolver);
+
+        await Assert.That(resolver.Requests.Count).IsEqualTo(3);
+        await Assert.That(reported.Count).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("omitted-transaction")]
+    [Arguments("xregtxid")]
+    [Arguments("xregcorrelationid")]
+    [Arguments("action")]
+    [Arguments("registry")]
+    [Arguments("xid")]
+    [Arguments("txid")]
+    [Arguments("missing-action")]
+    [Arguments("missing-extension")]
+    [Arguments("missing-payload-transaction")]
+    [Arguments("missing-payload")]
+    [Arguments("malformed-time")]
+    [Arguments("conflicting-time")]
+    [Arguments("equivalent-time-precision")]
+    [Arguments("conflicting-time-precision")]
+    [Arguments("different-context-time")]
+    [Arguments("malformed-context-time")]
+    [Arguments("null-context-time")]
+    [Arguments("missing-both-times")]
+    [Arguments("null-transaction")]
+    [Arguments("non-json-content-type")]
+    [Arguments("mixed-data-representations")]
+    [Arguments("unsupported-envelope-version")]
+    [Arguments("missing-envelope-version")]
+    [Arguments("binary-data-only")]
+    public async Task SinkChecksTransactionPayloadBeforeRouting(string? invalidField)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        const string type = "io.xregistry.group.updated";
+        const string subject = "/teams/g";
+        var data = Data(epoch: 2u, changed: ["epoch"]);
+        data["action"] = type;
+        data["registry"] = EventSourceUrl;
+        data["xid"] = subject;
+        data["txid"] = EventCorrelationId;
+        data["time"] = "2026-09-15T08:30:00-04:00";
+        var envelope = Event(type, "id:2", subject, data);
+        envelope["xregtxid"] = EventCorrelationId;
+        switch (invalidField)
+        {
+            case null:
+                envelope.Remove("xregcorrelationid");
+                break;
+            case "omitted-transaction":
+                envelope.Remove("xregcorrelationid");
+                envelope.Remove("xregtxid");
+                data.Remove("txid");
+                break;
+            case "xregtxid" or "xregcorrelationid":
+                envelope[invalidField] = "different";
+                break;
+            case "missing-action":
+                data.Remove("action");
+                break;
+            case "missing-extension":
+                envelope.Remove("xregtxid");
+                break;
+            case "missing-payload-transaction":
+                data.Remove("txid");
+                break;
+            case "missing-payload":
+                envelope.Remove("data");
+                break;
+            case "malformed-time":
+                data["time"] = "2026-09-15";
+                break;
+            case "conflicting-time":
+                data["time"] = "2026-09-15T12:30:01Z";
+                break;
+            case "equivalent-time-precision":
+                data["time"] = "2026-09-15T08:30:00.000-04:00";
+                break;
+            case "conflicting-time-precision":
+                data["time"] = "2026-09-15T12:30:00.000000001Z";
+                break;
+            case "different-context-time":
+                envelope["time"] = "2026-09-15T08:30:46-04:00";
+                break;
+            case "malformed-context-time":
+                envelope["time"] = "2026-09-15";
+                break;
+            case "null-context-time":
+                envelope["time"] = null;
+                break;
+            case "missing-both-times":
+                envelope.Remove("time");
+                data.Remove("time");
+                break;
+            case "null-transaction":
+                envelope["xregtxid"] = null;
+                envelope["xregcorrelationid"] = null;
+                data.Remove("txid");
+                break;
+            case "non-json-content-type":
+                envelope["datacontenttype"] = "application/xml";
+                break;
+            case "mixed-data-representations":
+                envelope["data_base64"] = "e30=";
+                break;
+            case "unsupported-envelope-version":
+                envelope["specversion"] = "0.3";
+                break;
+            case "missing-envelope-version":
+                envelope.Remove("specversion");
+                break;
+            case "binary-data-only":
+                envelope.Remove("data");
+                envelope.Remove("xregtxid");
+                envelope["type"] = "io.xregistry.group.deleted";
+                envelope["data_base64"] = "e30=";
+                break;
+            default:
+                data[invalidField] = "different";
+                break;
+        }
+
+        var firstData = Data(epoch: 1u);
+        firstData["time"] = "2026-09-15T12:30:00Z";
+        var batch = Batch(Event("io.xregistry.registry.created", "id:1", "/", firstData), envelope);
+        if (invalidField is null or "omitted-transaction" or "equivalent-time-precision" or "different-context-time" or
+            "null-context-time" or "null-transaction")
+        {
+            var reported = await server.CaptureEventsAsync(batch, resolver);
+            await Assert.That(reported.Count).IsEqualTo(2);
+            if (invalidField == "different-context-time")
+            {
+                var second = resolver.Requests.Single(request => request.Subject == subject);
+                await Assert.That(second.Time).IsEqualTo(FixedEventTime.AddSeconds(1));
+                await Assert.That(second.Time.Offset).IsEqualTo(TimeSpan.Zero);
+            }
+            if (invalidField == "null-context-time")
+            {
+                var second = resolver.Requests.Single(request => request.Subject == subject);
+                await Assert.That(second.Time).IsEqualTo(new DateTimeOffset(2026, 9, 15, 12, 30, 0, TimeSpan.Zero));
+            }
+            return;
+        }
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await server.CaptureEventsAsync(batch, resolver));
+        await Assert.That(resolver.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("noncanonical-type")]
+    [Arguments("subject-mismatch")]
+    [Arguments("source-mismatch")]
+    [Arguments("correlation-mismatch")]
+    [Arguments("epoch-overflow")]
+    [Arguments("duplicate-id")]
+    [Arguments("different-times")]
+    [Arguments("non-base64-id")]
+    [Arguments("noncanonical-base64-id")]
+    [Arguments("base64-id-with-whitespace")]
+    [Arguments("empty-id")]
+    [Arguments("missing-transition")]
+    [Arguments("orphan-transition")]
+    [Arguments("transition-on-other-event")]
+    public async Task InvalidBatchIsRejectedBeforeRouteResolution(string invalidCase)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var first = Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 1u));
+        var batch = invalidCase switch
+        {
+            "noncanonical-type" => Batch(Event("io.xregistry.group.undeprecated", "id:1", "/teams/g")),
+            "subject-mismatch" => Batch(Event("io.xregistry.group.created", "id:1", "/teams/g/files/r", Data(epoch: 1u))),
+            "source-mismatch" => Batch(Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 1u),
+                source: "https://other.example.test")),
+            "correlation-mismatch" => Batch(Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 1u),
+                correlationId: "another-interaction")),
+            "epoch-overflow" => Batch(Event("io.xregistry.registry.created", "id:1", "/", JsonNode.Parse("""{"epoch":4294967296}""")!.AsObject())),
+            "duplicate-id" => Batch(first, Event("io.xregistry.registry.created", "id:1", "/", Data(epoch: 2u))),
+            "different-times" => Batch(first, Event("io.xregistry.registry.updated", "id:2", "/", Data(epoch: 2u),
+                time: "2026-09-15T12:30:46Z")),
+            "non-base64-id" => BatchWithRawId("id:1"),
+            "noncanonical-base64-id" => BatchWithRawId("Zh=="),
+            "base64-id-with-whitespace" => BatchWithRawId("AQ I="),
+            "empty-id" => BatchWithRawId(""),
+            "missing-transition" => new RegistryEventBatch(EventCorrelationId,
+                Batch(Event("io.xregistry.group.deprecated", "id:1", "/teams/g")).Events),
+            "orphan-transition" => new RegistryEventBatch(EventCorrelationId,
+                Batch(Event("io.xregistry.group.deprecated", "id:1", "/teams/g")).Events,
+                [new(EncodedEventId("id:1"), RegistryDeprecationTransition.SetOrChanged),
+                 new(EncodedEventId("id:other"), RegistryDeprecationTransition.Removed)]),
+            "transition-on-other-event" => new RegistryEventBatch(EventCorrelationId,
+                Batch(Event("io.xregistry.group.created", "id:1", "/teams/g", Data(epoch: 1u))).Events,
+                [new(EncodedEventId("id:1"), RegistryDeprecationTransition.SetOrChanged)]),
+            _ => throw new ArgumentOutOfRangeException(nameof(invalidCase))
+        };
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await server.CaptureEventsAsync(batch, resolver));
+        await Assert.That(resolver.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task EventBatchOwnsAndValidatesDeprecationTransitions()
+    {
+        var eventId = EncodedEventId("id:1");
+        var source = new Dictionary<string, RegistryDeprecationTransition>(StringComparer.Ordinal)
+        {
+            [eventId] = RegistryDeprecationTransition.SetOrChanged
+        };
+        var events = Batch(Event("io.xregistry.group.deprecated", "id:1", "/teams/g")).Events;
+        var batch = new RegistryEventBatch(EventCorrelationId, events, source);
+        source[eventId] = RegistryDeprecationTransition.Removed;
+        source["id:2"] = RegistryDeprecationTransition.Removed;
+
+        await Assert.That(batch.DeprecationTransitions.Count).IsEqualTo(1);
+        await Assert.That(batch.DeprecationTransitions[eventId])
+            .IsEqualTo(RegistryDeprecationTransition.SetOrChanged);
+        await Assert.That(() => new RegistryEventBatch(EventCorrelationId, events,
+            [new("id:1", (RegistryDeprecationTransition)99)])).Throws<ArgumentException>();
+        await Assert.That(() => new RegistryEventBatch(EventCorrelationId, events,
+            [new("id:1", RegistryDeprecationTransition.SetOrChanged),
+             new("id:1", RegistryDeprecationTransition.Removed)])).Throws<ArgumentException>();
+        await Assert.That(() => new RegistryEventBatch(EventCorrelationId, events,
+            [new("", RegistryDeprecationTransition.Removed)])).Throws<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments("unknown")]
+    [Arguments("duplicate")]
+    [Arguments("empty")]
+    [Arguments("without-source")]
+    public async Task UnsafeChangedDisclosureAndCancellationReportNothing(string invalidDisclosure)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var eventBatch = Batch(Event("io.xregistry.resource.updated", "id:1", "/teams/g/files/r",
+            Data(epoch: 4u, metaEpoch: 5u,
+                changed: invalidDisclosure == "without-source" ? null : ["name", "description"])));
+        var unsafeResolver = new TestEventRouteResolver(server.RegistryRootState,
+            _ => invalidDisclosure switch
+            {
+                "unknown" => ["name", "restricted"],
+                "duplicate" => ["name", "name"],
+                "empty" => ["name", ""],
+                "without-source" => [],
+                _ => throw new ArgumentOutOfRangeException(nameof(invalidDisclosure))
+            });
+        var reported = 0;
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await server.CaptureEventsAsync(eventBatch, unsafeResolver, (_, _) => reported++));
+        await Assert.That(reported).IsEqualTo(0);
+
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        var canceledResolver = new TestEventRouteResolver(server.RegistryRootState);
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await server.CaptureEventsAsync(eventBatch, canceledResolver, cancellationToken: cancelled.Token));
+        await Assert.That(canceledResolver.Requests.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CommittedRegistryOutboxBatchIsDeliveredAndAcknowledgedThroughOpcUa()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "opcua-events",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"teams":{"singular":"team","resources":{}}}}""")),
+        }, persistence, new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "integration-writer")], "test")));
+        var result = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g"))
+        {
+            Metadata = RegistryJson.Parse("{}"),
+        }, caller);
+        var committedIds = (await engine.ReadEventBatchesAsync(caller))
+            .Single(batch => batch.CorrelationId == result.CorrelationId).Events.RootElement
+            .EnumerateArray().Select(static item => item.GetProperty("id").GetString()!).ToArray();
+        var reported = new List<BaseEventState>();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+
+        var delivered = await server.DeliverEventBatchesAsync(engine, caller, resolver,
+            (_, eventState) => reported.Add(eventState));
+
+        await Assert.That(delivered).IsEqualTo(1);
+        await Assert.That(reported.Count).IsGreaterThan(0);
+        await Assert.That(reported.Select(static eventState => eventState.SourceName!.Value)
+            .Contains("/teams/g")).IsTrue();
+        foreach (var eventState in reported)
+        {
+            await Assert.That(server.ReadEventField(eventState, "SourceUrl")).IsEqualTo(EventSourceUrl);
+            await Assert.That(eventState.EventId!.Value.ToArray().Length).IsGreaterThan(0);
+        }
+        await Assert.That((await engine.ReadEventBatchesAsync(caller)).Count).IsEqualTo(0);
+        await Assert.That(resolver.Requests.All(request => request.SourceUrl == EventSourceUrl)).IsTrue();
+        await Assert.That(resolver.Requests.Select(static request => request.Id).ToArray())
+            .IsEquivalentTo(committedIds, StringComparer.Ordinal);
+        await Assert.That(reported.Select(static item => Convert.ToBase64String(item.EventId!.Value.ToArray())).ToArray())
+            .IsEquivalentTo(committedIds, StringComparer.Ordinal);
+    }
+
+    [Test]
+    public async Task RetryingAfterPartialReportKeepsTheCommittedEventIds()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "opcua-events",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"teams":{"singular":"team","resources":{}}}}""")),
+        }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "integration-writer")], "test")));
+        var result = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g"))
+        {
+            Metadata = RegistryJson.Parse("{}"),
+        }, caller);
+        var firstAttempt = new List<string>();
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await server.DeliverEventBatchesAsync(engine, caller, new TestEventRouteResolver(server.RegistryRootState),
+                (_, item) =>
+                {
+                    firstAttempt.Add(Convert.ToBase64String(item.EventId!.Value.ToArray()));
+                    throw new IOException("The event reporter failed.");
+                }));
+
+        var pending = (await engine.ReadEventBatchesAsync(caller))
+            .Single(batch => batch.CorrelationId == result.CorrelationId);
+        var committedIds = pending.Events.RootElement.EnumerateArray()
+            .Select(static item => item.GetProperty("id").GetString()!).ToArray();
+        var retried = new List<string>();
+        var delivered = await server.DeliverEventBatchesAsync(engine, caller,
+            new TestEventRouteResolver(server.RegistryRootState),
+            (_, item) => retried.Add(Convert.ToBase64String(item.EventId!.Value.ToArray())));
+
+        await Assert.That(firstAttempt.Count).IsEqualTo(1);
+        await Assert.That(retried.Contains(firstAttempt[0], StringComparer.Ordinal)).IsTrue();
+        await Assert.That(retried.ToArray()).IsEquivalentTo(committedIds, StringComparer.Ordinal);
+        await Assert.That(delivered).IsEqualTo(1);
+        await Assert.That((await engine.ReadEventBatchesAsync(caller)).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DelayedDeprecationEventsUseTheStateOfTheirOwnCommit(bool resource)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var persistence = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "opcua-events",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false}}}}}""")),
+            TimeProvider = new FixedTimeProvider(FixedEventTime),
+        };
+        var engine = new RegistryEngine(options, persistence, new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "integration-writer")], "test")));
+        var subject = resource ? "/teams/g/notes/n" : "/teams/g";
+        var path = resource ? subject + "/meta" : subject;
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(subject))
+        {
+            Metadata = RegistryJson.Parse("{}"),
+        }, caller);
+        var deprecated = await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(path))
+        {
+            Metadata = RegistryJson.Parse("""{"deprecated":{"effective":"2025-01-01T00:00:00Z"}}"""),
+        }, caller);
+        var undeprecated = await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(path))
+        {
+            Metadata = RegistryJson.Parse("""{"deprecated":null}"""),
+        }, caller);
+        var current = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(path)), caller);
+        var currentlyDeprecated = current.Metadata!.RootElement.TryGetProperty("deprecated", out var value) &&
+            value.ValueKind != JsonValueKind.Null;
+        await Assert.That(currentlyDeprecated).IsFalse();
+
+        var prefix = resource ? "Resource" : "Group";
+        var eventType = $"io.xregistry.{(resource ? "resource" : "group")}.deprecated";
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: request =>
+        {
+            var typeName = request.Type == eventType ? request.DeprecationTransition switch
+            {
+                RegistryDeprecationTransition.SetOrChanged => $"{prefix}DeprecatedEventType",
+                RegistryDeprecationTransition.Removed => $"{prefix}UndeprecatedEventType",
+                _ => throw new InvalidOperationException("The deprecation transition is missing.")
+            } : $"Other:{request.Type}";
+            return new(new NodeId(typeName, server.RegistryRootState.NodeId.NamespaceIndex),
+                new NodeId($"Source:{request.Subject}", server.RegistryRootState.NodeId.NamespaceIndex),
+                request.Subject, server.RegistryRootState);
+        });
+        var restarted = new RegistryEngine(options, persistence, new PermitAllPolicy());
+        var batches = await restarted.ReadEventBatchesAsync(caller);
+        var first = batches.Single(batch => batch.CorrelationId == deprecated.CorrelationId);
+        var second = batches.Single(batch => batch.CorrelationId == undeprecated.CorrelationId);
+        var firstCloudEvent = first.Events.RootElement.EnumerateArray()
+            .Single(item => item.GetProperty("type").GetString() == eventType);
+        var secondCloudEvent = second.Events.RootElement.EnumerateArray()
+            .Single(item => item.GetProperty("type").GetString() == eventType);
+        foreach (var (cloudEvent, batch) in new[] { (firstCloudEvent, first), (secondCloudEvent, second) })
+        {
+            var data = cloudEvent.GetProperty("data");
+            await Assert.That(data.GetProperty("action").GetString()).IsEqualTo(eventType);
+            await Assert.That(data.GetProperty("xid").GetString()).IsEqualTo(subject);
+            await Assert.That(data.GetProperty("txid").GetString()).IsEqualTo(batch.CorrelationId);
+            await Assert.That(data.TryGetProperty("deprecationtransitions", out _)).IsFalse();
+        }
+        await Assert.That(first.DeprecationTransitions[firstCloudEvent.GetProperty("id").GetString()!])
+            .IsEqualTo(RegistryDeprecationTransition.SetOrChanged);
+        await Assert.That(second.DeprecationTransitions[secondCloudEvent.GetProperty("id").GetString()!])
+            .IsEqualTo(RegistryDeprecationTransition.Removed);
+        var firstEvents = await server.CaptureEventsAsync(first, resolver);
+        var secondEvents = await server.CaptureEventsAsync(second, resolver);
+
+        static BaseEventState FindEvent(RegistryEventBatch batch, string type, IReadOnlyList<BaseEventState> events)
+        {
+            var id = batch.Events.RootElement.EnumerateArray()
+                .Single(item => item.GetProperty("type").GetString() == type).GetProperty("id").GetString();
+            return events.Single(item => Convert.ToBase64String(item.EventId!.Value.ToArray()) == id);
+        }
+
+        await Assert.That(FindEvent(first, eventType, firstEvents).EventType!.Value)
+            .IsEqualTo(new NodeId($"{prefix}DeprecatedEventType", server.RegistryRootState.NodeId.NamespaceIndex));
+        await Assert.That(FindEvent(second, eventType, secondEvents).EventType!.Value)
+            .IsEqualTo(new NodeId($"{prefix}UndeprecatedEventType", server.RegistryRootState.NodeId.NamespaceIndex));
+    }
+
+    private static RegistryEventBatch Batch(params JsonObject[] events)
+    {
+        var array = new JsonArray();
+        var transitions = new List<KeyValuePair<string, RegistryDeprecationTransition>>();
+        foreach (var item in events)
+        {
+            if (item["type"]?.GetValue<string>() is "io.xregistry.group.deprecated" or
+                "io.xregistry.resource.deprecated")
+            {
+                transitions.Add(new(item["id"]!.GetValue<string>(), RegistryDeprecationTransition.SetOrChanged));
+            }
+            array.Add(item);
+        }
+        return new(EventCorrelationId, RegistryJson.Parse(array.ToJsonString()), transitions);
+    }
+
+    private static RegistryEventBatch BatchWithRawId(string id)
+    {
+        var item = Event("io.xregistry.registry.created", "placeholder", "/", Data(epoch: 1u));
+        item["id"] = id;
+        return Batch(item);
+    }
+
+    private static string EncodedEventId(string id) => Convert.ToBase64String(Encoding.UTF8.GetBytes(id));
+
+    private static JsonObject Event(
+        string type,
+        string id,
+        string subject,
+        JsonObject? data = null,
+        string source = EventSourceUrl,
+        string time = EventTime,
+        string correlationId = EventCorrelationId)
+    {
+        var result = new JsonObject
+        {
+            ["specversion"] = "1.0",
+            ["type"] = type,
+            ["id"] = EncodedEventId(id),
+            ["source"] = source,
+            ["subject"] = subject,
+            ["time"] = time,
+            ["xregcorrelationid"] = correlationId,
+        };
+        if (data is not null)
+        {
+            result["data"] = data;
+        }
+        return result;
+    }
+
+    private static JsonObject Data(uint? epoch = null, uint? metaEpoch = null, string[]? changed = null)
+    {
+        var result = new JsonObject();
+        if (epoch.HasValue)
+        {
+            result["epoch"] = epoch.Value;
+        }
+        if (metaEpoch.HasValue)
+        {
+            result["meta.epoch"] = metaEpoch.Value;
+        }
+        if (changed is not null)
+        {
+            var names = new JsonArray();
+            foreach (var name in changed)
+            {
+                names.Add(name);
+            }
+            result["changed"] = names;
+        }
+        return result;
+    }
+
+    private sealed class TestEventRouteResolver(
+        NodeState notifier,
+        Func<OpcUaRegistryEventRouteRequest, IReadOnlyList<string>?>? discloseChanged = null,
+        Action<OpcUaRegistryEventRouteRequest>? onResolve = null,
+        Func<OpcUaRegistryEventRouteRequest, OpcUaRegistryEventRoute>? createRoute = null)
+        : IOpcUaRegistryEventRouteResolver
+    {
+        public List<OpcUaRegistryEventRouteRequest> Requests { get; } = [];
+
+        public ValueTask<OpcUaRegistryEventRoute> ResolveAsync(
+            OpcUaRegistryEventRouteRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Requests.Add(request);
+            onResolve?.Invoke(request);
+            var route = createRoute?.Invoke(request) ?? new(
+                new NodeId($"EventType:{request.Type}", notifier.NodeId.NamespaceIndex),
+                new NodeId($"Source:{request.Subject}", notifier.NodeId.NamespaceIndex),
+                request.Subject,
+                notifier,
+                discloseChanged is null ? request.Changed : discloseChanged(request));
+            return ValueTask.FromResult(route);
+        }
+    }
+
+    private sealed class ChangingDisclosure : IReadOnlyList<string>
+    {
+        private int enumerations;
+
+        public int Count => 1;
+        public string this[int index] => index == 0 ? "name" : throw new ArgumentOutOfRangeException(nameof(index));
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            var name = Interlocked.Increment(ref enumerations) <= 3 ? "name" : "restricted";
+            return ((IEnumerable<string>)new[] { name }).GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class PermitAllPolicy : IRegistryAuthorizationPolicy
+    {
+        public ValueTask<bool> AuthorizeAsync(
+            ClaimsPrincipal caller,
+            RegistryAccess access,
+            RegistryPath path,
+            CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult(true);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
 
     [Test]
     [Arguments(false, false, "none")]
@@ -95,6 +1427,15 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
         await Assert.That(connection.SpecVersion).IsEqualTo("1.0");
         await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
+        if (!cancelStop && !concurrentStop && deletionFailure == "none")
+        {
+            var namespaceUris = await connection.Adapter.ReadNamespaceArrayAsync(cancellation.Token);
+            var discovered = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+                connection.Session, namespaceUris, connection.RegistryRoot, cancellationToken: cancellation.Token);
+            await Assert.That(discovered.Count).IsEqualTo(2);
+            await Assert.That(discovered[server.GroupCreatedEventType]).IsEqualTo("io.xregistry.group.created");
+            await Assert.That(discovered.ContainsKey(server.ForeignGroupCreatedEventType)).IsFalse();
+        }
         if (cancelStop)
         {
             using var cancelled = new CancellationTokenSource();
@@ -108,6 +1449,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         }
         var nativeSubscription = connection.Session.Subscriptions.Single();
         var originalSubscriptionId = nativeSubscription.Id;
+        server.ExpectSubscriptionDeletionToken(
+            connection.Session.SaveSessionConfiguration().AuthenticationToken);
         await Assert.That(nativeSubscription.Created).IsTrue();
         await Assert.That(nativeSubscription.CurrentPublishingEnabled).IsTrue();
         var nativeMonitoredItem = nativeSubscription.MonitoredItems.Single();
@@ -117,24 +1460,52 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         subscription.EventReceived += (_, args) =>
         {
             Interlocked.Increment(ref delivered);
-            received.TrySetResult(args.Value);
+            if (args.Value.Type == "io.xregistry.group.created")
+            {
+                received.TrySetResult(args.Value);
+            }
         };
         subscription.NotificationFailed += (_, error) => received.TrySetException(error);
-        var time = new DateTimeOffset(2026, 9, 15, 12, 30, 45, TimeSpan.Zero);
-        server.ReportRegistryCreatedEvent(time);
+        var time = FixedEventTime;
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "opcuaevents",
+            PublicRoot = new Uri(InProcessRegistryServer.EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{}}}}""")),
+            TimeProvider = new FixedTimeProvider(time),
+        }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "integration-writer")], "test")));
+        var result = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g"))
+        {
+            Metadata = RegistryJson.Parse("""{"region":"east"}"""),
+        }, caller);
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: request =>
+            request.Type switch
+            {
+                "io.xregistry.registry.updated" => new(server.RegistryUpdatedEventType,
+                    server.RegistryRootState.NodeId, "Registry", server.RegistryRootState),
+                "io.xregistry.group.created" => new(server.GroupCreatedEventType,
+                    server.GroupNode, "Group", server.RegistryRootState),
+                _ => throw new InvalidOperationException($"Unexpected event type '{request.Type}'."),
+            });
+        await server.DeliverEventBatchesAsync(engine, caller, resolver);
 
         var notification = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation.Token);
 
-        await Assert.That(notification.Type).IsEqualTo("io.xregistry.registry.created");
+        var groupEventId = resolver.Requests.Single(request =>
+            request.Type == "io.xregistry.group.created").Id;
+        await Assert.That(notification.Type).IsEqualTo("io.xregistry.group.created");
         await Assert.That(notification.EventType)
-            .IsEqualTo(new NodeId("RegistryCreatedEventType", connection.RegistryRoot.NamespaceIndex));
-        await Assert.That(notification.Id).IsEqualTo("AQID");
-        await Assert.That(notification.SourceNode).IsEqualTo(connection.RegistryRoot);
-        await Assert.That(notification.SourceName).IsEqualTo("Registry");
+            .IsEqualTo(server.GroupCreatedEventType);
+        await Assert.That(notification.Id).IsEqualTo(groupEventId);
+        await Assert.That(notification.SourceNode).IsEqualTo(server.GroupNode);
+        await Assert.That(notification.SourceName).IsEqualTo("Group");
         await Assert.That(notification.SourceUrl).IsEqualTo(InProcessRegistryServer.EventSourceUrl);
-        await Assert.That(notification.Subject).IsEqualTo("/");
+        await Assert.That(notification.Subject).IsEqualTo("/teams/g");
         await Assert.That(notification.Time).IsEqualTo(time);
-        await Assert.That(notification.Epoch).IsEqualTo(1u);
+        await Assert.That(notification.Epoch).IsEqualTo(0u);
         await Assert.That(notification.MetaEpoch).IsNull();
         await Assert.That(notification.Changed).IsNull();
         await Assert.That(notification.CorrelationId).IsNull();
@@ -163,7 +1534,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             await Assert.That(nativeFailure.InnerException is ServiceResultException).IsTrue();
             await Assert.That(((ServiceResultException)nativeFailure.InnerException!).StatusCode)
                 .IsEqualTo(StatusCodes.BadRequestInterrupted);
-            await Assert.That(nativeSubscription.Created).IsFalse();
+            await Assert.That(nativeSubscription.Created).IsTrue();
             await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
             await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(1);
         }
@@ -180,9 +1551,28 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode)
                 .IsEqualTo(expectedStatus);
             await Assert.That(cancellation.IsCancellationRequested).IsFalse();
-            await Assert.That(nativeSubscription.Created).IsFalse();
+            await Assert.That(nativeSubscription.Created).IsTrue();
             await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
             await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(1);
+            if (deletionFailure == "service")
+            {
+                var deliveredAfterFailure = new TaskCompletionSource<OpcUaRegistryEvent>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                subscription.EventReceived += (_, args) =>
+                {
+                    if (args.Value.Subject == "/teams/h")
+                    {
+                        deliveredAfterFailure.TrySetResult(args.Value);
+                    }
+                };
+                _ = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/h"))
+                {
+                    Metadata = RegistryJson.Parse("""{"region":"west"}"""),
+                }, caller);
+                await server.DeliverEventBatchesAsync(engine, caller, resolver);
+                var later = await deliveredAfterFailure.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation.Token);
+                await Assert.That(later.Subject).IsEqualTo("/teams/h");
+            }
             if (deletionFailure == "repeated")
             {
                 server.FailNextSubscriptionDeletion();
@@ -243,8 +1633,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             await subscription.StopAsync(cancellation.Token);
         }
         await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
-        await Assert.That(nativeSubscription.Created).IsFalse();
+        await Assert.That(nativeSubscription.Session).IsNull();
         await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(expectedDeletionRequests);
+        await Assert.That(server.InspectedSubscriptionDeletion).IsTrue();
+        await Assert.That(server.SubscriptionDeletionUsedExpectedToken).IsTrue();
         var absence = await connection.Session.DeleteSubscriptionsAsync(
             new RequestHeader(), [originalSubscriptionId], cancellation.Token);
         await Assert.That(absence.Results.Count).IsEqualTo(1);
@@ -254,7 +1646,1041 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await subscription.DisposeAsync();
         await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
         await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(expectedDeletionRequests);
-        await Assert.That(Volatile.Read(ref delivered)).IsEqualTo(1);
+        await Assert.That(Volatile.Read(ref delivered)).IsEqualTo(deletionFailure == "service" ? 4 : 2);
+    }
+
+    [Test]
+    [Arguments("monitored-service", false)]
+    [Arguments("monitored-service", true)]
+    [Arguments("monitored-status", false)]
+    [Arguments("monitored-status", true)]
+    [Arguments("monitored-uncertain", false)]
+    [Arguments("monitored-uncertain", true)]
+    [Arguments("publishing-service", false)]
+    [Arguments("publishing-service", true)]
+    [Arguments("publishing-status", false)]
+    [Arguments("publishing-status", true)]
+    [Arguments("publishing-uncertain", false)]
+    [Arguments("publishing-uncertain", true)]
+    public async Task SubscriptionCreationReportsSetupAndCleanupFailures(string phase, bool failCleanup)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, cancellation.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+
+        switch (phase)
+        {
+            case "monitored-service":
+                server.FailNextMonitoredItemCreation();
+                break;
+            case "monitored-status":
+                server.FailNextMonitoredItemStatus();
+                break;
+            case "monitored-uncertain":
+                server.FailNextMonitoredItemStatus(StatusCodes.Uncertain);
+                break;
+            case "publishing-service":
+                server.FailNextPublishingMode();
+                break;
+            case "publishing-status":
+                server.FailNextPublishingModeStatus();
+                break;
+            case "publishing-uncertain":
+                server.FailNextPublishingModeStatus(StatusCodes.Uncertain, 2);
+                break;
+            default:
+                throw new InvalidOperationException($"Unexpected setup phase '{phase}'.");
+        }
+        if (failCleanup)
+        {
+            server.FailNextSubscriptionDeletion();
+            var failure = await Assert.ThrowsAsync<AggregateException>(async () =>
+                await OpcUaRegistryEventSubscription.CreateAsync(
+                    connection, connection.RegistryRoot, cancellation.Token));
+            await Assert.That(failure!.InnerExceptions.Count).IsEqualTo(2);
+            await Assert.That(failure.InnerExceptions[0] is FederationException).IsTrue();
+            await AssertSetupFailureAsync((FederationException)failure.InnerExceptions[0], phase);
+            await Assert.That(failure.InnerExceptions[1] is FederationException).IsTrue();
+            await Assert.That(((FederationException)failure.InnerExceptions[1]).Code)
+                .IsEqualTo(FederationErrorCode.Unavailable);
+            await Assert.That(server.SubscriptionIds.Count).IsEqualTo(1);
+            await Assert.That(failure.Data["OpcUa.SubscriptionId"])
+                .IsEqualTo(server.SubscriptionIds.Single());
+            var pending = (OpcUaRegistryEventSubscription)failure.Data["OpcUa.PendingSubscription"]!;
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
+            await pending.StopAsync(cancellation.Token);
+            await Assert.That(server.SubscriptionIds.Count).IsEqualTo(0);
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await OpcUaRegistryEventSubscription.CreateAsync(
+                    connection, connection.RegistryRoot, cancellation.Token));
+            await AssertSetupFailureAsync(failure!, phase);
+            await Assert.That(server.SubscriptionIds.Count).IsEqualTo(0);
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
+        }
+        await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(failCleanup ? 2 : 1);
+    }
+
+    private static async Task AssertSetupFailureAsync(FederationException failure, string phase)
+    {
+        var status = phase switch
+        {
+            "monitored-status" => StatusCodes.BadUserAccessDenied,
+            "monitored-uncertain" or "publishing-uncertain" => StatusCodes.Uncertain,
+            _ => StatusCodes.BadResourceUnavailable,
+        };
+        await Assert.That(failure.Code).IsEqualTo(
+            phase == "monitored-status" ? FederationErrorCode.PolicyDenied : FederationErrorCode.Unavailable);
+        await Assert.That(failure.InnerException is ServiceResultException).IsTrue();
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode).IsEqualTo(status);
+    }
+
+    [Test]
+    public async Task SubscriptionCreationConfirmsPublishingAfterAnUncertainResult()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        server.FailNextPublishingModeStatus(StatusCodes.Uncertain);
+
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        await Assert.That(server.PublishingModeRequests).IsEqualTo(2);
+        await Assert.That(connection.Session.Subscriptions.Single().CurrentPublishingEnabled).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RejectedRequiredEventFieldReportsDiagnosticsAndCleanup(bool failCleanup)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        server.SetMonitoredItemFilterResult(FilterResult(7, StatusCodes.BadUserAccessDenied));
+        if (failCleanup)
+        {
+            server.FailNextSubscriptionDeletion();
+        }
+
+        FederationException failure;
+        if (failCleanup)
+        {
+            var aggregate = await Assert.ThrowsAsync<AggregateException>(async () =>
+                await OpcUaRegistryEventSubscription.CreateAsync(connection, connection.RegistryRoot, deadline.Token));
+            failure = (FederationException)aggregate!.InnerExceptions[0];
+            var cleanup = (FederationException)aggregate.InnerExceptions[1];
+            await Assert.That(cleanup.Code).IsEqualTo(FederationErrorCode.Unavailable);
+            await Assert.That(aggregate.Data["OpcUa.SubscriptionId"])
+                .IsEqualTo(server.SubscriptionIds.Single());
+            var pending = (OpcUaRegistryEventSubscription)aggregate.Data["OpcUa.PendingSubscription"]!;
+            await pending.StopAsync(deadline.Token);
+        }
+        else
+        {
+            failure = (await Assert.ThrowsAsync<FederationException>(async () =>
+                await OpcUaRegistryEventSubscription.CreateAsync(
+                    connection, connection.RegistryRoot, deadline.Token)))!;
+        }
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(failure.Data["OpcUa.EventFilterField"]).IsEqualTo("Epoch");
+        var native = (ServiceResultException)failure.InnerException!;
+        await Assert.That(native.StatusCode.CodeBits).IsEqualTo(StatusCodes.BadUserAccessDenied.CodeBits);
+        await Assert.That(native.Result.AdditionalInfo).IsEqualTo("filter-field-7");
+        await Assert.That(server.SubscriptionIds.Count).IsEqualTo(0);
+        await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(8, "MetaEpoch")]
+    [Arguments(9, "Changed")]
+    [Arguments(10, "CorrelationId")]
+    public async Task OptionalEventFieldRejectionIsExposedWithoutDiscardingEvents(int index, string field)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        server.SetMonitoredItemFilterResult(FilterResult(index, StatusCodes.BadNodeIdUnknown));
+
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        await Assert.That(subscription.FilterIssues.Count).IsEqualTo(1);
+        await Assert.That(subscription.FilterIssues[0].FieldName).IsEqualTo(field);
+        await Assert.That(subscription.FilterIssues[0].FieldIndex).IsEqualTo(index);
+        await Assert.That(subscription.FilterIssues[0].Result.StatusCode.CodeBits)
+            .IsEqualTo(StatusCodes.BadNodeIdUnknown.CodeBits);
+        await Assert.That(subscription.FilterIssues[0].Result.AdditionalInfo).IsEqualTo($"filter-field-{index}");
+
+        var received = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscription.EventReceived += (_, args) => received.TrySetResult(args.Value);
+        subscription.NotificationFailed += (_, error) => received.TrySetException(error);
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "optional-field", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: deadline.Token);
+        var notification = await received.Task.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+
+        await Assert.That(notification.Subject).IsEqualTo("/teams/g");
+        await Assert.That(notification.Epoch).IsEqualTo(1u);
+        await Assert.That(notification.MetaEpoch).IsNull();
+        await Assert.That(notification.Changed).IsNull();
+        await Assert.That(notification.CorrelationId).IsNull();
+    }
+
+    [Test]
+    [Arguments(5, "SourceUrl")]
+    [Arguments(9, "Changed")]
+    public async Task UnavailableEventFieldReportsItsNativeStatus(int index, string field)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delivered = 0;
+        subscription.NotificationFailed += (_, error) => failed.TrySetResult(error);
+        subscription.EventReceived += (_, _) => Interlocked.Increment(ref delivered);
+        server.MakeNextEventFieldUnavailable(index);
+
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "unavailable-field", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: deadline.Token);
+        var error = (FederationException)await failed.Task.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(error.Data["OpcUa.EventField"]).IsEqualTo(field);
+        await Assert.That(error.Data["OpcUa.EventFieldIndex"]).IsEqualTo(index);
+        await Assert.That(((ServiceResultException)error.InnerException!).StatusCode)
+            .IsEqualTo(StatusCodes.BadUserAccessDenied);
+        await Assert.That(Volatile.Read(ref delivered)).IsEqualTo(0);
+    }
+
+    private static EventFilterResult FilterResult(int index, StatusCode status)
+    {
+        var statuses = Enumerable.Repeat(StatusCodes.Good, 11).ToArray();
+        statuses[index] = status;
+        return new EventFilterResult
+        {
+            SelectClauseResults = new ArrayOf<StatusCode>(statuses),
+            SelectClauseDiagnosticInfos = new ArrayOf<DiagnosticInfo>(Enumerable.Range(0, 11)
+                .Select(i => new DiagnosticInfo { AdditionalInfo = $"filter-field-{i}" }).ToArray()),
+        };
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CancelledMonitoredItemCreationRetainsCleanupFailure(bool failCleanup)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        using var cancellation = new CancellationTokenSource();
+        server.BlockMonitoredItemCreation();
+        if (failCleanup)
+        {
+            server.FailNextSubscriptionDeletion();
+        }
+
+        var creating = OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, cancellation.Token).AsTask();
+        try
+        {
+            await server.MonitoredItemCreationEntered.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+            await cancellation.CancelAsync();
+            var failure = await Assert.ThrowsAsync<OperationCanceledException>(
+                async () => await creating.WaitAsync(deadline.Token));
+            await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
+            if (failCleanup)
+            {
+                var cleanup = (FederationException)failure.Data["OpcUa.SubscriptionCleanupFailure"]!;
+                await Assert.That(cleanup.Code).IsEqualTo(FederationErrorCode.Unavailable);
+                await Assert.That(((ServiceResultException)cleanup.InnerException!).StatusCode)
+                    .IsEqualTo(StatusCodes.BadResourceUnavailable);
+                await Assert.That(server.SubscriptionIds.Count).IsEqualTo(1);
+                await Assert.That(failure.Data["OpcUa.SubscriptionId"])
+                    .IsEqualTo(server.SubscriptionIds.Single());
+                var pending = (OpcUaRegistryEventSubscription)failure.Data["OpcUa.PendingSubscription"]!;
+                await pending.StopAsync(deadline.Token);
+            }
+            else
+            {
+                await Assert.That(failure.Data.Contains("OpcUa.SubscriptionCleanupFailure")).IsFalse();
+            }
+            await Assert.That(server.SubscriptionIds.Count).IsEqualTo(0);
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
+            await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(failCleanup ? 2 : 1);
+        }
+        finally
+        {
+            server.ReleaseMonitoredItemCreation();
+        }
+    }
+
+    [Test]
+    public async Task LatePublishResponseDoesNotDeleteAStoppedSubscriptionAgain()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        var deleteSubscriptionsOnClose = connection.Session.DeleteSubscriptionsOnClose;
+        await Assert.That(connection.Session.TryGetSubscriptionManager(out _)).IsTrue();
+        await using var stopped = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var stoppedId = connection.Session.Subscriptions.Single().Id;
+        await using var remaining = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        remaining.EventReceived += (_, _) => received.TrySetResult();
+        server.BlockPublishResponse(stoppedId);
+        try
+        {
+            var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+                new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+            await server.CaptureEventsAsync(
+                Batch(Event("io.xregistry.group.created", "late-publish", "/teams/g", Data(epoch: 1u))),
+                resolver, cancellationToken: deadline.Token);
+            await Task.WhenAll(server.PublishResponseEntered, received.Task).WaitAsync(deadline.Token);
+
+            await stopped.StopAsync(deadline.Token);
+            await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(1);
+            server.WatchUnexpectedDeletion(stoppedId);
+            var ignored = connection.IgnoredEventSubscriptionPublishResponses;
+            server.ReleasePublishResponse();
+            await WaitForIgnoredEventSubscriptionResponseAsync(connection, server, ignored, deadline.Token);
+
+            await Assert.That(server.UnexpectedDeletionEntered.IsCompleted).IsFalse();
+            await Assert.That(connection.IgnoredEventSubscriptionPublishResponses).IsEqualTo(ignored + 1);
+            await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(1);
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
+            await Assert.That(connection.Session.DeleteSubscriptionsOnClose).IsEqualTo(deleteSubscriptionsOnClose);
+            await Assert.That(connection.Session.TryGetSubscriptionManager(out _)).IsTrue();
+        }
+        finally
+        {
+            server.ReleasePublishResponse();
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReusedEventSubscriptionIdIsRejectedWhileAnOldPublishIsInFlight(bool fastKeepAlives)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        await using var stopped = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var stoppedId = connection.Session.Subscriptions.Single().Id;
+        await using var remaining = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        remaining.EventReceived += (_, _) => received.TrySetResult();
+        server.BlockPublishResponse(stoppedId);
+        OpcUaRegistryEventSubscription? unexpected = null;
+        try
+        {
+            var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+                new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+            await server.CaptureEventsAsync(
+                Batch(Event("io.xregistry.group.created", "reused-id", "/teams/g", Data(epoch: 1u))),
+                resolver, cancellationToken: deadline.Token);
+            await Task.WhenAll(server.PublishResponseEntered, received.Task).WaitAsync(deadline.Token);
+            server.BlockKeepAliveResponses(stoppedId);
+            await stopped.StopAsync(deadline.Token);
+            server.ReuseNextSubscriptionId(stoppedId);
+            if (fastKeepAlives)
+            {
+                server.RequestFastKeepAliveForNextSubscription();
+            }
+
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            {
+                unexpected = await OpcUaRegistryEventSubscription.CreateAsync(
+                    connection, connection.RegistryRoot, deadline.Token);
+            });
+
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+            await Assert.That(failure.Data["OpcUa.SubscriptionId"]).IsEqualTo(stoppedId);
+            await Assert.That(failure.Data["OpcUa.SubscriptionIdReused"] is true).IsTrue();
+            await Assert.That(failure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] is true).IsTrue();
+            await Assert.That(server.HasSubscription(stoppedId)).IsTrue();
+            await Assert.That(server.SubscriptionIds.Count).IsEqualTo(2);
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
+            await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(1);
+
+            server.WatchUnexpectedDeletion(stoppedId);
+            if (fastKeepAlives)
+            {
+                await server.KeepAliveResponseEntered.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+            }
+            var ignored = connection.IgnoredEventSubscriptionPublishResponses;
+            server.ReleasePublishResponse();
+            await WaitForIgnoredEventSubscriptionResponseAsync(connection, server, ignored, deadline.Token);
+            await Assert.That(connection.IgnoredEventSubscriptionPublishResponses).IsEqualTo(ignored + 1);
+            server.ReleaseKeepAliveResponses();
+            if (fastKeepAlives)
+            {
+                await WaitForIgnoredEventSubscriptionResponseAsync(connection, server, ignored + 1, deadline.Token);
+                await Assert.That(connection.IgnoredEventSubscriptionPublishResponses)
+                    .IsGreaterThanOrEqualTo(ignored + 2);
+            }
+            await Assert.That(server.UnexpectedDeletionEntered.IsCompleted).IsFalse();
+            await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(1);
+            await Assert.That(server.HasSubscription(stoppedId)).IsTrue();
+            var cleanup = await connection.Session.DeleteSubscriptionsAsync(
+                new RequestHeader(), [stoppedId], deadline.Token);
+            await Assert.That(StatusCode.IsGood(cleanup.Results[0])).IsTrue();
+        }
+        finally
+        {
+            if (unexpected is not null)
+            {
+                await unexpected.StopAsync(deadline.Token);
+            }
+            server.ReleasePublishResponse();
+            server.ReleaseKeepAliveResponses();
+        }
+    }
+
+    [Test]
+    public async Task ReusedResponseIdDoesNotDeleteAnActiveSubscription()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        await using var existing = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var existingId = connection.Session.Subscriptions.Single().Id;
+        server.WatchUnexpectedDeletion(existingId);
+        server.OverrideNextCreatedSubscriptionId(existingId);
+
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.CreateAsync(connection, connection.RegistryRoot, deadline.Token));
+
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(server.HasSubscription(existingId)).IsTrue();
+        await Assert.That(server.UnexpectedDeletionEntered.IsCompleted).IsFalse();
+        await Assert.That(failure.Data["OpcUa.SubscriptionId"]).IsEqualTo(existingId);
+        await Assert.That(failure.Data["OpcUa.SubscriptionIdReused"] is true).IsTrue();
+        await Assert.That(failure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] is true).IsTrue();
+        await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
+
+        var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        existing.EventReceived += (_, _) => received.TrySetResult();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "existing-active", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: deadline.Token);
+        await received.Task.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+        await Assert.That(server.HasSubscription(existingId)).IsTrue();
+        await Assert.That(server.UnexpectedDeletionEntered.IsCompleted).IsFalse();
+    }
+
+    [Test]
+    public async Task RememberedEventSubscriptionIdIsGuardedAfterSessionReplacement()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        await using var stopped = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var stoppedId = connection.Session.Subscriptions.Single().Id;
+        await stopped.StopAsync(deadline.Token);
+        var retained = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var nativeSubscription = connection.Session.Subscriptions.Single();
+        var originalId = nativeSubscription.Id;
+        var originalSession = connection.Session.SessionId;
+        connection.Session.TransferSubscriptionsOnReconnect = false;
+        await server.InvalidateSessionAsync(originalSession, deadline.Token);
+        await connection.Session.ReconnectAsync(null, null, deadline.Token);
+        while (connection.Session.SessionId == originalSession || !nativeSubscription.Created ||
+            nativeSubscription.Id == originalId || !nativeSubscription.MonitoredItems.Single().Status.Created)
+        {
+            await Task.Delay(25, deadline.Token);
+        }
+
+        server.WatchUnexpectedDeletion(stoppedId);
+        server.OverrideNextEventSubscriptionId(stoppedId);
+        var ignored = connection.IgnoredEventSubscriptionPublishResponses;
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "replacement-guard", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: deadline.Token);
+        await WaitForIgnoredEventSubscriptionResponseAsync(connection, server, ignored, deadline.Token);
+
+        await Assert.That(connection.IgnoredEventSubscriptionPublishResponses).IsEqualTo(ignored + 1);
+        await Assert.That(server.UnexpectedDeletionEntered.IsCompleted).IsFalse();
+        await Assert.That(connection.Session.TryGetSubscriptionManager(out _)).IsTrue();
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await retained.StopAsync(deadline.Token));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+    }
+
+    private static async Task WaitForIgnoredEventSubscriptionResponseAsync(
+        OpcUaSessionConnection connection, InProcessRegistryServer server, long previous,
+        CancellationToken cancellationToken)
+    {
+        using var responseDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        responseDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+        while (connection.IgnoredEventSubscriptionPublishResponses == previous)
+        {
+            await Assert.That(server.UnexpectedDeletionEntered.IsCompleted).IsFalse();
+            await Task.Delay(20, responseDeadline.Token);
+        }
+    }
+
+    [Test]
+    public async Task UnknownPublishSubscriptionStillUsesSdkOrphanCleanup()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        const uint unknownId = uint.MaxValue;
+        server.WatchUnexpectedDeletion(unknownId);
+        server.OverrideNextEventSubscriptionId(unknownId);
+
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "unknown-subscription", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: deadline.Token);
+        await server.UnexpectedDeletionEntered.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+
+        await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
+        await Assert.That(connection.Session.TryGetSubscriptionManager(out _)).IsTrue();
+    }
+
+    [Test]
+    public async Task EventSubscriptionIdLimitRejectsCreationBeforeAnotherRemoteSubscription()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, maxRememberedIds: 1);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        await subscription.StopAsync(deadline.Token);
+        var creationRequests = server.SubscriptionCreationRequests;
+
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.CreateAsync(connection, connection.RegistryRoot, deadline.Token));
+
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(server.SubscriptionCreationRequests).IsEqualTo(creationRequests);
+        await Assert.That(server.SubscriptionIds.Count).IsEqualTo(0);
+        await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CancelledSubscriptionCreationReportsUnknownRemoteOutcome()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        using var cancellation = new CancellationTokenSource();
+        server.BlockSubscriptionCreationResponse();
+
+        var creating = OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, cancellation.Token).AsTask();
+        try
+        {
+            await server.SubscriptionCreationEntered.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+            await Assert.That(server.SubscriptionIds.Count).IsEqualTo(1);
+            await cancellation.CancelAsync();
+            var failure = await Assert.ThrowsAsync<OperationCanceledException>(
+                async () => await creating.WaitAsync(deadline.Token));
+            await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
+            await Assert.That(failure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] is true).IsTrue();
+            await Assert.That(failure.Data.Contains("OpcUa.SubscriptionId")).IsFalse();
+            await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(0);
+            await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(0);
+        }
+        finally
+        {
+            server.ReleaseSubscriptionCreationResponse();
+        }
+        var cleanup = await connection.Session.DeleteSubscriptionsAsync(
+            new RequestHeader(), [server.SubscriptionIds.Single()], deadline.Token);
+        await Assert.That(StatusCode.IsGood(cleanup.Results[0])).IsTrue();
+        await Assert.That(server.SubscriptionIds.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task SubscriptionCreationReportsUnknownOutcomeAfterSessionReplacement()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token);
+        await using var clientApplication = client.Application;
+        await using var connection = client.Connection;
+        connection.Session.TransferSubscriptionsOnReconnect = false;
+        var originalSession = connection.Session.SessionId;
+        server.ExpectSubscriptionDeletionToken(
+            connection.Session.SaveSessionConfiguration().AuthenticationToken);
+        server.BlockSubscriptionCreationResponse();
+
+        var creating = OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token).AsTask();
+        Task? reconnect = null;
+        try
+        {
+            await server.SubscriptionCreationEntered.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+            var originalSubscription = server.SubscriptionIds.Single();
+            server.BlockSessionActivation();
+            reconnect = connection.Session.ReconnectAsync(null, null, deadline.Token);
+            await server.SessionActivationEntered.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token);
+            await server.InvalidateSessionAsync(originalSession, deadline.Token);
+            server.ReleaseSessionActivation();
+            await reconnect.WaitAsync(deadline.Token);
+            await Assert.That(connection.Session.SessionId).IsNotEqualTo(originalSession);
+
+            server.ReleaseSubscriptionCreationResponse();
+            var failure = await Assert.ThrowsAsync<ServiceResultException>(
+                async () => await creating.WaitAsync(deadline.Token));
+            await Assert.That(failure!.StatusCode).IsEqualTo(StatusCodes.BadSecureChannelClosed);
+            await Assert.That(failure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] is true).IsTrue();
+            await Assert.That(failure.Data.Contains("OpcUa.SubscriptionId")).IsFalse();
+            await Assert.That(server.HasSubscription(originalSubscription)).IsTrue();
+            await Assert.That(server.InspectedSubscriptionDeletion).IsFalse();
+        }
+        finally
+        {
+            server.ReleaseSessionActivation();
+            server.ReleaseSubscriptionCreationResponse();
+            if (reconnect is not null)
+            {
+                await reconnect.WaitAsync(deadline.Token);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EncryptedUsernameSessionDeploysExactBytesAndThenConverges(bool abandonCommitCall)
+    {
+        var fixture = Directory.CreateTempSubdirectory("xregistry-opcua-deployment-live-");
+        var password = Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N"));
+        var otherPassword = Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = timeout.Token;
+            var group = RegistryPath.Parse("/teams/team-a");
+            var source = RegistryPath.Parse("/teams/origin/schemas/new/versions/1");
+            var target = RegistryPath.Parse("/teams/team-a/schemas/new/versions/1");
+            var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "native-test"));
+            var otherCaller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "other")], "native-test"));
+            var context = new RegistryOperationContext(caller);
+            var engine = new RegistryEngine(new()
+            {
+                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(RegistryJson.Parse(
+                    """{"groups":{"teams":{"singular":"team","resources":{"schemas":{"singular":"schema"}}}}}"""))
+            }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+            await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, context, token);
+            using var receiver = new HttpsDeploymentReceiver(engine, new()
+            {
+                Registry = "registry", Binding = "opcua-deploy/1:test",
+                StagingDirectory = fixture.CreateSubdirectory("staging").FullName, MaxChunkBytes = 2
+            });
+            var grant = await receiver.ProvisionGrantAsync(new("deployer", group, "schemas", ["new", "probe"], ["name"])
+                { AllowReplace = true }, token);
+            await receiver.ProvisionGrantAsync(new("other", group, "schemas", ["other"], ["name"]), token);
+            var handler = new OpcUaDeploymentMethodHandler(receiver, (identity, _) =>
+                ValueTask.FromResult(identity.DisplayName switch
+                {
+                    "deployer" => new OpcUaDeploymentPrincipal("deployer", caller),
+                    "other" => new OpcUaDeploymentPrincipal("other", otherCaller),
+                    _ => null
+                }), 4096);
+            var commitReply = new DeploymentCommitReplyGate(abandonCommitCall);
+            await using var server = await InProcessRegistryServer.StartAsync(deployment: new(handler, password, otherPassword, commitReply));
+            var (application, connection) = await OpenEventClientAsync(server, token,
+                deploymentIdentity: new UserIdentity("deployer", password));
+            await using var clientApplication = application;
+            await using var ownedConnection = connection;
+            var journal = fixture.CreateSubdirectory("journal").FullName;
+            var unexpectedApplication = await Assert.That(() =>
+            {
+                using var unexpected = new OpcUaDeploymentSender(connection, server.ApplicationUri + ":other",
+                    journal, grant.Generation, static (_, _, _) => false);
+            }).Throws<FederationException>();
+            await Assert.That(unexpectedApplication!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+            await Assert.That(commitReply.CommitCalls).IsEqualTo(0);
+            using var sender = CreateSender(connection);
+            byte[] expected = [0xff, 0x00, 0x0d, 0x0a, 0xfb];
+            var descriptor = new DeploymentDescriptor((ulong)expected.Length,
+                "sha256:" + Convert.ToHexString(SHA256.HashData(expected)).ToLowerInvariant(), "application/octet-stream");
+            if (abandonCommitCall)
+            {
+                var probe = RegistryPath.Parse("/teams/team-a/schemas/probe/versions/1");
+                var staged = await Call(connection, new DeploymentRequest.Begin(probe, DeploymentMode.Create, descriptor));
+                await Assert.That(staged is HttpsDeploymentReply.Stage).IsTrue();
+                var stageId = ((HttpsDeploymentReply.Stage)staged).Id;
+                var other = await OpenEventClientAsync(server, token,
+                    deploymentIdentity: new UserIdentity("other", otherPassword));
+                await using var otherApplication = other.Application;
+                await using var otherConnection = other.Connection;
+                await Assert.That(otherConnection.Session.SessionId).IsNotEqualTo(connection.Session.SessionId);
+                await Assert.That(await Call(otherConnection, new DeploymentRequest.Limits()) is HttpsDeploymentReply.Limits).IsTrue();
+                await Assert.That(await Call(otherConnection, new DeploymentRequest.InspectStage(probe, stageId))
+                    is HttpsDeploymentReply.Error { Code: "policy_denied" }).IsTrue();
+                await Assert.That(await Call(otherConnection, new DeploymentRequest.Abort(probe, stageId))
+                    is HttpsDeploymentReply.Error { Code: "policy_denied" }).IsTrue();
+                var owner = await OpenEventClientAsync(server, token,
+                    deploymentIdentity: new UserIdentity("deployer", password));
+                await using var ownerApplication = owner.Application;
+                await using var ownerConnection = owner.Connection;
+                await Assert.That(ownerConnection.Session.SessionId).IsNotEqualTo(connection.Session.SessionId);
+                await Assert.That(await Call(ownerConnection, new DeploymentRequest.InspectStage(probe, stageId))
+                    is HttpsDeploymentReply.Stage { NextOffset: 0 }).IsTrue();
+                await Assert.That(await Call(ownerConnection, new DeploymentRequest.Append(stageId, 0, expected.AsMemory(0, 2)))
+                    is HttpsDeploymentReply.Progress { NextOffset: 2 }).IsTrue();
+                await Assert.That(await Call(connection, new DeploymentRequest.InspectStage(probe, stageId))
+                    is HttpsDeploymentReply.Stage { NextOffset: 2 }).IsTrue();
+                await Assert.That(await Call(ownerConnection, new DeploymentRequest.Abort(probe, stageId))
+                    is HttpsDeploymentReply.Aborted { Removed: true }).IsTrue();
+            }
+            var mapping = HttpsDeploymentMapping.FromCapturedVersion("test", source, target,
+                new Dictionary<string, JsonElement> { ["name"] = RegistryJson.Parse("\"native-write\"").RootElement }, descriptor,
+                _ => ValueTask.FromResult<Stream>(new MemoryStream(expected, writable: false)), _ => ValueTask.FromResult(true),
+                continuityVerified: true, independentlyNew: true);
+
+            HttpsDeploymentBatchResult report;
+            if (abandonCommitCall)
+            {
+                using var callLifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+                var pending = sender.RunAsync([mapping], callLifetime.Token).AsTask();
+                try
+                {
+                    await commitReply.Entered.Task.WaitAsync(token);
+                    var published = await engine.ExecuteAsync(new(RegistryAction.Read, target), context, token);
+                    await Assert.That(published.Document).IsNotNull();
+                    await callLifetime.CancelAsync();
+                    report = await pending.WaitAsync(token);
+                }
+                finally
+                {
+                    commitReply.Release.TrySetResult();
+                    await callLifetime.CancelAsync();
+                }
+            }
+            else
+            {
+                report = await sender.RunAsync([mapping], token);
+            }
+            await Assert.That(report.LimitsRejectionCode).IsNull();
+            var written = report.Items.Single();
+            await Assert.That(written.Status).IsEqualTo(abandonCommitCall
+                    ? HttpsDeploymentSyncStatus.Unresolved : HttpsDeploymentSyncStatus.Written)
+                .Because(written.Failure?.Message ?? written.RejectionCode ?? "No commit result");
+            if (abandonCommitCall)
+            {
+                await Assert.That(written.Write).IsNull();
+                await Assert.That(written.Failure is DeploymentCommitIndeterminateException
+                    { InnerException: NativeDeploymentCommitUnknownException }).IsTrue();
+            }
+            else
+            {
+                await Assert.That(written.Write?.Document).IsEqualTo(descriptor);
+            }
+            var stored = await engine.ExecuteAsync(new(RegistryAction.Read, target), context, token);
+            await using var document = stored.Document!.OpenRead();
+            using var buffer = new MemoryStream();
+            await document.CopyToAsync(buffer, token);
+            await Assert.That(buffer.ToArray().SequenceEqual(expected)).IsTrue();
+            await Assert.That(stored.ContentType).IsEqualTo("application/octet-stream");
+            if (abandonCommitCall)
+            {
+                sender.Dispose();
+                var reopened = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+                await using var reopenedApplication = reopened.Application;
+                await using var reopenedConnection = reopened.Connection;
+                await Assert.That(reopenedConnection.Session.SessionId).IsNotEqualTo(connection.Session.SessionId);
+                using var recoveringSender = CreateSender(reopenedConnection);
+                await VerifyConvergence(recoveringSender);
+            }
+            else
+            {
+                await VerifyConvergence(sender);
+            }
+
+            OpcUaDeploymentSender CreateSender(OpcUaSessionConnection session) => new(session, server.ApplicationUri,
+                journal, grant.Generation, static (_, left, right) => left.GetRawText() == right.GetRawText());
+
+            ValueTask<HttpsDeploymentReply> Call(OpcUaSessionConnection session, DeploymentRequest request) =>
+                session.Adapter.CallDeploymentAsync(session.RegistryRoot, session.VerifiedSessionId, server.ApplicationUri,
+                    request, new(), 2, null, null, token);
+
+            async Task VerifyConvergence(OpcUaDeploymentSender activeSender)
+            {
+                var converged = (await activeSender.RunAsync([mapping], token)).Items.Single();
+                await Assert.That(converged.Status).IsEqualTo(HttpsDeploymentSyncStatus.Converged);
+                await Assert.That(converged.Write).IsNull();
+                await Assert.That(commitReply.CommitCalls).IsEqualTo(1);
+                await Assert.That(await receiver.RevokeGrantAsync(grant, token)).IsTrue();
+                var denied = await activeSender.RunAsync([mapping], token);
+                await Assert.That(denied.LimitsRejectionCode).IsEqualTo("policy_denied");
+                await Assert.That(denied.Items).IsEmpty();
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(password);
+            CryptographicOperations.ZeroMemory(otherPassword);
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    private static async ValueTask<(ApplicationInstance Application, OpcUaSessionConnection Connection)>
+        OpenEventClientAsync(InProcessRegistryServer server, CancellationToken cancellationToken,
+            int maxRememberedIds = OpcUaSessionConnection.DefaultMaxRememberedEventSubscriptionIds,
+            Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping = null,
+            Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping = null,
+            Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping = null,
+            IUserIdentity? deploymentIdentity = null, bool requireEncryption = false, string? modelSourceProperty = null)
+    {
+        var telemetry = DefaultTelemetry.Create(static _ => { });
+        var application = new ApplicationInstance(telemetry)
+        {
+            ApplicationName = "XRegistry OPC UA Integration Client",
+            ApplicationType = ApplicationType.Client,
+        };
+        try
+        {
+            var certificates = ApplicationConfigurationBuilder.CreateDefaultApplicationCertificates(
+                "CN=XRegistry OPC UA Integration Client, O=xregistry-dotnet, DC=localhost",
+                CertificateStoreType.Directory,
+                server.PkiRoot);
+            var configuration = await application
+                .Build("urn:xregistry:opcua:integration:client", "uri:xregistry.org:opcua:integration:client")
+                .AsClient()
+                .AddSecurityConfiguration(certificates, server.PkiRoot)
+                .SetAutoAcceptUntrustedCertificates(true)
+                .CreateAsync(cancellationToken);
+            if (!await application.CheckApplicationInstanceCertificatesAsync(true, ct: cancellationToken))
+            {
+                throw new InvalidOperationException("The integration client certificate is invalid.");
+            }
+            var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
+                JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    federationprofiles = new[]
+                    {
+                        new
+                        {
+                            binding = "opcua",
+                            endpoint = server.Endpoint,
+                            parameters = new
+                            {
+                                registryroot =
+                                    $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
+                            },
+                        },
+                    },
+                }), cancellationToken: cancellationToken).Select(new(["opcua"])));
+            var connection = await OpcUaSessionConnection.OpenAsync(
+                target, configuration, telemetry, deploymentIdentity ?? new UserIdentity(), server.RegistryType,
+                endpoint => deploymentIdentity is not null || requireEncryption
+                    ? endpoint.SecurityMode == MessageSecurityMode.SignAndEncrypt &&
+                        endpoint.SecurityPolicyUri == SecurityPolicies.Basic256Sha256
+                    : endpoint.SecurityMode == MessageSecurityMode.None && endpoint.SecurityPolicyUri == SecurityPolicies.None,
+                static profile => profile == Profiles.UaTcpTransport,
+                static version => version == "1.0", maxRememberedIds, resourceUrlMapping, wildcardPropertyMapping,
+                bindingNameDomainMapping, modelSourceProperty,
+                cancellationToken);
+            return (application, connection);
+        }
+        catch
+        {
+            await application.DisposeAsync();
+            throw;
+        }
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task RecreatedSubscriptionDoesNotHideAnUnconfirmedOriginal(
+        bool failFirstDeletion, bool retryDuringReconnect)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var telemetry = DefaultTelemetry.Create(static _ => { });
+        await using var clientApplication = new ApplicationInstance(telemetry)
+        {
+            ApplicationName = "XRegistry OPC UA Integration Client",
+            ApplicationType = ApplicationType.Client,
+        };
+        var clientCertificates = ApplicationConfigurationBuilder.CreateDefaultApplicationCertificates(
+            "CN=XRegistry OPC UA Integration Client, O=xregistry-dotnet, DC=localhost",
+            CertificateStoreType.Directory,
+            server.PkiRoot);
+        var clientConfiguration = await clientApplication
+            .Build("urn:xregistry:opcua:integration:client", "uri:xregistry.org:opcua:integration:client")
+            .AsClient()
+            .AddSecurityConfiguration(clientCertificates, server.PkiRoot)
+            .SetAutoAcceptUntrustedCertificates(true)
+            .CreateAsync();
+        if (!await clientApplication.CheckApplicationInstanceCertificatesAsync(true))
+        {
+            throw new InvalidOperationException("The integration client certificate is invalid.");
+        }
+        var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
+            JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                federationprofiles = new[]
+                {
+                    new
+                    {
+                        binding = "opcua",
+                        endpoint = server.Endpoint,
+                        parameters = new
+                        {
+                            registryroot =
+                                $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
+                        },
+                    },
+                },
+            })).Select(new(["opcua"])));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var connection = await OpcUaSessionConnection.OpenAsync(
+            target, clientConfiguration, telemetry, new UserIdentity(), server.RegistryType,
+            static endpoint => endpoint.SecurityMode == MessageSecurityMode.None &&
+                endpoint.SecurityPolicyUri == SecurityPolicies.None,
+            static profile => profile == Profiles.UaTcpTransport,
+            static version => version == "1.0", cancellation.Token);
+        var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, cancellation.Token);
+        var notification = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscription.EventReceived += (_, args) => notification.TrySetResult(args.Value);
+        subscription.NotificationFailed += (_, error) => notification.TrySetResult(error);
+        connection.Session.TransferSubscriptionsOnReconnect = false;
+        var nativeSubscription = connection.Session.Subscriptions.Single();
+        var originalSession = connection.Session.SessionId;
+        var originalSubscription = nativeSubscription.Id;
+
+        if (failFirstDeletion)
+        {
+            server.FailNextSubscriptionDeletion();
+            await Assert.ThrowsAsync<FederationException>(
+                async () => await subscription.StopAsync(cancellation.Token));
+            await Assert.That(nativeSubscription.Created).IsTrue();
+        }
+        var deletionRequests = failFirstDeletion ? 1 : 0;
+        await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(deletionRequests);
+        if (retryDuringReconnect)
+        {
+            server.ExpectSubscriptionDeletionToken(
+                connection.Session.SaveSessionConfiguration().AuthenticationToken);
+            server.BlockSessionActivation();
+            var reconnect = connection.Session.ReconnectAsync(null, null, cancellation.Token);
+            try
+            {
+                await server.SessionActivationEntered.WaitAsync(TimeSpan.FromSeconds(5), cancellation.Token);
+                var retry = subscription.StopAsync(cancellation.Token).AsTask();
+                await Assert.That(retry.IsCompleted).IsFalse();
+                await server.InvalidateSessionAsync(originalSession, cancellation.Token);
+                server.ReleaseSessionActivation();
+                await reconnect;
+                var retryError = await Assert.ThrowsAsync<FederationException>(async () => await retry);
+                await Assert.That(retryError!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+                await Assert.That(server.InspectedSubscriptionDeletion).IsTrue();
+                await Assert.That(server.SubscriptionDeletionUsedExpectedToken).IsTrue();
+                deletionRequests = server.SubscriptionDeletionRequests;
+            }
+            finally
+            {
+                server.ReleaseSessionActivation();
+                await reconnect.WaitAsync(cancellation.Token);
+            }
+        }
+        else
+        {
+            await server.InvalidateSessionAsync(originalSession, cancellation.Token);
+            await connection.Session.ReconnectAsync(null, null, cancellation.Token);
+        }
+        while (connection.Session.SessionId == originalSession || !nativeSubscription.Created ||
+            nativeSubscription.Id == originalSubscription ||
+            !nativeSubscription.MonitoredItems.Single().Status.Created)
+        {
+            await Task.Delay(25, cancellation.Token);
+        }
+        await Assert.That(connection.Session.SessionId).IsNotEqualTo(originalSession);
+        await Assert.That(nativeSubscription.Created).IsTrue();
+        await Assert.That(nativeSubscription.Id).IsNotEqualTo(originalSubscription);
+        if (!retryDuringReconnect)
+        {
+            await Assert.That(server.HasSubscription(originalSubscription)).IsTrue();
+        }
+        await Assert.That(server.HasSubscription(nativeSubscription.Id)).IsTrue();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "after-reconnect", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: cancellation.Token);
+        var notificationResult = await notification.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation.Token);
+        await Assert.That(notificationResult is FederationException).IsTrue();
+        await Assert.That(((FederationException)notificationResult).Code).IsEqualTo(FederationErrorCode.Unavailable);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(
+                async () => await subscription.StopAsync(cancellation.Token));
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        }
+        var disposalError = await Assert.ThrowsAsync<FederationException>(
+            async () => await subscription.DisposeAsync());
+        await Assert.That(disposalError!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        if (!retryDuringReconnect)
+        {
+            await Assert.That(server.HasSubscription(originalSubscription)).IsTrue();
+        }
+        await Assert.That(server.HasSubscription(nativeSubscription.Id)).IsTrue();
+        await Assert.That(server.SubscriptionDeletionRequests).IsEqualTo(deletionRequests);
+        await Assert.That(connection.Session.SubscriptionCount).IsEqualTo(1);
     }
 
     [Test]
@@ -263,7 +2689,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     [Arguments("application")]
     public async Task TrustedProviderResolverReadsAnExternalVersionFromAnAlternateTargetModel(string originForm)
     {
-        await using var targetServer = await InProcessRegistryServer.StartAsync(alternateModelLayout: true);
+        await using var targetServer = await InProcessRegistryServer.StartAsync(
+            alternateModelLayout: true, includeDataVariableDecoys: true);
         await using var sourceServer = await InProcessRegistryServer.StartAsync(targetServer.ApplicationUri);
         var telemetry = DefaultTelemetry.Create(static _ => { });
         await using var clientApplication = new ApplicationInstance(telemetry)
@@ -712,6 +3139,42 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             new NodeId("AttributesType", server.GroupType.NamespaceIndex));
     }
 
+    private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler Handler, byte[] Password, byte[] OtherPassword,
+        DeploymentCommitReplyGate CommitReply);
+
+    private sealed class DeploymentCommitReplyGate(bool holdReply)
+    {
+        private int commitCalls;
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal int CommitCalls => Volatile.Read(ref commitCalls);
+
+        internal async ValueTask ObserveAsync()
+        {
+            Interlocked.Increment(ref commitCalls);
+            if (!holdReply) { return; }
+            Entered.TrySetResult();
+            await Release.Task;
+        }
+    }
+
+    private sealed class DeploymentTestAuthenticator(byte[] expectedPassword, byte[] otherPassword) : IUserTokenAuthenticator
+    {
+        public UserTokenType TokenType => UserTokenType.UserName;
+        public string? IssuedTokenProfileUri => null;
+
+        public ValueTask<AuthenticationResult> AuthenticateAsync(AuthenticationContext context, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(context.EndpointDescription.SecurityMode == MessageSecurityMode.SignAndEncrypt &&
+                context.TokenHandler is UserNameIdentityTokenHandler { DecryptedPassword: { } password } token &&
+                ((token.UserName == "deployer" && CryptographicOperations.FixedTimeEquals(password, expectedPassword)) ||
+                    (token.UserName == "other" && CryptographicOperations.FixedTimeEquals(password, otherPassword)))
+                ? AuthenticationResult.Accept(new UserIdentity(token))
+                : AuthenticationResult.Reject(StatusCodes.BadUserAccessDenied));
+        }
+    }
+
     private sealed class InProcessRegistryServer : IAsyncDisposable
     {
         private readonly string pkiRoot;
@@ -742,7 +3205,16 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public string ApplicationUri { get; }
         public string PkiRoot => pkiRoot;
         public NodeId RegistryType => server.RegistryType;
+        public NodeId RegistryUpdatedEventType => server.RegistryUpdatedEventType;
+        public NodeId GroupCreatedEventType => server.GroupCreatedEventType;
+        public NodeId ForeignGroupCreatedEventType => server.ForeignGroupCreatedEventType;
+        public ValueTask InvalidateSessionAsync(NodeId sessionId, CancellationToken cancellationToken) =>
+            server.InvalidateSessionAsync(sessionId, cancellationToken);
+        public bool HasSubscription(uint subscriptionId) => server.HasSubscription(subscriptionId);
+        public IReadOnlyList<uint> SubscriptionIds => server.SubscriptionIds;
+        public BaseObjectState RegistryRootState => server.RegistryRootState;
         public NodeId GroupType => server.GroupType;
+        public NodeId GroupCollectionType => server.GroupCollectionType;
         public NodeId MetadataResourceType => server.MetadataResourceType;
         public NodeId MetadataResourceNode => server.MetadataResourceNode;
         public NodeId VersionedResourceType => server.VersionedResourceType;
@@ -758,17 +3230,106 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public uint? DeleteExpectedEpoch => server.DeleteExpectedEpoch;
         public int AttributeMethodInvocations => server.AttributeMethodInvocations;
 
-        public void ReportRegistryCreatedEvent(DateTimeOffset time) => server.ReportRegistryCreatedEvent(time);
+        public ValueTask<IReadOnlyList<BaseEventState>> CaptureEventsAsync(
+            RegistryEventBatch batch,
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport = null,
+            Uri? eventSourceUrl = null,
+            CancellationToken cancellationToken = default) =>
+            server.CaptureEventsAsync(batch, resolver, onReport, eventSourceUrl, cancellationToken);
+        public object? ReadEventField(BaseEventState eventState, string name) =>
+            server.ReadEventField(eventState, name);
+        public ValueTask<int> DeliverEventBatchesAsync(
+            RegistryEngine engine,
+            RegistryOperationContext context,
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport = null,
+            CancellationToken cancellationToken = default) =>
+            server.DeliverEventBatchesAsync(engine, context, resolver, onReport, cancellationToken);
         public Task SubscriptionDeletionEntered => server.SubscriptionDeletionEntered.Task;
         public int SubscriptionDeletionRequests => server.SubscriptionDeletionRequests;
+        public int SubscriptionCreationRequests => server.SubscriptionCreationRequests;
+        public int PublishingModeRequests => server.PublishingModeRequests;
         public void BlockSubscriptionDeletion() => server.BlockSubscriptionDeletion = true;
         public void ReleaseSubscriptionDeletion() => server.ContinueSubscriptionDeletion.TrySetResult();
         public void FailNextSubscriptionDeletion(StatusCode? status = null) =>
             server.NextSubscriptionDeletionFailure = status ?? StatusCodes.BadResourceUnavailable;
+        public void FailNextMonitoredItemCreation() =>
+            server.NextMonitoredItemCreationFailure = StatusCodes.BadResourceUnavailable;
+        public void FailNextMonitoredItemStatus(StatusCode? status = null) =>
+            server.NextMonitoredItemStatus = status ?? StatusCodes.BadUserAccessDenied;
+        public void SetMonitoredItemFilterResult(EventFilterResult result) =>
+            server.NextMonitoredItemFilterResult = new ExtensionObject(result);
+        public void MakeNextEventFieldUnavailable(int index) => server.MakeNextEventFieldUnavailable(index);
+        public void OverrideNextEventSubscriptionId(uint id) => server.OverrideNextEventSubscriptionId(id);
+        public void ReuseNextSubscriptionId(uint id) => server.ReuseNextSubscriptionId(id);
+        public void RequestFastKeepAliveForNextSubscription() => server.RequestFastKeepAliveForNextSubscription();
+        public void OverrideNextCreatedSubscriptionId(uint id) => server.OverrideNextCreatedSubscriptionId(id);
+        public void FailNextPublishingMode() =>
+            server.NextPublishingModeFailure = StatusCodes.BadResourceUnavailable;
+        public void FailNextPublishingModeStatus(StatusCode? status = null, int count = 1)
+        {
+            server.NextPublishingModeStatus = status ?? StatusCodes.BadResourceUnavailable;
+            server.PublishingModeStatusesRemaining = count;
+        }
+        public void BlockMonitoredItemCreation() => server.BlockMonitoredItemCreation = true;
+        public void ReleaseMonitoredItemCreation() => server.ContinueMonitoredItemCreation.TrySetResult();
+        public Task MonitoredItemCreationEntered => server.MonitoredItemCreationEntered.Task;
+        public void BlockSubscriptionCreationResponse() => server.BlockSubscriptionCreationResponse = true;
+        public void ReleaseSubscriptionCreationResponse() => server.ContinueSubscriptionCreation.TrySetResult();
+        public Task SubscriptionCreationEntered => server.SubscriptionCreationEntered.Task;
+        public void BlockPublishResponse(uint subscriptionId) => server.BlockPublishResponse(subscriptionId);
+        public void ReleasePublishResponse() => server.ContinuePublishResponse.TrySetResult();
+        public Task PublishResponseEntered => server.PublishResponseEntered.Task;
+        public void BlockKeepAliveResponses(uint subscriptionId) => server.BlockKeepAliveResponses(subscriptionId);
+        public void ReleaseKeepAliveResponses() => server.ContinueKeepAliveResponses.TrySetResult();
+        public Task KeepAliveResponseEntered => server.KeepAliveResponseEntered.Task;
+        public void WatchUnexpectedDeletion(uint subscriptionId) =>
+            server.UnexpectedDeletionSubscriptionId = subscriptionId;
+        public Task UnexpectedDeletionEntered => server.UnexpectedDeletionEntered.Task;
+        public void BlockSessionActivation() => server.BlockSessionActivation = true;
+        public void ReleaseSessionActivation() => server.ContinueSessionActivation.TrySetResult();
+        public Task SessionActivationEntered => server.SessionActivationEntered.Task;
+        public void ExpectSubscriptionDeletionToken(NodeId token) => server.ExpectedSubscriptionDeletionToken = token;
+        public bool InspectedSubscriptionDeletion => server.InspectedSubscriptionDeletion;
+        public bool SubscriptionDeletionUsedExpectedToken => server.SubscriptionDeletionUsedExpectedToken;
 
         public static async ValueTask<InProcessRegistryServer> StartAsync(
             string? externalServerApplicationUri = null,
-            bool alternateModelLayout = false, string? serverApplicationUri = null, bool extraNamespace = false)
+            bool alternateModelLayout = false, string? serverApplicationUri = null, bool extraNamespace = false,
+            string host = "localhost", Func<int>? portSelector = null, bool useNamedGroupCollection = false,
+            bool includeResourceMetaExtensions = false, bool includeResourceIdCollision = false,
+            bool includeFileNamedExtension = false, bool includeDataVariableDecoys = false,
+            bool useCustomHasPropertySubtype = false, bool includeConditionalModel = false,
+            bool includeWildcardExtensions = false, bool includeResourceUrlPair = false,
+            bool includePublicationChannel = false, DeploymentFixture? deployment = null)
+        {
+            const int maxAttempts = 5;
+            var applicationUri = serverApplicationUri ??
+                "urn:xregistry:opcua:integration:server:" + Guid.NewGuid().ToString("N");
+            for (var attempt = 1; ; attempt++)
+            {
+                try
+                {
+                    return await StartOnceAsync(externalServerApplicationUri, alternateModelLayout, applicationUri,
+                        extraNamespace, host, portSelector ?? GetFreePort, useNamedGroupCollection,
+                        includeResourceMetaExtensions, includeResourceIdCollision, includeFileNamedExtension,
+                        includeDataVariableDecoys, useCustomHasPropertySubtype, includeConditionalModel,
+                        includeWildcardExtensions, includeResourceUrlPair, includePublicationChannel, deployment);
+                }
+                catch (ServiceResultException failure) when (attempt < maxAttempts && IsAddressInUse(failure))
+                {
+                    Console.WriteLine($"OPC UA integration server port was in use; retrying startup ({attempt}/{maxAttempts}).");
+                }
+            }
+        }
+
+        private static async ValueTask<InProcessRegistryServer> StartOnceAsync(
+            string? externalServerApplicationUri, bool alternateModelLayout, string applicationUri,
+            bool extraNamespace, string host, Func<int> portSelector, bool useNamedGroupCollection,
+            bool includeResourceMetaExtensions, bool includeResourceIdCollision, bool includeFileNamedExtension,
+            bool includeDataVariableDecoys, bool useCustomHasPropertySubtype, bool includeConditionalModel,
+            bool includeWildcardExtensions, bool includeResourceUrlPair, bool includePublicationChannel, DeploymentFixture? deployment)
         {
             var telemetry = DefaultTelemetry.Create(static _ => { });
             var application = new ApplicationInstance(telemetry)
@@ -776,35 +3337,88 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 ApplicationName = "XRegistry OPC UA Integration Server",
                 ApplicationType = ApplicationType.Server,
             };
-            var port = GetFreePort();
-            var endpoint = $"opc.tcp://localhost:{port}/xregistry-integration";
-            var applicationUri = serverApplicationUri ??
-                "urn:xregistry:opcua:integration:server:" + Guid.NewGuid().ToString("N");
             var pkiRoot = Path.Combine(Path.GetTempPath(), "xregistry-opcua-integration",
                 Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(pkiRoot);
-
-            var certificates = ApplicationConfigurationBuilder.CreateDefaultApplicationCertificates(
-                "CN=XRegistry OPC UA Integration Server, O=xregistry-dotnet, DC=localhost",
-                CertificateStoreType.Directory,
-                pkiRoot);
-            var configuration = await application
-                .Build(applicationUri, "uri:xregistry.org:opcua:integration:server")
-                .AsServer([endpoint])
-                .AddUnsecurePolicyNone()
-                .AddSignAndEncryptPolicies()
-                .SetShutdownDelay(0)
-                .AddSecurityConfiguration(certificates, pkiRoot)
-                .SetAutoAcceptUntrustedCertificates(true)
-                .CreateAsync();
-            if (!await application.CheckApplicationInstanceCertificatesAsync(true))
+            IntegrationServer? server = null;
+            try
             {
-                throw new InvalidOperationException("The integration server certificate is invalid.");
+                Directory.CreateDirectory(pkiRoot);
+                var certificates = ApplicationConfigurationBuilder.CreateDefaultApplicationCertificates(
+                    "CN=XRegistry OPC UA Integration Server, O=xregistry-dotnet, DC=localhost",
+                    CertificateStoreType.Directory,
+                    pkiRoot);
+                var configuration = await application
+                    .Build(applicationUri, "uri:xregistry.org:opcua:integration:server")
+                    .AsServer([$"opc.tcp://{host}:4840/xregistry-integration"])
+                    .AddUnsecurePolicyNone()
+                    .AddSignAndEncryptPolicies()
+                    .SetShutdownDelay(0)
+                    .AddSecurityConfiguration(certificates, pkiRoot)
+                    .SetAutoAcceptUntrustedCertificates(true)
+                    .CreateAsync();
+                if (!await application.CheckApplicationInstanceCertificatesAsync(true))
+                {
+                    throw new InvalidOperationException("The integration server certificate is invalid.");
+                }
+                var endpoint = $"opc.tcp://{host}:{portSelector()}/xregistry-integration";
+                var serverConfiguration = configuration.ServerConfiguration ??
+                    throw new InvalidOperationException("The integration server configuration is missing.");
+                serverConfiguration.BaseAddresses = [endpoint];
+                if (deployment is not null)
+                {
+                    serverConfiguration.UserTokenPolicies = [new UserTokenPolicy(UserTokenType.UserName)
+                    {
+                        SecurityPolicyUri = SecurityPolicies.Basic256Sha256
+                    }];
+                }
+                server = new IntegrationServer(telemetry, externalServerApplicationUri, alternateModelLayout,
+                    extraNamespace, useNamedGroupCollection, includeResourceMetaExtensions,
+                    includeResourceIdCollision, includeFileNamedExtension, includeDataVariableDecoys,
+                    useCustomHasPropertySubtype, includeConditionalModel, includeWildcardExtensions,
+                    includeResourceUrlPair, includePublicationChannel, deployment);
+                await application.StartAsync(server, CancellationToken.None);
+                return new(endpoint, applicationUri, pkiRoot, application, server, alternateModelLayout);
             }
-            var server = new IntegrationServer(telemetry, externalServerApplicationUri, alternateModelLayout,
-                extraNamespace);
-            await application.StartAsync(server, CancellationToken.None);
-            return new(endpoint, applicationUri, pkiRoot, application, server, alternateModelLayout);
+            catch (Exception startupFailure)
+            {
+                var cleanupFailures = new List<Exception>();
+                if (server is not null)
+                {
+                    try
+                    {
+                        await server.StopAsync(CancellationToken.None);
+                    }
+                    catch (Exception failure)
+                    {
+                        cleanupFailures.Add(failure);
+                    }
+                }
+                try
+                {
+                    await application.DisposeAsync();
+                }
+                catch (Exception failure)
+                {
+                    cleanupFailures.Add(failure);
+                }
+                try
+                {
+                    if (Directory.Exists(pkiRoot))
+                    {
+                        Directory.Delete(pkiRoot, recursive: true);
+                    }
+                }
+                catch (Exception failure)
+                {
+                    cleanupFailures.Add(failure);
+                }
+                if (cleanupFailures.Count != 0)
+                {
+                    throw new AggregateException("OPC UA integration server startup and cleanup failed.",
+                        [startupFailure, .. cleanupFailures]);
+                }
+                throw;
+            }
         }
 
         public async ValueTask DisposeAsync()
@@ -817,18 +3431,32 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             }
         }
 
-        private static int GetFreePort()
+        public static int GetFreePort()
         {
             using var listener = new TcpListener(IPAddress.Loopback, 0);
             listener.Start();
             return ((IPEndPoint)listener.LocalEndpoint).Port;
         }
+
+        private static bool IsAddressInUse(Exception failure) => failure switch
+        {
+            SocketException socket => socket.SocketErrorCode == SocketError.AddressAlreadyInUse,
+            AggregateException aggregate => aggregate.InnerExceptions.Count > 0 &&
+                aggregate.InnerExceptions.All(IsAddressInUse),
+            _ when failure.InnerException is { } inner => IsAddressInUse(inner),
+            _ => false,
+        };
     }
 
     private sealed class IntegrationServer(
         ITelemetryContext telemetry,
         string? externalServerApplicationUri,
-        bool alternateModelLayout, bool extraNamespace) : StandardServer(telemetry)
+        bool alternateModelLayout, bool extraNamespace, bool useNamedGroupCollection,
+        bool includeResourceMetaExtensions, bool includeResourceIdCollision,
+        bool includeFileNamedExtension, bool includeDataVariableDecoys,
+        bool useCustomHasPropertySubtype, bool includeConditionalModel,
+        bool includeWildcardExtensions, bool includeResourceUrlPair,
+        bool includePublicationChannel, DeploymentFixture? deployment) : StandardServer(telemetry)
     {
         private NodeId registryType = NodeId.Null;
         private NodeId writeProbe = NodeId.Null;
@@ -836,8 +3464,18 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public NodeId RegistryType => registryType.IsNull
             ? throw new InvalidOperationException("The RegistryType was not initialized.")
             : registryType;
+        public BaseObjectState RegistryRootState => nodeManager?.RegistryRootState ??
+            throw new InvalidOperationException("The Registry root was not initialized.");
+        public NodeId RegistryUpdatedEventType => nodeManager?.RegistryUpdatedEventType ??
+            throw new InvalidOperationException("The RegistryUpdatedEventType was not initialized.");
+        public NodeId GroupCreatedEventType => nodeManager?.GroupCreatedEventType ??
+            throw new InvalidOperationException("The GroupCreatedEventType was not initialized.");
+        public NodeId ForeignGroupCreatedEventType => nodeManager?.ForeignGroupCreatedEventType ??
+            throw new InvalidOperationException("The foreign GroupCreatedEventType was not initialized.");
         public NodeId GroupType => nodeManager?.GroupType ??
             throw new InvalidOperationException("The GroupType was not initialized.");
+        public NodeId GroupCollectionType => nodeManager?.GroupCollectionType ??
+            throw new InvalidOperationException("The GroupCollectionType was not initialized.");
         public NodeId MetadataResourceType => nodeManager?.MetadataResourceType ??
             throw new InvalidOperationException("The MetadataResourceType was not initialized.");
         public NodeId MetadataResourceNode => nodeManager?.MetadataResourceNode ??
@@ -860,24 +3498,258 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public NodeId LabelsNode => nodeManager?.LabelsNode ??
             throw new InvalidOperationException("The LabelsNode was not initialized.");
         public NodeId MetaLabelsNode => nodeManager?.MetaLabelsNode ??
-            throw new InvalidOperationException("The MetaLabelsNode was not initialized.");
+            throw new InvalidOperationException("The MetaLabels node was not initialized.");
         public int DeleteInvocations => nodeManager?.DeleteInvocations ?? 0;
         public uint? DeleteExpectedEpoch => nodeManager?.DeleteExpectedEpoch;
         public int AttributeMethodInvocations => nodeManager?.AttributeMethodInvocations ?? 0;
         public bool BlockSubscriptionDeletion { get; set; }
         public StatusCode? NextSubscriptionDeletionFailure { get; set; }
+        public StatusCode? NextMonitoredItemCreationFailure { get; set; }
+        public StatusCode? NextMonitoredItemStatus { get; set; }
+        public ExtensionObject? NextMonitoredItemFilterResult { get; set; }
+        public StatusCode? NextPublishingModeFailure { get; set; }
+        public StatusCode? NextPublishingModeStatus { get; set; }
+        public int PublishingModeStatusesRemaining { get; set; }
+        public int PublishingModeRequests { get; private set; }
+        public bool BlockMonitoredItemCreation { get; set; }
+        public TaskCompletionSource MonitoredItemCreationEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ContinueMonitoredItemCreation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool BlockSubscriptionCreationResponse { get; set; }
+        public TaskCompletionSource SubscriptionCreationEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ContinueSubscriptionCreation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private uint? blockedPublishSubscriptionId;
+        private int blockPublishResponse;
+        private long blockedKeepAliveSubscriptionId;
+        private int nextUnavailableEventField = -1;
+        private long nextEventSubscriptionId;
+        private long nextCreatedSubscriptionId;
+        private int fastKeepAliveForNextSubscription;
+        public TaskCompletionSource PublishResponseEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ContinuePublishResponse { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource KeepAliveResponseEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ContinueKeepAliveResponses { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public uint? UnexpectedDeletionSubscriptionId { get; set; }
+        public TaskCompletionSource UnexpectedDeletionEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SubscriptionDeletionEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ContinueSubscriptionDeletion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public int SubscriptionDeletionRequests { get; private set; }
+        private int subscriptionDeletionRequests;
+        public int SubscriptionDeletionRequests => Volatile.Read(ref subscriptionDeletionRequests);
+        private int subscriptionCreationRequests;
+        public int SubscriptionCreationRequests => Volatile.Read(ref subscriptionCreationRequests);
+        public bool BlockSessionActivation { get; set; }
+        public TaskCompletionSource SessionActivationEntered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ContinueSessionActivation { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public NodeId? ExpectedSubscriptionDeletionToken { get; set; }
+        public bool InspectedSubscriptionDeletion { get; private set; }
+        public bool SubscriptionDeletionUsedExpectedToken { get; private set; }
+
+        public ValueTask InvalidateSessionAsync(NodeId sessionId, CancellationToken cancellationToken) =>
+            CurrentInstance.CloseSessionAsync(null!, sessionId, false, cancellationToken);
+        public bool HasSubscription(uint subscriptionId) =>
+            CurrentInstance.SubscriptionManager.TryGetSubscription(subscriptionId, out _);
+        public IReadOnlyList<uint> SubscriptionIds =>
+            CurrentInstance.SubscriptionManager.GetSubscriptions().Select(static item => item.Id).ToArray();
+
+        public void BlockPublishResponse(uint subscriptionId)
+        {
+            blockedPublishSubscriptionId = subscriptionId;
+            Volatile.Write(ref blockPublishResponse, 1);
+        }
+
+        public void BlockKeepAliveResponses(uint subscriptionId) =>
+            Interlocked.Exchange(ref blockedKeepAliveSubscriptionId, subscriptionId);
+
+        public void MakeNextEventFieldUnavailable(int index) => Volatile.Write(ref nextUnavailableEventField, index);
+        public void OverrideNextEventSubscriptionId(uint id) => Interlocked.Exchange(ref nextEventSubscriptionId, id);
+        public void OverrideNextCreatedSubscriptionId(uint id) =>
+            Interlocked.Exchange(ref nextCreatedSubscriptionId, id);
+
+        public void ReuseNextSubscriptionId(uint id)
+        {
+            var manager = CurrentInstance.SubscriptionManager;
+            var counter = manager.GetType().GetField("m_lastSubscriptionId",
+                BindingFlags.Instance | BindingFlags.NonPublic) ??
+                throw new InvalidOperationException("The SDK Subscription ID counter is unavailable.");
+            counter.SetValue(manager, checked(id - 1));
+        }
+
+        public void RequestFastKeepAliveForNextSubscription() =>
+            Volatile.Write(ref fastKeepAliveForNextSubscription, 1);
+
+        public override async ValueTask<PublishResponse> PublishAsync(
+            SecureChannelContext secureChannelContext, RequestHeader? requestHeader,
+            ArrayOf<SubscriptionAcknowledgement> subscriptionAcknowledgements, RequestLifetime requestLifetime)
+        {
+            var response = await base.PublishAsync(
+                secureChannelContext, requestHeader, subscriptionAcknowledgements, requestLifetime);
+            foreach (var notification in response.NotificationMessage.NotificationData)
+            {
+                if (!notification.TryGetValue<EventNotificationList>(out var eventList))
+                {
+                    continue;
+                }
+                var overrideId = Interlocked.Exchange(ref nextEventSubscriptionId, 0);
+                if (overrideId != 0)
+                {
+                    response.SubscriptionId = checked((uint)overrideId);
+                }
+                foreach (var eventFields in eventList.Events)
+                {
+                    var index = Volatile.Read(ref nextUnavailableEventField);
+                    if (index < 0 || Interlocked.CompareExchange(ref nextUnavailableEventField, -1, index) != index)
+                    {
+                        continue;
+                    }
+                    var fields = eventFields.EventFields.ToArray() ??
+                        throw new InvalidOperationException("The event notification has no fields.");
+                    fields[index] = new Variant(StatusCodes.BadUserAccessDenied);
+                    eventFields.EventFields = new ArrayOf<Variant>(fields);
+                }
+            }
+            if (response.SubscriptionId == blockedPublishSubscriptionId &&
+                response.NotificationMessage.NotificationData.Count > 0 &&
+                Interlocked.Exchange(ref blockPublishResponse, 0) == 1)
+            {
+                PublishResponseEntered.TrySetResult();
+                await ContinuePublishResponse.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            if (response.SubscriptionId == Interlocked.Read(ref blockedKeepAliveSubscriptionId) &&
+                response.NotificationMessage.NotificationData.Count == 0)
+            {
+                KeepAliveResponseEntered.TrySetResult();
+                await ContinueKeepAliveResponses.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            return response;
+        }
+
+        public override ValueTask<DeleteSubscriptionsResponse> DeleteSubscriptionsAsync(
+            SecureChannelContext secureChannelContext, RequestHeader? requestHeader,
+            ArrayOf<uint> subscriptionIds, RequestLifetime requestLifetime)
+        {
+            if (UnexpectedDeletionSubscriptionId is { } watched && subscriptionIds.Contains(watched))
+            {
+                UnexpectedDeletionEntered.TrySetResult();
+            }
+            if (ExpectedSubscriptionDeletionToken is { } expected)
+            {
+                InspectedSubscriptionDeletion = true;
+                SubscriptionDeletionUsedExpectedToken = requestHeader?.AuthenticationToken == expected;
+            }
+            return base.DeleteSubscriptionsAsync(secureChannelContext, requestHeader, subscriptionIds,
+                requestLifetime);
+        }
+
+        public override async ValueTask<CreateSubscriptionResponse> CreateSubscriptionAsync(
+            SecureChannelContext secureChannelContext, RequestHeader? requestHeader,
+            double requestedPublishingInterval, uint requestedLifetimeCount, uint requestedMaxKeepAliveCount,
+            uint maxNotificationsPerPublish, bool publishingEnabled, byte priority, RequestLifetime requestLifetime)
+        {
+            Interlocked.Increment(ref subscriptionCreationRequests);
+            if (Interlocked.Exchange(ref fastKeepAliveForNextSubscription, 0) == 1)
+            {
+                requestedPublishingInterval = 10;
+                requestedMaxKeepAliveCount = 1;
+            }
+            var response = await base.CreateSubscriptionAsync(secureChannelContext, requestHeader,
+                requestedPublishingInterval, requestedLifetimeCount, requestedMaxKeepAliveCount,
+                maxNotificationsPerPublish, publishingEnabled, priority, requestLifetime);
+            var overrideId = Interlocked.Exchange(ref nextCreatedSubscriptionId, 0);
+            if (overrideId != 0)
+            {
+                response.SubscriptionId = checked((uint)overrideId);
+            }
+            if (BlockSubscriptionCreationResponse)
+            {
+                BlockSubscriptionCreationResponse = false;
+                SubscriptionCreationEntered.TrySetResult();
+                await ContinueSubscriptionCreation.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            return response;
+        }
+
+        public override async ValueTask<CreateMonitoredItemsResponse> CreateMonitoredItemsAsync(
+            SecureChannelContext secureChannelContext, RequestHeader? requestHeader, uint subscriptionId,
+            TimestampsToReturn timestampsToReturn, ArrayOf<MonitoredItemCreateRequest> itemsToCreate,
+            RequestLifetime requestLifetime)
+        {
+            var response = await base.CreateMonitoredItemsAsync(secureChannelContext, requestHeader, subscriptionId,
+                timestampsToReturn, itemsToCreate, requestLifetime);
+            if (NextMonitoredItemStatus is { } status)
+            {
+                NextMonitoredItemStatus = null;
+                response.Results[0].StatusCode = status;
+            }
+            if (NextMonitoredItemFilterResult is { } filterResult)
+            {
+                NextMonitoredItemFilterResult = null;
+                response.Results[0].FilterResult = filterResult;
+            }
+            return response;
+        }
+
+        public override async ValueTask<SetPublishingModeResponse> SetPublishingModeAsync(
+            SecureChannelContext secureChannelContext, RequestHeader? requestHeader, bool publishingEnabled,
+            ArrayOf<uint> subscriptionIds, RequestLifetime requestLifetime)
+        {
+            PublishingModeRequests++;
+            var response = await base.SetPublishingModeAsync(secureChannelContext, requestHeader, publishingEnabled,
+                subscriptionIds, requestLifetime);
+            if (NextPublishingModeStatus is { } status)
+            {
+                if (--PublishingModeStatusesRemaining == 0)
+                {
+                    NextPublishingModeStatus = null;
+                }
+                response.Results = [status];
+            }
+            return response;
+        }
 
         protected override async ValueTask OnRequestValidatedAsync(OperationContext context)
         {
             await base.OnRequestValidatedAsync(context);
-            if (context.RequestType == RequestType.DeleteSubscriptions)
+            if (context.RequestType == RequestType.ActivateSession && BlockSessionActivation)
             {
-                SubscriptionDeletionRequests++;
+                BlockSessionActivation = false;
+                SessionActivationEntered.TrySetResult();
+                await ContinueSessionActivation.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                throw new ServiceResultException(StatusCodes.BadSessionIdInvalid);
+            }
+            else if (context.RequestType == RequestType.CreateMonitoredItems)
+            {
+                if (BlockMonitoredItemCreation)
+                {
+                    MonitoredItemCreationEntered.TrySetResult();
+                    await ContinueMonitoredItemCreation.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                if (NextMonitoredItemCreationFailure is { } creationFailure)
+                {
+                    NextMonitoredItemCreationFailure = null;
+                    throw new ServiceResultException(creationFailure);
+                }
+            }
+            else if (context.RequestType == RequestType.SetPublishingMode &&
+                NextPublishingModeFailure is { } publishingFailure)
+            {
+                NextPublishingModeFailure = null;
+                throw new ServiceResultException(publishingFailure);
+            }
+            else if (context.RequestType == RequestType.DeleteSubscriptions)
+            {
+                Interlocked.Increment(ref subscriptionDeletionRequests);
                 if (NextSubscriptionDeletionFailure is { } failure)
                 {
                     NextSubscriptionDeletionFailure = null;
@@ -891,9 +3763,36 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             }
         }
 
-        public void ReportRegistryCreatedEvent(DateTimeOffset time) =>
+        public ValueTask<IReadOnlyList<BaseEventState>> CaptureEventsAsync(
+            RegistryEventBatch batch,
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport = null,
+            Uri? eventSourceUrl = null,
+            CancellationToken cancellationToken = default) =>
             (nodeManager ?? throw new InvalidOperationException("The node manager was not initialized."))
-                .ReportRegistryCreatedEvent(time);
+                .CaptureEventsAsync(batch, resolver, onReport, eventSourceUrl, cancellationToken);
+
+        public object? ReadEventField(BaseEventState eventState, string name) =>
+            (nodeManager ?? throw new InvalidOperationException("The node manager was not initialized."))
+                .ReadEventField(eventState, name);
+
+        public ValueTask<int> DeliverEventBatchesAsync(
+            RegistryEngine engine,
+            RegistryOperationContext context,
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport = null,
+            CancellationToken cancellationToken = default) =>
+            (nodeManager ?? throw new InvalidOperationException("The node manager was not initialized."))
+                .DeliverEventBatchesAsync(engine, context, resolver, onReport, cancellationToken);
+
+        protected override void OnServerStarted(IServerInternal server)
+        {
+            base.OnServerStarted(server);
+            if (deployment is not null)
+            {
+                server.IdentityRegistry.Register(new DeploymentTestAuthenticator(deployment.Password, deployment.OtherPassword));
+            }
+        }
 
         protected override IMasterNodeManager CreateMasterNodeManager(
             IServerInternal server,
@@ -904,24 +3803,49 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 server.NamespaceUris.GetIndexOrAppend("urn:xregistry:integration:namespace-padding");
             }
             nodeManager = new IntegrationNodeManager(
-                server, configuration, externalServerApplicationUri, alternateModelLayout);
+                server, configuration, externalServerApplicationUri, alternateModelLayout, useNamedGroupCollection,
+                includeResourceMetaExtensions, includeResourceIdCollision, includeFileNamedExtension,
+                includeDataVariableDecoys, useCustomHasPropertySubtype, includeConditionalModel,
+                includeWildcardExtensions, includeResourceUrlPair, includePublicationChannel, deployment);
             registryType = nodeManager.RegistryType;
             writeProbe = nodeManager.WriteProbe;
             return new MasterNodeManager(server, configuration, null, nodeManager);
         }
     }
 
-    private sealed class IntegrationNodeManager : CustomNodeManager2
+    private sealed class IntegrationNodeManager : CustomNodeManager2, ICallAsyncNodeManager
     {
         private const string SpecVersion = "1.0";
+        private const string CompanionNamespaceUri = "http://opcfoundation.org/UA/xRegistry/";
         private const string ModelJson =
             """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{"schemas":{"singular":"schema","hasdocument":true},"metadata":{"singular":"metadata","hasdocument":false,"maxversions":1},"versioned":{"singular":"versioned","hasdocument":true,"maxversions":1}}}}}""";
+        private const string ModelWithResourceMetaExtensionsJson =
+            """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{"schemas":{"singular":"schema","hasdocument":true,"attributes":{"policy":"string","metapolicy":"string"},"metaattributes":{"policy":"string"}}}}}}""";
+        private const string ModelWithFileNamedExtensionJson =
+            """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{"schemas":{"singular":"schema","hasdocument":true,"attributes":{"size":{"type":"string","required":true}}}}}}}""";
+        private const string ModelWithConditionalDefaultJson =
+            """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{"schemas":{"singular":"schema","hasdocument":true,"attributes":{"isdefault":{"ifvalues":{"true":{"siblingattributes":{"size":{"type":"string","required":true}}}}}}}}}}}""";
+        private const string ModelWithWildcardExtensionsJson =
+            """{"attributes":{"*":"string"},"groups":{"teams":{"singular":"team","attributes":{"region":"string","*":"string"},"resources":{"schemas":{"singular":"schema","hasdocument":true,"attributes":{"*":"string"},"metaattributes":{"*":"string"}}}}}}""";
         private const string AlternateModelJson =
             """{"groups":{"departments":{"singular":"department","attributes":{"region":{"type":"string","required":true}},"resources":{"metadata":{"singular":"metadata","hasdocument":false,"maxversions":1},"artifacts":{"singular":"artifact","hasdocument":true,"maxversions":1}}}}}""";
+        private const string AlternatePublicationModelJson =
+            """{"groups":{"departments":{"singular":"department","attributes":{"region":{"type":"string","required":true}},"resources":{"metadata":{"singular":"metadata","hasdocument":false,"maxversions":1},"artifacts":{"singular":"artifact","hasdocument":true,"maxversions":1},"channels":{"singular":"channel","hasdocument":false,"maxversions":1,"metaattributes":{"scope":"uri","head":{"type":"object","attributes":{"reference":"any","digest":"string","size":"uinteger"}}}}}}}}""";
         private readonly IServerInternal server;
         private readonly Dictionary<uint, MemoryStream> openFiles = [];
         private readonly string? externalServerApplicationUri;
         private readonly bool alternateModelLayout;
+        private readonly bool useNamedGroupCollection;
+        private readonly bool includeResourceMetaExtensions;
+        private readonly bool includeResourceIdCollision;
+        private readonly bool includeFileNamedExtension;
+        private readonly bool includeDataVariableDecoys;
+        private readonly bool useCustomHasPropertySubtype;
+        private readonly bool includeConditionalModel;
+        private readonly bool includeWildcardExtensions;
+        private readonly bool includeResourceUrlPair;
+        private readonly bool includePublicationChannel;
+        private readonly DeploymentFixture? deployment;
         private BaseObjectState? registryRoot;
         private readonly Dictionary<string, byte[]> documentContents = new(StringComparer.Ordinal);
         private FileState? createdDocumentResource;
@@ -930,21 +3854,67 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public uint? DeleteExpectedEpoch { get; private set; }
         public int AttributeMethodInvocations { get; private set; }
 
+        async ValueTask ICallAsyncNodeManager.CallAsync(OperationContext context, ArrayOf<CallMethodRequest> methodsToCall,
+            IList<CallMethodResult> results, IList<ServiceResult> errors, CancellationToken cancellationToken)
+        {
+            if (deployment is not null)
+            {
+                await CallAsync(context, methodsToCall, results, errors, cancellationToken);
+                if ((methodsToCall.ToArray() ?? []).Any(request => request.MethodId.TryGetValue(out string? identifier) &&
+                        identifier == "Registry.Deployment.Commit"))
+                {
+                    await deployment.CommitReply.ObserveAsync();
+                }
+                return;
+            }
+            Call(context, methodsToCall, results, errors);
+        }
+
         public IntegrationNodeManager(
             IServerInternal server,
             ApplicationConfiguration configuration,
             string? externalServerApplicationUri,
-            bool alternateModelLayout)
-            : base(server, configuration, InProcessRegistryServer.NamespaceUri)
+            bool alternateModelLayout,
+            bool useNamedGroupCollection,
+            bool includeResourceMetaExtensions,
+            bool includeResourceIdCollision,
+            bool includeFileNamedExtension,
+            bool includeDataVariableDecoys,
+            bool useCustomHasPropertySubtype,
+            bool includeConditionalModel,
+            bool includeWildcardExtensions,
+            bool includeResourceUrlPair,
+            bool includePublicationChannel, DeploymentFixture? deployment)
+            : base(server, configuration, deployment is null
+                ? [InProcessRegistryServer.NamespaceUri, CompanionNamespaceUri]
+                : [InProcessRegistryServer.NamespaceUri, CompanionNamespaceUri, OpcUaDeploymentAddressSpace.NamespaceUri])
         {
             this.server = server;
             this.externalServerApplicationUri = externalServerApplicationUri;
             this.alternateModelLayout = alternateModelLayout;
+            this.useNamedGroupCollection = useNamedGroupCollection;
+            this.includeResourceMetaExtensions = includeResourceMetaExtensions;
+            this.includeResourceIdCollision = includeResourceIdCollision;
+            this.includeFileNamedExtension = includeFileNamedExtension;
+            this.includeDataVariableDecoys = includeDataVariableDecoys;
+            this.useCustomHasPropertySubtype = useCustomHasPropertySubtype;
+            this.includeConditionalModel = includeConditionalModel;
+            this.includeWildcardExtensions = includeWildcardExtensions;
+            this.includeResourceUrlPair = includeResourceUrlPair;
+            this.includePublicationChannel = includePublicationChannel;
+            this.deployment = deployment;
         }
 
         public NodeId RegistryType => new("RegistryType", NamespaceIndex);
+        public NodeId RegistryUpdatedEventType => new("RegistryUpdatedEventType", EventNamespaceIndex);
+        public NodeId GroupCreatedEventType => new("GroupCreatedEventType", EventNamespaceIndex);
+        public NodeId ForeignGroupCreatedEventType => new("VendorGroupCreatedEventType", NamespaceIndex);
+        private ushort EventNamespaceIndex => NamespaceIndexes[1];
+        public BaseObjectState RegistryRootState => registryRoot ??
+            throw new InvalidOperationException("The Registry root was not initialized.");
         public NodeId GroupType =>
             new(alternateModelLayout ? "MappedTeamGroupType" : "TeamGroupType", NamespaceIndex);
+        public NodeId GroupCollectionType => new("GroupCollectionType", NamespaceIndex);
         public NodeId MetadataResourceType =>
             new(alternateModelLayout ? "MappedMetadataResourceType" : "MetadataResourceType", NamespaceIndex);
         public NodeId MetadataResourceNode => new("Registry.MetadataResource", NamespaceIndex);
@@ -973,21 +3943,55 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 IsAbstract = false,
             };
             registryType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
-            var eventType = new BaseObjectTypeState()
+            var customHasProperty = new ReferenceTypeState
             {
-                NodeId = new NodeId("RegistryCreatedEventType", NamespaceIndex),
-                BrowseName = new QualifiedName("RegistryCreatedEventType", NamespaceIndex),
-                DisplayName = new LocalizedText("RegistryCreatedEventType"),
+                NodeId = new NodeId("CustomHasProperty", NamespaceIndex),
+                BrowseName = new QualifiedName("CustomHasProperty", NamespaceIndex),
+                DisplayName = new LocalizedText("CustomHasProperty"),
+                InverseName = new LocalizedText("CustomPropertyOf"),
+                SuperTypeId = ReferenceTypeIds.HasProperty,
+                IsAbstract = false,
+                Symmetric = false,
+            };
+            customHasProperty.AddReference(ReferenceTypeIds.HasSubtype, true, ReferenceTypeIds.HasProperty);
+            var registryEventType = new BaseObjectTypeState()
+            {
+                NodeId = new NodeId("XRegistryEventType", EventNamespaceIndex),
+                BrowseName = new QualifiedName("XRegistryEventType", EventNamespaceIndex),
+                DisplayName = new LocalizedText("XRegistryEventType"),
+                IsAbstract = true,
+            };
+            registryEventType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseEventType);
+            BaseObjectTypeState CreateEventType(string name)
+            {
+                var eventType = new BaseObjectTypeState()
+                {
+                    NodeId = new NodeId(name, EventNamespaceIndex),
+                    BrowseName = new QualifiedName(name, EventNamespaceIndex),
+                    DisplayName = new LocalizedText(name),
+                    IsAbstract = false,
+                };
+                eventType.AddReference(ReferenceTypeIds.HasSubtype, true, registryEventType.NodeId);
+                AddEventField(eventType, "SourceUrl", DataTypeIds.String);
+                AddEventField(eventType, "Subject", DataTypeIds.String);
+                AddEventField(eventType, "Epoch", DataTypeIds.UInt32);
+                AddEventField(eventType, "MetaEpoch", DataTypeIds.UInt32);
+                AddEventField(eventType, "Changed", DataTypeIds.String, ValueRanks.OneDimension);
+                AddEventField(eventType, "CorrelationId", DataTypeIds.String);
+                registryType.AddReference(ReferenceTypeIds.GeneratesEvent, false, eventType.NodeId);
+                return eventType;
+            }
+            var registryUpdatedEventType = CreateEventType("RegistryUpdatedEventType");
+            var groupCreatedEventType = CreateEventType("GroupCreatedEventType");
+            var foreignGroupCreatedEventType = new BaseObjectTypeState()
+            {
+                NodeId = ForeignGroupCreatedEventType,
+                BrowseName = new QualifiedName("GroupCreatedEventType", NamespaceIndex),
+                DisplayName = new LocalizedText("GroupCreatedEventType"),
                 IsAbstract = false,
             };
-            eventType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseEventType);
-            AddEventField(eventType, "SourceUrl", DataTypeIds.String);
-            AddEventField(eventType, "Subject", DataTypeIds.String);
-            AddEventField(eventType, "Epoch", DataTypeIds.UInt32);
-            AddEventField(eventType, "MetaEpoch", DataTypeIds.UInt32);
-            AddEventField(eventType, "Changed", DataTypeIds.String, ValueRanks.OneDimension);
-            AddEventField(eventType, "CorrelationId", DataTypeIds.String);
-            registryType.AddReference(ReferenceTypeIds.GeneratesEvent, false, eventType.NodeId);
+            foreignGroupCreatedEventType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseEventType);
+            registryType.AddReference(ReferenceTypeIds.GeneratesEvent, false, foreignGroupCreatedEventType.NodeId);
 
             var groupType = new BaseObjectTypeState()
             {
@@ -997,6 +4001,22 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 IsAbstract = false,
             };
             groupType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
+            var groupCollectionType = new BaseObjectTypeState()
+            {
+                NodeId = GroupCollectionType,
+                BrowseName = new QualifiedName("GroupCollectionType", NamespaceIndex),
+                DisplayName = new LocalizedText("GroupCollectionType"),
+                IsAbstract = false,
+            };
+            groupCollectionType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
+            var domainCollectionType = new BaseObjectTypeState()
+            {
+                NodeId = new NodeId("DomainGroupCollectionType", NamespaceIndex),
+                BrowseName = new QualifiedName("DomainGroupCollectionType", NamespaceIndex),
+                DisplayName = new LocalizedText("DomainGroupCollectionType"),
+                IsAbstract = false,
+            };
+            domainCollectionType.AddReference(ReferenceTypeIds.HasSubtype, true, groupCollectionType.NodeId);
 
             var metadataResourceType = new BaseObjectTypeState()
             {
@@ -1038,11 +4058,16 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             specVersion.NodeId = new NodeId("Registry.SpecVersion", NamespaceIndex);
             specVersion.BrowseName = new QualifiedName("SpecVersion", NamespaceIndex);
             specVersion.DisplayName = new LocalizedText("SpecVersion");
-            specVersion.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+            specVersion.ReferenceTypeId = useCustomHasPropertySubtype
+                ? customHasProperty.NodeId : ReferenceTypeIds.HasProperty;
             specVersion.TypeDefinitionId = VariableTypeIds.PropertyType;
             specVersion.DataType = DataTypeIds.String;
             specVersion.ValueRank = ValueRanks.Scalar;
             root.AddChild(specVersion);
+            if (includeDataVariableDecoys)
+            {
+                AddDataVariable(root, "SpecVersion", "invalid-version");
+            }
             AddGroupProperty(root, "RegistryId", "registry-a", DataTypeIds.String);
             AddGroupProperty(root, "Xid", "/", DataTypeIds.String);
             AddGroupProperty(root, "Epoch", 1u, DataTypeIds.UInt32);
@@ -1051,6 +4076,23 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddGroupProperty(root, "ModifiedAt",
                 new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), DataTypeIds.DateTime);
             AddGroupProperty(root, "Name", "Integration Registry", DataTypeIds.String);
+            if (includeWildcardExtensions)
+            {
+                AddGroupProperty(root, "VendorCode", "registry-vendor", DataTypeIds.String);
+                AddGroupProperty(root, "EventSourceUrl", InProcessRegistryServer.EventSourceUrl, DataTypeIds.String);
+                var domainEventSource = new BaseDataVariableState(root)
+                {
+                    NodeId = new NodeId("Registry.DomainEventSourceUrl", NamespaceIndex),
+                    BrowseName = new QualifiedName("EventSourceUrl", EventNamespaceIndex),
+                    DisplayName = new LocalizedText("EventSourceUrl"),
+                    ReferenceTypeId = ReferenceTypeIds.HasProperty,
+                    TypeDefinitionId = VariableTypeIds.PropertyType,
+                    DataType = DataTypeIds.String,
+                    ValueRank = ValueRanks.Scalar,
+                    Value = new Variant("domain-value")
+                };
+                root.AddChild(domainEventSource);
+            }
             var writeProbe = PropertyState<string>.With<VariantBuilder>(root, "before");
             writeProbe.NodeId = WriteProbe;
             writeProbe.BrowseName = new QualifiedName("WriteProbe", NamespaceIndex);
@@ -1103,7 +4145,23 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     outputs[1] = new Variant(true);
                     return ServiceResult.Good;
                 });
-            var group = new BaseObjectState(root)
+            var groupParent = root;
+            if (useNamedGroupCollection)
+            {
+                groupParent = new BaseObjectState(root)
+                {
+                    NodeId = new NodeId("Registry.GroupCollection", NamespaceIndex),
+                    BrowseName = new QualifiedName("domain-view", NamespaceIndex),
+                    DisplayName = new LocalizedText("domain-view"),
+                    ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                    TypeDefinitionId = domainCollectionType.NodeId,
+                };
+                groupParent.AddReference(ReferenceTypeIds.HasTypeDefinition, false, domainCollectionType.NodeId);
+                root.AddChild(groupParent);
+                AddGroupProperty(groupParent, "CollectionName",
+                    alternateModelLayout ? "departments" : "teams", DataTypeIds.String);
+            }
+            var group = new BaseObjectState(groupParent)
             {
                 NodeId = GroupNode,
                 BrowseName = new QualifiedName("team-a", NamespaceIndex),
@@ -1112,8 +4170,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 TypeDefinitionId = GroupType,
             };
             group.AddReference(ReferenceTypeIds.HasTypeDefinition, false, GroupType);
-            root.AddChild(group);
+            groupParent.AddChild(group);
             AddGroupProperty(group, "GroupId", "team-a", DataTypeIds.String);
+            if (useNamedGroupCollection)
+            {
+                AddGroupProperty(group, "CollectionName",
+                    alternateModelLayout ? "departments" : "teams", DataTypeIds.String);
+            }
             var groupXid = alternateModelLayout ? "/departments/team-a" : "/teams/team-a";
             AddGroupProperty(group, "Xid", groupXid, DataTypeIds.String);
             AddGroupProperty(group, "Epoch", 1u, DataTypeIds.UInt32);
@@ -1121,8 +4184,16 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), DataTypeIds.DateTime);
             AddGroupProperty(group, "ModifiedAt",
                 new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), DataTypeIds.DateTime);
-            AddGroupProperty(group, "Name", "Team A", DataTypeIds.String);
+            if (!useNamedGroupCollection)
+            {
+                AddGroupProperty(group, "Name", "Team A", DataTypeIds.String);
+            }
             AddGroupProperty(group, "Region", "west", DataTypeIds.String);
+            if (includeWildcardExtensions)
+            {
+                AddGroupProperty(group, "VendorCode", "group-vendor", DataTypeIds.String);
+                AddGroupProperty(group, "Unrelated", "not-mapped", DataTypeIds.String);
+            }
             var metadataResource = new BaseObjectState(group)
             {
                 NodeId = MetadataResourceNode,
@@ -1135,6 +4206,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             group.AddChild(metadataResource);
             AddGroupProperty(metadataResource, "ResourceId", "metadata-a", DataTypeIds.String);
             AddGroupProperty(metadataResource, "Xid", $"{groupXid}/metadata/metadata-a", DataTypeIds.String);
+            if (includeDataVariableDecoys)
+            {
+                AddDataVariable(metadataResource, "Xid", "/wrong/metadata/identity");
+            }
             AddGroupProperty(metadataResource, "Epoch", 1u, DataTypeIds.UInt32);
             AddGroupProperty(metadataResource, "CreatedAt",
                 new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), DataTypeIds.DateTime);
@@ -1151,6 +4226,40 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             }
             AddReadOnlyFile(metadataResource,
                 new NodeId("Registry.MetadataResource.Metadata", NamespaceIndex), "Metadata", "{}"u8.ToArray());
+            if (includePublicationChannel)
+            {
+                var channelType = new BaseObjectTypeState
+                {
+                    NodeId = new NodeId(ChannelMetadataType, NamespaceIndex),
+                    BrowseName = new QualifiedName(ChannelMetadataType, NamespaceIndex),
+                    DisplayName = new LocalizedText(ChannelMetadataType),
+                    IsAbstract = false,
+                };
+                channelType.AddReference(ReferenceTypeIds.HasSubtype, true, metadataResourceType.NodeId);
+                AddPredefinedNode(SystemContext, channelType);
+                var channel = new BaseObjectState(group)
+                {
+                    NodeId = new NodeId("Registry.Channel", NamespaceIndex),
+                    BrowseName = new QualifiedName("stable", NamespaceIndex),
+                    DisplayName = new LocalizedText("stable"),
+                    ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                    TypeDefinitionId = channelType.NodeId,
+                };
+                channel.AddReference(ReferenceTypeIds.HasTypeDefinition, false, channelType.NodeId);
+                group.AddChild(channel);
+                AddGroupProperty(channel, "ResourceId", "stable", DataTypeIds.String);
+                AddGroupProperty(channel, "Xid", $"{groupXid}/channels/stable", DataTypeIds.String);
+                AddGroupProperty(channel, "Epoch", 17u, DataTypeIds.UInt32);
+                var digest = new string('a', 64);
+                var metadata = $$$$"""
+                    {"meta":{"scope":"urn:example:release","epoch":17,"head":{
+                      "reference":{"registry":{"binding":"http","endpoint":"https://publisher.example.test"},
+                        "version":"/publications/team/snapshots/{{{{digest}}}}/versions/manifest"},
+                      "digest":"sha256:{{{{digest}}}}","size":10}}}
+                    """;
+                AddReadOnlyFile(channel, new NodeId("Registry.Channel.Metadata", NamespaceIndex),
+                    "Metadata", Encoding.UTF8.GetBytes(metadata));
+            }
             var versionedResource = new BaseObjectState(group)
             {
                 NodeId = VersionedResourceNode,
@@ -1162,7 +4271,16 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             versionedResource.AddReference(ReferenceTypeIds.HasTypeDefinition, false, VersionedResourceType);
             group.AddChild(versionedResource);
             AddResourceCoreProperties(versionedResource, "versioned-a",
-                $"{groupXid}/{(alternateModelLayout ? "artifacts" : "versioned")}/versioned-a", "Versioned A");
+                $"{groupXid}/{(alternateModelLayout ? "artifacts" : "versioned")}/versioned-a", "Versioned A",
+                includePublicationChannel ? "v1" : null);
+            if (includePublicationChannel)
+            {
+                var timestamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                AddGroupProperty(versionedResource, "MetaEpoch", 1u, DataTypeIds.UInt32);
+                AddGroupProperty(versionedResource, "MetaCreatedAt", timestamp, DataTypeIds.DateTime);
+                AddGroupProperty(versionedResource, "MetaModifiedAt", timestamp, DataTypeIds.DateTime);
+                AddGroupProperty(versionedResource, "MetaReadonly", new Variant(false), DataTypeIds.Boolean);
+            }
             var versions = new BaseObjectState(versionedResource)
             {
                 NodeId = new NodeId("Registry.VersionedResource.Versions", NamespaceIndex),
@@ -1178,6 +4296,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddResourceCoreProperties(version, "versioned-a",
                 $"{groupXid}/{(alternateModelLayout ? "artifacts" : "versioned")}/versioned-a/versions/v1",
                 "Versioned A v1", "v1");
+            if (includeDataVariableDecoys)
+            {
+                AddDataVariable(version, "Xid", "/wrong/version/identity");
+            }
             AddGroupProperty(version, "ContentType", "application/octet-stream", DataTypeIds.String);
             if (!string.IsNullOrEmpty(externalServerApplicationUri))
             {
@@ -1262,7 +4384,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 BrowseName = new QualifiedName("Labels", NamespaceIndex),
                 DisplayName = new LocalizedText("Labels"),
                 ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                TypeDefinitionId = ObjectTypeIds.BaseObjectType,
             };
+            labels.AddReference(ReferenceTypeIds.HasTypeDefinition, false, ObjectTypeIds.BaseObjectType);
             group.AddChild(labels);
             AddAttributeMethods(labels);
             var metaLabels = new BaseObjectState(group)
@@ -1274,18 +4398,55 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             };
             group.AddChild(metaLabels);
             AddAttributeMethods(metaLabels);
+            var modelJson = includeWildcardExtensions ? ModelWithWildcardExtensionsJson
+                : includeConditionalModel ? ModelWithConditionalDefaultJson
+                : includeFileNamedExtension ? ModelWithFileNamedExtensionJson
+                : includeResourceMetaExtensions ? ModelWithResourceMetaExtensionsJson
+                : includePublicationChannel ? AlternatePublicationModelJson
+                : alternateModelLayout ? AlternateModelJson : ModelJson;
             AddReadOnlyFile(root, new NodeId("Registry.Model", NamespaceIndex), "Model",
-                System.Text.Encoding.UTF8.GetBytes(alternateModelLayout ? AlternateModelJson : ModelJson));
+                System.Text.Encoding.UTF8.GetBytes(modelJson));
             AddReadOnlyFile(root, new NodeId("Registry.Capabilities", NamespaceIndex), "Capabilities",
                 """{"flags":["doc"]}"""u8.ToArray());
-            _ = AddDocumentResource(group, DocumentFile, "schema-a", groupXid);
+            if (includePublicationChannel)
+            {
+                AddGroupProperty(root, "AuthoredModel", new Variant("{}"), DataTypeIds.String, writable: true);
+            }
+            var documentResource = AddDocumentResource(group, DocumentFile, "schema-a", groupXid);
+            if (includeResourceMetaExtensions || includeWildcardExtensions)
+            {
+                AddResourceProperty(documentResource, "Policy", "version-policy");
+                AddResourceProperty(documentResource, "MetaPolicy", "meta-policy");
+            }
+            if (includeResourceIdCollision)
+            {
+                AddResourceProperty(documentResource, "SCHEMAID", "schema-a");
+            }
 
             AddPredefinedNode(SystemContext, registryType);
+            if (useCustomHasPropertySubtype)
+            {
+                AddPredefinedNode(SystemContext, customHasProperty);
+            }
             AddPredefinedNode(SystemContext, groupType);
+            if (useNamedGroupCollection)
+            {
+                AddPredefinedNode(SystemContext, groupCollectionType);
+                AddPredefinedNode(SystemContext, domainCollectionType);
+            }
             AddPredefinedNode(SystemContext, metadataResourceType);
             AddPredefinedNode(SystemContext, versionedResourceType);
             AddPredefinedNode(SystemContext, resourceVersionsType);
-            AddPredefinedNode(SystemContext, eventType);
+            AddPredefinedNode(SystemContext, registryEventType);
+            AddPredefinedNode(SystemContext, registryUpdatedEventType);
+            AddPredefinedNode(SystemContext, groupCreatedEventType);
+            AddPredefinedNode(SystemContext, foreignGroupCreatedEventType);
+            if (deployment is not null)
+            {
+                var deploymentType = OpcUaDeploymentAddressSpace.CreateType(SystemContext, "FederationDeploymentType");
+                _ = OpcUaDeploymentAddressSpace.Attach(SystemContext, root, deploymentType, "Registry.Deployment", deployment.Handler);
+                AddPredefinedNode(SystemContext, deploymentType);
+            }
             AddPredefinedNode(SystemContext, root);
             registryRoot = root;
             AddRootNotifier(root);
@@ -1297,28 +4458,49 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddReverseReferences(externalReferences);
         }
 
-        public void ReportRegistryCreatedEvent(DateTimeOffset time)
+        public async ValueTask<IReadOnlyList<BaseEventState>> CaptureEventsAsync(
+            RegistryEventBatch batch,
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport = null,
+            Uri? eventSourceUrl = null,
+            CancellationToken cancellationToken = default)
         {
-            var root = registryRoot ?? throw new InvalidOperationException("The Registry root was not initialized.");
-            var notification = new BaseEventState(null);
-            notification.Initialize(SystemContext, root, EventSeverity.Low, new LocalizedText("Registry created"));
-            notification.NodeId = new NodeId("IntegrationEvent", NamespaceIndex);
-            if (notification.EventId is not { } eventId || notification.EventType is not { } eventType ||
-                notification.SourceNode is not { } sourceNode || notification.SourceName is not { } sourceName ||
-                notification.Time is not { } eventTime)
+            var reported = new List<BaseEventState>();
+            var sink = CreateEventSink(resolver, (notifier, eventState) =>
             {
-                throw new InvalidOperationException("The SDK did not initialize the native event fields.");
-            }
-            eventId.Value = new ByteString(new byte[] { 1, 2, 3 });
-            eventType.Value = new NodeId("RegistryCreatedEventType", NamespaceIndex);
-            sourceNode.Value = root.NodeId;
-            sourceName.Value = "Registry";
-            eventTime.Value = new DateTimeUtc(time);
-            AddGroupProperty(notification, "SourceUrl", InProcessRegistryServer.EventSourceUrl, DataTypeIds.String);
-            AddGroupProperty(notification, "Subject", "/", DataTypeIds.String);
-            AddGroupProperty(notification, "Epoch", 1u, DataTypeIds.UInt32);
-            root.ReportEvent(SystemContext, notification);
+                reported.Add(eventState);
+                onReport?.Invoke(notifier, eventState);
+            }, eventSourceUrl);
+            await sink.PublishAsync(batch, cancellationToken);
+            return reported;
         }
+
+        public ValueTask<int> DeliverEventBatchesAsync(
+            RegistryEngine engine,
+            RegistryOperationContext context,
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport = null,
+            CancellationToken cancellationToken = default) =>
+            engine.DeliverEventBatchesAsync(CreateEventSink(resolver, onReport), context,
+                cancellationToken: cancellationToken);
+
+        public object? ReadEventField(BaseEventState eventState, string name)
+        {
+            var property = eventState.FindChild(SystemContext, new QualifiedName(name, eventState.NodeId.NamespaceIndex))
+                as BaseDataVariableState;
+            return property?.Value is Variant value ? value.AsBoxedObject() : property?.Value;
+        }
+
+        private OpcUaRegistryEventSink CreateEventSink(
+            IOpcUaRegistryEventRouteResolver resolver,
+            Action<NodeState, BaseEventState>? onReport,
+            Uri? eventSourceUrl = null) =>
+            new(SystemContext, eventSourceUrl ?? new Uri(InProcessRegistryServer.EventSourceUrl, UriKind.Absolute), resolver,
+                (context, notifier, eventState) =>
+                {
+                    onReport?.Invoke(notifier, eventState);
+                    notifier.ReportEvent(context, eventState);
+                });
 
         private FileState AddDocumentResource(BaseObjectState group, NodeId node, string resourceId, string groupXid)
         {
@@ -1337,6 +4519,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             var exact = AddDocumentFile(versions,
                 new NodeId(node.IdentifierAsString + ".Versions.v1", NamespaceIndex), "v1", resourceId);
             AddResourceProperty(exact, "Xid", $"{groupXid}/schemas/{resourceId}/versions/v1");
+            if (includeWildcardExtensions)
+            {
+                AddResourceProperty(exact, "MetaPolicy", "exact-policy");
+            }
             return document;
         }
 
@@ -1352,11 +4538,32 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddResourceProperty(file, "ResourceId", resourceId);
             AddResourceProperty(file, "VersionId", "v1");
             AddResourceProperty(file, "Name", "Schema A");
+            if (includeResourceUrlPair)
+            {
+                AddResourceProperty(file, "ResourceUrl", "opc.tcp://provider.example:4840");
+                var domainUrl = new BaseDataVariableState(file)
+                {
+                    NodeId = new NodeId(node.IdentifierAsString + ".DomainResourceUrl", NamespaceIndex),
+                    BrowseName = new QualifiedName("ResourceUrl", EventNamespaceIndex),
+                    DisplayName = new LocalizedText("ResourceUrl"),
+                    ReferenceTypeId = ReferenceTypeIds.HasProperty,
+                    TypeDefinitionId = VariableTypeIds.PropertyType,
+                    DataType = DataTypeIds.String,
+                    ValueRank = ValueRanks.Scalar,
+                    Value = new Variant("domain-value")
+                };
+                file.AddChild(domainUrl);
+            }
+            if (includeDataVariableDecoys)
+            {
+                AddDataVariable(file, "ResourceId", "wrong-resource");
+            }
             file.Size = PropertyState<ulong>.With<VariantBuilder>(file, 0UL);
             file.Size.NodeId = new NodeId(node.IdentifierAsString + ".Size", NamespaceIndex);
             file.Size.BrowseName = new QualifiedName(BrowseNames.Size);
             file.Size.DisplayName = new LocalizedText(BrowseNames.Size);
             file.Size.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+            file.Size.TypeDefinitionId = VariableTypeIds.PropertyType;
             file.Size.DataType = DataTypeIds.UInt64;
             file.Size.ValueRank = ValueRanks.Scalar;
             file.Size.AccessLevel = AccessLevels.CurrentRead;
@@ -1366,11 +4573,20 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 value = new Variant((ulong)documentContents[resourceId].Length);
                 return ServiceResult.Good;
             };
+            if (includeFileNamedExtension || includeConditionalModel)
+            {
+                AddResourceProperty(file, "Size", "domain-size", "DomainSize");
+                if (includeDataVariableDecoys)
+                {
+                    AddDataVariable(file, "Size", "wrong-size");
+                }
+            }
             file.MaxByteStringLength = PropertyState<uint>.With<VariantBuilder>(file, 3u);
             file.MaxByteStringLength.NodeId = new NodeId(node.IdentifierAsString + ".MaxByteStringLength", NamespaceIndex);
             file.MaxByteStringLength.BrowseName = new QualifiedName(BrowseNames.MaxByteStringLength);
             file.MaxByteStringLength.DisplayName = new LocalizedText(BrowseNames.MaxByteStringLength);
             file.MaxByteStringLength.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+            file.MaxByteStringLength.TypeDefinitionId = VariableTypeIds.PropertyType;
             file.MaxByteStringLength.DataType = DataTypeIds.UInt32;
             file.MaxByteStringLength.ValueRank = ValueRanks.Scalar;
             file.MaxByteStringLength.AccessLevel = AccessLevels.CurrentRead;
@@ -1490,10 +4706,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             return file;
         }
 
-        private void AddResourceProperty(FileState resource, string name, string value)
+        private void AddResourceProperty(FileState resource, string name, string value, string? nodeIdName = null)
         {
             var property = PropertyState<string>.With<VariantBuilder>(resource, value);
-            property.NodeId = new NodeId($"{resource.NodeId.IdentifierAsString}.{name}", NamespaceIndex);
+            property.NodeId = new NodeId($"{resource.NodeId.IdentifierAsString}.{nodeIdName ?? name}", NamespaceIndex);
             property.BrowseName = new QualifiedName(name, NamespaceIndex);
             property.DisplayName = new LocalizedText(name);
             property.ReferenceTypeId = ReferenceTypeIds.HasProperty;
@@ -1501,6 +4717,22 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             property.DataType = DataTypeIds.String;
             property.ValueRank = ValueRanks.Scalar;
             resource.AddChild(property);
+        }
+
+        private void AddDataVariable(BaseObjectState owner, string name, string value)
+        {
+            var variable = new BaseDataVariableState(owner)
+            {
+                NodeId = new NodeId($"{owner.NodeId.IdentifierAsString}.Data{name}", NamespaceIndex),
+                BrowseName = new QualifiedName(name, NamespaceIndex),
+                DisplayName = new LocalizedText(name),
+                ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                TypeDefinitionId = VariableTypeIds.BaseDataVariableType,
+                DataType = DataTypeIds.String,
+                ValueRank = ValueRanks.Scalar,
+                Value = new Variant(value),
+            };
+            owner.AddChild(variable);
         }
 
         private void AddResourceCoreProperties(
@@ -1533,7 +4765,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         private void AddGroupProperty(BaseObjectState group, string name, DateTime value, NodeId dataType) =>
             AddGroupProperty(group, name, Variant.From(value), dataType);
 
-        private void AddGroupProperty(BaseObjectState group, string name, Variant value, NodeId dataType)
+        private void AddGroupProperty(BaseObjectState group, string name, Variant value, NodeId dataType,
+            bool writable = false)
         {
             var property = new BaseDataVariableState(group)
             {
@@ -1546,6 +4779,11 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 ValueRank = ValueRanks.Scalar,
                 Value = value,
             };
+            if (writable)
+            {
+                property.AccessLevel = AccessLevels.CurrentReadOrWrite;
+                property.UserAccessLevel = AccessLevels.CurrentReadOrWrite;
+            }
             group.AddChild(property);
         }
 
@@ -1568,6 +4806,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             file.Size.BrowseName = new QualifiedName(BrowseNames.Size);
             file.Size.DisplayName = new LocalizedText(BrowseNames.Size);
             file.Size.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+            file.Size.TypeDefinitionId = VariableTypeIds.PropertyType;
             file.Size.DataType = DataTypeIds.UInt64;
             file.Size.ValueRank = ValueRanks.Scalar;
             file.Size.AccessLevel = AccessLevels.CurrentRead;
@@ -1756,8 +4995,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 field.Value = string.Empty;
             }
 
-            field.NodeId = new NodeId($"RegistryCreatedEventType.{name}", NamespaceIndex);
-            field.BrowseName = new QualifiedName(name, NamespaceIndex);
+            field.NodeId = new NodeId($"{eventType.BrowseName.Name}.{name}", EventNamespaceIndex);
+            field.BrowseName = new QualifiedName(name, EventNamespaceIndex);
             field.DisplayName = new LocalizedText(name);
             field.ReferenceTypeId = ReferenceTypeIds.HasProperty;
             field.TypeDefinitionId = VariableTypeIds.PropertyType;

@@ -110,7 +110,8 @@ public interface IRegistryCommit : IDisposable
     /// <summary>
     /// Rechecks the expected generation and publishes every mutation or none. Cancellation is observed
     /// before publication, never reported as rollback after publication. An uncertain outcome must throw
-    /// RegistryCommitOutcomeUnknownException, not a conflict or a success-shaped result.
+    /// RegistryCommitOutcomeUnknownException, not a conflict or a success-shaped result. If publication
+    /// is confirmed but subsequent cleanup fails, throw RegistryCommittedCleanupException.
     /// </summary>
     ValueTask<long> CommitAsync(CancellationToken cancellationToken = default);
 }
@@ -131,10 +132,32 @@ public interface IRegistryPersistence
 }
 
 /// <summary>A failed expected-generation check; no part of the candidate was published.</summary>
+/// <remarks>
+/// When persistence cleanup also fails, the provider records an exception under
+/// <see cref="PersistenceCleanupFailureDataKey"/> in <see cref="Exception.Data"/>.
+/// The conflict remains known not committed, but callers must not automatically retry it.
+/// </remarks>
 public sealed class RegistryConcurrencyException : InvalidOperationException
 {
+    /// <summary>Identifies a persistence cleanup failure attached to a known-not-committed conflict.</summary>
+    public const string PersistenceCleanupFailureDataKey = "Registry.PersistenceCleanupFailure";
+
     /// <summary>Creates a known-not-committed conflict.</summary>
     public RegistryConcurrencyException() : base("The registry publication generation changed.") { }
+
+    /// <summary>Creates a known-not-committed conflict with its persistence cause.</summary>
+    public RegistryConcurrencyException(Exception innerException)
+        : base("The registry publication generation changed.", innerException)
+    {
+        ArgumentNullException.ThrowIfNull(innerException);
+    }
+
+    /// <summary>Gets whether persistence or engine cleanup failed after this conflict.</summary>
+    public bool HasCleanupFailure =>
+        Data.Contains(PersistenceCleanupFailureDataKey)
+        || Data.Contains("Registry.CommitDisposeFailure")
+        || Data.Contains("Registry.RequestDisposeFailure")
+        || Data.Contains("Registry.SnapshotDisposeFailure");
 }
 
 /// <summary>A persistence failure for which publication cannot safely be determined. Never automatically retry.</summary>
@@ -143,4 +166,20 @@ public sealed class RegistryCommitOutcomeUnknownException : IOException
     /// <summary>Creates an explicitly uncertain commit failure.</summary>
     public RegistryCommitOutcomeUnknownException(string message, Exception? innerException = null)
         : base(message, innerException) { }
+}
+
+/// <summary>A mutation committed, but releasing an associated resource failed.</summary>
+public class RegistryCommittedCleanupException : InvalidOperationException
+{
+    /// <summary>Creates a cleanup failure for a confirmed commit.</summary>
+    public RegistryCommittedCleanupException(Exception innerException)
+        : this("The registry mutation committed, but releasing an associated resource failed.", innerException) { }
+
+    /// <summary>Creates a specialized cleanup failure for a confirmed commit.</summary>
+    protected RegistryCommittedCleanupException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(message);
+        ArgumentNullException.ThrowIfNull(innerException);
+    }
 }

@@ -27,7 +27,7 @@ public sealed record BridgeHostOptions
     public FederationReadLimits ReadLimits { get; init; } = new(
         maxObjectBytes: 2 * 1024 * 1024, maxTotalBytes: 16 * 1024 * 1024,
         maxRequests: 256, maxObjects: 1024, maxWork: 200_000, maxSources: 32,
-        maxHops: 4, maxDepth: 32, maxJsonDepth: 64, maxResultBytes: 2 * 1024 * 1024);
+        maxHops: 4, maxDepth: 32, maxJsonDepth: 64, maxResultBytes: 4 * 1024 * 1024);
     public IReadOnlyList<Uri> ExternalDocumentOrigins { get; init; } = [];
     public required Func<ClaimsPrincipal, string, CancellationToken, ValueTask<bool>> AuthorizeSource { get; init; }
     public required Func<ClaimsPrincipal, string, HttpMethod, CancellationToken, ValueTask<bool>> AuthorizeMount { get; init; }

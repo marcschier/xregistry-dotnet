@@ -18,6 +18,7 @@ public class OpcUaRegistryEventSubscriptionTests
     private static readonly NodeId s_baseType = new(201u, 2);
     private static readonly NodeId s_groupType = new(202u, 2);
     private static readonly NodeId s_otherBaseType = new(203u, 2);
+    private static readonly NodeId s_eventBaseType = new(204u, 2);
     private static readonly NodeId s_registryCreated = new(300u, 2);
     private static readonly NodeId s_groupDeprecated = new(301u, 2);
     private static readonly NodeId s_resourceDeprecated = new(302u, 2);
@@ -26,7 +27,283 @@ public class OpcUaRegistryEventSubscriptionTests
     private static readonly NodeId s_unknown = new(399u, 2);
     private static readonly byte[] s_continuationPoint = [1];
     private static readonly NamespaceTable s_namespaceUris =
-        new(["http://opcfoundation.org/UA/", "urn:example:other", "urn:example:xregistry"]);
+        new(["http://opcfoundation.org/UA/", "urn:example:other", "http://opcfoundation.org/UA/xRegistry/"]);
+    private static readonly IServiceMessageContext s_messageContext =
+        ServiceMessageContext.CreateEmpty(DefaultTelemetry.Create(static _ => { }));
+
+    [Test]
+    public async Task FilterValidationAcceptsNullAndGoodResults()
+    {
+        var decoder = Decoder("io.xregistry.group.created");
+
+        var absent = OpcUaRegistryEventSubscription.ValidateFilterResult(
+            default, decoder, s_messageContext, new ResponseHeader());
+        var good = OpcUaRegistryEventSubscription.ValidateFilterResult(
+            new ExtensionObject(FilterResult()), decoder, s_messageContext, new ResponseHeader());
+
+        await Assert.That(absent.Count).IsEqualTo(0);
+        await Assert.That(good.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("data")]
+    [Arguments("binary")]
+    [Arguments("xml")]
+    [Arguments("namespace-uri")]
+    public async Task FilterValidationAcceptsEquivalentEncodedTypeIdentities(string identity)
+    {
+        var result = FilterResult();
+        var typeId = identity switch
+        {
+            "binary" => result.BinaryEncodingId,
+            "xml" => result.XmlEncodingId,
+            "namespace-uri" => new ExpandedNodeId(new NodeId(734u), "http://opcfoundation.org/UA/", 0),
+            _ => result.TypeId,
+        };
+
+        var issues = OpcUaRegistryEventSubscription.ValidateFilterResult(
+            new ExtensionObject(typeId, result), Decoder("io.xregistry.model.updated"),
+            s_messageContext, new ResponseHeader());
+
+        await Assert.That(issues.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task FilterValidationRejectsBodyWithUnrelatedTypeIdentity()
+    {
+        var result = FilterResult();
+        var extension = new ExtensionObject(new ContentFilterResult().TypeId, result);
+
+        var failure = Assert.Throws<FederationException>(() =>
+            OpcUaRegistryEventSubscription.ValidateFilterResult(
+                extension, Decoder("io.xregistry.model.updated"), s_messageContext, new ResponseHeader()));
+
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Data["OpcUa.EventFilterResult"]).IsEqualTo(extension);
+    }
+
+    [Test]
+    [Arguments("server-index", false)]
+    [Arguments("foreign-namespace", false)]
+    [Arguments("server-index", true)]
+    [Arguments("foreign-namespace", true)]
+    public async Task FilterValidationRejectsNonlocalTypeIdentity(string identity, bool binary)
+    {
+        var result = FilterResult();
+        var typeId = new ExpandedNodeId(new NodeId(binary ? 736u : 734u),
+            identity == "server-index" ? "http://opcfoundation.org/UA/" : "urn:example:foreign",
+            identity == "server-index" ? 1u : 0u);
+        var context = ServiceMessageContext.CreateEmpty(DefaultTelemetry.Create(static _ => { }));
+        context.Factory.Builder.AddEncodeableType(typeof(EventFilterResult)).Commit();
+        using var encoder = new BinaryEncoder(context);
+        result.Encode(encoder);
+        var bytes = encoder.CloseAndReturnBuffer() ?? throw new InvalidOperationException("No encoded filter result.");
+        var extension = binary
+            ? new ExtensionObject(typeId, ByteString.From(bytes))
+            : new ExtensionObject(typeId, result);
+
+        var failure = Assert.Throws<FederationException>(() =>
+            OpcUaRegistryEventSubscription.ValidateFilterResult(
+                extension, Decoder("io.xregistry.model.updated"), context, new ResponseHeader()));
+
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Data["OpcUa.EventFilterResult"]).IsEqualTo(extension);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FilterValidationDecodesBinaryResultAndRejectsTruncation(bool truncated)
+    {
+        var context = ServiceMessageContext.CreateEmpty(DefaultTelemetry.Create(static _ => { }));
+        context.Factory.Builder.AddEncodeableType(typeof(EventFilterResult)).Commit();
+        var result = FilterResult();
+        using var encoder = new BinaryEncoder(context);
+        result.Encode(encoder);
+        var bytes = encoder.CloseAndReturnBuffer() ?? throw new InvalidOperationException("No encoded filter result.");
+        if (truncated)
+        {
+            bytes = bytes[..3];
+        }
+        var extension = new ExtensionObject(result.BinaryEncodingId, ByteString.From(bytes));
+
+        if (truncated)
+        {
+            var failure = Assert.Throws<FederationException>(() =>
+                OpcUaRegistryEventSubscription.ValidateFilterResult(
+                    extension, Decoder("io.xregistry.model.updated"), context, new ResponseHeader()));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+            await Assert.That(failure.Data["OpcUa.EventFilterResult"]).IsEqualTo(extension);
+        }
+        else
+        {
+            var issues = OpcUaRegistryEventSubscription.ValidateFilterResult(
+                extension, Decoder("io.xregistry.model.updated"), context, new ResponseHeader());
+            await Assert.That(issues.Count).IsEqualTo(0);
+        }
+    }
+
+    [Test]
+    [Arguments(0, "EventId")]
+    [Arguments(1, "EventType")]
+    [Arguments(2, "SourceNode")]
+    [Arguments(3, "SourceName")]
+    [Arguments(4, "Time")]
+    [Arguments(5, "SourceUrl")]
+    [Arguments(6, "Subject")]
+    public async Task FilterValidationRejectsEachRequiredCommonField(int index, string field)
+    {
+        var result = FilterResult(index, StatusCodes.BadUserAccessDenied, withDiagnostics: true);
+        var header = new ResponseHeader { StringTable = ["filter-symbol"] };
+
+        var failure = Assert.Throws<FederationException>(() =>
+            OpcUaRegistryEventSubscription.ValidateFilterResult(
+                new ExtensionObject(result), Decoder("io.xregistry.model.updated"), s_messageContext, header));
+
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(failure.Data["OpcUa.EventFilterField"]).IsEqualTo(field);
+        await Assert.That(failure.Data["OpcUa.EventFilterFieldIndex"]).IsEqualTo(index);
+        await Assert.That(failure.Data["OpcUa.EventFilterResult"]).IsSameReferenceAs(result);
+        var native = (ServiceResultException)failure.InnerException!;
+        await Assert.That(native.StatusCode).IsEqualTo(StatusCodes.BadUserAccessDenied);
+        await Assert.That(native.Result.SymbolicId).IsEqualTo("filter-symbol");
+        await Assert.That(native.Result.AdditionalInfo).IsEqualTo($"diagnostic-{index}");
+    }
+
+    [Test]
+    [Arguments("registry", "created")]
+    [Arguments("registry", "updated")]
+    [Arguments("group", "created")]
+    [Arguments("group", "updated")]
+    [Arguments("resource", "created")]
+    [Arguments("resource", "updated")]
+    [Arguments("version", "created")]
+    [Arguments("version", "updated")]
+    public async Task FilterValidationRequiresEpochForApplicableDiscoveredTypes(string entity, string action)
+    {
+        var result = FilterResult(7, StatusCodes.BadNodeIdUnknown);
+
+        var failure = Assert.Throws<FederationException>(() =>
+            OpcUaRegistryEventSubscription.ValidateFilterResult(
+                new ExtensionObject(result), Decoder($"io.xregistry.{entity}.{action}"), s_messageContext,
+                new ResponseHeader()));
+
+        await Assert.That(failure!.Data["OpcUa.EventFilterField"]).IsEqualTo("Epoch");
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode)
+            .IsEqualTo(StatusCodes.BadNodeIdUnknown);
+    }
+
+    [Test]
+    [Arguments("created")]
+    [Arguments("updated")]
+    public async Task FilterValidationRequiresMetaEpochForResourceEvents(string action)
+    {
+        var result = FilterResult(8, StatusCodes.Uncertain);
+
+        var failure = Assert.Throws<FederationException>(() =>
+            OpcUaRegistryEventSubscription.ValidateFilterResult(
+                new ExtensionObject(result), Decoder($"io.xregistry.resource.{action}"), s_messageContext,
+                new ResponseHeader()));
+
+        await Assert.That(failure!.Data["OpcUa.EventFilterField"]).IsEqualTo("MetaEpoch");
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode)
+            .IsEqualTo(StatusCodes.Uncertain);
+    }
+
+    [Test]
+    public async Task FilterValidationReportsOptionalFieldIssuesWithDiagnostics()
+    {
+        var result = FilterResult(7, StatusCodes.BadNodeIdUnknown, withDiagnostics: true);
+        var statuses = result.SelectClauseResults.ToArray()!;
+        statuses[8] = StatusCodes.BadAttributeIdInvalid;
+        statuses[9] = StatusCodes.Uncertain;
+        statuses[10] = StatusCodes.BadUserAccessDenied;
+        result.SelectClauseResults = new ArrayOf<StatusCode>(statuses);
+        var header = new ResponseHeader { StringTable = ["filter-symbol"] };
+
+        var issues = OpcUaRegistryEventSubscription.ValidateFilterResult(
+            new ExtensionObject(result), Decoder("io.xregistry.group.deprecated"), s_messageContext, header);
+
+        await Assert.That(issues.Select(static issue => issue.FieldName).ToArray())
+            .IsEquivalentTo(["Epoch", "MetaEpoch", "Changed", "CorrelationId"]);
+        await Assert.That(issues.Select(static issue => issue.FieldIndex).ToArray())
+            .IsEquivalentTo([7, 8, 9, 10]);
+        await Assert.That(issues.Select(static issue => issue.Result.StatusCode.CodeBits).ToArray())
+            .IsEquivalentTo([StatusCodes.BadNodeIdUnknown.CodeBits, StatusCodes.BadAttributeIdInvalid.CodeBits,
+                StatusCodes.Uncertain.CodeBits, StatusCodes.BadUserAccessDenied.CodeBits]);
+        await Assert.That(issues[0].Result.SymbolicId).IsEqualTo("filter-symbol");
+        await Assert.That(issues[0].Result.AdditionalInfo).IsEqualTo("diagnostic-7");
+        await Assert.That(((IList<OpcUaEventFilterFieldIssue>)issues).IsReadOnly).IsTrue();
+    }
+
+    [Test]
+    [Arguments("type")]
+    [Arguments("short-results")]
+    [Arguments("long-results")]
+    [Arguments("short-diagnostics")]
+    [Arguments("long-diagnostics")]
+    [Arguments("where-result")]
+    [Arguments("where-diagnostics")]
+    public async Task FilterValidationRejectsMalformedResults(string shape)
+    {
+        var result = FilterResult();
+        switch (shape)
+        {
+            case "short-results":
+                result.SelectClauseResults = new ArrayOf<StatusCode>(new StatusCode[10]);
+                break;
+            case "long-results":
+                result.SelectClauseResults = new ArrayOf<StatusCode>(new StatusCode[12]);
+                break;
+            case "short-diagnostics":
+                result.SelectClauseDiagnosticInfos = [new DiagnosticInfo()];
+                break;
+            case "long-diagnostics":
+                result.SelectClauseDiagnosticInfos =
+                    new ArrayOf<DiagnosticInfo>(Enumerable.Range(0, 12).Select(_ => new DiagnosticInfo()).ToArray());
+                break;
+            case "where-result":
+                result.WhereClauseResult.ElementResults = [new ContentFilterElementResult()];
+                break;
+            case "where-diagnostics":
+                result.WhereClauseResult.ElementDiagnosticInfos = [new DiagnosticInfo()];
+                break;
+        }
+        var body = shape == "type"
+            ? new ExtensionObject(new ContentFilterResult())
+            : new ExtensionObject(result);
+
+        var failure = Assert.Throws<FederationException>(() =>
+            OpcUaRegistryEventSubscription.ValidateFilterResult(
+                body, Decoder("io.xregistry.model.updated"), s_messageContext, new ResponseHeader()));
+
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Data.Contains("OpcUa.EventFilterResult")).IsTrue();
+    }
+
+    private static OpcUaRegistryEventDecoder Decoder(string type) =>
+        new(new Dictionary<NodeId, string> { [new NodeId(1u, 2)] = type });
+
+    private static EventFilterResult FilterResult(
+        int index = -1, StatusCode status = default, bool withDiagnostics = false)
+    {
+        var results = Enumerable.Repeat(StatusCodes.Good, 11).ToArray();
+        if (index >= 0)
+        {
+            results[index] = status;
+        }
+        return new EventFilterResult
+        {
+            SelectClauseResults = new ArrayOf<StatusCode>(results),
+            SelectClauseDiagnosticInfos = withDiagnostics
+                ? new ArrayOf<DiagnosticInfo>(Enumerable.Range(0, 11).Select(i => new DiagnosticInfo
+                {
+                    SymbolicId = 0,
+                    AdditionalInfo = $"diagnostic-{i}",
+                }).ToArray())
+                : default,
+        };
+    }
 
     [Test]
     public async Task DiscoveryReadsGeneratedTypesFromNotifierTypeAndItsSupertypes()
@@ -61,6 +338,340 @@ public class OpcUaRegistryEventSubscriptionTests
             request.NodeId == s_registryType && request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent)).IsTrue();
         await Assert.That(proxy.BrowseRequests.Any(request =>
             request.NodeId == s_baseType && request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent)).IsTrue();
+    }
+
+    [Test]
+    public async Task DiscoveryDoesNotTreatForeignSameNamedEventsAsCompanionTypes()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        var foreignEvent = new NodeId(300u, 1);
+        var namespaceUris = new NamespaceTable(
+            ["http://opcfoundation.org/UA/", "urn:vendor:events", "http://opcfoundation.org/UA/xRegistry/"]);
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] =
+        [
+            new(s_registryCreated, "RegistryCreatedEventType"),
+            new(foreignEvent, "RegistryCreatedEventType"),
+        ];
+
+        var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            session, namespaceUris, s_notifier);
+
+        await Assert.That(eventTypes.Count).IsEqualTo(1);
+        await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
+        await Assert.That(eventTypes.ContainsKey(foreignEvent)).IsFalse();
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == foreignEvent)).IsFalse();
+    }
+
+    [Test]
+    public async Task DiscoveryRejectsCanonicalBrowseNameOnForeignEventNode()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        var foreignEvent = new NodeId(300u, 1);
+        proxy.TypeDefinition = s_registryType;
+        proxy.ReferenceOverride = request => request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent
+            ? [Declaration(foreignEvent, NodeClass.ObjectType)]
+            : null;
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == foreignEvent)).IsFalse();
+    }
+
+    [Test]
+    public async Task DiscoveryRejectsCanonicalEventBrowseNameWithUnknownNamespaceIndex()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.ReferenceOverride = request => request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent
+            ? [Declaration(s_registryCreated, NodeClass.ObjectType, browseNamespace: 9)]
+            : null;
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(error.Message).IsEqualTo("An event BrowseName refers to an unknown namespace.");
+    }
+
+    [Test]
+    [Arguments("http://opcfoundation.org/UA/xRegistry")]
+    [Arguments("http://opcfoundation.org/UA/XRegistry/")]
+    public async Task DiscoveryRequiresTheExactCompanionNamespaceUri(string candidateUri)
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        var namespaceUris = new NamespaceTable(
+            ["http://opcfoundation.org/UA/", "urn:vendor:events", candidateUri]);
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == s_registryCreated)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("missing-parent")]
+    [Arguments("wrong-name")]
+    [Arguments("foreign-parent")]
+    [Arguments("foreign-parent-node")]
+    [Arguments("non-object-parent")]
+    [Arguments("competing-parents")]
+    [Arguments("wrong-base-parent")]
+    public async Task DiscoveryRejectsEventsOutsideTheCompanionEventHierarchy(string shape)
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        proxy.ReferenceOverride = request =>
+        {
+            if (request.ReferenceTypeId != ReferenceTypeIds.HasSubtype)
+            {
+                return null;
+            }
+            if (request.NodeId == s_registryCreated)
+            {
+                return shape switch
+                {
+                    "missing-parent" => [],
+                    "wrong-name" => [Declaration(s_eventBaseType, NodeClass.ObjectType, "VendorEventType")],
+                    "foreign-parent" => [Declaration(new NodeId(204u, 1), NodeClass.ObjectType,
+                        "XRegistryEventType", 1)],
+                    "foreign-parent-node" => [Declaration(new NodeId(204u, 1), NodeClass.ObjectType,
+                        "XRegistryEventType")],
+                    "non-object-parent" => [Declaration(s_eventBaseType, NodeClass.Variable, "XRegistryEventType")],
+                    "competing-parents" =>
+                    [
+                        Declaration(s_eventBaseType, NodeClass.ObjectType, "XRegistryEventType"),
+                        Declaration(s_otherBaseType, NodeClass.ObjectType, "OtherEventType"),
+                    ],
+                    _ => null
+                };
+            }
+            return request.NodeId == s_eventBaseType && shape == "wrong-base-parent"
+                ? [Declaration(s_otherBaseType, NodeClass.ObjectType, "OtherEventType")]
+                : null;
+        };
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == s_registryCreated &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiscoveryRejectsAmbiguousCompanionEventIdentities(bool sameNode)
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = sameNode
+            ?
+            [
+                new(s_groupDeprecated, "GroupDeprecatedEventType"),
+                new(s_groupDeprecated, "GroupUndeprecatedEventType"),
+            ]
+            :
+            [
+                new(s_registryCreated, "RegistryCreatedEventType"),
+                new(new NodeId(305u, 2), "RegistryCreatedEventType"),
+            ];
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    public async Task DiscoveryRejectsMultipleCompanionEventBaseIdentities()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] =
+        [
+            new(s_registryCreated, "RegistryCreatedEventType"),
+            new(s_groupDeprecated, "GroupDeprecatedEventType"),
+        ];
+        proxy.ReferenceOverride = request =>
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype && request.NodeId == s_groupDeprecated
+                ? [Declaration(s_otherBaseType, NodeClass.ObjectType, "XRegistryEventType")]
+                : null;
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(error.Message)
+            .IsEqualTo("Companion EventTypes identify different XRegistryEventType supertypes.");
+    }
+
+    [Test]
+    [Arguments(1, "numeric")]
+    [Arguments(2, "numeric")]
+    [Arguments(1, "string")]
+    [Arguments(2, "string")]
+    [Arguments(1, "guid")]
+    [Arguments(2, "guid")]
+    [Arguments(1, "opaque")]
+    [Arguments(2, "opaque")]
+    [Arguments(1, "mixed")]
+    [Arguments(2, "mixed")]
+    public async Task DiscoveryResolvesCompanionIdentityAtTheSessionNamespaceIndex(int index, string kind)
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        var companionIndex = checked((ushort)index);
+        var companionUri = "http://opcfoundation.org/UA/xRegistry/";
+        var namespaceUris = new NamespaceTable(index == 1
+            ? ["http://opcfoundation.org/UA/", companionUri, "urn:vendor:events"]
+            : ["http://opcfoundation.org/UA/", "urn:vendor:events", companionUri]);
+        var (eventType, eventBaseType) = kind switch
+        {
+            "numeric" => (new NodeId(300u, companionIndex), new NodeId(204u, companionIndex)),
+            "string" => (new NodeId("server-assigned-event", companionIndex),
+                new NodeId("server-assigned-base", companionIndex)),
+            "guid" => (new NodeId(Guid.Parse("9b81dd7d-333a-4746-ad52-403a07e353df"), companionIndex),
+                new NodeId(Guid.Parse("47c31b9c-52e6-41f2-b064-ea8c44e086f0"), companionIndex)),
+            "opaque" => (new NodeId(ByteString.From(new byte[] { 0, 128, 255 }), companionIndex),
+                new NodeId(ByteString.From(new byte[] { 1, 128, 255 }), companionIndex)),
+            "mixed" => (new NodeId("server-assigned-event", companionIndex),
+                new NodeId(ByteString.From(new byte[] { 1, 128, 255 }), companionIndex)),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        proxy.CompanionEventBaseType = eventBaseType;
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(eventType, "RegistryCreatedEventType")];
+
+        var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            session, namespaceUris, s_notifier);
+
+        await Assert.That(eventTypes.Count).IsEqualTo(1);
+        await Assert.That(eventTypes[eventType]).IsEqualTo("io.xregistry.registry.created");
+        await Assert.That(eventTypes.Single().Key.IdType).IsEqualTo(eventType.IdType);
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == proxy.CompanionEventBaseType &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype)).IsTrue();
+    }
+
+    [Test]
+    public async Task DiscoveryMapsExpandedCompanionEventNodeIdThroughTheSessionNamespaceTable()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.ParentTypes[s_registryCreated] = [s_eventBaseType];
+        proxy.ReferenceOverride = request => request.ReferenceTypeId == ReferenceTypeIds.GeneratesEvent
+            ?
+            [
+                new ReferenceDescription
+                {
+                    NodeId = new ExpandedNodeId(new NodeId(300u), "http://opcfoundation.org/UA/xRegistry/", 0),
+                    BrowseName = new QualifiedName("RegistryCreatedEventType", 2),
+                    NodeClass = NodeClass.ObjectType,
+                }
+            ]
+            : null;
+
+        var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            session, s_namespaceUris, s_notifier);
+
+        await Assert.That(eventTypes.Count).IsEqualTo(1);
+        await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
+    }
+
+    [Test]
+    public async Task DiscoveryStopsIfSessionChangesDuringEventHierarchyValidation()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        proxy.ReferenceOverride = request =>
+        {
+            if (request.NodeId == s_registryCreated && request.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
+            {
+                proxy.ReplaceSession();
+            }
+            return null;
+        };
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(session, s_namespaceUris, s_notifier));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == s_eventBaseType)).IsFalse();
+    }
+
+    [Test]
+    public async Task DiscoveryAcceptsCompanionEventsInheritedByVendorNotifierTypes()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        var vendorType = new NodeId(200u, 1);
+        proxy.TypeDefinition = vendorType;
+        proxy.ParentTypes[vendorType] = [s_registryType];
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+
+        var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            session, s_namespaceUris, s_notifier);
+
+        await Assert.That(eventTypes.Count).IsEqualTo(1);
+        await Assert.That(eventTypes[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
+        await Assert.That(proxy.BrowseRequests.Any(request => request.NodeId == vendorType &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype)).IsTrue();
+    }
+
+    [Test]
+    public async Task DiscoveryValidatesRepeatedEventDeclarationsOnlyOnce()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.ParentTypes[s_registryType] = [s_baseType];
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        proxy.GeneratedEvents[s_baseType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+
+        var eventTypes = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            session, s_namespaceUris, s_notifier);
+
+        await Assert.That(eventTypes.Count).IsEqualTo(1);
+        await Assert.That(proxy.BrowseRequests.Count(request => request.NodeId == s_registryCreated &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype)).IsEqualTo(1);
+        await Assert.That(proxy.BrowseRequests.Count(request => request.NodeId == s_eventBaseType &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task DiscoveryReleasesEventHierarchyContinuationWhenPageBudgetIsExhausted()
+    {
+        var session = CreateSession();
+        var proxy = (SessionProxy)(object)session;
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        proxy.ContinuationForTypeNode = s_registryCreated;
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+                session, s_namespaceUris, s_notifier, maxBrowsePages: 3));
+
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(error.Message).IsEqualTo("The event discovery page budget is exhausted.");
+        await Assert.That(proxy.ReleasedContinuations.Single()).IsEquivalentTo(s_continuationPoint);
+        await Assert.That(proxy.BrowseNextReleaseFlags.Single()).IsTrue();
     }
 
     [Test]
@@ -158,9 +769,9 @@ public class OpcUaRegistryEventSubscriptionTests
     }
 
     [Test]
-    [Arguments(3, false)]
-    [Arguments(4, true)]
-    [Arguments(5, true)]
+    [Arguments(5, false)]
+    [Arguments(6, true)]
+    [Arguments(7, true)]
     public async Task DiscoveryPageBudgetIsSharedAcrossAllBrowseOperations(int pages, bool succeeds)
     {
         var session = CreateSession();
@@ -173,7 +784,7 @@ public class OpcUaRegistryEventSubscriptionTests
             var types = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
                 session, s_namespaceUris, s_notifier, maxBrowsePages: pages);
             await Assert.That(types[s_registryCreated]).IsEqualTo("io.xregistry.registry.created");
-            await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(4);
+            await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(6);
         }
         else
         {
@@ -208,9 +819,9 @@ public class OpcUaRegistryEventSubscriptionTests
     }
 
     [Test]
-    [Arguments(1, false)]
-    [Arguments(2, true)]
-    [Arguments(3, true)]
+    [Arguments(3, false)]
+    [Arguments(4, true)]
+    [Arguments(5, true)]
     public async Task DiscoveryReferenceBudgetIsSharedAcrossAllBrowseOperations(int references, bool succeeds)
     {
         var session = CreateSession();
@@ -230,7 +841,7 @@ public class OpcUaRegistryEventSubscriptionTests
                     session, s_namespaceUris, s_notifier, maxReferences: references));
             await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
             await Assert.That(error.Message).IsEqualTo("The event discovery reference budget is exhausted.");
-            await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(2);
+            await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(4);
         }
     }
 
@@ -309,8 +920,8 @@ public class OpcUaRegistryEventSubscriptionTests
     }
 
     [Test]
-    [Arguments(2, false)]
-    [Arguments(3, true)]
+    [Arguments(4, false)]
+    [Arguments(5, true)]
     public async Task DiscoveryReferenceBudgetCountsUnrecognizedEvents(int limit, bool succeeds)
     {
         var session = CreateSession();
@@ -836,10 +1447,11 @@ public class OpcUaRegistryEventSubscriptionTests
         await Assert.That(s_namespaceUris.Count).IsEqualTo(3);
     }
 
-    private static ReferenceDescription Declaration(NodeId node, NodeClass nodeClass) => new()
+    private static ReferenceDescription Declaration(NodeId node, NodeClass nodeClass,
+        string browseName = "RegistryCreatedEventType", ushort browseNamespace = 2) => new()
     {
         NodeId = new ExpandedNodeId(node),
-        BrowseName = new QualifiedName("RegistryCreatedEventType", 2),
+        BrowseName = new QualifiedName(browseName, browseNamespace),
         NodeClass = nodeClass
     };
 
@@ -851,6 +1463,7 @@ public class OpcUaRegistryEventSubscriptionTests
         public NodeId SessionId { get; set; } = new(1u);
         public NodeId SessionChangedTo { get; set; } = new(2u);
         public NodeId TypeDefinition { get; set; } = NodeId.Null;
+        public NodeId CompanionEventBaseType { get; set; } = s_eventBaseType;
         public Dictionary<NodeId, NodeId[]> ParentTypes { get; } = [];
         public Dictionary<NodeId, (ExpandedNodeId NodeId, string BrowseName)[]> GeneratedEvents { get; } = [];
         public Dictionary<NodeId, NodeId> NotifierTypes { get; } = [];
@@ -858,6 +1471,7 @@ public class OpcUaRegistryEventSubscriptionTests
         public List<BrowseDescription> BrowseRequests { get; } = [];
         public List<bool> BrowseNextReleaseFlags { get; } = [];
         public bool ReturnContinuationForGeneratedEvents { get; set; }
+        public NodeId ContinuationForTypeNode { get; set; } = NodeId.Null;
         public (ExpandedNodeId NodeId, string BrowseName)[] ContinuedEvents { get; set; } = [];
         public CancellationTokenSource? CancellationAfterEventBrowse { get; set; }
         public Action? AfterRead { get; set; }
@@ -932,6 +1546,22 @@ public class OpcUaRegistryEventSubscriptionTests
         {
             var request = nodes[0];
             BrowseRequests.Add(request);
+            if (request.ReferenceTypeId == ReferenceTypeIds.HasSubtype &&
+                request.NodeId == ContinuationForTypeNode)
+            {
+                ContinuationForTypeNode = NodeId.Null;
+                return new(new BrowseResponse
+                {
+                    ResponseHeader = Header,
+                    DiagnosticInfos = Diagnostics,
+                    Results = [new BrowseResult
+                    {
+                        References = new ArrayOf<ReferenceDescription>(),
+                        StatusCode = BrowseStatus,
+                        ContinuationPoint = new ByteString(s_continuationPoint),
+                    }]
+                });
+            }
             ReferenceDescription[] references;
             if (request.ReferenceTypeId == ReferenceTypeIds.HasTypeDefinition &&
                 (request.NodeId == s_notifier || NotifierTypes.ContainsKey(request.NodeId)))
@@ -971,11 +1601,21 @@ public class OpcUaRegistryEventSubscriptionTests
                     : [];
             }
             else if (request.ReferenceTypeId == ReferenceTypeIds.HasSubtype &&
-                request.BrowseDirection == BrowseDirection.Inverse &&
-                ParentTypes.TryGetValue(request.NodeId, out var parentTypes))
+                request.BrowseDirection == BrowseDirection.Inverse)
             {
+                var isGeneratedEvent = GeneratedEvents.Values.SelectMany(static events => events)
+                    .Concat(ContinuedEvents)
+                    .Any(item => item.NodeId.Equals(new ExpandedNodeId(request.NodeId)));
+                var parentTypes = ParentTypes.TryGetValue(request.NodeId, out var configuredParents)
+                    ? configuredParents
+                    : request.NodeId == CompanionEventBaseType
+                        ? [ObjectTypeIds.BaseEventType]
+                        : isGeneratedEvent ? [CompanionEventBaseType] : [];
                 references = parentTypes.Select(parentType =>
-                    Reference(new ExpandedNodeId(parentType), "BaseType", NodeClass.ObjectType)).ToArray();
+                    Reference(new ExpandedNodeId(parentType),
+                        parentType == CompanionEventBaseType ? "XRegistryEventType" :
+                        parentType == ObjectTypeIds.BaseEventType ? "BaseEventType" : "BaseType",
+                        NodeClass.ObjectType)).ToArray();
             }
             else
             {

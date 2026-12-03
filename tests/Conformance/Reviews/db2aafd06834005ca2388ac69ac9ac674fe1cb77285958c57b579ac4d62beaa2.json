@@ -1,0 +1,1936 @@
+{
+  "schemaVersion": 1,
+  "successorsSha256": "3f7c527321a40cd0a66d63f93a513d5c82c2bde73341de22268ad038704b6b38",
+  "requirements": [
+    {
+      "id": "pagination-1a666cd8c37f163429499cbc-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 12,
+        "lastLine": 14,
+        "section": "Pagination - Version 1.0-rc4 / Notations and Terminology / Notational Conventions",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT",
+        "OPTIONAL",
+        "RECOMMENDED",
+        "REQUIRED",
+        "SHALL",
+        "SHALL NOT",
+        "SHOULD",
+        "SHOULD NOT"
+      ],
+      "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC2119](https://tools.ietf.org/html/rfc2119).",
+      "review": {
+        "status": "informative",
+        "note": "RFC 2119 notation defines how the document uses its keywords; it is not a separate operation.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-e55579e8bbe4268a4c707e0a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 18,
+        "lastLine": 21,
+        "section": "Pagination - Version 1.0-rc4 / Client Request",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "When a client sends a request to a server which is meant to result in a set of records being returned, the client MAY include extra attributes to control how those records are to be returned if the results can not fit within one response message.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client can include a limit and other query attributes in the initial collection request.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ContinuationsPreserveOpaqueQueryWithoutReapplyingInitialFlags",
+          "InitialLimitAcceptsBothUInt64EndpointsWithoutChangingTheWireValue"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-a6061b110b1246c09b5c3b42-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 25,
+        "lastLine": 30,
+        "section": "Pagination - Version 1.0-rc4 / Client Request / Client Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "The following list of attributes MAY be included in a client's request for a set of records from a server. The client MUST only specify these on the initial request for the set and their presence (and values) in any subsequent request to the server to retrieve additional records for the same pagination sequence is dictated by the server - the client MUST NOT add or modify them.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client follows the supplied continuation without copying or modifying its initial query. Both servers reject additional parameters on retained cursors.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ContinuationsPreserveOpaqueQueryWithoutReapplyingInitialFlags",
+          "ContinuationsBindCallerPathAndUnmodifiedQueryWithoutExposingClaims",
+          "CursorRejectsDifferentCallerPathAndAddedRepresentationQuery"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-6017c41aecffb599b3b80bae-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 32,
+        "lastLine": 36,
+        "section": "Pagination - Version 1.0-rc4 / Client Request / Client Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "While this specification defines a mechanism by which clients can initiate the pagination of a result set, servers MAY automatically initiate it themselves, typically if the result set is very large. How the server knows that the client supports pagination, or how clients are made aware of this possibility, is out of scope for this specification.",
+      "review": {
+        "status": "reviewed",
+        "note": "The main server can initiate paging at its configured record bound. The Bridge returns a complete response when the client supplies no limit.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ServerInitiatedPaginationReportsItsConfiguredLimitOnEverySelfLink",
+          "UnpagedCollectionsKeepCompleteLiveResponsesWithoutRetainingPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-cdfcfd4159d6c414872843ba-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 44,
+        "lastLine": 46,
+        "section": "Pagination - Version 1.0-rc4 / Client Request / Client Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- Description: Indicates the maximum number of records per message that the client is willing to accept. If the server is unable to meet this criterion then it MUST generate an error.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers bound page record counts. The Bridge partitions by response bytes and rejects an oversized record before publishing a cursor. Byte-boundary, materialization and capture-capacity regressions pass.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PageByteBudgetCanReduceAnAcceptedClientLimitWithoutDroppingRecords",
+          "CursorRecordAndTokenLimitsRejectRatherThanTruncate",
+          "PageCaptureByteQuotaFailsBeforeReturningAnyPageToken",
+          "LargeResultsSplitAtTheResponseByteLimitAndKeepActualOffsets",
+          "ByteLimitedDocumentPagesKeepInlinePointersInTheirOwnPage",
+          "ByteLimitedPagesCombineSourceObjectsWithinTheirSeparateObjectBudget",
+          "ARecordAtThePageByteLimitFitsAndOneByteLessRejectsBeforeCapture",
+          "OversizedRecordDoesNotConsumeCaptureCapacity",
+          "PagedResultOverMaterializationBudgetReturnsAnErrorWithoutPublishingPages",
+          "ConfigurationSeparatesResponseAndMaterializationBudgets"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-933c084c5c11cfdf1552a2b9-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 54,
+        "lastLine": 54,
+        "section": "Pagination - Version 1.0-rc4 / Client Request / Client Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- OPTIONAL.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client can omit limit; the main server may initiate paging and the Bridge returns the complete response without retaining pages.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "EmptyCollectionIsOneOwnedPageWithoutInventedCount",
+          "ServerInitiatedPaginationReportsItsConfiguredLimitOnEverySelfLink",
+          "UnpagedCollectionsKeepCompleteLiveResponsesWithoutRetainingPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-4b08b6bbf086fa36f88733ad-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 55,
+        "lastLine": 55,
+        "section": "Pagination - Version 1.0-rc4 / Client Request / Client Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- MUST be an unsigned 64-bit integer with a value greater than 0.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client and both servers accept positive UInt64 limits and reject invalid, zero or overflowing values.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "InitialLimitAcceptsBothUInt64EndpointsWithoutChangingTheWireValue",
+          "InvalidInitialLimitFailsWithoutNetwork",
+          "InitialPageLimitRequiresAPositiveUInt64",
+          "UInt64MaximumIsAcceptedWithoutNarrowingAndEmptySetsHaveExactCounts",
+          "InvalidLimitsAreRejectedBeforeOpeningSources",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-f33abc45941e54592bb3288c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 61,
+        "lastLine": 62,
+        "section": "Pagination - Version 1.0-rc4 / Server Response",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "When a server returns a subset of records, it MAY include additional attributes to help the client retrieve the additional subsets of records.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers can include pagination links and metadata when returning a subset.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-9c08f98a75b756fbad22b42b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 66,
+        "lastLine": 69,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "The following list of attributes MAY be included in a server's response to a client's request for a set of records. The location and syntax of how these attribute appear in response messages will be defined by the protocol binding being used.",
+      "review": {
+        "status": "informative",
+        "note": "The protocol binding defines the location and syntax of response attributes; its specific requirements are reviewed separately.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-601b765c8fccfa5b9ae9b735-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 80,
+        "lastLine": 86,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / link",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- Description: A URI-Reference to another subset of records. The relationship of the subset to the current subset MUST be specified by the [`rel` attribute](#rel). This value is meant to be treated as an opaque value by the client. If a client uses this value in a subsequent request then it MUST use it as it was provided by the server. Any attempt to modify its value, or attributes (such as query parameters), is not defined by this specification and the results from the server are undefined.",
+      "review": {
+        "status": "reviewed",
+        "note": "The servers attach relation parameters to pagination links. The client preserves accepted URI-reference paths and queries and does not copy initial flags.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "ContinuationsPreserveOpaqueQueryWithoutReapplyingInitialFlags",
+          "EscapedPathAndCursorSurviveEachValidReferenceForm"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-00890387cb37eda22a29b8af-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 88,
+        "lastLine": 88,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / link",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "- REQUIRED if any pagination metadata is included in a response message.",
+      "review": {
+        "status": "reviewed",
+        "note": "The server attaches pagination metadata to page links, including self for a single or empty result.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-3652647e85a7d64ec2095e0c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 89,
+        "lastLine": 90,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / link",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- MUST be a URI-Reference as defined in [RFC3986](https://tools.ietf.org/html/rfc3986).",
+      "review": {
+        "status": "reviewed",
+        "note": "Retained links use absolute URIs; single-page self uses the empty URI-reference and resolves against the request URI.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-c3653131e160d27afe4ffaf3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 118,
+        "lastLine": 119,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / rel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "Unless otherwise constrained by a specification leveraging this specification, additional values MAY be defined.",
+      "review": {
+        "status": "informative",
+        "note": "The clause permits specifications to define additional relation values; it does not require a particular additional relation.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-8bb0421d48db9c87c07b0499-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 121,
+        "lastLine": 121,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / rel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "- REQUIRED if the `link` attribute is present.",
+      "review": {
+        "status": "reviewed",
+        "note": "The server serializes a relation for each pagination link, and the HTTP tests parse those relations.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-e2e597196c3bf17998ce595c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 122,
+        "lastLine": 123,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / rel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- If present, MUST be a non-empty string conformant with: [Link Relations Registry](https://www.iana.org/assignments/link-relations).",
+      "review": {
+        "status": "reviewed",
+        "note": "The engine emits the registered self, next, prev, first and last relation names.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-2f7654af593c5413e6f87311-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 124,
+        "lastLine": 126,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / rel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- If the current subset of records is not the last set of records for the pagination sequence, then a `next` Link attribute MUST be included in the response message.",
+      "review": {
+        "status": "reviewed",
+        "note": "Each retained page before the last includes a next link to the following frozen page.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "PageByteBudgetCanReduceAnAcceptedClientLimitWithoutDroppingRecords"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-f54907532223bc2d7f549db3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 127,
+        "lastLine": 129,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / rel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "- A `self` Link attribute is STRONGLY RECOMMENDED to be included in all responses from the server so that clients have a consistent location to find metadata about the current pagination sequence.",
+      "review": {
+        "status": "reviewed",
+        "note": "The main server and Bridge emit self links for retained and single-page results. Bridge also emits a live self link for unpaged collections when paging is configured.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "PagesFreezeSelectedBytesAndDoNotReopenSources",
+          "UnpagedCollectionsKeepCompleteLiveResponsesWithoutRetainingPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-3ef307bb06c4ec5ab52fb49c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 130,
+        "lastLine": 132,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / rel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "SHOULD"
+      ],
+      "text": "- If the size of the entire result set can fit in one response message then the `self` Link attribute SHOULD still be included, however no other Link attribute SHOULD be present.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers emit self as the only pagination relation for single-page and empty results. Bridge retains these captures; the main server uses a live reference.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "UInt64MaximumIsAcceptedWithoutNarrowingAndEmptySetsHaveExactCounts",
+          "SinglePageSelfReferenceReexecutesTheOriginalQueryWithoutRetainingACursor",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-2260eb82af9721f98ed7d172-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 141,
+        "lastLine": 144,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / expires",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "It is RECOMMENDED that this attribute only be used when the underlying result set is guaranteed to not change before the date specified. For example, it might be used if the result set is cached to ensure that subsequent write operations to the server will not modify the result set.",
+      "review": {
+        "status": "reviewed",
+        "note": "The main server emits Expires for retained pages whose bytes remain unchanged; live single-page references omit it. The Bridge does not advertise an expiry.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PaginationExpiryUsesHttpDateAndKeepsTheOriginalDeadline",
+          "RawHttpFilterSortAndOpaqueLinksUseTrustedMountCountAndExpiry",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-ff2eb91701e8d5ec53d885b1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 146,
+        "lastLine": 146,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / expires",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- OPTIONAL.",
+      "review": {
+        "status": "reviewed",
+        "note": "Expiry is omitted for live single-page results and supplied for retained main-server pages.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PaginationExpiryUsesHttpDateAndKeepsTheOriginalDeadline",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-4056514f669ee05771b468eb-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 156,
+        "lastLine": 156,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / count",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- OPTIONAL.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client accepts responses without a count. Both servers provide counts on their pagination self links.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "EmptyCollectionIsOneOwnedPageWithoutInventedCount",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-21e38671818bd361987a09d3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 157,
+        "lastLine": 157,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / count",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- If present, MUST be an unsigned integer.",
+      "review": {
+        "status": "reviewed",
+        "note": "The servers emit nonnegative counts; the client parses advertised counts as UInt64 and rejects invalid values.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "UInt64MaximumIsAcceptedWithoutNarrowingAndEmptySetsHaveExactCounts",
+          "InvalidOrConflictingSelfCountsStopPagination",
+          "InconsistentOrNonterminatingSetsFailExplicitly",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-654247e4dbc7662506f1948a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 158,
+        "lastLine": 158,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / count",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "- STRONGLY RECOMMENDED to appear on the `self` Link attribute.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers add count to self links, including zero for empty sets. The client reads count from self without following the link.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCountsAreReadAcrossPagesWithoutFollowingSelfLinks",
+          "SelfLinkCountsAreAvailableForSinglePageResults",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-0df09abb4cd73a2bce6a3bc8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 159,
+        "lastLine": 160,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / count",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "- MAY be present for other Link attributes, and if so, it MUST be the same value for all Link attributes within the same message.",
+      "review": {
+        "status": "reviewed",
+        "note": "The HTTP adapter writes the same total count on every pagination link in a response.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-9061f991416e51747bc44965-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 161,
+        "lastLine": 163,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / count",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- When the complete record set does not change for the lifetime of the pagination requests, then this value MUST be consistent across all `link` attributes and messages in which it appears.",
+      "review": {
+        "status": "reviewed",
+        "note": "Retained pages share one frozen count, including after writes. Single-page self links start a new query without an expiry guarantee.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PaginationFreezesSortedRecordsAndCountsAcrossSubsequentWrites",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-6d18cbf3d67a819121ab1096-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 171,
+        "lastLine": 171,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / offset",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- OPTIONAL.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers omit offsets on empty pages. The main server also omits them on non-self links.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-ae7e47ce4fdc7f1119460f13-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 172,
+        "lastLine": 173,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / offset",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- If present, MUST be an unsigned integer and MUST be 0-based; meaning, the first record of the first result set is `0` (zero) not `1`.",
+      "review": {
+        "status": "reviewed",
+        "note": "Offsets are unsigned and count preceding records, including when page byte limits create uneven page sizes.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "PageByteBudgetCanReduceAnAcceptedClientLimitWithoutDroppingRecords"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-9d011a711fb44a38b83b6918-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 174,
+        "lastLine": 175,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / offset",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "- If the current set of records does not contain any records then this attribute MUST NOT be present.",
+      "review": {
+        "status": "reviewed",
+        "note": "An empty single page has no offset on its self link. Retained multi-page sets contain only nonempty pages.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "UInt64MaximumIsAcceptedWithoutNarrowingAndEmptySetsHaveExactCounts",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-e91487e9c43265a00b1b51ea-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 176,
+        "lastLine": 176,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / offset",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "- STRONGLY RECOMMENDED to appear on the `self` Link attribute.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers emit zero-based offsets on nonempty self links and omit them on empty pages.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "PageByteBudgetCanReduceAnAcceptedClientLimitWithoutDroppingRecords",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-f0dc5e722a07389ff52d93b1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 177,
+        "lastLine": 181,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / offset",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "- MAY be present for other Link attributes, and if so, it MUST have the appropriate value for the referenced set of records. For example, in the simple case the `next` Link attribute, its `offset` value would be the current `self` link's `offset` value plus the number of records in the current response message.",
+      "review": {
+        "status": "reviewed",
+        "note": "The Bridge supplies the referenced page offset on each relation; the main server omits offsets from non-self links.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-20489597fcd11532e304b6cd-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 186,
+        "lastLine": 189,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- Description: Indicates the maximum number of records per message that the server will send. This MUST be the same value that was specified in the client's `limit` attribute when it initiated the pagination sequence. It is included in response messages as a convenience for clients.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers retain the original client limit in link metadata even when an internal page bound is smaller.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-88ac2faaa8b2f13a4f77a13c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 191,
+        "lastLine": 191,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- OPTIONAL.",
+      "review": {
+        "status": "reviewed",
+        "note": "The Bridge omits limit metadata when the client has not requested pagination.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "UnpagedCollectionsKeepCompleteLiveResponsesWithoutRetainingPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-352725cedb3440d137f7fe71-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 192,
+        "lastLine": 196,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "- If present, MUST be an unsigned integer and MUST be the same value that was specified during the creation of the pagination sequence, if the sequence was initiated by the client. For server-initiated sequences, the value specified for this attribute, regardless of where it appears, MUST NOT change.",
+      "review": {
+        "status": "reviewed",
+        "note": "Self links carry the unsigned client limit unchanged, including UInt64.MaxValue, or the configured record limit for a server-initiated set.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "ServerInitiatedPaginationReportsItsConfiguredLimitOnEverySelfLink"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-55e2acf4cb67687dfd49e414-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 197,
+        "lastLine": 197,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "- STRONGLY RECOMMENDED to appear on the `self` Link attribute.",
+      "review": {
+        "status": "reviewed",
+        "note": "Self links carry the requested limit, or the main server's configured limit for server-initiated pagination. An unpaged Bridge response omits limit.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit",
+          "ServerInitiatedPaginationReportsItsConfiguredLimitOnEverySelfLink",
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-2f5add2716540d450b9c41fd-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 198,
+        "lastLine": 198,
+        "section": "Pagination - Version 1.0-rc4 / Server Response / Server Attributes / limit",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "- MAY be present for other Link attributes.",
+      "review": {
+        "status": "reviewed",
+        "note": "The Bridge includes the requested limit on self and other pagination relations.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-bb7e666dc91c0fcae6d01e4d-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 211,
+        "lastLine": 214,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Request for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "The client MAY include the `limit` attribute as part of this request. Unless there is some out-of-band negotiation to determine a different mechanism, the server MUST accept the `limit` attribute as a query parameter (named `limit`, case sensitive) in the URL.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers accept lower-case limit when paging is enabled. The aggregate ignores disabled limit and unrelated initial query names; added cursor parameters remain rejected. Direct evidence for forwarding limit through a write-through mount is still needed.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "InitialLimitAcceptsBothUInt64EndpointsWithoutChangingTheWireValue",
+          "OnlyTheCaseSensitiveLimitNameControlsPageSize",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy",
+          "AggregateIgnoresUnknownAndDisabledFlagsWithoutChangingReadOrSourceRequests",
+          "UnknownInitialQueryNamesDoNotAlterRetainedPageRequests"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-6408e1baa6420509e066e9ff-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 223,
+        "lastLine": 223,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Each successful response from the server MUST adhere to the following:",
+      "review": {
+        "status": "informative",
+        "note": "This sentence introduces the separately reviewed HTTP response requirements.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-344777d693e5723eb316ef6b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 224,
+        "lastLine": 224,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- MUST respond with an HTTP response code in the `2xx` range.",
+      "review": {
+        "status": "reviewed",
+        "note": "Successful paged collection reads return HTTP 200 on both servers.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "RawHttpFilterSortAndOpaqueLinksUseTrustedMountCountAndExpiry",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-ad046bdeeccbee27f61e596d-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 225,
+        "lastLine": 225,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- MUST include zero or more records.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers return collection pages for empty and nonempty result sets.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "UInt64MaximumIsAcceptedWithoutNarrowingAndEmptySetsHaveExactCounts",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy",
+          "PagesFreezeSelectedBytesAndDoNotReopenSources"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-464e488cadaed4dc0ae70b62-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 226,
+        "lastLine": 228,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "- If the `limit` attribute was specified as part of the initial request for the result set, all responses for the result set MUST NOT include more records than what the `limit` attribute indicated.",
+      "review": {
+        "status": "reviewed",
+        "note": "Each returned page is bounded by the requested limit. The client rejects a page that exceeds that limit.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PaginationWithoutSortReturnsEntityIdsAscendingAcrossPages",
+          "PagesFreezeSelectedBytesAndDoNotReopenSources",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "InconsistentOrNonterminatingSetsFailExplicitly"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-b823987f3cbc7d81dd774196-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 229,
+        "lastLine": 230,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "- If the response refers to the start of the set of records, then the `prev` Link MUST NOT be included in the response.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers omit prev on the first page, including single-page and empty results.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-1a77b86a86a1ccf9b26881d4-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 231,
+        "lastLine": 232,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "- If the response does not include the start of the set of records, then the `prev` Link MAY be included in the response.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers include prev on later retained pages and identify the preceding page.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-4cefc669110b4ad719118b1f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 233,
+        "lastLine": 233,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "- The `first` Link MAY appear in any response.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers include first on retained multi-page sets and may omit it for a single page.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-f7f46348dc33e057116c1425-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 234,
+        "lastLine": 235,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "- If the response refers to the end of the set of records, then the `next` Link MUST NOT be included in the response.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers omit next on the final page, including single-page and empty results.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PaginationFreezesSortedRecordsAndCountsAcrossSubsequentWrites",
+          "PagesFreezeSelectedBytesAndDoNotReopenSources",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-62fac2e5f81e1fc8a09bc0f8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 236,
+        "lastLine": 237,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- If the response does not refer to the end of the set of records, then the `next` Link MUST be included in the response.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers supply next on non-final retained pages.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "RawHttpFilterSortAndOpaqueLinksUseTrustedMountCountAndExpiry",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-7575766ce9707f05f12ae6e7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 238,
+        "lastLine": 238,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "- The `last` Link MAY appear in any response.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers include last on retained multi-page sets and may omit it for a single page.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-3fd718a3543c530a61f509fe-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 239,
+        "lastLine": 242,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "- The response MAY include the `expires` attribute in any response as an HTTP \"Expires\" header. If present, it MUST adhere to the HTTP-date format specified for [Expires in RFC9111](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.3).",
+      "review": {
+        "status": "reviewed",
+        "note": "The main server uses an HTTP-date Expires header for retained pages; live references omit it. The Bridge does not emit Expires.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PaginationExpiryUsesHttpDateAndKeepsTheOriginalDeadline",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-45c5ff5fc979798e01b818c3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 243,
+        "lastLine": 244,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "- It is STRONGLY RECOMMENDED that all responses include the `self` Link with the `offset`, `limit` and `count` attributes.",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers emit self with count and limit, plus offset for nonempty pages. Bridge omits limit when the client did not request pagination.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelfLinkCarriesCountOffsetAndRequestedLimitForEachFrozenHttpPage",
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "HeadReturnsFrozenSelfMetadataWithoutTheResponseBody"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-27b7fd6eac1b1962638af836-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 246,
+        "lastLine": 248,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Links in server response messages MUST appear as HTTP headers using the format described in [RFC8288](https://tools.ietf.org/html/rfc8288), and adhere to the following form:",
+      "review": {
+        "status": "reviewed",
+        "note": "Both servers emit Link headers with URI references and relations. Broader RFC 8288 serialization and boundary evidence remains pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-7e37e322999bd09de8f839c9-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 255,
+        "lastLine": 255,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Response for a record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- `offset`, `limit` and `count` are OPTIONAL HTTP parameters as defined above.",
+      "review": {
+        "status": "reviewed",
+        "note": "The servers supply pagination parameters on links where applicable and omit offset on empty pages; the Bridge omits limit for unpaged results.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SinglePageSelfLinkUsesTheRequestContextAndReflectsLaterWrites",
+          "EmptyAndExactBoundaryPagesHaveCompleteCountsAndRequireExplicitReplayPolicy",
+          "UnpagedCollectionsKeepCompleteLiveResponsesWithoutRetainingPages"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-d574d2e6a85bb6ad1f971a0a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 303,
+        "lastLine": 307,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Iterating over the record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "Once the record set retrieval has started, the client MAY use the Links returned from the server to iterate through the full set of records. Typically, the client will use the `next` Link from each response to retrieve the next subset of records until a response is returned without a `next` Link - indicating that it has reached the end.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client follows next links until none remains, subject to its origin, byte, record and page limits.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ContinuationsPreserveOpaqueQueryWithoutReapplyingInitialFlags",
+          "EscapedPathAndCursorSurviveEachValidReferenceForm",
+          "PageBudgetIncludesEmptyPagesAndStopsBeforeExcessDispatch"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "pagination-709ebce57e2d464138b32fd0-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/pagination/spec.md",
+        "sha256": "ee8b6637949336c63906cdcf6150e10c87fb29c7cada9210ce8c6083bfafafec",
+        "firstLine": 317,
+        "lastLine": 319,
+        "section": "Pagination - Version 1.0-rc4 / HTTP Binding / Iterating over the record set",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "pagination/spec.md"
+      },
+      "owner": "pagination",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "However, if other Links are provided by the server, then the client MAY use those Links instead to follow a different traversal path through the records.",
+      "review": {
+        "status": "reviewed",
+        "note": "The servers expose first, prev and last links; GetLinkAsync resolves allowed opaque references without copying initial flags. Client-fixture and Bridge-to-client traversal regressions pass.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "FirstPreviousAndLastLinksStayInOneFrozenSetAndNextNeverCycles",
+          "RequestedUInt64LimitIsPreservedAcrossInternallyCappedPages",
+          "ExplicitLinksNavigateLastPreviousAndFirstWithoutCopyingInitialFlags",
+          "ClientFollowsBridgeLastPreviousAndFirstLinksWithoutChangingTheFrozenQuery"
+        ],
+        "nativeEvidence": []
+      }
+    }
+  ]
+}

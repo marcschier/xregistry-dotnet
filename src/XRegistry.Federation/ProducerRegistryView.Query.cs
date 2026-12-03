@@ -19,7 +19,7 @@ public sealed partial class ProducerRegistryView
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(budget);
-        if (request.PublicRoot.AbsoluteUri.TrimEnd('/') != _publicRoot.AbsoluteUri.TrimEnd('/'))
+        if (!StringComparer.Ordinal.Equals(request.PublicRootIdentity, _publicRoot))
         {
             throw new ArgumentException("Query facts and presentation must use the same trusted PublicRoot.", nameof(request));
         }
@@ -103,7 +103,7 @@ public sealed partial class ProducerRegistryView
             if (path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group)
             {
                 var read = await view.ReadBaseAsync(path, cancellationToken).ConfigureAwait(false);
-                var metadata = JsonNode.Parse(read.Metadata.GetRawText())!.AsObject();
+                var metadata = JsonObject.Create(read.Metadata)!;
                 var children = path.Kind == RegistryPathKind.Registry ? view._model.Groups.Keys :
                     view._model.Groups[path.GroupType!].Resources.Keys;
                 foreach (var name in children)
@@ -120,7 +120,7 @@ public sealed partial class ProducerRegistryView
                     metadata.Remove("modelsource");
                     metadata.Remove("capabilities");
                 }
-                return new RegistryQueryEntity(RegistryJson.Parse(metadata.ToJsonString(), view.JsonLimits()));
+                return new RegistryQueryEntity(view.EncodeMetadata(metadata));
             }
             if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version))
             {
@@ -146,7 +146,7 @@ public sealed partial class ProducerRegistryView
                     metadata = await view.NormalizeAsync(source, Entity(read),
                         PathFor(Owner(target) + "/meta"), cancellationToken).ConfigureAwait(false);
                 }
-                return new RegistryQueryEntity(RegistryJson.Parse(metadata.ToJsonString(), view.JsonLimits()))
+                return new RegistryQueryEntity(view.EncodeMetadata(metadata))
                 {
                     IsDanglingCrossReference = alias?.Dangling == true
                 };
@@ -169,22 +169,19 @@ public sealed partial class ProducerRegistryView
                 if (read.Document is { } document)
                 {
                     view._budget.CheckObjectBytes(document.Length);
-                    var owned = new byte[checked((int)document.Length)];
-                    using var stream = document.OpenRead();
-                    await stream.ReadExactlyAsync(owned, cancellationToken).ConfigureAwait(false);
-                    bytes = owned;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    bytes = document.CopyBytes();
                 }
-                else if (read.ExternalDocument.ValueKind == JsonValueKind.Object &&
-                    read.ExternalDocument.TryGetProperty("kind", out var kind) && kind.GetString() == "external" &&
-                    read.ExternalDocument.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String)
+                else if (read.ExternalDocument.ValueKind == JsonValueKind.Object)
                 {
-                    version[resource.Singular + "url"] = uri.GetString();
+                    throw new RegistryException(new("query_source_incomplete", path.EscapedPath,
+                        "Document facts require exact bytes or a modeled Document URL; an external descriptor is not either."));
                 }
-                else { throw new RegistryException(new("query_source_incomplete", path.EscapedPath, "Exact Document bytes or a descriptor are required.")); }
+                else { throw new RegistryException(new("query_source_incomplete", path.EscapedPath, "Exact Document bytes or a modeled Document URL are required.")); }
             }
             var unitMeta = await view.ReadUnitMetaAsync(
                 source, alias?.Target ?? Owner(target), cancellationToken).ConfigureAwait(false);
-            return new RegistryQueryEntity(RegistryJson.Parse(version.ToJsonString(), view.JsonLimits()))
+            return new RegistryQueryEntity(view.EncodeMetadata(version))
             {
                 Document = bytes,
                 DefaultVersionId = RequiredString(unitMeta, "defaultversionid")

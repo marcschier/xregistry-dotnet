@@ -105,6 +105,7 @@ public class RegistryDomainRulesTests
     [Arguments("""{"usage":["subscriber","consumer"],"protocol":"HTTP"}""")]
     [Arguments("""{"usage":["subscriber","consumer"],"protocol":"KAFKA"}""")]
     [Arguments("""{"usage":["subscriber","consumer"],"protocol":"invented"}""")]
+    [Arguments("""{"usage":["subscriber","consumer"],"protocol":"nat\u017F"}""")]
     [Arguments("""{"usage":["subscriber","consumer","producer"],"protocol":"NATS"}""")]
     public async Task InvalidRoleSetsFailTheUnchangedNormativeDomainRule(string input)
     {

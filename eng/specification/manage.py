@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Iterator
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 import tempfile
 from typing import Any
@@ -21,17 +23,24 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = Path("tests") / "Conformance" / "Sources"
 LOCK = Path("eng") / "specification-lock.json"
+SCOPE = Path("eng") / "specification" / "scope.json"
 LEDGER = Path("tests") / "Conformance" / "requirements.json"
 REPORT = Path("docs") / "conformance.md"
 CORRECTIONS = Path("eng") / "specification" / "corrections.json"
 CORRECTED_SOURCES = Path("tests") / "Conformance" / "Corrections"
 SUCCESSORS = Path("eng") / "specification" / "successors.json"
 SUCCESSOR_CORPUS = Path("tests") / "Conformance" / "Successors"
+SCOPE_LOCK_KEYS = (
+    "sourceRepository", "upstreamRepository", "commit", "branch",
+    "includesUncommittedChanges", "baselineManifestSha256", "normative",
+    "successorsSha256",
+)
 STRENGTH = re.compile(
     r"\b(MUST NOT|SHALL NOT|SHOULD NOT|NOT RECOMMENDED|MUST|SHALL|SHOULD|"
     r"RECOMMENDED|MAY|OPTIONAL|REQUIRED)\b"
 )
 HASH = re.compile(r"[a-f0-9]{64}")
+NATIVE_SIGNATURE_ID = re.compile(r"signature:[a-f0-9]{64}")
 MAX_JSON_BYTES = 32 * 1024 * 1024
 REVIEW_KEYS = {"status", "note", "roles"}
 IMPLEMENTATION_KEYS = {"status", "testIds", "nativeEvidence"}
@@ -60,20 +69,47 @@ def invalid_constant(value: str) -> None:
     raise SpecificationError(f"Invalid JSON constant: {value}")
 
 
-def read_json(path: Path) -> Any:
+def read_json_bytes(path: Path) -> bytes:
     with path.open("rb") as stream:
         data = stream.read(MAX_JSON_BYTES + 1)
     if len(data) > MAX_JSON_BYTES:
         raise SpecificationError(f"JSON byte limit exceeded: {path}")
-    return json.loads(
-        data.decode("utf-8"),
-        object_pairs_hook=unique_object,
-        parse_constant=invalid_constant,
-    )
+    return data
+
+
+def parse_json_bytes(data: bytes) -> Any:
+    try:
+        return json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=unique_object,
+            parse_constant=invalid_constant,
+        )
+    except (SpecificationError, UnicodeError, json.JSONDecodeError):
+        raise
+    except RecursionError as error:
+        raise SpecificationError("JSON nesting exceeds the parser limit.") from error
+    except ValueError as error:
+        raise SpecificationError(f"JSON number exceeds the parser limit: {error}") from error
+
+
+def read_json(path: Path) -> Any:
+    return parse_json_bytes(read_json_bytes(path))
 
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def read_verified_json(path: Path, expected_sha256: str, message: str) -> Any:
+    if not path.is_file():
+        raise SpecificationError(message)
+    data = read_json_bytes(path)
+    if sha256(data) != expected_sha256:
+        raise SpecificationError(message)
+    document = parse_json_bytes(data)
+    if not path.is_file() or sha256(read_json_bytes(path)) != expected_sha256:
+        raise SpecificationError(message)
+    return document
 
 
 def encoded(value: Any) -> bytes:
@@ -108,8 +144,10 @@ def contained(root: Path, relative: str) -> Path:
 
 
 def write_output(path: Path, data: bytes, check: bool = False) -> None:
-    if path.exists() and path.read_bytes() == data:
-        return
+    if path.exists():
+        with path.open("rb") as stream:
+            if stream.read(len(data) + 1) == data:
+                return
     if check:
         raise SpecificationError(f"Generated output is missing or stale: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,16 +197,21 @@ def source_records(document: Any) -> dict[str, dict[str, Any]]:
 
 def verify_source(root: Path, path: str, entry: dict[str, Any]) -> bytes:
     candidate = contained(root, path)
-    if not candidate.is_file() or candidate.stat().st_size != entry["bytes"]:
+    if not candidate.is_file():
         raise SpecificationError(f"Missing source or size mismatch: {path}")
-    data = candidate.read_bytes()
+    with candidate.open("rb") as stream:
+        data = stream.read(entry["bytes"] + 1)
+    if len(data) != entry["bytes"]:
+        raise SpecificationError(f"Missing source or size mismatch: {path}")
     if sha256(data) != entry["sha256"]:
         raise SpecificationError(f"Source hash mismatch: {path}")
     return data
 
 
-def load_scope(root: Path) -> dict[str, Any]:
-    scope = read_json(root / "eng" / "specification" / "scope.json")
+def load_scope(root: Path, *, expected_sha256: str | None = None) -> dict[str, Any]:
+    path = root / SCOPE
+    scope = (read_json(path) if expected_sha256 is None else
+             read_verified_json(path, expected_sha256, "Specification scope changed."))
     if (
         not isinstance(scope, dict)
         or type(scope.get("schemaVersion")) is not int
@@ -183,9 +226,10 @@ def load_scope(root: Path) -> dict[str, Any]:
 def import_snapshot(root: Path, snapshot: Path) -> None:
     scope = load_scope(root)
     manifest_path = snapshot / "baseline-manifest.json"
-    if sha256(manifest_path.read_bytes()) != scope["baselineManifestSha256"]:
-        raise SpecificationError("Frozen baseline manifest hash does not match the approved scope.")
-    manifest = read_json(manifest_path)
+    manifest = read_verified_json(
+        manifest_path, scope["baselineManifestSha256"],
+        "Frozen baseline manifest hash does not match the approved scope.",
+    )
     if manifest.get("commit") != scope["commit"] or manifest.get("branch") != scope["branch"]:
         raise SpecificationError("Frozen baseline revision differs from the approved scope.")
     records = source_records(manifest)
@@ -233,11 +277,7 @@ def verify_corpus(root: Path) -> dict[str, Any]:
         or lock["schemaVersion"] != 1
     ):
         raise SpecificationError("Unsupported specification lock.")
-    for key in (
-        "sourceRepository", "upstreamRepository", "commit", "branch",
-        "includesUncommittedChanges", "baselineManifestSha256", "normative",
-        "successorsSha256",
-    ):
+    for key in SCOPE_LOCK_KEYS:
         if lock.get(key) != scope.get(key):
             raise SpecificationError(f"Specification lock/scope mismatch: {key}")
     if lock.get("corpusPath") != CORPUS.as_posix():
@@ -263,6 +303,9 @@ def verify_corpus(root: Path) -> dict[str, Any]:
             "selectedDesignDocuments": sum(source["role"] == "selected-design" for source in successors),
             "reviewOnlyDocuments": sum(source["role"] == "review-only" for source in successors),
         }
+        selected_blocks = sum(len(source.get("selectedBlocks", ())) for source in successors)
+        if selected_blocks:
+            lock["successorInventory"]["selectedBlocks"] = selected_blocks
     return lock
 
 
@@ -276,9 +319,7 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
         return []
     if not isinstance(expected_hash, str) or not HASH.fullmatch(expected_hash):
         raise SpecificationError("Invalid successor manifest hash.")
-    if not manifest_path.is_file() or sha256(manifest_path.read_bytes()) != expected_hash:
-        raise SpecificationError("Successor manifest is missing or changed.")
-    manifest = read_json(manifest_path)
+    manifest = read_verified_json(manifest_path, expected_hash, "Successor manifest is missing or changed.")
     if (
         not isinstance(manifest, dict)
         or set(manifest) != {"schemaVersion", "sources", "composition"}
@@ -329,13 +370,11 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
             ):
                 raise SpecificationError(f"Invalid successor file entry: {source_id}")
             relative = f"{source_id}/{entry['path']}"
-            path = contained(root / SUCCESSOR_CORPUS, relative)
-            if (
-                not path.is_file()
-                or path.stat().st_size != entry["bytes"]
-                or sha256(path.read_bytes()) != entry["sha256"]
-            ):
-                raise SpecificationError(f"Successor source is missing or changed: {relative}")
+            contained(root / SUCCESSOR_CORPUS, relative)
+            try:
+                verify_source(root / SUCCESSOR_CORPUS, relative, entry)
+            except SpecificationError as error:
+                raise SpecificationError(f"Successor source is missing or changed: {relative}") from error
             paths.add(entry["path"].casefold())
             expected_files.add(relative)
             records[(source_id, entry["path"])] = {
@@ -355,10 +394,11 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
     selected: list[dict[str, Any]] = []
     selected_keys: set[tuple[str, str]] = set()
     normative_paths: set[str] = set()
+    replacements: dict[tuple[str, str], set[tuple[int, int]]] = {}
     for selection in manifest["composition"]:
         if (
             not isinstance(selection, dict)
-            or set(selection) != {"source", "path", "role"}
+            or not {"source", "path", "role"} <= set(selection) <= {"source", "path", "role", "selectedBlocks", "replaces"}
             or not isinstance(selection["source"], str)
             or not isinstance(selection["path"], str)
             or selection["role"] not in ("normative", "selected-design", "review-only")
@@ -376,10 +416,51 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
             normative_paths.add(record["path"])
         elif role == "selected-design" and record["kind"] != "informative":
             raise SpecificationError("Selected designs must retain informative source status.")
+        if "selectedBlocks" in selection:
+            blocks = selection["selectedBlocks"]
+            if (
+                role != "review-only" or record["kind"] != "normative"
+                or not isinstance(blocks, list) or not blocks
+                or any(not valid_block_range(span) for span in blocks)
+                or any(left[1] >= right[0] for left, right in zip(blocks, blocks[1:]))
+            ):
+                raise SpecificationError("Selected blocks require ordered, disjoint ranges in a review-only normative file.")
+            record = {**record, "selectedBlocks": blocks}
+        if "replaces" in selection:
+            rules = selection["replaces"]
+            if "selectedBlocks" not in selection or not isinstance(rules, list) or not rules:
+                raise SpecificationError("Clause replacements require selected blocks and explicit source ranges.")
+            for rule in rules:
+                if (
+                    not isinstance(rule, dict) or set(rule) != {"source", "old", "new"}
+                    or not isinstance(rule["source"], str) or rule["source"] == key[0]
+                    or not valid_block_range(rule["old"]) or not valid_block_range(rule["new"])
+                    or rule["new"] not in selection["selectedBlocks"]
+                ):
+                    raise SpecificationError("A clause replacement must link exact old and selected ranges of the same original path.")
+                replaced = replacements.setdefault((rule["source"], key[1]), set())
+                old = tuple(rule["old"])
+                if old in replaced:
+                    raise SpecificationError("Competing replacements for the same successor clause.")
+                replaced.add(old)
         selected.append({**record, "role": role})
     if selected_keys != set(records):
         raise SpecificationError("Every successor file requires an explicit composition role.")
+    for record in selected:
+        key = (record["sourceId"], record["path"])
+        if key not in replacements:
+            continue
+        if record["role"] != "normative":
+            raise SpecificationError("A replaced clause must belong to a retained normative successor.")
+        record["excludedBlocks"] = sorted(replacements.pop(key))
+    if replacements:
+        raise SpecificationError("A replaced clause must belong to a known normative successor at the same path.")
     return selected
+
+
+def valid_block_range(span: Any) -> bool:
+    return (isinstance(span, list) and len(span) == 2 and all(type(n) is int for n in span)
+            and 1 <= span[0] <= span[1])
 
 
 def correction_files(root: Path) -> set[str]:
@@ -406,13 +487,34 @@ def correction_files(root: Path) -> set[str]:
     return files
 
 
-def correction_records(root: Path, original: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def verify_correction_manifest(root: Path, expected_sha256: str | None) -> None:
     manifest = contained(root, CORRECTIONS.as_posix())
-    if not manifest.exists():
+    if expected_sha256 is None:
+        if manifest.exists():
+            raise SpecificationError("The specification correction manifest or inventory changed.")
         if correction_files(root):
             raise SpecificationError("Corrected source inventory contains unlisted files without a manifest.")
-        return {}
-    return validate_corrections(root, original, read_json(manifest))
+        return
+    if not manifest.is_file() or sha256(read_json_bytes(manifest)) != expected_sha256:
+        raise SpecificationError("The specification correction manifest changed.")
+
+
+def correction_snapshot(
+    root: Path, original: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], str | None]:
+    manifest = contained(root, CORRECTIONS.as_posix())
+    if not manifest.exists():
+        verify_correction_manifest(root, None)
+        return {}, None
+    data = read_json_bytes(manifest)
+    digest = sha256(data)
+    corrections = validate_corrections(root, original, parse_json_bytes(data))
+    verify_correction_manifest(root, digest)
+    return corrections, digest
+
+
+def correction_records(root: Path, original: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return correction_snapshot(root, original)[0]
 
 
 def validate_corrections(
@@ -506,9 +608,10 @@ def validate_corrections(
             data = pending[entry["file"]]
             used_pending.add(entry["file"])
         else:
-            if not candidate.is_file() or candidate.stat().st_size != entry["bytes"]:
-                raise SpecificationError(f"Corrected source bytes are missing or changed: {path}")
-            data = candidate.read_bytes()
+            try:
+                data = verify_source(root, entry["file"], entry)
+            except SpecificationError as error:
+                raise SpecificationError(f"Corrected source bytes are missing or changed: {path}") from error
         if not isinstance(data, bytes) or len(data) != entry["bytes"] or sha256(data) != entry["sha256"]:
             raise SpecificationError(f"Corrected source bytes are missing or changed: {path}")
         files.add(entry["file"].casefold())
@@ -520,11 +623,15 @@ def validate_corrections(
     return result
 
 
-def active_source(root: Path, path: str, original: dict[str, dict[str, Any]]) -> tuple[bytes, str]:
-    corrections = correction_records(root, original)
+def active_source(
+    root: Path, path: str, original: dict[str, dict[str, Any]],
+    *, corrections: dict[str, dict[str, Any]] | None = None,
+) -> tuple[bytes, str]:
+    if corrections is None:
+        corrections = correction_records(root, original)
     if path in corrections:
         entry = corrections[path]
-        return contained(root, entry["file"]).read_bytes(), entry["sha256"]
+        return verify_source(root, entry["file"], entry), entry["sha256"]
     if path not in original:
         raise SpecificationError(f"The source is not present in the pinned inventory: {path}")
     return verify_source(root / CORPUS, path, original[path]), original[path]["sha256"]
@@ -652,6 +759,7 @@ def validate_review(row: dict[str, Any]) -> None:
     if (
         not isinstance(tests, list)
         or any(not isinstance(item, str) or not item.strip() for item in tests)
+        or any(item.startswith("signature:") and not NATIVE_SIGNATURE_ID.fullmatch(item) for item in tests)
         or len(set(tests)) != len(tests)
         or not isinstance(evidence, list)
     ):
@@ -676,7 +784,8 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     archives: list[dict[str, str]] = []
     previous_successor_hash = None
     semantic_reviewed = False
-    correction_hash = sha256((root / CORRECTIONS).read_bytes()) if (root / CORRECTIONS).exists() else None
+    records = source_records(lock)
+    corrections, correction_hash = correction_snapshot(root, records)
     successors = successor_sources(root, lock)
     successor_hash = lock.get("successorsSha256")
     if (root / LEDGER).exists():
@@ -721,10 +830,9 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             if corrections_changed and row["review"]["status"] != "unreviewed":
                 raise SpecificationError("The corrected specification baseline changed; reset and repeat requirement review explicitly.")
             previous[row["id"]] = row
-    records = source_records(lock)
     rows: list[dict[str, Any]] = []
     for path, owner in lock["normative"].items():
-        source_bytes, source_hash = active_source(root, path, records)
+        source_bytes, source_hash = active_source(root, path, records, corrections=corrections)
         source = source_bytes.decode("utf-8")
         for row in extract_requirements(path, source, source_hash, owner):
             old = previous.pop(row["id"], None)
@@ -738,15 +846,30 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                 row["implementation"] = old["implementation"]
             rows.append(row)
     for source in successors:
-        if source["role"] == "review-only":
+        blocks = source.get("selectedBlocks")
+        excluded = set(source.get("excludedBlocks", ()))
+        if source["role"] == "review-only" and blocks is None:
             continue
-        data = contained(root, source["file"]).read_bytes()
+        data = verify_source(root, source["file"], source)
         extracted = extract_requirements(source["file"], data.decode("utf-8"), source["sha256"], source["owner"])
+        if blocks is not None:
+            spans = {(row["source"]["firstLine"], row["source"]["lastLine"]): row for row in extracted}
+            requested = [tuple(span) for span in blocks]
+            if any(span not in spans for span in requested):
+                raise SpecificationError(f"A selected block does not match an exact extracted obligation: {source['file']}")
+            extracted = [spans[span] for span in requested]
+        if excluded:
+            spans = {(row["source"]["firstLine"], row["source"]["lastLine"]) for row in extracted}
+            if not excluded <= spans:
+                raise SpecificationError(f"A replaced block does not match an exact extracted obligation: {source['file']}")
+            extracted = [row for row in extracted if (row["source"]["firstLine"], row["source"]["lastLine"]) not in excluded]
         for row in extracted:
             row["source"].update({
                 key: source[key] for key in ("repository", "commit", "status", "sourceId", "role")
             })
             row["source"]["originalPath"] = source["path"]
+            if blocks is not None:
+                row["source"]["role"] = "selected-clause"
             old = previous.pop(row["id"], None)
             if old is not None:
                 if old["source"] != row["source"] and old["review"]["status"] != "unreviewed":
@@ -755,15 +878,18 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                 row["implementation"] = old["implementation"]
             rows.append(row)
     if previous and retire_superseded:
-        candidates = {source["file"]: source for source in successors if source["role"] == "review-only"}
+        candidates = {source["file"]: source for source in successors
+                      if source["role"] == "review-only" or "excludedBlocks" in source}
         extracted_sources: dict[str, dict[str, Any]] = {}
         for old in previous.values():
             source = candidates.get(old["source"]["path"])
-            if source is None or old["source"].get("role") not in ("normative", "selected-design"):
+            span = (old["source"].get("firstLine"), old["source"].get("lastLine"))
+            if (source is None or old["source"].get("role") not in ("normative", "selected-design", "selected-clause")
+                    or source["role"] != "review-only" and span not in source.get("excludedBlocks", ())):
                 raise SpecificationError(f"Cannot retire a requirement without a retained superseded source: {old['id']}")
             if source["file"] not in extracted_sources:
                 extracted = extract_requirements(
-                    source["file"], contained(root, source["file"]).read_text(encoding="utf-8"),
+                    source["file"], verify_source(root, source["file"], source).decode("utf-8"),
                     source["sha256"], source["owner"])
                 extracted_sources[source["file"]] = {row["id"]: row for row in extracted}
             original = extracted_sources[source["file"]].get(old["id"])
@@ -776,6 +902,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                 old[key] != original[key] for key in ("text", "owner", "strengths")
             ):
                 raise SpecificationError(f"Superseded requirement does not match its retained source: {old['id']}")
+        verify_correction_manifest(root, correction_hash)
         archive_bytes = encoded({
             "schemaVersion": 1, "successorsSha256": previous_successor_hash,
             "requirements": list(previous.values()),
@@ -793,6 +920,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             "Existing requirements disappeared; review the baseline change explicitly: "
             + ", ".join(list(previous)[:5])
         )
+    verify_correction_manifest(root, correction_hash)
     result = {
         "schemaVersion": 1,
         "baselineManifestSha256": lock["baselineManifestSha256"],
@@ -837,7 +965,8 @@ def render_report(ledger: dict[str, Any], lock: dict[str, Any]) -> bytes:
             "historical implementation claims.",
             f"Successor files: **{successor['pinnedFiles']}**. "
             f"Successor normative documents: **{successor['normativeDocuments']}**. "
-            f"Selected informative designs: **{successor['selectedDesignDocuments']}**.", "",
+            f"Selected informative designs: **{successor['selectedDesignDocuments']}**. "
+            f"Individually selected normative blocks: **{successor.get('selectedBlocks', 0)}**.", "",
             "A selected informative design is an implementation target, not an adopted",
             "standard. Its obligations still require explicit semantic review.", "",
             "The successor manifest in `eng/specification/successors.json` identifies",
@@ -977,46 +1106,142 @@ def source_version_is_alpha(root: Path) -> bool:
     return isinstance(value, str) and ALPHA_PRERELEASE.fullmatch(value) is not None
 
 
-def release_check(root: Path, ledger: dict[str, Any], *, alpha: bool = False) -> None:
+def check_native_release_evidence(root: Path, row: dict[str, Any]) -> None:
+    cells: set[tuple[str, str]] = set()
+    for evidence in row["implementation"]["nativeEvidence"]:
+        report = contained(root, evidence["report"])
+        receipt = read_verified_json(
+            report, evidence["sha256"], f"Native report is missing or changed: {row['id']}"
+        )
+        if (
+            not isinstance(receipt, dict)
+            or type(receipt.get("schemaVersion")) is not int
+            or receipt["schemaVersion"] != 1
+            or receipt.get("framework") != evidence["framework"]
+            or receipt.get("rid") != evidence["rid"]
+            or receipt.get("nativeExecutable") is not True
+            or receipt.get("failedTestIds") != []
+            or receipt.get("skippedTestIds") != []
+            or not isinstance(receipt.get("passedTestIds"), list)
+            or any(not isinstance(test, str) for test in receipt["passedTestIds"])
+            or not set(row["implementation"]["testIds"]).issubset(receipt["passedTestIds"])
+        ):
+            raise SpecificationError(f"Native execution receipt is invalid: {row['id']}")
+        cells.add((evidence["framework"], evidence["rid"]))
+    if cells != {(framework, rid) for framework in FRAMEWORKS for rid in RIDS}:
+        raise SpecificationError(f"Native execution cells are incomplete: {row['id']}")
+    raise SpecificationError(
+        f"Native execution receipts are not source-bound or release-qualified: {row['id']}"
+    )
+
+
+def selected_release_rows(root: Path, ledger: dict[str, Any], lock: dict[str, Any],
+                          *, scope_sha256: str | None = None) -> Iterator[dict[str, Any]]:
+    scope = load_scope(root, expected_sha256=scope_sha256)
+    if (
+        not isinstance(lock, dict)
+        or any(lock.get(key) != scope.get(key) for key in SCOPE_LOCK_KEYS)
+        or ledger.get("baselineManifestSha256") != scope.get("baselineManifestSha256")
+        or ledger.get("successorsSha256") != scope.get("successorsSha256")
+    ):
+        raise SpecificationError("The release ledger does not match the selected source scope.")
+    superseded_paths = {
+        source["path"] for source in successor_sources(root, scope)
+        if source["role"] == "normative" and source["path"] in scope["normative"]
+    }
+    for row in ledger["requirements"]:
+        validate_review(row)
+        source = row.get("source")
+        if not isinstance(source, dict) or not isinstance(source.get("path"), str) or not source["path"]:
+            raise SpecificationError(f"Requirement source is invalid: {row.get('id')}")
+        if source["path"] in superseded_paths:
+            if "sourceId" in source:
+                raise SpecificationError(f"Successor requirement uses a historical path: {row['id']}")
+            continue
+        yield row
+
+
+def release_status(root: Path, ledger: dict[str, Any], lock: dict[str, Any]) -> dict[str, Any]:
+    combined = accounting(ledger, lock)
+    rows = list(selected_release_rows(root, ledger, lock))
+    selected = accounting({**ledger, "requirements": rows}, lock)
+    combined["releaseScope"] = {
+        "supersededRequirements": combined["totals"]["requirements"] - len(rows),
+        "totals": selected["totals"],
+        "byOwner": selected["byOwner"],
+    }
+    return combined
+
+
+def report_semantic_review_gaps(root: Path, ledger: dict[str, Any], lock: dict[str, Any]) -> None:
+    selected = release_status(root, ledger, lock)["releaseScope"]
+    totals = selected["totals"]
+    applicable = totals["requirements"] - totals["informative"]
+    unreviewed = applicable - totals["reviewed"]
+    awaiting_implementation = applicable - totals["implemented"] - totals["qualified"]
+    print(
+        f"Selected scope: {unreviewed} unreviewed, {awaiting_implementation} awaiting implementation, "
+        f"{totals['qualificationGaps']} awaiting qualification ({applicable} applicable).",
+        file=sys.stderr,
+    )
+    pending = [
+        (counts["requirements"] - counts["informative"] - counts["implemented"] - counts["qualified"], owner)
+        for owner, counts in selected["byOwner"].items()
+    ]
+    owners = [f"{owner}={count}" for count, owner in sorted(pending, key=lambda gap: (-gap[0], gap[1])) if count]
+    if owners:
+        print("Awaiting implementation by owner: " + ", ".join(owners), file=sys.stderr)
+
+
+def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], ledger_sha256: str) -> None:
+    expected = {(framework, rid) for framework in FRAMEWORKS for rid in RIDS}
+    if len(cells) != len(expected) or {(framework, rid) for framework, rid, _ in cells} != expected:
+        raise SpecificationError("Release evidence needs exactly one native run for each framework and RID.")
+    command = [sys.executable, str(root / "eng" / "run_native_suites.py"),
+               "verify-observed-matrix", "--require-requirement-coverage", "--expected-ledger-sha256", ledger_sha256]
+    for framework, rid, run in cells:
+        command.extend(("--cell", framework, rid, str(run.resolve())))
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
+                            env=os.environ | {"PYTHONIOENCODING": "utf-8"})
+    if result.returncode:
+        detail = result.stderr.strip() or f"Verifier exited with status {result.returncode}."
+        raise SpecificationError(f"Native release matrix did not verify: {detail}")
+
+
+def release_check(root: Path, ledger: dict[str, Any], *, alpha: bool = False,
+                  native_cells: list[tuple[str, str, Path]] | None = None) -> None:
     if ledger.get("semanticCoverageReviewed") is not True and not alpha:
         raise SpecificationError("Semantic coverage review is incomplete.")
     rows = ledger.get("requirements")
     if not isinstance(rows, list) or not rows:
         raise SpecificationError("A release requires a nonempty requirement inventory.")
-    for row in rows:
-        validate_review(row)
+    if alpha:
+        if native_cells is not None:
+            raise SpecificationError("The alpha exception cannot be combined with native release matrix evidence.")
+        # The approved alpha exception still requires a structurally valid ledger.
+        for row in rows:
+            validate_review(row)
+        return
+    selected_count = applicable_count = 0
+    acceptable = {"qualified"} if native_cells is None else {"implemented", "qualified"}
+    for row in selected_release_rows(root, ledger, read_json(root / LOCK)):
+        selected_count += 1
         if row["review"]["status"] == "informative":
             continue
-        if alpha:
-            # Explicit maintainer-approved alpha prerelease exception (docs/releasing.md):
-            # requirement/review structure is still validated above, but the reviewed and
-            # qualified statuses plus native execution evidence are not required.
-            continue
-        if row["review"]["status"] != "reviewed" or row["implementation"]["status"] != "qualified":
-            raise SpecificationError(f"Requirement is not qualified: {row['id']}")
-        cells: set[tuple[str, str]] = set()
-        for evidence in row["implementation"]["nativeEvidence"]:
-            report = contained(root, evidence["report"])
-            if not report.is_file() or sha256(report.read_bytes()) != evidence["sha256"]:
-                raise SpecificationError(f"Native report is missing or changed: {row['id']}")
-            receipt = read_json(report)
-            if (
-                not isinstance(receipt, dict)
-                or type(receipt.get("schemaVersion")) is not int
-                or receipt["schemaVersion"] != 1
-                or receipt.get("framework") != evidence["framework"]
-                or receipt.get("rid") != evidence["rid"]
-                or receipt.get("nativeExecutable") is not True
-                or receipt.get("failedTestIds") != []
-                or receipt.get("skippedTestIds") != []
-                or not isinstance(receipt.get("passedTestIds"), list)
-                or any(not isinstance(test, str) for test in receipt["passedTestIds"])
-                or not set(row["implementation"]["testIds"]).issubset(receipt["passedTestIds"])
-            ):
-                raise SpecificationError(f"Native execution receipt is invalid: {row['id']}")
-            cells.add((evidence["framework"], evidence["rid"]))
-        if cells != {(framework, rid) for framework in FRAMEWORKS for rid in RIDS}:
-            raise SpecificationError(f"Native execution cells are incomplete: {row['id']}")
+        applicable_count += 1
+        if row["review"]["status"] != "reviewed" or row["implementation"]["status"] not in acceptable:
+            label = "qualified" if native_cells is None else "reviewed and implemented"
+            raise SpecificationError(f"Requirement is not {label}: {row['id']}")
+        if native_cells is None:
+            check_native_release_evidence(root, row)
+        elif row["implementation"]["nativeEvidence"]:
+            raise SpecificationError(f"Detached matrix evidence cannot be combined with ledger receipts: {row['id']}")
+    if selected_count == 0:
+        raise SpecificationError("A release requires a nonempty selected requirement inventory.")
+    if applicable_count == 0:
+        raise SpecificationError("A stable release requires at least one applicable selected requirement.")
+    if native_cells is not None:
+        check_native_release_matrix(root, native_cells, sha256(encoded(ledger)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1025,10 +1250,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--retire-superseded", action="store_true",
                         help="Generate only: archive requirements whose retained successor source is now review-only.")
+    parser.add_argument("--strict", action="store_true",
+                        help="Release only: apply stable qualification checks even to an alpha version.")
+    parser.add_argument("--native-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"),
+                        help="Strict release only: verify a detached, retained native suite cell.")
     args = parser.parse_args(argv)
     try:
         if args.retire_superseded and args.operation != "generate":
             raise SpecificationError("--retire-superseded requires generate.")
+        if args.strict and args.operation != "release":
+            raise SpecificationError("--strict requires release.")
+        if args.native_cell is not None and not (args.operation == "release" and args.strict):
+            raise SpecificationError("--native-cell requires release --strict.")
         if args.operation == "import":
             if args.snapshot is None:
                 raise SpecificationError("Import requires --snapshot.")
@@ -1037,13 +1270,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.operation != "verify":
             ledger = generate_ledger(ROOT, lock, retire_superseded=args.retire_superseded)
             if args.operation == "status":
-                sys.stdout.buffer.write(encoded(accounting(ledger, lock)))
+                sys.stdout.buffer.write(encoded(release_status(ROOT, ledger, lock)))
                 return 0
             check = args.operation in {"check", "release"}
             write_output(ROOT / LEDGER, encoded(ledger), check)
             write_output(ROOT / REPORT, render_report(ledger, lock), check)
             if args.operation == "release":
-                alpha = source_version_is_alpha(ROOT)
+                alpha = not args.strict and source_version_is_alpha(ROOT)
                 if alpha:
                     print(
                         "ALPHA PRERELEASE EXCEPTION: version.json declares an explicit "
@@ -1052,7 +1285,12 @@ def main(argv: list[str] | None = None) -> int:
                         "See docs/releasing.md#alpha-prerelease-exception.",
                         file=sys.stderr,
                     )
-                release_check(ROOT, ledger, alpha=alpha)
+                cells = None if args.native_cell is None else [
+                    (framework, rid, Path(run)) for framework, rid, run in args.native_cell
+                ]
+                if not alpha and ledger["semanticCoverageReviewed"] is not True:
+                    report_semantic_review_gaps(ROOT, ledger, lock)
+                release_check(ROOT, ledger, alpha=alpha, native_cells=cells)
         successor_count = lock.get("successorInventory", {}).get("pinnedFiles", 0)
         print(
             f"Specification {args.operation}: {lock['fileCount']} historical and "

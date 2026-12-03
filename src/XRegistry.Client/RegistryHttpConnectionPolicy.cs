@@ -10,6 +10,7 @@ namespace XRegistry.Client;
 public sealed class RegistryHttpConnectionPolicy
 {
     private readonly string _host;
+    private readonly StringComparison _hostComparison;
     private readonly int _port;
     private readonly string _scheme;
     private readonly bool _loopbackOnly;
@@ -25,12 +26,20 @@ public sealed class RegistryHttpConnectionPolicy
     {
         ArgumentNullException.ThrowIfNull(origin);
         if (!origin.IsAbsoluteUri || origin.UserInfo.Length != 0 ||
+            DocumentUriReference.HasAuthoredUserInfo(origin.OriginalString) ||
             origin.Query.Length != 0 || origin.Fragment.Length != 0)
         {
             throw new ArgumentException("An absolute credential-free HTTP origin is required.", nameof(origin));
         }
 
+        if (DocumentUriReference.ReinterpretsIpv4Host(origin.OriginalString, origin))
+        {
+            throw new ArgumentException("The configured numeric host cannot be represented without changing its identity.", nameof(origin));
+        }
+
         _host = origin.IdnHost;
+        _hostComparison = origin.HostNameType == UriHostNameType.IPv6 && _host.Contains('%')
+            ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         _port = origin.Port;
         _scheme = origin.Scheme;
         _allowPrivateOrigin = allowPrivateOrigin;
@@ -58,8 +67,10 @@ public sealed class RegistryHttpConnectionPolicy
     {
         ArgumentNullException.ThrowIfNull(uri);
         return uri.IsAbsoluteUri && uri.UserInfo.Length == 0 &&
+            !DocumentUriReference.HasAuthoredUserInfo(uri.OriginalString) &&
+            !DocumentUriReference.ReinterpretsIpv4Host(uri.OriginalString, uri) &&
             StringComparer.Ordinal.Equals(uri.Scheme, _scheme) &&
-            StringComparer.OrdinalIgnoreCase.Equals(uri.IdnHost, _host) &&
+            string.Equals(uri.IdnHost, _host, _hostComparison) &&
             uri.Port == _port;
     }
 
@@ -155,7 +166,7 @@ public sealed class RegistryHttpConnectionPolicy
     {
         if (context.InitialRequestMessage.RequestUri is null ||
             !IsOriginAllowed(context.InitialRequestMessage.RequestUri) ||
-            !StringComparer.OrdinalIgnoreCase.Equals(context.DnsEndPoint.Host, _host) ||
+            !string.Equals(context.DnsEndPoint.Host, _host, _hostComparison) ||
             context.DnsEndPoint.Port != _port)
         {
             throw new HttpRequestException("The connection destination is outside the configured origin.");

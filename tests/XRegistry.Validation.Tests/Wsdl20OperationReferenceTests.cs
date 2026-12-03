@@ -12,6 +12,403 @@ namespace XRegistry.Validation.Tests;
 public class Wsdl20OperationReferenceTests
 {
     [Test]
+    [Arguments("local", DocumentValidationStatus.Valid, null, 0)]
+    [Arguments("bad_pattern", DocumentValidationStatus.Invalid, "wsdl.flow", 0)]
+    [Arguments("missing_import", DocumentValidationStatus.Indeterminate, "reference.unresolved", 1)]
+    [Arguments("budget", DocumentValidationStatus.Indeterminate, "limit.references", 0)]
+    public async Task BuiltInWsdl20ValidationChecksAllInterfacesWithoutASelector(
+        string scenario, DocumentValidationStatus expected, string? code, int expectedCalls)
+    {
+        var defined = """<interface name="Port"><operation name="Read"><input element="#none"/><output element="#none"/></operation></interface>""";
+        var source = scenario switch
+        {
+            "bad_pattern" => Document(defined + """<interface name="Ignored"><operation name="Broken"><input element="#none"/></operation></interface>"""),
+            "missing_import" or "budget" => Document("""<import namespace="urn:missing" location="part.wsdl"/>""" + defined),
+            _ => Document(defined)
+        };
+        var calls = 0;
+        var result = await new BuiltInDocumentValidator().ValidateAsync("wsdl/2.0", source, new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.wsdl"),
+            MaxReferences = scenario == "budget" ? 0 : 32,
+            ResolveReference = (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+        await Assert.That(calls).IsEqualTo(expectedCalls);
+    }
+
+    [Test]
+    [Arguments("application/wsdl+xml", "utf-8", "", false)]
+    [Arguments("application/wsdl+xml", "iso-8859-1", "iso-8859-1", false)]
+    [Arguments("APPLICATION/WSDL+XML; charset=iso-8859-1", "iso-8859-1", "utf-8", false)]
+    [Arguments("application/xml; charset=utf-16", "utf-16BE", "utf-8", false)]
+    [Arguments("text/xml; charset=utf-8", "utf-16BE", "iso-8859-1", true)]
+    [Arguments("application/wsdl+xml; charset=unknown-encoding", "utf-16", "iso-8859-1", true)]
+    public async Task Wsdl20UsesXmlEncodingPrecedenceForItsEntryDocument(
+        string contentType, string actualCharset, string declaredCharset, bool bom)
+    {
+        var source = Encoding.UTF8.GetString(Document("""
+            <interface name="Port">
+              <operation name="Read"><documentation>caf\u00e9</documentation><input element="#none"/><output element="#any"/></operation>
+            </interface>
+            """.Replace("\\u00e9", "\u00e9", StringComparison.Ordinal)));
+        var declaration = declaredCharset.Length == 0 ? "" :
+            "<?xml version=\"1.0\" encoding=\"" + declaredCharset + "\"?>";
+        var encoding = Encoding.GetEncoding(actualCharset);
+        var bytes = (bom ? encoding.GetPreamble() : Array.Empty<byte>())
+            .Concat(encoding.GetBytes(declaration + source)).ToArray();
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", contentType, bytes, Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var operation = XElement.Parse(result.Wsdl20Operation!.OperationXml);
+        await Assert.That(operation.Element(XName.Get("documentation", "http://www.w3.org/ns/wsdl"))!.Value)
+            .IsEqualTo("caf\u00e9");
+    }
+
+    [Test]
+    [Arguments("", false, false)]
+    [Arguments("1utf-8", false, false)]
+    [Arguments("utf 8", false, true)]
+    [Arguments("utf/8", true, false)]
+    [Arguments("\u00e9", true, true)]
+    public async Task Wsdl20RejectsInvalidXmlEncodingNames(string declaredCharset, bool bom, bool mimeCharset)
+    {
+        var source = "<?xml version=\"1.0\" encoding=\"" + declaredCharset + "\"?>" +
+            Encoding.UTF8.GetString(Document(
+                "<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>"));
+        var encoding = new UTF8Encoding(true, true);
+        var bytes = (bom ? encoding.GetPreamble() : Array.Empty<byte>()).Concat(encoding.GetBytes(source)).ToArray();
+        var contentType = mimeCharset ? "application/wsdl+xml; charset=utf-8" : "application/wsdl+xml";
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", contentType, bytes, Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.xml");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    [Arguments("1234", false, false)]
+    [Arguments("4321", false, false)]
+    [Arguments("2143", false, false)]
+    [Arguments("3412", false, false)]
+    [Arguments("1234", true, false)]
+    [Arguments("4321", true, false)]
+    [Arguments("2143", true, false)]
+    [Arguments("3412", true, false)]
+    [Arguments("2143", true, true)]
+    [Arguments("3412", true, true)]
+    public async Task Wsdl20DecodesAllXmlUcs4ByteOrders(string order, bool bom, bool unknownMimeCharset)
+    {
+        var declaration = bom ? "unknown-encoding" : "ucs-4";
+        var source = "<?xml version=\"1.0\" encoding=\"" + declaration + "\"?>" +
+            Encoding.UTF8.GetString(Document(
+                "<interface name=\"Port\"><operation name=\"Read\"><documentation>caf\u00e9 \U0001f680</documentation>" +
+                "<input element=\"#none\"/><output element=\"#any\"/></operation></interface>"));
+        var contentType = unknownMimeCharset
+            ? "application/wsdl+xml; charset=unknown-encoding" : "application/wsdl+xml";
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", contentType, XmlEncodingFixture.Ucs4Bytes(source, order, bom), Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(XElement.Parse(result.Wsdl20Operation!.OperationXml)
+            .Element(XName.Get("documentation", "http://www.w3.org/ns/wsdl"))!.Value)
+            .IsEqualTo("caf\u00e9 \U0001f680");
+    }
+
+    [Test]
+    [Arguments("1234", "utf-32BE", ApiOperationResolutionStatus.Selected)]
+    [Arguments("4321", "utf-32", ApiOperationResolutionStatus.Selected)]
+    [Arguments("2143", "utf-8", ApiOperationResolutionStatus.Invalid)]
+    [Arguments("3412", "unknown-encoding", ApiOperationResolutionStatus.Unsupported)]
+    public async Task Wsdl20ChecksAnUnmarkedUcs4DeclarationAgainstItsByteOrder(
+        string order, string declaredCharset, ApiOperationResolutionStatus expected)
+    {
+        var source = "<?xml version=\"1.0\" encoding=\"" + declaredCharset + "\"?>" +
+            Encoding.UTF8.GetString(Document(
+                "<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>"));
+        var result = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml", XmlEncodingFixture.Ucs4Bytes(source, order, false), Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.Wsdl20Operation!.OperationName).IsEqualTo("{urn:api}Read");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.encoding");
+            await Assert.That(result.Wsdl20Operation).IsNull();
+        }
+    }
+
+    [Test]
+    [Arguments("utf-16", "utf-16", ApiOperationResolutionStatus.Selected)]
+    [Arguments("utf-16BE", "utf-16", ApiOperationResolutionStatus.Selected)]
+    [Arguments("utf-16BE", "utf-8", ApiOperationResolutionStatus.Invalid)]
+    [Arguments("utf-16", "unknown-encoding", ApiOperationResolutionStatus.Unsupported)]
+    public async Task Wsdl20ChecksAnUnmarkedUtf16DeclarationAgainstItsByteOrder(
+        string actualCharset, string declaredCharset, ApiOperationResolutionStatus expected)
+    {
+        var source = "<?xml version=\"1.0\" encoding=\"" + declaredCharset + "\"?>" +
+            Encoding.UTF8.GetString(Document(
+                "<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>"));
+        var result = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml", Encoding.GetEncoding(actualCharset).GetBytes(source), Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.Wsdl20Operation!.OperationName).IsEqualTo("{urn:api}Read");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.encoding");
+            await Assert.That(result.Wsdl20Operation).IsNull();
+        }
+    }
+
+    [Test]
+    [Arguments("2143", false)]
+    [Arguments("2143", true)]
+    [Arguments("3412", false)]
+    [Arguments("3412", true)]
+    public async Task Wsdl20RejectsInvalidOrTruncatedUnusualUcs4Bytes(string order, bool truncated)
+    {
+        byte[] bytes = order == "2143"
+            ? [0x00, 0x00, 0xff, 0xfe, 0x11, 0x00, 0x00, 0x00]
+            : [0xfe, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11];
+        if (truncated) { bytes = bytes[..^1]; }
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml", bytes, Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.encoding");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    [Arguments("application/wsdl+xml", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("application/wsdl+xml; charset=utf-8", ApiOperationResolutionStatus.Invalid)]
+    public async Task Wsdl20ReportsAnUnspecifiedEbcdicEncodingAsUnsupported(
+        string contentType, ApiOperationResolutionStatus expected)
+    {
+        byte[] bytes = [0x4c, 0x6f, 0xa7, 0x94];
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", contentType, bytes, Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.encoding");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    [Arguments("application/wsdl+xml; charset=unknown-encoding")]
+    [Arguments("application/wsdl+xml; charset=utf-8; charset=iso-8859-1")]
+    [Arguments("application/wsdl+xml; charset=")]
+    public async Task Wsdl20RejectsUnsupportedOrAmbiguousEntryCharsets(string contentType)
+    {
+        var bytes = Document("<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>");
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", contentType, bytes, Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("contenttype.unsupported");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    public async Task Wsdl20RejectsAmbiguousCharsetsEvenWhenAnUnusualUcs4BomIsPresent()
+    {
+        var source = Encoding.UTF8.GetString(Document(
+            "<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>"));
+        var bytes = XmlEncodingFixture.Ucs4Bytes(source, "3412", true);
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0",
+            "application/wsdl+xml; charset=utf-8; charset=unknown-encoding", bytes, Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("contenttype.unsupported");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    public async Task Wsdl20RejectsInvalidEncodedBytesAndProhibitsDtds()
+    {
+        byte[] invalid = [.. "<?xml version=\"1.0\" encoding=\"utf-8\"?><description>"u8, 0xff];
+        var malformed = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml; charset=utf-8", invalid, Reference("Port"));
+        await Assert.That(malformed.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(malformed.Diagnostic!.Code).IsEqualTo("wsdl.encoding");
+
+        var dtd = Encoding.UTF8.GetBytes("""
+            <?xml version="1.0" encoding="utf-8"?>
+            <!DOCTYPE description [<!ENTITY x SYSTEM "file:///must-not-read">]>
+            <description xmlns="http://www.w3.org/ns/wsdl" targetNamespace="urn:api">&x;</description>
+            """);
+        var prohibited = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml; charset=utf-8", dtd, Reference("Port"));
+        await Assert.That(prohibited.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(prohibited.Diagnostic!.Code).IsEqualTo("wsdl.xml");
+    }
+
+    [Test]
+    [Arguments("utf-8")]
+    [Arguments("utf-16BE")]
+    public async Task Wsdl20ReportsAnUnavailableInBandEncodingAsUnsupported(string actualCharset)
+    {
+        var source = "<?xml version=\"1.0\" encoding=\"unknown-encoding\"?>" +
+            Encoding.UTF8.GetString(Document("<interface name=\"Port\"/>"));
+        var result = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml", Encoding.GetEncoding(actualCharset).GetBytes(source), Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.encoding");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    public async Task Wsdl20RejectsAMalformedXmlDeclaration()
+    {
+        var source = "<?xml version=\"invalid\"?>" +
+            Encoding.UTF8.GetString(Document("<interface name=\"Port\"/>"));
+        var result = await ApiOperationDocumentResolver.ResolveAsync(
+            "WSDL/2.0", "application/wsdl+xml", Encoding.UTF8.GetBytes(source), Reference("Port"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.xml");
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    [Arguments("iso-8859-1", "utf-8", true)]
+    [Arguments("iso-8859-1", "utf-8", false)]
+    [Arguments("utf-8", "iso-8859-1", false)]
+    public async Task Wsdl20IncludesUseTheirOwnEncodingRatherThanTheEntryCharset(
+        string entryCharset, string includedCharset, bool bom)
+    {
+        var entry = Encoding.GetEncoding(entryCharset).GetBytes("<?xml version=\"1.0\" encoding=\"utf-8\"?>" +
+            Encoding.UTF8.GetString(Document("<include location=\"part.wsdl\"/>")));
+        var includedText = "<?xml version=\"1.0\" encoding=\"" + includedCharset + "\"?>" +
+            Encoding.UTF8.GetString(Document("""
+                <interface name="Port">
+                  <operation name="Read"><documentation>caf\u00e9</documentation><input element="#none"/><output element="#any"/></operation>
+                </interface>
+                """.Replace("\\u00e9", "\u00e9", StringComparison.Ordinal)));
+        var encoding = Encoding.GetEncoding(includedCharset);
+        var included = (bom ? encoding.GetPreamble() : Array.Empty<byte>())
+            .Concat(encoding.GetBytes(includedText)).ToArray();
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0",
+            "application/wsdl+xml; charset=" + entryCharset, entry, Reference("Port"),
+            new Uri("https://example.test/root.wsdl"), (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://example.test/part.wsdl"
+                    ? included : null);
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(calls.SequenceEqual(["https://example.test/part.wsdl"])).IsTrue();
+        await Assert.That(result.DocumentUri).IsEqualTo(new Uri("https://example.test/part.wsdl"));
+        await Assert.That(XElement.Parse(result.Wsdl20Operation!.OperationXml)
+            .Element(XName.Get("documentation", "http://www.w3.org/ns/wsdl"))!.Value).IsEqualTo("caf\u00e9");
+    }
+
+    [Test]
+    [Arguments("2143", false)]
+    [Arguments("2143", true)]
+    [Arguments("3412", false)]
+    [Arguments("3412", true)]
+    public async Task Wsdl20IncludesRetainTheirOwnUnusualUcs4ByteOrder(string order, bool bom)
+    {
+        var entry = Encoding.Latin1.GetBytes(Encoding.UTF8.GetString(Document("<include location=\"part.wsdl\"/>")));
+        var includedText = "<?xml version=\"1.0\" encoding=\"ucs-4\"?>" +
+            Encoding.UTF8.GetString(Document(
+                "<interface name=\"Port\"><operation name=\"Read\"><documentation>caf\u00e9</documentation>" +
+                "<input element=\"#none\"/><output element=\"#any\"/></operation></interface>"));
+        var included = XmlEncodingFixture.Ucs4Bytes(includedText, order, bom);
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0",
+            "application/wsdl+xml; charset=iso-8859-1", entry, Reference("Port"),
+            new Uri("https://example.test/root.wsdl"), (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://example.test/part.wsdl"
+                    ? included : null);
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(calls.SequenceEqual(["https://example.test/part.wsdl"])).IsTrue();
+        await Assert.That(result.DocumentUri).IsEqualTo(new Uri("https://example.test/part.wsdl"));
+        await Assert.That(XElement.Parse(result.Wsdl20Operation!.OperationXml)
+            .Element(XName.Get("documentation", "http://www.w3.org/ns/wsdl"))!.Value).IsEqualTo("caf\u00e9");
+    }
+
+    [Test]
+    [Arguments("wsdl", "ebcdic", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("wsdl", "unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("wsdl", "utf16-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("wsdl", "ucs4-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("wsdl", "utf8-bom-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("wsdl", "utf16-bom-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("wsdl", "utf8-bom-unknown-invalid", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("wsdl", "bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("wsdl", "utf8-bom-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("wsdl", "utf16-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("wsdl", "ucs4-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("wsdl", "invalid", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("schema", "ebcdic", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("schema", "unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("schema", "utf16-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("schema", "ucs4-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("schema", "utf8-bom-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("schema", "utf16-bom-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("schema", "utf8-bom-unknown-invalid", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("schema", "bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("schema", "utf8-bom-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("schema", "utf16-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("schema", "ucs4-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("schema", "invalid", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    public async Task Wsdl20ClassifiesByteOnlyDependencyEncodingFailures(
+        string dependencyKind, string encodingKind, ApiOperationResolutionStatus status, string code)
+    {
+        var content = dependencyKind == "wsdl"
+            ? "<include location=\"part.wsdl\"/><interface name=\"Port\"><operation name=\"Read\">" +
+                "<input element=\"#none\"/><output element=\"#any\"/></operation></interface>"
+            : """
+                <types xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:schema targetNamespace="urn:api">
+                  <xs:include schemaLocation="part.xsd"/><xs:element name="Payload" type="xs:string"/>
+                </xs:schema></types><interface name="Port"><operation name="Read">
+                  <input element="t:Payload"/><output element="#none"/>
+                </operation></interface>
+                """;
+        var expectedUri = "https://example.test/" + (dependencyKind == "wsdl" ? "part.wsdl" : "part.xsd");
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0",
+            "application/wsdl+xml; charset=iso-8859-1", Document(content), Reference("Port"),
+            new Uri("https://example.test/root.wsdl"), (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(XmlEncodingFixture.FailingXmlBytes(encodingKind));
+            });
+
+        await Assert.That(result.Status).IsEqualTo(status);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Wsdl20Operation).IsNull();
+        await Assert.That(calls.SequenceEqual([expectedUri])).IsTrue();
+    }
+
+    [Test]
     [Arguments("in-only", "<input element=\"#none\"/>")]
     [Arguments("robust-in-only", "<input element=\"#any\"/>")]
     [Arguments("out-only", "<output element=\"#none\"/>")]
@@ -106,6 +503,8 @@ public class Wsdl20OperationReferenceTests
     [Arguments("<operation name=\"Read\"><input element=\"#none\" messageLabel=\"Out\"/><output element=\"#none\"/></operation>", "wsdl.message_label")]
     [Arguments("<operation name=\"Read\" pattern=\"relative\"><input element=\"#none\"/></operation>", "wsdl.pattern")]
     [Arguments("<operation name=\"Read\" style=\"relative\"><input element=\"#none\"/><output element=\"#none\"/></operation>", "wsdl.style")]
+    [Arguments("<operation name=\"Read\"><input element=\"#element\"/><output element=\"#none\"/></operation>", "wsdl20.element")]
+    [Arguments("<fault name=\"F\" element=\"#unknown\"/><operation name=\"Read\"><input element=\"#none\"/><output element=\"#none\"/></operation>", "wsdl20.element")]
     [Arguments("<operation name=\"Read\"><input element=\"#none\"/><output element=\"#none\"/></operation><operation name=\"Read\"><input element=\"#none\"/><output element=\"#none\"/></operation>", "wsdl.duplicate_operation")]
     public async Task Wsdl20RejectsInvalidNativeOperationComponentsBeforeSelection(string operations, string code)
     {
@@ -113,6 +512,57 @@ public class Wsdl20OperationReferenceTests
         await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
         await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
         await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    [Arguments("<input element=\"t:Payload\"/><output element=\"bad:Missing\"/>", "", "wsdl.qname")]
+    [Arguments("<input element=\"t:bad:name\"/><output element=\"#none\"/>", "", "wsdl.qname")]
+    [Arguments("<input element=\"#none\"/><output element=\"#none\"/>", "<fault name=\"F\" element=\"t:\"/>", "wsdl.xml")]
+    public async Task Wsdl20RejectsMalformedContentQNamesBeforeAcquiringSchemas(string messages, string fault, string code)
+    {
+        var calls = 0;
+        var document = Document("""
+            <types xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:schema targetNamespace="urn:api"><xs:include schemaLocation="unused.xsd"/></xs:schema>
+            </types>
+            """ + "<interface name=\"Port\">" + fault + "<operation name=\"Read\">" + messages + "</operation></interface>");
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", document,
+            Reference("Port"), new Uri("https://example.test/root.wsdl"), (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            });
+
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Wsdl20Operation).IsNull();
+    }
+
+    [Test]
+    [Arguments("<documentation><input element=\"t:Payload\"/></documentation>")]
+    [Arguments("<ext:example xmlns:ext=\"urn:extensions\"><output element=\"t:Payload\"/></ext:example>")]
+    [Arguments("<documentation><ext:example xmlns:ext=\"urn:extensions\" xmlns:w=\"http://www.w3.org/ns/wsdl\" w:required=\"true\"/></documentation>")]
+    [Arguments("<ext:example xmlns:ext=\"urn:extensions\" xmlns:w=\"http://www.w3.org/ns/wsdl\"><ext:payload w:required=\"true\"/></ext:example>")]
+    public async Task Wsdl20MetadataDoesNotActivateSchemaDependencies(string metadata)
+    {
+        var calls = 0;
+        var document = Document("""
+            <types xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:schema targetNamespace="urn:api"><xs:include schemaLocation="unused.xsd"/></xs:schema>
+            </types>
+            <interface name="Port"><operation name="Read"><input element="#none"/><output element="#none"/>
+            """ + metadata + "</operation></interface>");
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", document,
+            Reference("Port"), new Uri("https://example.test/root.wsdl"), (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            });
+
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Wsdl20Operation!.OperationName).IsEqualTo("{urn:api}Read");
     }
 
     [Test]
@@ -137,9 +587,45 @@ public class Wsdl20OperationReferenceTests
     }
 
     [Test]
-    public async Task Wsdl20ExpandedNamesAreExactAndCannotUseWsdl11OverloadSelectors()
+    [Arguments("{relative}Port", "{urn:api}Read")]
+    [Arguments("{urn:api}Port", "{relative}Read")]
+    [Arguments("{urn:api}Port", "{urn:api}prefix:Read")]
+    [Arguments("{urn:api}Port", "{}Read")]
+    public async Task Wsdl20RejectsMalformedExpandedNamesBeforeResolvingIncludes(string interfaceName, string operationName)
     {
-        var bytes = Document("<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>");
+        var reference = ApiOperationReference.Parse("/apigroups/g/apis/a#interfaces/" +
+            Uri.EscapeDataString(interfaceName) + "/operations/" + Uri.EscapeDataString(operationName));
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml",
+            Document("""<include location="part.wsdl"/>"""), reference, new Uri("https://example.test/root.wsdl"),
+            (_, _) => throw new InvalidOperationException("Invalid expanded names must not dispatch includes."));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("wsdl.expanded_name");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$/selector");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Wsdl20ExpandedNamesAreExactAndCannotUseWsdl11OverloadSelectors(bool withEndpoints)
+    {
+        const string operation = "<operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation>";
+        var deployment = withEndpoints ? """
+            <binding name="First" interface="t:Port" type="http://www.w3.org/ns/wsdl/http"/>
+            <binding name="Second" interface="t:Port" type="http://www.w3.org/ns/wsdl/http"/>
+            <service name="Deployment" interface="t:Port">
+              <endpoint name="Public" binding="t:First" address="https://public.example.test/api"/>
+              <endpoint name="Internal" binding="t:Second" address="https://internal.example.test/api"/>
+            </service>
+            """ : "";
+        var bytes = Document("<interface name=\"Port\">" + operation + "</interface>" + deployment);
+        var selected = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", bytes,
+            Reference("Port"), new Uri("https://registry.example.test/api.wsdl"),
+            (_, _) => throw new InvalidOperationException("Operation selection does not acquire an endpoint."));
+        await Assert.That(selected.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(selected.Wsdl20Operation!.OperationName).IsEqualTo("{urn:api}Read");
+        await Assert.That(XElement.Parse(selected.Wsdl20Operation.OperationXml).Descendants()
+            .Select(element => element.Name.LocalName).SequenceEqual(["input", "output"])).IsTrue();
         foreach (var suffix in new[] { "%7Burn:api%7Dread", "%7Burn:other%7DRead" })
         {
             var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", bytes,
@@ -331,6 +817,180 @@ public class Wsdl20OperationReferenceTests
     }
 
     [Test]
+    public async Task ContentAwareWsdl20IncludesResolveNestedLocationsFromTheEffectiveUri()
+    {
+        const string requested = "https://example.test/part.wsdl";
+        const string final = "https://cdn.example/contracts/part.wsdl";
+        const string nested = "https://cdn.example/contracts/leaf.wsdl";
+        var root = Document("""<include location="part.wsdl"/>""");
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/2.0", "application/wsdl+xml",
+            root, Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
+                {
+                    requested => new(Document("""<include location="leaf.wsdl"/>"""), "application/wsdl+xml") { EffectiveUri = final },
+                    nested => new(Document("""<interface name="Port"><operation name="Read"><input element="#none"/><output element="#none"/></operation></interface>"""),
+                        "application/xml"),
+                    _ => throw new InvalidOperationException(uri)
+                });
+            });
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentUri!.AbsoluteUri).IsEqualTo(nested);
+        await Assert.That(calls.SequenceEqual([requested, nested])).IsTrue();
+    }
+
+    [Test]
+    public async Task ContentAwareWsdl20SchemasResolveNestedIncludesFromTheEffectiveUri()
+    {
+        const string requested = "https://example.test/part.xsd";
+        const string final = "https://cdn.example/schema/part.xsd";
+        const string nested = "https://cdn.example/schema/leaf.xsd";
+        var root = Document("""
+            <types><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:api">
+              <xs:include schemaLocation="part.xsd"/>
+            </xs:schema></types>
+            <interface name="Port"><operation name="Read"><input element="t:Payload"/><output element="#none"/></operation></interface>
+            """);
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/2.0", "application/xml",
+            root, Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
+                {
+                    requested => new("""<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="leaf.xsd"/></xs:schema>"""u8.ToArray(),
+                        "application/xml") { EffectiveUri = final },
+                    nested => new("""<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Payload" type="xs:string"/></xs:schema>"""u8.ToArray(),
+                        "text/xml"),
+                    _ => throw new InvalidOperationException(uri)
+                });
+            });
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(calls.SequenceEqual([requested, nested])).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task ContentAwareWsdl20SchemaAliasesMustAgreeAtOneEffectiveUri(bool conflicting, bool fragmentFirst)
+    {
+        const string first = "https://example.test/first.xsd";
+        const string second = "https://example.test/second.xsd";
+        const string final = "https://cdn.example/schema/shared.xsd";
+        var root = Document($$"""
+            <types><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:api">
+              <xs:include schemaLocation="first.xsd{{(fragmentFirst ? "#schema" : "")}}"/><xs:include schemaLocation="second.xsd"/>
+            </xs:schema></types>
+            <interface name="Port"><operation name="Read"><input element="t:Payload"/><output element="#none"/></operation></interface>
+            """);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/2.0", "application/xml",
+            root, Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                requests.Add(uri);
+                var schema = conflicting && uri == second
+                    ? """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" id="schema"><xs:element name="Payload" type="xs:int"/></xs:schema>"""u8
+                    : """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" id="schema"><xs:element name="Payload" type="xs:string"/></xs:schema>"""u8;
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(
+                    new(schema.ToArray(), "application/xml") { EffectiveUri = final });
+            });
+        await Assert.That(requests.SequenceEqual([first, second])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(conflicting ? ApiOperationResolutionStatus.Invalid : ApiOperationResolutionStatus.Selected);
+        if (conflicting)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.inconsistent");
+        }
+        else
+        {
+            await Assert.That(result.Wsdl20Operation!.SchemaElements.Single().DocumentUri!.AbsoluteUri).IsEqualTo(final);
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Wsdl20DirectIncludeOfAnEarlierRedirectTargetStillRequiresAuthorization(bool allowDirect)
+    {
+        const string alias = "https://example.test/alias.wsdl";
+        const string final = "https://cdn.example/part.wsdl";
+        var root = Document($"""
+            <include location="{alias}"/><include location="{final}"/>
+            """);
+        var part = Document("""
+            <interface name="Port"><operation name="Read"><input element="#none"/><output element="#none"/></operation></interface>
+            """);
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/2.0", "application/wsdl+xml",
+            root, Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return uri switch
+                {
+                    alias => ValueTask.FromResult<ApiOperationDependencyDocument?>(new(part, "application/xml") { EffectiveUri = final }),
+                    final when allowDirect => ValueTask.FromResult<ApiOperationDependencyDocument?>(new(part, "application/xml")),
+                    final => throw new UnauthorizedAccessException("Caller policy denied the direct include."),
+                    _ => throw new InvalidOperationException(uri)
+                };
+            });
+
+        await Assert.That(calls.SequenceEqual([alias, final])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(allowDirect ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Denied);
+        if (allowDirect)
+        {
+            await Assert.That(result.DocumentUri!.AbsoluteUri).IsEqualTo(final);
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.denied");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task Wsdl20SchemaFragmentAndDescriptionAtTheSameFinalUriMustAgree(bool conflicting)
+    {
+        const string description = "https://example.test/part.wsdl";
+        const string fragmentContainer = "https://example.test/schema.xml";
+        const string final = "https://cdn.example/part.wsdl";
+        var root = Document("""
+            <include location="part.wsdl"/>
+            <types><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:api">
+              <xs:include schemaLocation="schema.xml#payload"/>
+            </xs:schema></types>
+            <interface name="Port"><operation name="Read"><input element="t:Payload"/><output element="#none"/></operation></interface>
+            """);
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/2.0", "application/xml",
+            root, Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                var type = conflicting && uri == fragmentContainer ? "xs:int" : "xs:string";
+                var part = Document($"""
+                    <types><xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" id="payload" targetNamespace="urn:api">
+                      <xs:element name="Payload" type="{type}"/>
+                    </xs:schema></types>
+                    """);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(part, "application/xml") { EffectiveUri = final });
+            });
+
+        await Assert.That(calls.SequenceEqual([description, fragmentContainer])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(conflicting ? ApiOperationResolutionStatus.Invalid : ApiOperationResolutionStatus.Selected);
+        if (conflicting)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.inconsistent");
+        }
+        else
+        {
+            await Assert.That(result.Wsdl20Operation!.SchemaElements.Single().DocumentUri!.AbsoluteUri).IsEqualTo(final);
+        }
+    }
+
+    [Test]
     public async Task Wsdl20ImportsAndCircularIncludesRetainOneDeclaringComponentAndItsOrigin()
     {
         var origin = new Uri("https://example.test/root.wsdl");
@@ -411,6 +1071,104 @@ public class Wsdl20OperationReferenceTests
         await Assert.That(calls.Last()).IsEqualTo("urn:foreign");
         await Assert.That(catalog.DocumentUri).IsNull();
         await Assert.That(catalog.Wsdl20Operation!.OperationName).IsEqualTo("{urn:foreign}Read");
+    }
+
+    [Test]
+    public async Task Wsdl20ImportsKeepScopedIpv6IdentitiesDistinct()
+    {
+        const string firstUri = "https://[fe80::1%25eth0]/shared.wsdl";
+        const string secondUri = "https://[fe80::1%25eth1]/shared.wsdl";
+        var calls = new List<string>();
+        var root = Document("""
+            <import namespace="urn:first" xml:base="https://[fe80::1%25eth0]/" location="shared.wsdl"/>
+            <import namespace="urn:second" xml:base="https://[fe80::1%25eth1]/" location="shared.wsdl"/>
+            <interface name="Port"><operation name="Read"><input element="#none"/><output element="#any"/></operation></interface>
+            """);
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", root,
+            Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri switch
+                {
+                    firstUri => Document("", "urn:first"),
+                    secondUri => Document("", "urn:second"),
+                    _ => null
+                });
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(calls.SequenceEqual([firstUri, secondUri])).IsTrue();
+        await Assert.That(result.Wsdl20Operation!.OperationName).IsEqualTo("{urn:api}Read");
+    }
+
+    [Test]
+    public async Task Wsdl20UnavailableImportsDoNotMaskOtherScopedIpv6Identities()
+    {
+        const string firstUri = "https://[fe80::1%25eth0]/shared.wsdl";
+        const string secondUri = "https://[fe80::1%25eth1]/shared.wsdl";
+        var root = Document("""
+            <import namespace="urn:missing" xml:base="https://[fe80::1%25eth0]/" location="shared.wsdl"/>
+            <import namespace="urn:target" xml:base="https://[fe80::1%25eth1]/" location="shared.wsdl"/>
+            """);
+        var target = Document(
+            "<interface name=\"Port\"><operation name=\"Read\"><input element=\"#none\"/><output element=\"#any\"/></operation></interface>",
+            "urn:target");
+        var selector = ApiOperationReference.Parse(
+            "/apigroups/g/apis/a#interfaces/%7Burn:target%7DPort/operations/%7Burn:target%7DRead");
+        var calls = new List<string>();
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", root,
+            selector, new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return uri == secondUri
+                    ? ValueTask.FromResult<ReadOnlyMemory<byte>?>(target)
+                    : ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            });
+
+        await Assert.That(calls.SequenceEqual([firstUri, secondUri])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Wsdl20Operation!.OperationName).IsEqualTo("{urn:target}Read");
+    }
+
+    [Test]
+    public async Task Wsdl20SchemaImportsKeepScopedIpv6IdentitiesDistinct()
+    {
+        const string firstUri = "https://[fe80::1%25eth0]/shared.xsd";
+        const string secondUri = "https://[fe80::1%25eth1]/shared.xsd";
+        var calls = new List<string>();
+        var root = Document("""
+            <types xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:schema targetNamespace="urn:api">
+                <xs:import namespace="urn:first" xml:base="https://[fe80::1%25eth0]/" schemaLocation="shared.xsd"/>
+                <xs:import namespace="urn:second" xml:base="https://[fe80::1%25eth1]/" schemaLocation="shared.xsd"/>
+                <xs:element name="Payload" type="xs:string"/>
+              </xs:schema>
+            </types>
+            <interface name="Port"><operation name="Read">
+              <input element="t:Payload"/><output element="#none"/>
+            </operation></interface>
+            """);
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", root,
+            Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                var targetNamespace = uri switch
+                {
+                    firstUri => "urn:first",
+                    secondUri => "urn:second",
+                    _ => null
+                };
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(targetNamespace is null ? null :
+                    Encoding.UTF8.GetBytes("<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" targetNamespace=\"" +
+                        targetNamespace + "\"><xs:element name=\"Payload\" type=\"xs:string\"/></xs:schema>"));
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(calls.SequenceEqual([firstUri, secondUri])).IsTrue();
+        await Assert.That(result.Wsdl20Operation!.SchemaElements[0].ElementName).IsEqualTo("{urn:api}Payload");
     }
 
     [Test]
@@ -1658,6 +2416,62 @@ public class Wsdl20OperationReferenceTests
         await Assert.That(schemas.Length).IsEqualTo(4);
         await Assert.That(schemas.Single(schema => schema.Attribute("id")?.Value == "payload")
             .Attribute(XNamespace.Xml + "base")!.Value).IsEqualTo("https://example.test/schemas/");
+    }
+
+    [Test]
+    public async Task Wsdl20SchemaFragmentsPreserveScopedIpv6BasesAndContainerIdentities()
+    {
+        const string firstUri = "https://[fe80::1%25eth0]/other.wsdl";
+        const string secondUri = "https://[fe80::1%25eth1]/other.wsdl";
+        var firstContainer = Encoding.UTF8.GetBytes("""
+            <description xmlns="http://www.w3.org/ns/wsdl" xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:other">
+              <types xml:base="first/">
+                <xs:schema id="payload" targetNamespace="urn:api"><xs:element name="Payload" type="xs:string"/></xs:schema>
+              </types>
+            </description>
+            """);
+        var secondContainer = Encoding.UTF8.GetBytes("""
+            <description xmlns="http://www.w3.org/ns/wsdl" xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:other">
+              <types xml:base="second/">
+                <xs:schema id="extra" targetNamespace="urn:api"><xs:element name="Extra" type="xs:string"/></xs:schema>
+              </types>
+            </description>
+            """);
+        var root = Document("""
+            <types xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:schema targetNamespace="urn:api">
+              <xs:include schemaLocation="https://[fe80::1%25eth0]/other.wsdl#payload"/>
+              <xs:include schemaLocation="https://[fe80::1%25eth1]/other.wsdl#extra"/>
+            </xs:schema></types>
+            <interface name="Port"><operation name="Read"><input element="t:Payload"/><output element="t:Extra"/></operation></interface>
+            """);
+        var calls = new List<string>();
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/2.0", "application/xml", root,
+            Reference("Port"), new Uri("https://example.test/root.wsdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri switch
+                {
+                    firstUri => firstContainer,
+                    secondUri => secondContainer,
+                    _ => null
+                });
+            });
+
+        await Assert.That(calls.SequenceEqual([firstUri, secondUri])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var elements = result.Wsdl20Operation!.SchemaElements;
+        await Assert.That(elements.Select(element => element.ElementName)
+            .SequenceEqual(["{urn:api}Payload", "{urn:api}Extra"])).IsTrue();
+        await Assert.That(elements[0].DocumentUri!.GetComponents(UriComponents.SerializationInfoString, UriFormat.UriEscaped))
+            .IsEqualTo(firstUri);
+        await Assert.That(elements[1].DocumentUri!.GetComponents(UriComponents.SerializationInfoString, UriFormat.UriEscaped))
+            .IsEqualTo(secondUri);
+        var schemas = elements[0].SchemaDocuments.Select(XElement.Parse).ToArray();
+        await Assert.That(schemas.Single(schema => schema.Attribute("id")?.Value == "payload")
+            .Attribute(XNamespace.Xml + "base")!.Value).IsEqualTo("https://[fe80::1%25eth0]/first/");
+        await Assert.That(schemas.Single(schema => schema.Attribute("id")?.Value == "extra")
+            .Attribute(XNamespace.Xml + "base")!.Value).IsEqualTo("https://[fe80::1%25eth1]/second/");
     }
 
     [Test]

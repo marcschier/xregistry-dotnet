@@ -156,7 +156,8 @@ public class BridgeRepresentationTests
         {
             await Assert.That(source.Reads.Select(static read => read.Operation + ":" + read.Target).ToArray())
                 .IsEquivalentTo(["Entity:/dirs/g/files/alias", "Entity:/dirs/g/files/real",
-                    "Entity:/dirs/g/files/real/meta", "Collection:/dirs/g/files/real/versions"], StringComparer.Ordinal);
+                    "Entity:/dirs/g/files/real/meta", "Entity:/dirs/g",
+                    "Collection:/dirs/g/files/real/versions"], StringComparer.Ordinal);
         }
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }

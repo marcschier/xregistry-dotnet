@@ -113,6 +113,20 @@ internal static class ModelPaths
         return parts.AsReadOnly();
     }
 
+    /// <summary>Spells a resolved constraint path in one canonical quoted form, so different spellings compare equal.</summary>
+    internal static string ConstraintIdentity(string resourceType, IEnumerable<string> attributePath)
+    {
+        var identity = new StringBuilder();
+        foreach (var part in attributePath.Prepend(resourceType))
+        {
+            identity.Append("['")
+                .Append(part.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "\\'", StringComparison.Ordinal))
+                .Append("']");
+        }
+
+        return identity.ToString();
+    }
+
     internal static RegistryAttributeDefinition ResolveAttribute(
         IReadOnlyDictionary<string, RegistryAttributeDefinition> attributes, IReadOnlyList<string> parts, string path)
     {

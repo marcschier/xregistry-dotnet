@@ -1,0 +1,1114 @@
+// Copyright (c) 2026 xregistry-dotnet contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Security.Claims;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using TUnit.Assertions;
+using TUnit.Core;
+using XRegistry.Server;
+
+namespace XRegistry.Federation.Tests;
+
+public class MqttShortReadSourceTests
+{
+    private const string ResourceMetadata =
+        """{"entity":{"self":"#/entity","metaurl":"#/entity/meta","meta":{"self":"#/entity/meta"}}}""";
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution(bool captured)
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        if (address is null)
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_MQTT_BROKER to run the dedicated broker fixture.");
+        }
+        var endpoint = new Uri(address);
+        const string requests = "qualification/deployment/request";
+        const string replies = "qualification/deployment/reply";
+        const int packetBudget = 64 * 1024;
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = lifetime.Token;
+        using var trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Setting("CA"), token));
+        var source = new CountingReadSource(captured
+            ? new CapturedRegistryReadSourceTests.Fixture().Open(token: token)
+            : new Source { Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement });
+        await using var receiver = await MqttRegistryReadHost.OpenAsync(endpoint, "producerView", requests,
+            source, (topic, _) => ValueTask.FromResult(topic == replies), _ => "producer-view",
+            trustRoot: trustRoot, maxPacketBytes: packetBudget,
+            credentials: new("xregreceiver", Encoding.UTF8.GetBytes(Setting("RECEIVER_PASSWORD"))),
+            cancellationToken: token);
+        var sender = new MqttRegistryReader(endpoint, requests, replies, maxPacketBytes: packetBudget,
+            credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("SENDER_PASSWORD"))));
+
+        var capabilities = await ExchangeAsync("""{"operation":"capabilities","target":"/"}""");
+        await Assert.That(FederationCapabilities.GetResolutionOwner(capabilities.GetProperty("value")))
+            .IsEqualTo(FederationResolutionOwner.Producer);
+        var path = captured ? CapturedRegistryReadSourceTests.Fixture.Collection : "/gs/g/rs";
+        var id = captured ? "a" : "r~1";
+        var collection = await ExchangeAsync($$"""{"operation":"collection","target":"{{path}}"}""");
+        await Assert.That(collection.GetProperty("value").GetProperty(id).GetProperty("self").GetString())
+            .IsEqualTo(captured ? "#/a" : "#/r~01");
+        var memberOrigin = collection.GetProperty("memberorigins").GetProperty(id);
+        await Assert.That(memberOrigin.GetProperty("source").GetString()).IsEqualTo("producer-view");
+        await Assert.That(memberOrigin.GetProperty("selectedxid").GetString()).IsEqualTo(path + "/" + id);
+        var expected = new List<FederationOperation> { FederationOperation.Capabilities, FederationOperation.Collection };
+        if (captured)
+        {
+            var model = await ExchangeAsync("""{"operation":"model","target":"/"}""");
+            await Assert.That(model.GetProperty("value").GetProperty("model").GetProperty("groups")
+                .GetProperty("sets").GetProperty("singular").GetString()).IsEqualTo("set");
+            var entity = await ExchangeAsync($$"""
+                {"operation":"entity","target":"{{CapturedRegistryReadSourceTests.Fixture.Resource}}"}
+                """);
+            var metadata = entity.GetProperty("value");
+            await Assert.That(metadata.GetProperty("xid").GetString()).IsEqualTo(CapturedRegistryReadSourceTests.Fixture.Resource);
+            await Assert.That(metadata.GetProperty("self").GetString()).IsEqualTo("#");
+            expected.Add(FederationOperation.Model);
+            expected.Add(FederationOperation.Entity);
+            const string version = CapturedRegistryReadSourceTests.Fixture.Resource + "/versions/1.0.0";
+            var serving = receiver.ProcessNextAsync(5, token).AsTask();
+            var outcome = await sender.ReadDocumentAsync(RegistryPath.Parse(version), (_, result, _) =>
+            {
+                var origin = result.GetProperty("origin");
+                return ValueTask.FromResult(origin.GetProperty("source").GetString() == "producer-view" &&
+                    origin.GetProperty("revision").GetString() == "snapshot-1" ? source.Model : null);
+            },
+                trustRoot: trustRoot, cancellationToken: token);
+            await serving;
+            await Assert.That(outcome.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(outcome.Document!.CopyBytes().SequenceEqual(CapturedRegistryReadSourceTests.Fixture.First)).IsTrue();
+            expected.Add(FederationOperation.Document);
+        }
+        await Assert.That(source.Reads.SequenceEqual(expected)).IsTrue();
+
+        async Task<JsonElement> ExchangeAsync(string request)
+        {
+            var serving = receiver.ProcessNextAsync(5, token).AsTask();
+            var outcome = await sender.ReadAsync(RegistryJson.Parse(request), trustRoot: trustRoot, cancellationToken: token);
+            await serving;
+            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            if (outcome.Error.ValueKind != JsonValueKind.Undefined)
+            {
+                throw new InvalidOperationException($"Short request {request} failed: {outcome.Error.GetRawText()}");
+            }
+            return outcome.Result;
+        }
+
+        static string Setting(string name) =>
+            Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_" + name) ??
+            throw new InvalidOperationException("The broker fixture is missing a required setting.");
+    }
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    public async Task ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer()
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        var packages = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_PAHO");
+        if (address is null || packages is null)
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set the broker and Paho package directory for independent MQTT qualification.");
+        }
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = lifetime.Token;
+        using var trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Setting("CA"), token));
+        using var peer = StartIndependentPeer(packages);
+        var errors = peer.StandardError.ReadToEndAsync(token);
+        try
+        {
+            var ready = await peer.StandardOutput.ReadLineAsync(token);
+            if (ready != "READY")
+            {
+                throw new InvalidOperationException("The independent MQTT producer did not subscribe: " + await errors);
+            }
+            var client = new MqttRegistryReader(new Uri(address), "qualification/deployment/request",
+                "qualification/deployment/reply", credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("SENDER_PASSWORD"))));
+            var capabilities = await Read("""{"operation":"capabilities","target":"/"}""");
+            await Assert.That(FederationCapabilities.GetResolutionOwner(capabilities.GetProperty("value")))
+                .IsEqualTo(FederationResolutionOwner.Producer);
+            await Assert.That(capabilities.GetProperty("origin").GetProperty("selectedxid").GetString()).IsEqualTo("/");
+            var modelReply = await Read("""{"operation":"model","target":"/"}""");
+            var model = RegistryModel.Compile(RegistryJson.FromElement(modelReply.GetProperty("value").GetProperty("model")));
+            var entity = await Read("""{"operation":"entity","target":"/sets/test/things/pump"}""");
+            await Assert.That(entity.GetProperty("value").GetProperty("xid").GetString()).IsEqualTo("/sets/test/things/pump");
+            await Assert.That(entity.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
+            var collection = await Read("""{"operation":"collection","target":"/sets/test/things"}""");
+            await Assert.That(collection.GetProperty("value").EnumerateObject().Select(member => member.Name)
+                .Order(StringComparer.Ordinal).SequenceEqual(["pump", "valve"])).IsTrue();
+            foreach (var member in collection.GetProperty("value").EnumerateObject())
+            {
+                await Assert.That(member.Value.GetProperty("xid").GetString()).IsEqualTo("/sets/test/things/" + member.Name);
+                var memberOrigin = collection.GetProperty("memberorigins").GetProperty(member.Name);
+                await Assert.That(memberOrigin.GetProperty("selectedxid").GetString()).IsEqualTo("/sets/upstream/things/" + member.Name);
+                await Assert.That(memberOrigin.GetProperty("revision").GetString()).IsEqualTo("independent-1");
+            }
+            var version = RegistryPath.Parse("/sets/test/things/pump/versions/1");
+            var outcome = await client.ReadDocumentAsync(version, (_, reply, _) =>
+            {
+                var origin = reply.GetProperty("origin");
+                return ValueTask.FromResult(origin.GetProperty("source").GetString() == "independent-python" &&
+                    origin.GetProperty("revision").GetString() == "independent-1" ? model : null);
+            }, trustRoot: trustRoot, cancellationToken: token);
+            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            await Assert.That(outcome.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(outcome.Document!.CopyBytes().SequenceEqual(new byte[] { 0, 0xff, 0x0d, 0x0a })).IsTrue();
+            await Assert.That(outcome.Document.ContentType).IsEqualTo("application/octet-stream");
+
+            var nativeRoot = await ReadNative("""{"operation":"read","target":"/"}""");
+            await Assert.That(nativeRoot.Result.GetProperty("value").GetProperty("registryid").GetString()).IsEqualTo("python-registry");
+            var nativeModel = await ReadNative("""{"operation":"read","target":"/","surface":"model"}""");
+            await Assert.That(nativeModel.Result.GetProperty("value").GetRawText())
+                .IsEqualTo(modelReply.GetProperty("value").GetProperty("model").GetRawText());
+            var nativeCapabilities = await ReadNative("""{"operation":"read","target":"/","surface":"capabilities"}""");
+            await Assert.That(FederationCapabilities.GetResolutionOwner(nativeCapabilities.Result.GetProperty("value")))
+                .IsEqualTo(FederationResolutionOwner.Producer);
+            var nativeDocument = await ReadNative("""{"operation":"read","target":"/sets/test/things/pump/versions/1","view":"document"}""", model);
+            await Assert.That(nativeDocument.Document!.CopyBytes().SequenceEqual(new byte[] { 0, 0x7f, 0x0d, 0x0a })).IsTrue();
+            await Assert.That(nativeDocument.Document.ContentType).IsEqualTo("application/octet-stream");
+            await Assert.That(nativeDocument.Result.GetProperty("value").GetProperty("metadata").GetProperty("xid").GetString())
+                .IsEqualTo(version.ToXid());
+            var initial = RegistryJson.Parse("""
+                {"operation":"read","target":"/sets/test/things","flags":{"doc":true},"page":{"limit":1}}
+                """);
+            var first = await ReadPage(initial);
+            await Assert.That(first.GetProperty("order")[0].GetString()).IsEqualTo("valve");
+            var nextCursor = first.GetProperty("page").GetProperty("links").EnumerateArray()
+                .Single(link => link.GetProperty("rel").ValueEquals("next")).GetProperty("cursor").GetString()!;
+            var continuation = RegistryJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteString("operation", "read");
+                writer.WriteString("target", "/sets/test/things");
+                writer.WriteStartObject("flags");
+                writer.WriteBoolean("doc", true);
+                writer.WriteEndObject();
+                writer.WriteStartObject("page");
+                writer.WriteString("cursor", nextCursor);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            });
+            var last = await ReadPage(continuation, initial);
+            await Assert.That(last.GetProperty("order")[0].GetString()).IsEqualTo("pump");
+            await Assert.That(last.GetProperty("value").GetProperty("pump").GetProperty("xid").GetString()).IsEqualTo("/sets/test/things/pump");
+            await Assert.That(last.GetProperty("memberorigins").GetProperty("pump").GetProperty("selectedxid").GetString())
+                .IsEqualTo("/sets/upstream/things/pump");
+            var links = last.GetProperty("page").GetProperty("links").EnumerateArray().ToArray();
+            await Assert.That(links.Any(link => link.GetProperty("rel").ValueEquals("next"))).IsFalse();
+            await Assert.That(links.Single(link => link.GetProperty("rel").ValueEquals("self")).GetProperty("offset").GetUInt64())
+                .IsEqualTo(1UL);
+
+            var updated = await Mutate("""
+                {"operation":"update","target":"/sets/test/things/pump/versions/1","flags":{"doc":true},
+                 "body":{"epoch":4,"name":"updated by MQTT"}}
+                """);
+            await Assert.That(updated.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(updated.Result.GetProperty("value").GetProperty("epoch").GetUInt64()).IsEqualTo(5UL);
+            var stale = await Mutate("""
+                {"operation":"update","target":"/sets/test/things/pump/versions/1","flags":{"doc":true},
+                 "body":{"epoch":4,"name":"stale overwrite"}}
+                """);
+            await Assert.That(stale.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(stale.Error.GetProperty("code").GetString()).IsEqualTo("mismatched_epoch");
+            var readback = await ReadNative("""
+                {"operation":"read","target":"/sets/test/things/pump/versions/1","flags":{"doc":true}}
+                """);
+            var retained = readback.Result.GetProperty("value");
+            await Assert.That(retained.GetProperty("epoch").GetUInt64()).IsEqualTo(5UL);
+            await Assert.That(retained.GetProperty("name").GetString()).IsEqualTo("updated by MQTT");
+
+            var replacement = await client.ReplaceVersionDocumentWithFlagsAsync(RegistryJson.Parse("""
+                {"operation":"replace","target":"/sets/test/things/pump/versions/1","view":"document","flags":{"doc":true},
+                 "body":{"metadata":{"epoch":5},"document":{"base64":"","contenttype":"application/octet-stream"}}}
+                """), trustRoot: trustRoot, cancellationToken: token);
+            await Assert.That(replacement.MrpcStatus).IsEqualTo("200");
+            await Assert.That(replacement.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(replacement.Document!.Length).IsEqualTo(0L);
+            await Assert.That(replacement.Result.GetProperty("value").GetProperty("metadata").GetProperty("epoch").GetUInt64())
+                .IsEqualTo(6UL);
+            var empty = await ReadNative("""{"operation":"read","target":"/sets/test/things/pump/versions/1","view":"document"}""", model);
+            await Assert.That(empty.Document!.Length).IsEqualTo(0L);
+            await Assert.That(empty.Document.ContentType).IsEqualTo("application/octet-stream");
+            var emptyMetadata = empty.Result.GetProperty("value").GetProperty("metadata");
+            await Assert.That(emptyMetadata.GetProperty("xid").GetString()).IsEqualTo(version.ToXid());
+            await Assert.That(emptyMetadata.TryGetProperty("name", out _)).IsFalse();
+            var staleDelete = await client.DeleteVersionAsync(version, 5, trustRoot, token);
+            await Assert.That(staleDelete.MrpcStatus).IsEqualTo("200");
+            await Assert.That(staleDelete.ConfirmedDeleted).IsFalse();
+            await Assert.That(staleDelete.Error.GetProperty("code").GetString()).IsEqualTo("mismatched_epoch");
+            var deleted = await client.DeleteVersionAsync(version, 6, trustRoot, token);
+            await Assert.That(deleted.MrpcStatus).IsEqualTo("200");
+            await Assert.That(deleted.ConfirmedDeleted).IsTrue();
+            await Assert.That(deleted.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            var missing = await client.ReadNativeAsync(RegistryJson.Parse(
+                """{"operation":"read","target":"/sets/test/things/pump/versions/1","view":"document"}"""),
+                model, trustRoot: trustRoot, cancellationToken: token);
+            await Assert.That(missing.MrpcStatus).IsEqualTo("200");
+            await Assert.That(missing.Error.GetProperty("code").GetString()).IsEqualTo("not_found");
+            await Assert.That(missing.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(missing.Document).IsNull();
+            var processed = await client.ProcessResourceMetadataWithFlagsAsync(RegistryJson.Parse("""
+                {"operation":"process","target":"/sets/test/things/pump","flags":{"doc":true},
+                 "body":{"name":"new publication"}}
+                """), trustRoot: trustRoot, cancellationToken: token);
+            await Assert.That(processed.MrpcStatus).IsEqualTo("200");
+            await Assert.That(processed.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(processed.Result.TryGetProperty("location", out _)).IsFalse();
+            var location = MqttNavigationAddress.Parse(processed.Result.GetProperty("contentlocation").GetString()!);
+            await Assert.That(location.Broker).IsEqualTo(new Uri(address));
+            await Assert.That(location.RequestTopic).IsEqualTo("qualification/deployment/request");
+            var assigned = processed.Result.GetProperty("value");
+            await Assert.That(assigned.GetProperty("self").GetString()).IsEqualTo("#");
+            await Assert.That(location.Read.AuthoredTarget).IsEqualTo(assigned.GetProperty("xid").GetString());
+            var selectedVersion = await ReadNative(RegistryJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteString("operation", location.Read.Operation);
+                writer.WriteString("target", location.Read.AuthoredTarget);
+                writer.WriteEndObject();
+            }).RootElement.GetRawText());
+            var selectedMetadata = selectedVersion.Result.GetProperty("value");
+            await Assert.That(selectedMetadata.GetProperty("versionid").GetString()).IsEqualTo("server-chosen");
+            await Assert.That(selectedMetadata.GetProperty("name").GetString()).IsEqualTo("new publication");
+            await peer.WaitForExitAsync(token);
+            await Assert.That(peer.ExitCode).IsEqualTo(0).Because(await errors);
+
+            async Task<JsonElement> Read(string request)
+            {
+                var reply = await client.ReadAsync(RegistryJson.Parse(request), trustRoot: trustRoot, cancellationToken: token);
+                await Assert.That(reply.MrpcStatus).IsEqualTo("200");
+                await Assert.That(reply.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+                return reply.Result;
+            }
+
+            async Task<MqttRegistryReadOutcome> ReadNative(string request, RegistryModel? verifiedModel = null)
+            {
+                var reply = await client.ReadNativeAsync(RegistryJson.Parse(request), verifiedModel,
+                    trustRoot: trustRoot, cancellationToken: token);
+                await Assert.That(reply.MrpcStatus).IsEqualTo("200");
+                await Assert.That(reply.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+                return reply;
+            }
+
+            async Task<JsonElement> ReadPage(RegistryJson request, RegistryJson? original = null)
+            {
+                var reply = await client.ReadNativeCollectionAsync(request, original, trustRoot: trustRoot, cancellationToken: token);
+                await Assert.That(reply.MrpcStatus).IsEqualTo("200");
+                await Assert.That(reply.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+                return reply.Result;
+            }
+
+            async Task<MqttVersionMetadataMutationOutcome> Mutate(string request)
+            {
+                var reply = await client.MutateVersionMetadataAsync(RegistryJson.Parse(request),
+                    trustRoot: trustRoot, cancellationToken: token);
+                await Assert.That(reply.MrpcStatus).IsEqualTo("200");
+                return reply;
+            }
+        }
+        finally
+        {
+            await peer.WaitForExitAsync(CancellationToken.None);
+        }
+
+        static string Setting(string name) =>
+            Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_" + name) ??
+            throw new InvalidOperationException("The broker fixture is missing a required setting.");
+    }
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    public async Task IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost()
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        var packages = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_PAHO");
+        if (address is null || packages is null)
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set the broker and Paho package directory for independent MQTT qualification.");
+        }
+        var ca = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_CA") ??
+            throw new InvalidOperationException("The broker fixture is missing its CA path.");
+        var password = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_RECEIVER_PASSWORD") ??
+            throw new InvalidOperationException("The broker fixture is missing its receiver credential.");
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = lifetime.Token;
+        using var trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(ca, token));
+        var source = new CapturedRegistryReadSourceTests.Fixture().Open(token: token);
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "broker-native")], "fixture"));
+        var engine = new RegistryEngine(new RegistryEngineOptions
+        {
+            RegistryId = "live", PublicRoot = new("https://registry.example.test"), Model = source.Model,
+            AllowCapabilityUpdates = true,
+        }, new InMemoryRegistryPersistence(), new IndependentBrokerPolicy());
+        using (var document = new MemoryStream([0, 0x7f, 0x0d, 0x0a], writable: false))
+        {
+            await engine.ExecuteAsync(new(RegistryAction.Replace,
+                RegistryPath.Parse(CapturedRegistryReadSourceTests.Fixture.Resource + "/versions/1.0.0"))
+            {
+                Document = document, ContentType = "application/octet-stream",
+                Metadata = RegistryJson.Parse("""{"wotid":"urn:test:device:v1"}"""),
+            }, new(caller), token);
+        }
+        using (var document = new MemoryStream([0x42], writable: false))
+        {
+            await engine.ExecuteAsync(new(RegistryAction.Replace,
+                RegistryPath.Parse(CapturedRegistryReadSourceTests.Fixture.Collection + "/b/versions/1.0.0"))
+            {
+                Document = document, ContentType = "application/octet-stream",
+                Metadata = RegistryJson.Parse("""{"wotid":"urn:test:device:other"}"""),
+            }, new(caller), token);
+        }
+        await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/capabilities"))
+        {
+            Metadata = RegistryJson.Parse("""{"pagination":true}"""),
+        }, new(caller), token);
+        await using var host = await MqttRegistryReadHost.OpenAsync(new Uri(address), "dotnetShortHost",
+            "qualification/deployment/request", source,
+            static (topic, _) => ValueTask.FromResult(topic == "qualification/deployment/reply"), static _ => "dotnet-capture",
+            trustRoot: trustRoot, maxPacketBytes: 64 * 1024,
+            versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
+            {
+                EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
+                EnableGroupReads = true, EnableRegistryReads = true, EnableRegistryServiceReads = true,
+                EnableDocumentMetadataWrites = true, EnableDocumentWrites = true, EnableResourceProcess = true,
+                EnableCollectionMutations = true,
+            },
+            pagination: new(engine, (_, _) => ValueTask.FromResult<MqttPaginationCaller?>(new(caller, "broker-native"))),
+            credentials: new("xregreceiver", Encoding.UTF8.GetBytes(password)), cancellationToken: token);
+        using var peer = StartIndependentPeer(packages, "request");
+        var output = peer.StandardOutput.ReadToEndAsync(token);
+        var errors = peer.StandardError.ReadToEndAsync(token);
+        var serving = ServeAsync();
+        try
+        {
+            await peer.WaitForExitAsync(token);
+            await Assert.That(peer.ExitCode).IsEqualTo(0).Because(await errors);
+            await serving;
+            await Assert.That((await output).Trim()).IsEqualTo("VERIFIED 25");
+        }
+        finally
+        {
+            await lifetime.CancelAsync();
+            await peer.WaitForExitAsync(CancellationToken.None);
+            if (!serving.IsCompletedSuccessfully)
+            {
+                try { await serving; }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            }
+        }
+
+        async Task ServeAsync()
+        {
+            for (var index = 0; index < 25; index++)
+            {
+                var delivered = await host.ProcessNextAsync(5, token);
+                await Assert.That(delivered.Replied).IsTrue();
+            }
+        }
+    }
+
+    private sealed class IndependentBrokerPolicy : IRegistryAuthorizationPolicy
+    {
+        public ValueTask<bool> AuthorizeAsync(ClaimsPrincipal caller, RegistryAccess access, RegistryPath path,
+            CancellationToken cancellationToken = default) => ValueTask.FromResult(caller.Identity?.IsAuthenticated == true);
+    }
+
+    private static System.Diagnostics.Process StartIndependentPeer(string packages, string? mode = null)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("python")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MqttIndependentResponder.py"));
+        if (mode is not null) { start.ArgumentList.Add(mode); }
+        start.Environment["PYTHONPATH"] = packages;
+        start.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        return System.Diagnostics.Process.Start(start) ??
+            throw new InvalidOperationException("The independent MQTT peer did not start.");
+    }
+
+    private sealed class CountingReadSource(IFederationReadSource inner) : IFederationReadSource
+    {
+        internal List<FederationOperation> Reads { get; } = [];
+        public NativeRegistryContext Context => inner.Context;
+        public JsonElement Capabilities => inner.Capabilities;
+        public RegistryModel? Model => inner.Model;
+        public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken)
+        {
+            Reads.Add(request.Operation);
+            return inner.ReadAsync(request, cancellationToken);
+        }
+    }
+
+    [Test]
+    [Arguments(false, "doc", false)]
+    [Arguments(true, "doc", true)]
+    [Arguments(true, "versioned-doc", true)]
+    [Arguments(true, "incompatible-doc", false)]
+    [Arguments(true, "no-version-evidence", false)]
+    [Arguments(true, "page", false)]
+    [Arguments(true, "api", false)]
+    public async Task NativeCollectionServingRequiresOptInAndExplicitUnpaginatedDocumentView(bool enabled,
+        string form, bool success)
+    {
+        var source = new Source
+        {
+            Capabilities = form is "versioned-doc" or "incompatible-doc"
+                ? RegistryJson.Parse("""{"specversions":["1.0-rc4"]}""").RootElement : default
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var payload = form switch
+        {
+            "doc" => """{"operation":"read","target":"/gs/g/rs","flags":{"doc":true}}"""u8.ToArray(),
+            "versioned-doc" or "no-version-evidence" =>
+                """{"operation":"read","target":"/gs/g/rs","flags":{"doc":true,"specversion":"1.0.42-RC4"}}"""u8.ToArray(),
+            "incompatible-doc" =>
+                """{"operation":"read","target":"/gs/g/rs","flags":{"doc":true,"specversion":"2.0"}}"""u8.ToArray(),
+            "page" => """{"operation":"read","target":"/gs/g/rs","flags":{"doc":true},"page":{"limit":1}}"""u8.ToArray(),
+            _ => """{"operation":"read","target":"/gs/g/rs"}"""u8.ToArray()
+        };
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(publish, 42, false, payload),
+            "registry/req", 19, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
+            source, _ => "local", CancellationToken.None, enableNativeDocumentViewCollections: enabled);
+        var reply = MqttPublishPacket.Decode(exchange.Reply!, 4096, 2);
+        var request = MqttNativeRequest.Parse(payload, new());
+        var outcome = MqttNativeCollectionReply.Parse(reply.Payload.Span, request, new(), sortedByDefault: true);
+        var versionError = form is "no-version-evidence" or "incompatible-doc";
+        if (success)
+        {
+            var value = outcome.Result.GetProperty("value").GetProperty("r~1");
+            await Assert.That(value.GetProperty("self").GetString()).IsEqualTo("#/r~01");
+            await Assert.That(outcome.Result.GetProperty("order")[0].GetString()).IsEqualTo("r~1");
+            await Assert.That(outcome.Result.GetProperty("memberorigins").GetProperty("r~1").GetProperty("source").GetString())
+                .IsEqualTo("local");
+        }
+        else
+        {
+            await Assert.That(outcome.Error.GetProperty("code").GetString())
+                .IsEqualTo(versionError ? "unsupported_specversion" : "unsupported_operation");
+        }
+        await Assert.That(source.ReadCalls).IsEqualTo(success || versionError ? 1 : 0);
+    }
+
+    [Test]
+    [Arguments(false, "read", "unsupported_operation", 0)]
+    [Arguments(true, "read", "model", 1)]
+    [Arguments(true, "catalog-read", "model", 1)]
+    [Arguments(true, "changed-context", "inconsistent_snapshot", 1)]
+    [Arguments(true, "options", "options", 0)]
+    [Arguments(true, "replace", "bad_request", 0)]
+    [Arguments(true, "valid-mutation", "unsupported_operation", 0)]
+    public async Task PacketDispatchServesOnlyExplicitlyEnabledNativeModelReads(bool enabled, string operation,
+        string expected, int sourceReads)
+    {
+        var fromCatalog = operation == "catalog-read";
+        const string descriptionXid = "/catalogs/c/registries/r/versions/v2";
+        var catalog = new NativeRegistryContext("git", "https://catalog.example.test/repo", "catalog-pin", true);
+        var advertisement = RegistryJson.Parse("""{"binding":"http","endpoint":"https://selected.example.test/registry/"}""");
+        var source = new Source
+        {
+            ResultContext = operation == "changed-context" ? new("http", "https://different.example/") : null,
+            Context = new("http", "https://selected.example.test/registry/", "source-pin", true)
+            {
+                CatalogOrigin = fromCatalog ? new(catalog, descriptionXid, new(advertisement.RootElement, 0, false)) : null
+            }
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var payload = System.Text.Encoding.UTF8.GetBytes(operation == "valid-mutation"
+            ? """{"operation":"replace","target":"/","surface":"modelsource","body":{"groups":{}}}"""
+            : $$"""{"operation":"{{(fromCatalog || operation == "changed-context" ? "read" : operation)}}","target":"/","surface":"model"}""");
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(publish, 42, false, payload),
+            "registry/req", 19, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
+            source, context => operation == "changed-context"
+                ? throw new InvalidOperationException("The substituted source must not receive an origin label.")
+                : context == catalog ? "catalog-label" : "source-label", CancellationToken.None,
+            enableNativeModelReads: enabled);
+        var reply = MqttPublishPacket.Decode(exchange.Reply!, 4096, 2);
+        var root = RegistryJson.Parse(reply.Payload.Span).RootElement;
+        if (expected == "model")
+        {
+            var request = MqttNativeRequest.Parse(payload, new());
+            var result = MqttNativeReadReply.Parse(reply.Payload.Span, request, new()).Result;
+            var value = result.GetProperty("value");
+            await Assert.That(value.GetProperty("groups").TryGetProperty("gs", out _)).IsTrue();
+            await Assert.That(value.TryGetProperty("model", out _)).IsFalse();
+            var origin = result.GetProperty("origin");
+            await Assert.That(origin.GetProperty("source").GetString()).IsEqualTo("source-label");
+            await Assert.That(origin.GetProperty("selectedxid").GetString()).IsEqualTo("/");
+            await Assert.That(origin.GetProperty("revision").GetString()).IsEqualTo("source-pin");
+            await Assert.That(origin.TryGetProperty("catalog", out var catalogOrigin)).IsEqualTo(fromCatalog);
+            if (fromCatalog)
+            {
+                await Assert.That(catalogOrigin.GetProperty("source").GetString()).IsEqualTo("catalog-label");
+                await Assert.That(catalogOrigin.GetProperty("selectedxid").GetString()).IsEqualTo(descriptionXid);
+                await Assert.That(catalogOrigin.GetProperty("advertisement").GetRawText())
+                    .IsEqualTo(advertisement.RootElement.GetRawText());
+            }
+        }
+        else if (expected == "options")
+        {
+            var operations = root.GetProperty("result").GetProperty("value").GetProperty("operations");
+            await Assert.That(operations.EnumerateArray().Select(static item => item.GetString()).SequenceEqual(["read", "options"]))
+                .IsTrue();
+        }
+        else
+        {
+            await Assert.That(root.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(expected);
+        }
+        await Assert.That(source.ReadCalls).IsEqualTo(sourceReads);
+    }
+
+    [Test]
+    [Arguments("1.0.42-RC4", """{"specversions":["1.0-rc4"]}""", true)]
+    [Arguments("2.0", """{"specversions":["1.0-rc4"]}""", false)]
+    [Arguments("1.0-rc4", "{}", false)]
+    [Arguments("1.0-rc4", """{"specversions":["1.0-rc4","2.0"]}""", false)]
+    public async Task SourceBackedModelNegotiationRequiresVersionEvidence(string version, string capabilities, bool supported)
+    {
+        var source = new Source { Capabilities = RegistryJson.Parse(capabilities).RootElement };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var payload = System.Text.Encoding.UTF8.GetBytes($$$"""
+            {"operation":"read","target":"/","surface":"model","flags":{"specversion":"{{{version}}}"}}
+            """);
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(publish, 42, false, payload),
+            "registry/req", 19, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
+            source, static _ => "local", CancellationToken.None, enableNativeModelReads: true);
+        var reply = MqttPublishPacket.Decode(exchange.Reply!, 4096, 2);
+        var result = MqttNativeReadReply.Parse(reply.Payload.Span, MqttNativeRequest.Parse(payload, new()), new());
+        if (supported)
+        {
+            await Assert.That(result.Result.GetProperty("value").GetProperty("groups").TryGetProperty("gs", out _)).IsTrue();
+        }
+        else
+        {
+            await Assert.That(result.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(result.Error.GetProperty("code").GetString()).IsEqualTo("unsupported_specversion");
+        }
+    }
+
+    [Test]
+    public async Task CompleteCollectionRebasesPointersToTheWireValueAndUsesAnOpaqueOriginLabel()
+    {
+        var source = new Source();
+        var request = new MqttShortReadRequest("collection", RegistryPath.Parse("/gs/g/rs"), null, null);
+        var (result, _) = await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local-1", default);
+        var value = result.RootElement.GetProperty("value").GetProperty("r~1");
+        await Assert.That(value.GetProperty("self").GetString()).IsEqualTo("#/r~01");
+        await Assert.That(value.GetProperty("metaurl").GetString()).IsEqualTo("#/r~01/meta");
+        var origin = result.RootElement.GetProperty("memberorigins").GetProperty("r~1");
+        await Assert.That(origin.GetProperty("source").GetString()).IsEqualTo("local-1");
+        await Assert.That(origin.GetProperty("selectedxid").GetString()).IsEqualTo("/gs/g/rs/r~1");
+    }
+
+    [Test]
+    [Arguments("text/plain; charset=utf-8", true)]
+    [Arguments("text/plain; charset=utf-8; profile=\"one,two\"", true)]
+    [Arguments("text/plain; charset=utf-8; CHARSET=utf-16", false)]
+    [Arguments("text/*", false)]
+    public async Task ShortReadSourceDoesNotEmitUnrepresentableDocumentMediaTypes(string contentType, bool valid)
+    {
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}""")),
+            Document = new(new byte[] { 0xff }, contentType)
+        };
+        var request = new MqttShortReadRequest("document", RegistryPath.Parse("/gs/g/rs/r/versions/v1"), null, null);
+        if (valid)
+        {
+            var (result, _) = await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local", default);
+            await Assert.That(result.RootElement.GetProperty("value").GetProperty("contenttype").GetString()).IsEqualTo(contentType);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local", default))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        }
+    }
+
+    [Test]
+    public async Task DocumentlessShortReadUsesTheEntityOperation()
+    {
+        var source = new Source();
+        var request = new MqttShortReadRequest("document", RegistryPath.Parse("/gs/g/rs/r~1"), null, null);
+        var (result, resource) = await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local", default);
+        await Assert.That(source.Operation).IsEqualTo(FederationOperation.Entity);
+        await Assert.That(resource!.HasDocument).IsFalse();
+        await Assert.That(result.RootElement.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
+    }
+
+    [Test]
+    [Arguments("external", "unavailable")]
+    [Arguments("missing", "not_found")]
+    [Arguments("denied", "policy_denied")]
+    [Arguments("unavailable", "unavailable")]
+    [Arguments("integrity", "integrity_error")]
+    [Arguments("empty", null)]
+    public async Task ShortDocumentRepliesPreserveRetrievalOutcomesWithoutSubstitutingLocators(
+        string scenario, string? errorCode)
+    {
+        const string xid = "/gs/g/rs/r/versions/v1";
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}""")),
+            Document = scenario == "empty" ? new([], "application/octet-stream") : null,
+            ExternalDocument = scenario == "external"
+                ? RegistryJson.Parse("""{"kind":"external","uri":"https://documents.example/item"}""").RootElement
+                : default,
+            ReadError = scenario switch
+            {
+                "missing" => FederationErrorCode.NotFound,
+                "denied" => FederationErrorCode.PolicyDenied,
+                "unavailable" => FederationErrorCode.Unavailable,
+                "integrity" => FederationErrorCode.IntegrityError,
+                _ => null
+            }
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req",
+            """{"operation":"document","target":"/gs/g/rs/r/versions/v1"}"""u8.ToArray(),
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+        await Assert.That(source.Operation).IsEqualTo(FederationOperation.Document);
+        var envelope = reply!.RootElement;
+        if (errorCode is not null)
+        {
+            await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(errorCode);
+            await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+            await Assert.That(envelope.GetRawText()).DoesNotContain("documents.example");
+        }
+        else
+        {
+            var result = envelope.GetProperty("result");
+            await Assert.That(result.GetProperty("value").GetProperty("base64").GetString()).IsEqualTo("");
+            await Assert.That(result.GetProperty("origin").GetProperty("selectedxid").GetString()).IsEqualTo(xid);
+        }
+    }
+
+    [Test]
+    [Arguments("full")]
+    [Arguments("bounded-json")]
+    [Arguments("oversized-request")]
+    [Arguments("empty-status")]
+    [Arguments("no-room")]
+    [Arguments("denied")]
+    [Arguments("retained")]
+    public async Task PacketDispatchSeparatesAckFromAuthorizedSizeBoundedReply(string scenario)
+    {
+        var source = new Source();
+        var publish = new MqttPublishProperties("registry/req", 1, scenario == "retained", "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var limitError = """{"error":{"code":"limit_exceeded"}}"""u8.ToArray();
+        var bound = scenario switch
+        {
+            "bounded-json" => MqttPublishPacket.EncodeReply(publish, 19, 5, "200", limitError, 4096).Length,
+            "empty-status" => MqttPublishPacket.EncodeReply(publish, 19, 5, "500", [], 4096).Length,
+            "no-room" => 2,
+            _ => 4096
+        };
+        var authorizationCalls = 0;
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(publish, 42, false,
+                """{"operation":"collection","target":"/gs/g/rs"}"""u8.ToArray()),
+            "registry/req", 19, 5, bound, scenario == "oversized-request" ? new() { MaxBytes = 1 } : new(), new(), (topic, _) =>
+            {
+                authorizationCalls++;
+                return ValueTask.FromResult(scenario != "denied" && topic == "client/reply");
+            }, source, _ => "source-1", CancellationToken.None);
+        await Assert.That(MqttPubAckPacket.Decode(exchange.Acknowledgment!, 42, 4, 0).Accepted).IsTrue();
+        await Assert.That(authorizationCalls).IsEqualTo(scenario == "retained" ? 0 : 1);
+        await Assert.That(source.ReadCalls != 0).IsEqualTo(scenario is "full" or "bounded-json");
+        await Assert.That(exchange.ReplyLimitExceeded).IsEqualTo(scenario is "empty-status" or "no-room");
+        if (scenario is "no-room" or "denied" or "retained")
+        {
+            await Assert.That(exchange.Reply).IsNull();
+            return;
+        }
+        var reply = MqttPublishPacket.Decode(exchange.Reply!, bound, 2);
+        var usable = MqttEnvelope.TryValidateReply(reply.Properties, "client/reply", publish.CorrelationData.Span,
+            reply.Payload.Length, out var status);
+        await Assert.That(usable).IsTrue();
+        await Assert.That(status).IsEqualTo(scenario == "empty-status" ? "500" : "200");
+        if (scenario is "bounded-json" or "oversized-request")
+        {
+            await Assert.That(reply.Payload.Span.SequenceEqual(limitError)).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task AuthorizedDeliveryReadsAndValidatesACompleteSourceResult()
+    {
+        var source = new Source();
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req",
+            """{"operation":"collection","target":"/gs/g/rs"}"""u8.ToArray(),
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+
+        await Assert.That(reply!.RootElement.GetProperty("result").GetProperty("value").GetProperty("r~1")
+            .GetProperty("self").GetString()).IsEqualTo("#/r~01");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ShortReadRejectsAResultFromAnotherContextWithoutReportingItsOrigin(bool collection)
+    {
+        var source = new Source { ResultContext = new("test", "https://different.example/") };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var labels = 0;
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req", collection
+                ? """{"operation":"collection","target":"/gs/g/rs"}"""u8.ToArray()
+                : """{"operation":"entity","target":"/gs/g/rs/r~1"}"""u8.ToArray(),
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source,
+            _ => { labels++; return "source-1"; }, default);
+
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+        var envelope = reply!.RootElement;
+        await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+        await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("inconsistent_snapshot");
+        await Assert.That(labels).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("entity", "/gs/other/rs/r~1", false)]
+    [Arguments("collection", "/gs/other/rs", false)]
+    [Arguments("selector", "/gs/other/rs/r~1", false)]
+    [Arguments("selector", "/gs/g/rs/r~1", true)]
+    public async Task ShortMetadataReplyRequiresTheAddressedTargetOrDirectMember(
+        string form, string selectedXid, bool accepted)
+    {
+        var source = new Source
+        {
+            SelectedXid = selectedXid,
+            CollectionMetadata = form == "selector" ? ResourceMetadata : null
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var request = form switch
+        {
+            "entity" => """{"operation":"entity","target":"/gs/g/rs/r~1"}"""u8.ToArray(),
+            "selector" => """{"operation":"collection","target":"/gs/g/rs","selector":{"label":"region","value":"north"}}"""u8.ToArray(),
+            _ => """{"operation":"collection","target":"/gs/g/rs"}"""u8.ToArray()
+        };
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req", request,
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+        var envelope = reply!.RootElement;
+
+        if (accepted)
+        {
+            var result = envelope.GetProperty("result");
+            await Assert.That(result.GetProperty("value").GetProperty("r~1").GetProperty("self").GetString())
+                .IsEqualTo("#/r~01");
+            await Assert.That(result.GetProperty("memberorigins").GetProperty("r~1").GetProperty("selectedxid").GetString())
+                .IsEqualTo(selectedXid);
+        }
+        else
+        {
+            await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+            await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("invalid_package");
+        }
+    }
+
+    [Test]
+    [Arguments("entity", """{"entity":{"xid":"/gs/other/rs/r~1","self":"#/entity"}}""")]
+    [Arguments("collection", """{"xid":"/gs/other/rs","complete":true,"entities":{}}""")]
+    [Arguments("collection", """{"complete":true,"entities":{"r~1":{"xid":"/gs/g/rs/other","self":"#/entities/r~01"}}}""")]
+    [Arguments("collection", """{"complete":true,"entities":{"r~1":{"xid":null,"self":"#/entities/r~01"}}}""")]
+    public async Task ShortMetadataReplyRejectsConflictingPayloadIdentity(string operation, string metadata)
+    {
+        var source = new Source { MetadataOverride = metadata };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var path = operation == "entity" ? "/gs/g/rs/r~1" : "/gs/g/rs";
+        var payload = System.Text.Encoding.UTF8.GetBytes($$"""{"operation":"{{operation}}","target":"{{path}}"}""");
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req", payload,
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+        var envelope = reply!.RootElement;
+        await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+        await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("entity", """{"entity":{"self":"#/entity","rs":[]}}""")]
+    [Arguments("entity", """{"entity":{"self":"#/entity","rs":{},"rscount":1}}""")]
+    [Arguments("entity", """{"entity":{"self":"#/entity","rs":{"r":{"xid":"/gs/g/rs/other","self":"#/entity/rs/r"}}}}""")]
+    [Arguments("entity", """{"entity":{"self":"#/entity","rs":{"-bad":{}}}}""")]
+    [Arguments("collection", """{"complete":true,"entities":{"-bad":{}}}""")]
+    public async Task ShortMetadataReplyRejectsMalformedCollectionMembers(string operation, string metadata)
+    {
+        var source = new Source { MetadataOverride = metadata };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var path = operation == "entity" ? "/gs/g" : "/gs/g/rs";
+        var payload = System.Text.Encoding.UTF8.GetBytes($$"""{"operation":"{{operation}}","target":"{{path}}"}""");
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req", payload,
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+
+        var envelope = reply!.RootElement;
+        await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+        await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("""{"entity":{}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity"}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity","metaurl":"/gs/g/rs/r~1/meta"}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity","metaurl":"#/entity/meta"}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity","versionsurl":"#/entity/versions"}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity/missing"}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity","metaurl":"#/entity/meta","meta":{"self":"#/entity/meta","defaultversionid":"v1","defaultversionurl":"#/entity/versions/v1"}}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity","metaurl":"#/entity/meta","meta":{"self":"#/entity/meta","defaultversionid":"v1"}}}""", false)]
+    [Arguments("""{"entity":{"self":"#/entity","metaurl":"https://registry.example/gs/g/rs/r~1/meta"}}""", true)]
+    public async Task ShortMetadataReplyNeverEmitsPointersToOmittedTargets(string metadata, bool absolute)
+    {
+        var source = new Source { MetadataOverride = metadata };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req",
+            """{"operation":"entity","target":"/gs/g/rs/r~1"}"""u8.ToArray(),
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+        var envelope = reply!.RootElement;
+
+        if (absolute)
+        {
+            var value = envelope.GetProperty("result").GetProperty("value");
+            await Assert.That(value.GetProperty("self").GetString()).IsEqualTo("#");
+            await Assert.That(value.GetProperty("metaurl").GetString()).IsEqualTo("https://registry.example/gs/g/rs/r~1/meta");
+        }
+        else
+        {
+            await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+            await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString())
+                .IsEqualTo("unsupported_operation");
+        }
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("local", true)]
+    [Arguments("remote", false)]
+    [Arguments("wrong-type", false)]
+    [Arguments("projected-state", false)]
+    [Arguments("expanded-versions", false)]
+    public async Task ShortAliasMetadataRetainsItsLocalReferenceWithoutTargetState(string scenario, bool accepted)
+    {
+        const string xid = "/gs/g/rs/r~1";
+        const string local = "/gs/other/rs/target";
+        var target = scenario switch
+        {
+            "remote" => "https://different.example/gs/g/rs/target",
+            "wrong-type" => "/gs/g/notes/target",
+            _ => local
+        };
+        var projected = scenario == "projected-state" ? ""","readonly":false""" : "";
+        var versions = scenario == "expanded-versions" ? ""","versions":{"v1":{}}""" : "";
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false},"notes":{"singular":"note","hasdocument":false}}}}}""")),
+            MetadataOverride = $$$"""
+                {"entity":{"xid":"{{{xid}}}","self":"#/entity","metaurl":"#/entity/meta",
+                "meta":{"self":"#/entity/meta","xref":"{{{target}}}"{{{projected}}}}{{{versions}}}}}
+                """
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req",
+            """{"operation":"entity","target":"/gs/g/rs/r~1"}"""u8.ToArray(),
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+        var envelope = reply!.RootElement;
+        if (accepted)
+        {
+            var value = envelope.GetProperty("result").GetProperty("value");
+            await Assert.That(value.GetProperty("xid").GetString()).IsEqualTo(xid);
+            await Assert.That(value.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo(local);
+            await Assert.That(value.TryGetProperty("versions", out _)).IsFalse();
+        }
+        else
+        {
+            await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("invalid_package");
+            await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    [Arguments("complete-empty", null)]
+    [Arguments("incomplete", "invalid_package")]
+    [Arguments("unavailable", "unavailable")]
+    [Arguments("no-match", "not_found")]
+    [Arguments("ambiguous", "ambiguous")]
+    public async Task ShortCollectionRepliesDistinguishEmptyFromIncompleteOrFailedSelection(string scenario,
+        string? errorCode)
+    {
+        var source = new Source
+        {
+            CollectionMetadata = scenario == "incomplete"
+                ? """{"complete":false,"entities":{}}""" : """{"complete":true,"entities":{}}""",
+            ReadError = scenario switch
+            {
+                "unavailable" => FederationErrorCode.Unavailable,
+                "no-match" => FederationErrorCode.NotFound,
+                "ambiguous" => FederationErrorCode.Ambiguous,
+                _ => null
+            }
+        };
+        var selector = scenario is "no-match" or "ambiguous";
+        var payload = selector
+            ? """{"operation":"collection","target":"/gs/g/rs","selector":{"label":"region","value":"*"}}"""u8.ToArray()
+            : """{"operation":"collection","target":"/gs/g/rs"}"""u8.ToArray();
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req", payload,
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "source-1", default);
+
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+        if (selector)
+        {
+            await Assert.That(source.Selector?.Matches(RegistryJson.Parse("""{"region":"*"}""").RootElement)).IsTrue();
+            await Assert.That(source.Selector?.Matches(RegistryJson.Parse("""{"region":"north"}""").RootElement)).IsFalse();
+        }
+        var envelope = reply!.RootElement;
+        if (errorCode is not null)
+        {
+            await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(errorCode);
+            await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+        }
+        else
+        {
+            var result = envelope.GetProperty("result");
+            await Assert.That(result.GetProperty("value").GetRawText()).IsEqualTo("{}");
+            await Assert.That(result.GetProperty("memberorigins").GetRawText()).IsEqualTo("{}");
+            await Assert.That(result.GetProperty("origin").GetProperty("selectedxid").GetString()).IsEqualTo("/gs/g/rs");
+        }
+    }
+
+    [Test]
+    [Arguments("stable-producer", true)]
+    [Arguments("changed-owner", false)]
+    [Arguments("changed-model", false)]
+    public async Task ShortReadUsesTheSelectedModelAndResolutionOwner(string scenario, bool accepted)
+    {
+        var source = new Source
+        {
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement,
+            CollectionMetadata = """{"complete":true,"entities":{}}""",
+            ReadStarted = fixture =>
+            {
+                if (scenario == "changed-owner")
+                {
+                    fixture.Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"consumer"}}""").RootElement;
+                }
+                else if (scenario == "changed-model")
+                {
+                    fixture.Model = RegistryModel.Compile(RegistryJson.Parse(
+                        """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""));
+                }
+            }
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("mrpc-version", "mrpc/1.0")]);
+        var reply = await MqttShortReadDispatcher.DispatchAsync(publish, "registry/req",
+            """{"operation":"collection","target":"/gs/g/rs"}"""u8.ToArray(),
+            new(), new(), (topic, _) => ValueTask.FromResult(topic == "client/reply"), source, _ => "local", default);
+
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+        var envelope = reply!.RootElement;
+        if (accepted)
+        {
+            await Assert.That(envelope.GetProperty("result").GetProperty("value").GetRawText()).IsEqualTo("{}");
+        }
+        else
+        {
+            await Assert.That(envelope.TryGetProperty("result", out _)).IsFalse();
+            await Assert.That(envelope.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("inconsistent_snapshot");
+        }
+    }
+
+    private sealed class Source : IFederationReadSource
+    {
+        public NativeRegistryContext Context { get; init; } = new("test", "https://not-a-wire-origin.test");
+        internal NativeRegistryContext? ResultContext { get; init; }
+        internal string? SelectedXid { get; init; }
+        public JsonElement Capabilities { get; set; }
+        public RegistryModel Model { get; set; } = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}
+            """));
+        internal FederationOperation Operation { get; private set; }
+        internal int ReadCalls { get; private set; }
+        internal FederationDocument? Document { get; init; }
+        internal JsonElement ExternalDocument { get; init; }
+        internal FederationLabelSelector? Selector { get; private set; }
+        internal FederationErrorCode? ReadError { get; init; }
+        internal string? CollectionMetadata { get; init; }
+        internal string? MetadataOverride { get; init; }
+        internal Action<Source>? ReadStarted { get; init; }
+
+        public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default)
+        {
+            ReadCalls++;
+            Operation = request.Operation;
+            Selector = request.Selector;
+            ReadStarted?.Invoke(this);
+            if (request.Operation == FederationOperation.Capabilities && Capabilities.ValueKind == JsonValueKind.Object)
+            {
+                return ValueTask.FromResult(FederationReadResult.FromMetadata(request.Target, Context, Capabilities));
+            }
+            if (ReadError is { } error)
+            {
+                return ValueTask.FromException<FederationReadResult>(new FederationException(error, "Fixture read failure."));
+            }
+            if (request.Operation == FederationOperation.Document && Document is { } document)
+            {
+                return ValueTask.FromResult(FederationReadResult.FromDocument(request.Target, Context, document));
+            }
+            if (request.Operation == FederationOperation.Document && ExternalDocument.ValueKind == JsonValueKind.Object)
+            {
+                return ValueTask.FromResult(FederationReadResult.FromExternalDocument(request.Target, Context, ExternalDocument));
+            }
+            var metadata = MetadataOverride is { } json ? RegistryJson.Parse(json)
+                : request.Operation == FederationOperation.Model
+                ? RegistryJson.Parse("""{"model":{"groups":{"gs":{}}},"modelsource":{"groups":{}}}""")
+                : request.Operation == FederationOperation.Collection
+                ? RegistryJson.Parse(CollectionMetadata ?? """
+                    {"complete":true,"entities":{"r~1":{"self":"#/entities/r~01",
+                     "meta":{"self":"#/entities/r~01/meta"},"metaurl":"#/entities/r~01/meta"}}}
+                    """)
+                : RegistryJson.Parse(request.Operation == FederationOperation.Entity &&
+                    RegistryPath.Parse(request.Target).Kind == RegistryPathKind.Resource
+                        ? ResourceMetadata : """{"entity":{"self":"#/entity"}}""");
+            return ValueTask.FromResult(FederationReadResult.FromMetadata(SelectedXid ?? request.Target, ResultContext ?? Context,
+                metadata.RootElement));
+        }
+
+    }
+}

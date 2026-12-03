@@ -1,23 +1,209 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Numerics;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using XRegistry.Models;
 
 namespace XRegistry.Server;
 
+/// <summary>The exact retained Thing Description Version selected or published by the producer.</summary>
+/// <param name="Version">The exact Version route.</param>
+/// <param name="Published">Whether this operation created a new Version.</param>
+public sealed record WotDescriptionPublicationResult(RegistryPath Version, bool Published);
+
+internal sealed record WotPublicationPrecondition(string? VersionId);
+
 public sealed partial class RegistryEngine
 {
+    private const string WotPublicationHeadPrefix = "$publication-wot-head";
+    private sealed record WotPublicationHead(string VersionId, string DocumentDigest);
+
+    /// <summary>Publishes already resolved WoT Thing Description bytes as a new Version.</summary>
+    /// <remarks>
+    /// The caller resolves the view and retains the authored sources separately. This operation uses
+    /// the configured WoT profile to assign the Version and refuses to replace an existing Version.
+    /// The new Version's Document, WoT identity, and format are retained in the same commit, so later
+    /// operations cannot overwrite or remove that view. An optional captured closure fingerprint is
+    /// retained with the Version, not added to the authored bytes. Ordinary Versions remain mutable.
+    /// </remarks>
+    public ValueTask<RegistryResult> PublishResolvedWotDescriptionAsync(RegistryPath resource, Stream document,
+        RegistryOperationContext context, RegistryJson? metadata = null, string? closureFingerprint = null,
+        CancellationToken cancellationToken = default)
+        => PublishResolvedWotDescriptionCoreAsync(resource, document, context, metadata, closureFingerprint, null, null, cancellationToken);
+
+    private ValueTask<RegistryResult> PublishResolvedWotDescriptionCoreAsync(RegistryPath resource, Stream document,
+        RegistryOperationContext context, RegistryJson? metadata, string? closureFingerprint,
+        WotPublicationPrecondition? precondition, string? expectedModelRevision, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(context);
+        if (resource.Kind != RegistryPathKind.Resource || resource.IsDetails)
+        {
+            throw new ArgumentException("A Thing Description publication requires a Resource Document route.", nameof(resource));
+        }
+        if (closureFingerprint is not null && !RegistryDeploymentProtection.IsWotClosureFingerprint(closureFingerprint))
+        {
+            throw new ArgumentException("The closure fingerprint must be a lowercase SHA-256 digest.", nameof(closureFingerprint));
+        }
+
+        return ExecuteAsync(new(RegistryAction.Post, resource)
+        {
+            Document = document,
+            ContentType = "application/td+json",
+            Metadata = metadata,
+            CreateResolvedWotDescriptionVersion = true,
+            WotClosureFingerprint = closureFingerprint,
+            WotPublicationPrecondition = precondition,
+            ExpectedModelRevision = expectedModelRevision,
+        }, context, cancellationToken);
+    }
+
+    /// <summary>Publishes a new resolved Thing Description Version only when the view or its captured closure changes.</summary>
+    /// <remarks>
+    /// Compares the exact document and the supplied closure fingerprint against the last producer publication
+    /// at this Resource, not the current Core default. The Document must supply its WoT identity.
+    /// A concurrent publisher can cause a generation conflict; retry with a fresh Document stream.
+    /// </remarks>
+    public ValueTask<WotDescriptionPublicationResult> PublishResolvedWotDescriptionIfChangedAsync(
+        RegistryPath resource, Stream document, string closureFingerprint, RegistryOperationContext context,
+        CancellationToken cancellationToken = default)
+        => PublishResolvedWotDescriptionIfChangedAsync(resource, document, closureFingerprint, context,
+            null, cancellationToken);
+
+    internal async ValueTask<WotDescriptionPublicationResult> PublishResolvedWotDescriptionIfChangedAsync(
+        RegistryPath resource, Stream document, string closureFingerprint, RegistryOperationContext context,
+        string? expectedModelRevision, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(resource);
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(closureFingerprint);
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (resource.Kind != RegistryPathKind.Resource || resource.IsDetails)
+        {
+            throw new ArgumentException("A Thing Description publication requires a Resource Document route.", nameof(resource));
+        }
+        if (!RegistryDeploymentProtection.IsWotClosureFingerprint(closureFingerprint))
+        {
+            throw new ArgumentException("The closure fingerprint must be a lowercase SHA-256 digest.", nameof(closureFingerprint));
+        }
+        await AuthorizeRequestAsync(RegistryAction.Post, resource, context, cancellationToken).ConfigureAwait(false);
+        var bytes = await BoundedContent.ReadAsync(document, Limits.MaxDocumentBytes, cancellationToken, requestBody: true)
+            .ConfigureAwait(false);
+        var digest = WotPublicationDigest(bytes);
+        var resourceKey = ServerJson.Key(resource);
+        string? previousVersion;
+        using (var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (expectedModelRevision is not null && expectedModelRevision != StateRevision(snapshot))
+            {
+                throw new RegistryConcurrencyException();
+            }
+            var head = ReadWotPublicationHead(snapshot, resourceKey);
+            previousVersion = head?.VersionId;
+            if (head is not null && head.DocumentDigest == digest)
+            {
+                var previous = RegistryPath.Parse(resourceKey + "/versions/" + Uri.EscapeDataString(head.VersionId));
+                await AuthorizeRequestAsync(RegistryAction.Read, previous, context, cancellationToken).ConfigureAwait(false);
+                var previousKey = ServerJson.Key(previous);
+                if (RegistryDeploymentProtection.ReadRetainedWotClosureFingerprint(snapshot, previousKey) == closureFingerprint)
+                {
+                    using var retained = snapshot.OpenDocument(previousKey, cancellationToken);
+                    await VerifyRetainedWotPublicationBytesAsync(retained, bytes, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return new(previous, false);
+                }
+            }
+        }
+
+        using var buffered = new MemoryStream(bytes, writable: false);
+        var published = await PublishResolvedWotDescriptionCoreAsync(resource, buffered, context, null, closureFingerprint,
+            new(previousVersion), expectedModelRevision, cancellationToken).ConfigureAwait(false);
+        return new(published.Path, true);
+    }
+
+    private static async ValueTask VerifyRetainedWotPublicationBytesAsync(Stream retained, ReadOnlyMemory<byte> expected,
+        CancellationToken token)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(4096);
+        try
+        {
+            var offset = 0;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                var remaining = expected.Length - offset;
+                var length = remaining >= 4096 ? 4096 : remaining + 1;
+                var count = await retained.ReadAsync(buffer.AsMemory(0, length), token).ConfigureAwait(false);
+                if (count == 0 && remaining == 0) { return; }
+                if (count == 0 || count > remaining || !buffer.AsSpan(0, count).SequenceEqual(expected.Span.Slice(offset, count)))
+                {
+                    throw new InvalidDataException("The retained WoT publication Document differs from its recorded bytes.");
+                }
+                offset += count;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+    }
+
+    private static WotPublicationHead? ReadWotPublicationHead(IRegistrySnapshot snapshot, string resourceKey)
+    {
+        if (snapshot.Find(WotPublicationHeadPrefix + resourceKey) is not { } marker) { return null; }
+        var metadata = marker.Metadata.RootElement;
+        if (marker.HasDocument || metadata.ValueKind != JsonValueKind.Object ||
+            !metadata.TryGetProperty("versionid", out var version) || version.ValueKind != JsonValueKind.String ||
+            !metadata.TryGetProperty("document", out var document) || document.ValueKind != JsonValueKind.String ||
+            !RegistryDeploymentProtection.IsWotClosureFingerprint(document.GetString()!))
+        {
+            throw new InvalidDataException("The retained WoT publication head is invalid.");
+        }
+        return new(version.GetString()!, document.GetString()!);
+    }
+
+    private static string WotPublicationDigest(ReadOnlySpan<byte> bytes) =>
+        "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    /// <summary>Reads the captured closure fingerprint retained for one exact published Thing Description Version.</summary>
+    /// <remarks>Returns null when the Version has no recorded fingerprint. Does not select a default,
+    /// reread source Documents, or resolve the captured graph.</remarks>
+    public async ValueTask<string?> ReadResolvedWotDescriptionFingerprintAsync(RegistryPath version,
+        RegistryOperationContext context, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(version);
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (version.Kind != RegistryPathKind.Version || version.IsDetails)
+        {
+            throw new ArgumentException("An exact Thing Description Version Document route is required.", nameof(version));
+        }
+        var group = RegistryPath.ForGroup(version.GroupType!, version.GroupId!);
+        var resource = RegistryPath.ForResource(version.GroupType!, version.GroupId!, version.ResourceType!, version.ResourceId!);
+        await AuthorizeRequestAsync(RegistryAction.Read, group, context, cancellationToken).ConfigureAwait(false);
+        await AuthorizeRequestAsync(RegistryAction.Read, resource, context, cancellationToken).ConfigureAwait(false);
+        await AuthorizeRequestAsync(RegistryAction.Read, version, context, cancellationToken).ConfigureAwait(false);
+        using var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return RegistryDeploymentProtection.ReadRetainedWotClosureFingerprint(snapshot, ServerJson.Key(version));
+    }
+
     private sealed partial class Request
     {
         private const string WotAllocationsKey = "$wotalloc";
         private readonly Dictionary<string, string> _wotAllocations = new(StringComparer.Ordinal);
         private readonly Dictionary<string, byte[]> _wotRevisionDocuments = new(StringComparer.Ordinal);
         private readonly HashSet<string> _wotPublishedVersions = new(StringComparer.Ordinal);
+        private WotVersionAssignment? _activeWotAssignment;
+        private Entity? _resolvedWotPublicationVersion;
         private sealed record WotVersionAssignment(string VersionId, string Origin, string WotId);
 
         private static bool IsWotResource(RegistryResourceDefinition definition) =>
@@ -25,15 +211,62 @@ public sealed partial class RegistryEngine
             definition.Singular is "thingmodel" or "thingdescription";
 
         private Entity ApplyAssignedVersion(Entity resource, string? requestedVersionId, JsonObject input,
-            bool patch, bool documentMode, bool generated)
+            bool patch, bool documentMode, bool generated, bool? defaultMembership = null)
         {
             var definition = ResourceDefinition(RegistryPath.Parse(resource.Key));
-            var assignment = IsWotResource(definition)
-                ? AssignWotVersion(resource, definition, input, requestedVersionId)
-                : null;
+            if (_operation.CreateResolvedWotDescriptionVersion &&
+                (!IsWotResource(definition) || definition.Singular != "thingdescription"))
+            {
+                throw ServerErrors.Create("invalid_request", resource.Key,
+                    "A resolved WoT publication requires a Thing Description Resource.");
+            }
+            WotVersionAssignment? assignment = null;
+            if (IsWotResource(definition))
+            {
+                if (_headerWotAssignment is not null && _headerWotResourceKey == resource.Key)
+                {
+                    assignment = _headerWotAssignment;
+                    _headerWotAssignment = null;
+                    foreach (var name in new[] { "wotid", "compatibilityline" })
+                    {
+                        if (_headerWotInput!.TryGetPropertyValue(name, out var value))
+                        {
+                            input[name] = value?.DeepClone();
+                        }
+                    }
+                }
+                else
+                {
+                    assignment = AssignWotVersion(resource, definition, input, requestedVersionId);
+                }
+            }
+            if (_operation.CreateResolvedWotDescriptionVersion && assignment is null)
+            {
+                throw ServerErrors.Create("invalid_request", resource.Key,
+                    "A resolved WoT publication requires a complete Document.");
+            }
             var versionId = assignment?.VersionId ?? requestedVersionId ?? GenerateVersionId(resource, definition);
-            var version = ApplyVersion(resource, versionId, input, patch, documentMode,
-                generated || assignment is not null || requestedVersionId is null);
+            if (_operation.CreateResolvedWotDescriptionVersion)
+            {
+                var existing = resource.Key + "/versions/" + Uri.EscapeDataString(versionId);
+                if (Find(existing) is not null)
+                {
+                    throw ServerErrors.Create("wot_publication_version_exists", existing,
+                        "The assigned publication Version already exists. Publish the changed view with a new Version.");
+                }
+            }
+            Entity version;
+            var previousAssignment = _activeWotAssignment;
+            _activeWotAssignment = assignment;
+            try
+            {
+                version = ApplyVersion(resource, versionId, input, patch, documentMode,
+                    generated || assignment is not null || requestedVersionId is null, defaultMembership);
+            }
+            finally
+            {
+                _activeWotAssignment = previousAssignment;
+            }
             if (assignment is not null && ServerJson.Text(version.Attributes, "versionorigin") != assignment.Origin)
             {
                 version.Attributes["versionorigin"] = assignment.Origin;
@@ -43,6 +276,7 @@ public sealed partial class RegistryEngine
             {
                 _wotPublishedVersions.Add(version.Key);
             }
+            if (_operation.CreateResolvedWotDescriptionVersion) { _resolvedWotPublicationVersion = version; }
 
             return version;
         }
@@ -109,6 +343,11 @@ public sealed partial class RegistryEngine
                 {
                     throw ServerErrors.With("invalid_attribute", resource.Key,
                         "A WoT Document must be a JSON object.", ("name", definition.Singular));
+                }
+                if (_operation.CreateResolvedWotDescriptionVersion && !RegistryDomainRules.HasWotTd11Context(root))
+                {
+                    throw ServerErrors.With("invalid_attribute", resource.Key,
+                        "A published Thing Description must include the WoT TD 1.1 context.", ("name", definition.Singular));
                 }
 
                 string wotId;
@@ -429,18 +668,7 @@ public sealed partial class RegistryEngine
                         "The base64 Document must be a string.", ("name", name + "base64"));
                 }
 
-                try
-                {
-                    var decoded = Convert.FromBase64String(text);
-                    CheckDocumentSize(decoded.Length, _operation.Path.EscapedPath);
-                    return decoded;
-                }
-                catch (FormatException exception)
-                {
-                    throw ServerErrors.Wrap(new RegistryException(new("invalid_attribute", _operation.Path.EscapedPath,
-                        "The Document is not valid base64."), exception), "invalid_attribute", _operation.Path.EscapedPath,
-                        ("name", name + "base64"));
-                }
+                return DecodeBase64Document(text, _operation.Path.EscapedPath, name + "base64", _ct);
             }
 
             if (input.TryGetPropertyValue(name, out var document) && document is not null)
@@ -482,7 +710,7 @@ public sealed partial class RegistryEngine
             }
 
             var value = authored.GetString()!;
-            if (!IsSemVer(value, out var hasBuild))
+            if (!SemanticVersion.HasValidSyntax(value, out var hasBuild))
             {
                 return null;
             }
@@ -497,96 +725,5 @@ public sealed partial class RegistryEngine
             return value;
         }
 
-        private static bool IsSemVer(string value, out bool hasBuild)
-        {
-            var valueSpan = value.AsSpan();
-            var buildSeparator = valueSpan.IndexOf('+');
-            hasBuild = buildSeparator >= 0;
-            if (hasBuild)
-            {
-                var build = valueSpan[(buildSeparator + 1)..];
-                if (build.IndexOf('+') >= 0 || !ValidSemVerIdentifiers(build, preRelease: false))
-                {
-                    return false;
-                }
-
-                valueSpan = valueSpan[..buildSeparator];
-            }
-
-            var prereleaseSeparator = valueSpan.IndexOf('-');
-            var prerelease = prereleaseSeparator >= 0 ? valueSpan[(prereleaseSeparator + 1)..] : default;
-            var core = prereleaseSeparator >= 0 ? valueSpan[..prereleaseSeparator] : valueSpan;
-            var firstDot = core.IndexOf('.');
-            if (firstDot < 0)
-            {
-                return false;
-            }
-
-            var secondPart = core[(firstDot + 1)..];
-            var secondDot = secondPart.IndexOf('.');
-            if (secondDot < 0 || secondPart[(secondDot + 1)..].IndexOf('.') >= 0 ||
-                !ValidSemVerNumber(core[..firstDot]) ||
-                !ValidSemVerNumber(secondPart[..secondDot]) ||
-                !ValidSemVerNumber(secondPart[(secondDot + 1)..]))
-            {
-                return false;
-            }
-
-            return prereleaseSeparator < 0 || ValidSemVerIdentifiers(prerelease, preRelease: true);
-        }
-
-        private static bool ValidSemVerNumber(ReadOnlySpan<char> value) =>
-            IsAsciiNumeric(value) && (value.Length == 1 || value[0] != '0');
-
-        private static bool ValidSemVerIdentifiers(ReadOnlySpan<char> value, bool preRelease)
-        {
-            while (true)
-            {
-                var separator = value.IndexOf('.');
-                var identifier = separator < 0 ? value : value[..separator];
-                if (identifier.Length == 0)
-                {
-                    return false;
-                }
-
-                foreach (var character in identifier)
-                {
-                    if (!char.IsAsciiLetterOrDigit(character) && character != '-')
-                    {
-                        return false;
-                    }
-                }
-
-                if (preRelease && identifier.Length > 1 && identifier[0] == '0' && IsAsciiNumeric(identifier))
-                {
-                    return false;
-                }
-
-                if (separator < 0)
-                {
-                    return true;
-                }
-
-                value = value[(separator + 1)..];
-            }
-        }
-
-        private static bool IsAsciiNumeric(ReadOnlySpan<char> value)
-        {
-            if (value.Length == 0)
-            {
-                return false;
-            }
-
-            foreach (var character in value)
-            {
-                if (!char.IsAsciiDigit(character))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
     }
 }

@@ -46,6 +46,37 @@ public class OciMetadataCompletionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OptionalMatchingTimestampCanBeMissingFromEveryVersion(bool presentOnOne)
+    {
+        var tree = WithModel((_, resource) =>
+        {
+            resource["attributes"]!["observed"] = new JsonObject
+            {
+                ["type"] = "timestamp",
+                ["matchversions"] = true,
+            };
+        }, (entity, xid) =>
+        {
+            if (presentOnOne && xid == OciDocumentTests.Sample + "/versions/v2")
+            {
+                entity["observed"] = "2026-04-30T00:00:00Z";
+            }
+        });
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+
+        if (presentOnOne)
+        {
+            await Check.Error(() => snapshot.ValidateAsync().AsTask(), FederationErrorCode.InvalidPackage);
+            return;
+        }
+        var result = await snapshot.ValidateAsync();
+        await Assert.That(result.Configs).IsEqualTo(25);
+        await Assert.That(result.RootDigest).IsEqualTo(snapshot.RootDigest);
+    }
+
+    [Test]
     public async Task MatchVersionsMaterializesAnOmittedDefaultWithoutRewritingTheCapturedConfig()
     {
         var tree = WithModel((source, resource) =>
@@ -106,6 +137,103 @@ public class OciMetadataCompletionTests
         await Assert.That(result.Value.GetProperty("site").GetString()).IsEqualTo("east");
         await Assert.That(result.Value.GetProperty("files").GetProperty("sample").GetProperty("versions")
             .GetProperty("v1").GetProperty("site").GetString()).IsEqualTo("east");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task VersionReadsApplyGroupInstanceDefaultsAndRejectEnumerationViolations(bool invalid)
+    {
+        var tree = WithModel((_, resource) =>
+        {
+            resource["attributes"]!["region"] = "string";
+        }, (entity, xid) =>
+        {
+            if (xid == "/dirs/main")
+            {
+                entity["constraints"] = JsonNode.Parse("""{"files.region":{"default":"west","enum":["west"]}}""");
+            }
+            if (xid == OciDocumentTests.Sample + "/versions/v1" && invalid) { entity["region"] = "east"; }
+        });
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+
+        if (invalid)
+        {
+            await Check.Error(() => snapshot.ReadAsync(
+                new(FederationOperation.Document, OciDocumentTests.Sample)).AsTask(), FederationErrorCode.InvalidPackage);
+        }
+        else
+        {
+            var result = await snapshot.ReadAsync(new(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v1"));
+            await Assert.That(result.Value.GetProperty("region").GetString()).IsEqualTo("west");
+        }
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    public async Task GroupConstraintValidationUsesAnInclusiveSharedWorkBudget(int delta)
+    {
+        MemoryLayout Source() => WithModel((_, resource) =>
+        {
+            resource["attributes"]!["region"] = "string";
+        }, (entity, xid) =>
+        {
+            if (xid == "/dirs/main")
+            {
+                entity["constraints"] = JsonNode.Parse("""{"files.region":{"default":"west","enum":["west"]}}""");
+            }
+        });
+
+        var baseline = new FederationReadBudget();
+        await using (var snapshot = await OciSnapshot.OpenLayoutAsync(Source(), "offline", baseline))
+        {
+            await snapshot.ReadAsync(new(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v1"));
+        }
+        var budget = new FederationReadBudget(new(maxWork: baseline.Work + delta));
+        if (delta < 0)
+        {
+            await Check.Error(async () =>
+            {
+                await using var snapshot = await OciSnapshot.OpenLayoutAsync(Source(), "offline", budget);
+                await snapshot.ReadAsync(new(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v1"));
+            }, FederationErrorCode.LimitExceeded);
+            return;
+        }
+        await using var exact = await OciSnapshot.OpenLayoutAsync(Source(), "offline", budget);
+        var result = await exact.ReadAsync(new(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v1"));
+        await Assert.That(result.Value.GetProperty("region").GetString()).IsEqualTo("west");
+        await Assert.That(budget.Work).IsEqualTo(baseline.Work);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SnapshotWriterAppliesGroupInstanceConstraintsBeforePublishing(bool invalid)
+    {
+        var tree = WithModel((_, resource) =>
+        {
+            resource["attributes"]!["region"] = new JsonObject { ["type"] = "string", ["required"] = true };
+        }, (entity, xid) =>
+        {
+            if (xid == "/dirs/main")
+            {
+                entity["constraints"] = JsonNode.Parse("""{"files.region":{"default":"west","enum":["west"]}}""");
+            }
+            if (xid == OciDocumentTests.Sample + "/versions/v1" && invalid) { entity["region"] = "east"; }
+        });
+        var capture = GraphFixture.Capture(tree);
+
+        if (invalid)
+        {
+            await Check.Error(() => OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents)).AsTask(),
+                FederationErrorCode.InvalidPackage);
+            return;
+        }
+        var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
+        await using var snapshot = await OciSnapshot.OpenAsync(package.CreateReader(), package.RootDigest);
+        var result = await snapshot.ReadAsync(new(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v1"));
+        await Assert.That(result.Value.GetProperty("region").GetString()).IsEqualTo("west");
     }
 
     [Test]
@@ -356,6 +484,8 @@ public class OciMetadataCompletionTests
               "attributes":{"format":{"type":"string","required":true},"*":{"type":"any"}}
             }}}}}
             """);
+        model = RegistryJson.Parse(model.RootElement.GetRawText().Replace(
+            "\"singular\":\"group\"", "\"singular\":\"apigroup\"", StringComparison.Ordinal));
         var records = new List<RegistryJson> { AuthoredCapture.Registry(model) };
         records.Add(ApiRecord("group", new JsonObject
         {
@@ -365,6 +495,11 @@ public class OciMetadataCompletionTests
             ["createdat"] = "2026-09-01T12:00:00Z",
             ["modifiedat"] = "2026-09-01T12:00:00Z",
         }));
+        var groupRecord = JsonNode.Parse(records[^1].RootElement.GetRawText())!.AsObject();
+        var groupEntity = groupRecord["entity"]!.AsObject();
+        groupEntity["apigroupid"] = groupEntity["groupid"]!.DeepClone();
+        groupEntity.Remove("groupid");
+        records[^1] = RegistryJson.Parse(groupRecord.ToJsonString());
         records.Add(ApiRecord("resource", new JsonObject
         {
             ["xid"] = ApiItem,

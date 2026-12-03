@@ -10,8 +10,12 @@ namespace XRegistry.Bindings.OpcUa;
 /// <summary>Owns a discovered, caller-approved OPC UA Session and its selected Registry root.</summary>
 public sealed class OpcUaSessionConnection : IAsyncDisposable
 {
+    /// <summary>The default connection-lifetime limit for remembered event Subscription IDs.</summary>
+    public const int DefaultMaxRememberedEventSubscriptionIds = 65_536;
+
     private OpcUaSessionConnection(ManagedSession session, OpcUaSessionAdapter adapter,
-        OpcUaRegistryReader reader, NodeId registryRoot, string specVersion, string serverApplicationUri)
+        OpcUaRegistryReader reader, NodeId registryRoot, string specVersion, string serverApplicationUri,
+        OpcUaEventSubscriptionEngineFactory eventSubscriptionEngine, OpcUaFederationTarget target, NodeId verifiedSessionId)
     {
         Session = session;
         Adapter = adapter;
@@ -19,6 +23,9 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         RegistryRoot = registryRoot;
         SpecVersion = specVersion;
         ServerApplicationUri = serverApplicationUri;
+        EventSubscriptionEngine = eventSubscriptionEngine;
+        Target = target;
+        VerifiedSessionId = verifiedSessionId;
     }
 
     /// <summary>The connected OPC UA client Session.</summary>
@@ -33,12 +40,82 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
     public string SpecVersion { get; }
     /// <summary>The exact Application URI of the connected Server.</summary>
     public string ServerApplicationUri { get; }
+    /// <summary>Unresolved Publish responses ignored for IDs remembered by this connection.</summary>
+    public long IgnoredEventSubscriptionPublishResponses => EventSubscriptionEngine.IgnoredResponses;
+    internal OpcUaEventSubscriptionEngineFactory EventSubscriptionEngine { get; }
+    internal OpcUaFederationTarget Target { get; }
+    internal NodeId VerifiedSessionId { get; }
 
     /// <summary>Discovers endpoints, applies caller policy, connects, maps the root, and checks Core version.</summary>
+    public static ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
+        ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
+        NodeId registryType, Func<EndpointDescription, bool> isPermitted,
+        Func<string, bool> isSupportedTransportProfile, Func<string, bool> isSupportedSpecVersion,
+        CancellationToken cancellationToken = default) =>
+        OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
+            isSupportedTransportProfile, isSupportedSpecVersion, DefaultMaxRememberedEventSubscriptionIds,
+            cancellationToken);
+
+    /// <summary>Opens a Session with an explicit limit on remembered event Subscription IDs.</summary>
     public static async ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
         ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
         NodeId registryType, Func<EndpointDescription, bool> isPermitted,
         Func<string, bool> isSupportedTransportProfile, Func<string, bool> isSupportedSpecVersion,
+        int maxRememberedEventSubscriptionIds, CancellationToken cancellationToken = default) =>
+        await OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
+            isSupportedTransportProfile, isSupportedSpecVersion, maxRememberedEventSubscriptionIds, null,
+            cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Opens a Session with an explicit ResourceUrl mapping and remembered Subscription ID limit.</summary>
+    public static async ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
+        ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
+        NodeId registryType, Func<EndpointDescription, bool> isPermitted,
+        Func<string, bool> isSupportedTransportProfile, Func<string, bool> isSupportedSpecVersion,
+        int maxRememberedEventSubscriptionIds,
+        Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping,
+        CancellationToken cancellationToken = default) =>
+        await OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
+            isSupportedTransportProfile, isSupportedSpecVersion, maxRememberedEventSubscriptionIds,
+            resourceUrlMapping, null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Opens a Session with explicit ResourceUrl and wildcard Property mappings.</summary>
+    public static async ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
+        ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
+        NodeId registryType, Func<EndpointDescription, bool> isPermitted,
+        Func<string, bool> isSupportedTransportProfile, Func<string, bool> isSupportedSpecVersion,
+        int maxRememberedEventSubscriptionIds,
+        Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping,
+        Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping,
+        CancellationToken cancellationToken = default) =>
+        await OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
+            isSupportedTransportProfile, isSupportedSpecVersion, maxRememberedEventSubscriptionIds,
+            resourceUrlMapping, wildcardPropertyMapping, null, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Opens a Session with explicit wildcard and binding-name domain Property mappings.</summary>
+    public static ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
+        ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
+        NodeId registryType, Func<EndpointDescription, bool> isPermitted,
+        Func<string, bool> isSupportedTransportProfile, Func<string, bool> isSupportedSpecVersion,
+        int maxRememberedEventSubscriptionIds,
+        Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping,
+        Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping,
+        Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping,
+        CancellationToken cancellationToken = default) =>
+        OpenAsync(target, configuration, telemetry, userIdentity, registryType, isPermitted,
+            isSupportedTransportProfile, isSupportedSpecVersion, maxRememberedEventSubscriptionIds,
+            resourceUrlMapping, wildcardPropertyMapping, bindingNameDomainMapping,
+            modelSourceProperty: null, cancellationToken);
+
+    /// <summary>Opens a Session with explicit domain mappings, including the optional authored ModelSource Property.</summary>
+    public static async ValueTask<OpcUaSessionConnection> OpenAsync(OpcUaFederationTarget target,
+        ApplicationConfiguration configuration, ITelemetryContext telemetry, IUserIdentity userIdentity,
+        NodeId registryType, Func<EndpointDescription, bool> isPermitted,
+        Func<string, bool> isSupportedTransportProfile, Func<string, bool> isSupportedSpecVersion,
+        int maxRememberedEventSubscriptionIds,
+        Func<OpcUaResourceUrlContext, OpcUaResourceUrlMapping?>? resourceUrlMapping,
+        Func<OpcUaPropertyMappingContext, bool>? wildcardPropertyMapping,
+        Func<OpcUaPropertyMappingContext, bool>? bindingNameDomainMapping,
+        string? modelSourceProperty,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(target);
@@ -48,6 +125,11 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(isPermitted);
         ArgumentNullException.ThrowIfNull(isSupportedTransportProfile);
         ArgumentNullException.ThrowIfNull(isSupportedSpecVersion);
+        if (modelSourceProperty is not null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(modelSourceProperty);
+        }
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxRememberedEventSubscriptionIds);
         cancellationToken.ThrowIfCancellationRequested();
 
         target.RequireSupportedTransportProfile(isSupportedTransportProfile);
@@ -70,14 +152,17 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
         }
         var configuredEndpoint = new ConfiguredEndpoint(null, selected,
             EndpointConfiguration.Create(configuration));
+        var eventSubscriptionEngine = new OpcUaEventSubscriptionEngineFactory(maxRememberedEventSubscriptionIds);
         var session = await new ManagedSessionBuilder(configuration, telemetry)
             .UseEndpoint(configuredEndpoint)
             .WithUserIdentity(userIdentity)
+            .UseSubscriptionEngine(eventSubscriptionEngine)
             .ConnectAsync(cancellationToken)
             .ConfigureAwait(false);
 
         try
         {
+            var verifiedSessionId = session.SessionId;
             var adapter = new OpcUaSessionAdapter(session, registryType);
             var serverArray = await adapter.ReadServerArrayAsync(cancellationToken).ConfigureAwait(false);
             if (serverArray.Count == 0 ||
@@ -86,11 +171,18 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
                 throw new FederationException(FederationErrorCode.PolicyDenied,
                     "The connected Session ServerArray does not match the selected endpoint's Server Application URI.");
             }
-            var reader = new OpcUaRegistryReader(adapter);
+            var reader = new OpcUaRegistryReader(adapter, resourceUrlMapping: resourceUrlMapping,
+                wildcardPropertyMapping: wildcardPropertyMapping, bindingNameDomainMapping: bindingNameDomainMapping,
+                modelSourceProperty: modelSourceProperty);
             var root = await reader.VerifyRootAsync(target, cancellationToken).ConfigureAwait(false);
             var specVersion = await reader.ReadSpecVersionAsync(root, isSupportedSpecVersion, cancellationToken)
                 .ConfigureAwait(false);
-            return new(session, adapter, reader, root, specVersion, serverApplicationUri);
+            if (session.SessionId != verifiedSessionId)
+            {
+                throw new FederationException(FederationErrorCode.Unavailable, "The OPC UA Session changed during Registry verification.");
+            }
+            return new(session, adapter, reader, root, specVersion, serverApplicationUri, eventSubscriptionEngine,
+                target, verifiedSessionId);
         }
         catch
         {

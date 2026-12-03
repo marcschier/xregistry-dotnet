@@ -65,6 +65,27 @@ public class DirectoryMappingModelValidationTests
     }
 
     [Test]
+    [Arguments("/documents/main")]
+    [Arguments(Item + "/meta")]
+    public async Task EntityReadsRejectInvalidDeprecationRangesBeforeDocumentBytes(string xid)
+    {
+        var tree = Changed(record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() == xid)
+            {
+                record["entity"]!["deprecated"] = JsonNode.Parse(
+                    """{"effective":"2030-01-01T00:00:00.123456789Z","removal":"2030-01-01T00:00:00.123456788Z"}""");
+            }
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, xid)).AsTask(),
+            FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(tree.DisposedStreams).IsEqualTo(tree.Reads.Count);
+    }
+
+    [Test]
     public async Task DocumentReadsRejectInvalidVersionMetadataBeforeReadingDomainBytes()
     {
         var tree = Changed(record =>
@@ -144,6 +165,127 @@ public class DirectoryMappingModelValidationTests
             await Assert.That(tree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsFalse();
         }
         await Assert.That(tree.Reads.Count(path => path == "records/n4.json")).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SelectedVersionUsesGroupInstanceDefaultsAndRejectsItsEnumerationViolation(bool invalid)
+    {
+        var tree = Changed(record =>
+        {
+            var xid = record["entity"]?["xid"]?.GetValue<string>();
+            if (xid == "/")
+            {
+                record["entity"]!["modelsource"]!["groups"]!["documents"]!["resources"]!["assets"]!["attributes"]!["region"] =
+                    JsonNode.Parse("""{"type":"string","required":true}""");
+            }
+            if (xid == "/documents/main")
+            {
+                record["entity"]!["constraints"] = JsonNode.Parse(
+                    """{"assets.region":{"default":"west","enum":["west"]}}""");
+            }
+            if (xid == Version && invalid) { record["entity"]!["region"] = "east"; }
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+
+        if (invalid)
+        {
+            await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Document, Item)).AsTask(),
+                FederationErrorCode.InvalidPackage);
+            await Assert.That(tree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsFalse();
+        }
+        else
+        {
+            var result = await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+            await Assert.That(result.Metadata.GetProperty("entity").TryGetProperty("region", out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    public async Task GroupConstraintValidationUsesAnInclusiveSharedWorkBudget(int delta)
+    {
+        MemoryTreeReader Source() => Changed(record =>
+        {
+            var xid = record["entity"]?["xid"]?.GetValue<string>();
+            if (xid == "/")
+            {
+                record["entity"]!["modelsource"]!["groups"]!["documents"]!["resources"]!["assets"]!["attributes"]!["region"] =
+                    JsonNode.Parse("""{"type":"string","required":true}""");
+            }
+            if (xid == "/documents/main")
+            {
+                record["entity"]!["constraints"] = JsonNode.Parse(
+                    """{"assets.region":{"default":"west","enum":["west"]}}""");
+            }
+        });
+
+        var baseline = new FederationReadBudget();
+        await using (var mapping = await DirectoryMapping.OpenAsync(Source(), baseline))
+        {
+            await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+        }
+        var budget = new FederationReadBudget(new(maxWork: baseline.Work + delta));
+        if (delta < 0)
+        {
+            await Check.Error(async () =>
+            {
+                await using var mapping = await DirectoryMapping.OpenAsync(Source(), budget);
+                await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+            }, FederationErrorCode.LimitExceeded);
+            return;
+        }
+        await using var exact = await DirectoryMapping.OpenAsync(Source(), budget);
+        var result = await exact.ReadAsync(new(FederationOperation.Entity, Version));
+        await Assert.That(result.SelectedXid).IsEqualTo(Version);
+        await Assert.That(budget.Work).IsEqualTo(baseline.Work);
+    }
+
+    [Test]
+    public async Task AnyMetadataInputExhaustsTheSharedBudgetBeforeDocumentBytes()
+    {
+        static MemoryTreeReader Source(int length) => Changed(record =>
+        {
+            var xid = record["entity"]?["xid"]?.GetValue<string>();
+            if (xid == "/")
+            {
+                record["entity"]!["modelsource"]!["groups"]!["documents"]!["resources"]!["assets"]!["attributes"]!["payload"] =
+                    JsonNode.Parse("""{"type":"any"}""");
+            }
+            if (xid == Version)
+            {
+                record["entity"]!["payload"] = new string('a', length);
+            }
+        });
+
+        var shortTree = Source(1);
+        var shortBudget = new FederationReadBudget();
+        await using (var mapping = await DirectoryMapping.OpenAsync(shortTree, shortBudget))
+        {
+            await mapping.ReadAsync(new(FederationOperation.Document, Item));
+        }
+        await Assert.That(shortTree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsTrue();
+
+        var longTree = Source(8192);
+        var longBudget = new FederationReadBudget();
+        await using (var mapping = await DirectoryMapping.OpenAsync(longTree, longBudget))
+        {
+            await mapping.ReadAsync(new(FederationOperation.Document, Item));
+        }
+        await Assert.That(longTree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(longBudget.Work).IsGreaterThan(shortBudget.Work + 8190);
+
+        var limitedTree = Source(8192);
+        var limitedBudget = new FederationReadBudget(new(maxWork: shortBudget.Work));
+        await using (var mapping = await DirectoryMapping.OpenAsync(limitedTree, limitedBudget))
+        {
+            await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Document, Item)).AsTask(),
+                FederationErrorCode.LimitExceeded);
+        }
+        await Assert.That(limitedTree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(limitedTree.DisposedStreams).IsEqualTo(limitedTree.Reads.Count);
     }
 
     [Test]

@@ -393,7 +393,8 @@ public class WotIncrementalHttpWorkflowTests
         string? line, string id, HttpMethod method)
     {
         using var response = await UploadAsync(client, description, document, line, method);
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(response.StatusCode).IsEqualTo(
+            method == HttpMethod.Post ? HttpStatusCode.OK : HttpStatusCode.Created);
         var metadata = response.ReadHeaderMetadata(Definition(description));
         await Assert.That(metadata.RootElement.GetProperty("versionid").GetString()).IsEqualTo(id);
         await Assert.That(metadata.RootElement.GetProperty("wotid").GetString()).IsEqualTo(Identity);

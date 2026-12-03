@@ -11,7 +11,8 @@ namespace XRegistry.Federation;
 
 public sealed partial class HttpFederationReadSource
 {
-    private async ValueTask<FederationReadResult> EntityAsync(FederationReadRequest request, CancellationToken token)
+    private async ValueTask<FederationReadResult> EntityAsync(FederationReadRequest request, CancellationToken token,
+        Action<CancellationToken>? checkReadPolicy = null)
     {
         ValidateType(request.Parts);
         var path = WirePath(request.Parts);
@@ -19,45 +20,56 @@ public sealed partial class HttpFederationReadSource
         {
             path += "$details";
         }
-        var entity = await MetadataAsync(path, request.Target, ViewQuery(request.Representation), token).ConfigureAwait(false);
+        var entity = await MetadataAsync(path, request.Target, ViewQuery(request.Representation), token, checkReadPolicy)
+            .ConfigureAwait(false);
         return FromJson(request.Target, new JsonObject
         {
             ["kind"] = Kind(request.Parts.Length),
-            ["entity"] = EnvelopeEntity(entity, request.Parts, request.Representation, "/entity")
+            ["entity"] = EnvelopeEntity(entity, request.Parts, request.Representation, "/entity", token)
         }, token);
     }
 
-    private async ValueTask<FederationReadResult> CollectionAsync(FederationReadRequest request, CancellationToken token)
+    private async ValueTask<FederationReadResult> CollectionAsync(FederationReadRequest request, CancellationToken token,
+        Action<CancellationToken>? checkReadPolicy = null)
     {
         ValidateType(request.Parts);
         var query = ViewQuery(request.Representation);
         var path = WirePath(request.Parts);
-        var current = new Uri(_client.Root, path + (query is null ? "" : "?doc"));
-        var visited = new HashSet<string>(StringComparer.Ordinal);
         var records = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        var identifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var memberPages = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         ulong? count = null;
+        ulong? limit = null;
+        ulong largestPage = 0;
+        ulong? largestOffset = null;
+        ulong? lastOffset = null;
+        var nextHasOffset = false;
+        checkReadPolicy?.Invoke(token);
         XRegistryHttpResponse? pending = await SendAsync(path, request.Target, query, token).ConfigureAwait(false);
+        var visited = new HashSet<string>(StringComparer.Ordinal) { pending.RequestUri.AbsoluteUri };
+        var pageNumber = 0;
         try
         {
             while (pending is not null)
             {
-                using var response = pending;
+                var pageResponse = pending;
                 pending = null;
-                if (!visited.Add(current.AbsoluteUri))
+                using var response = await CompleteReadRouteAsync(pageResponse, request.Target, visited,
+                    establishedCapture: pageNumber++ > 0, allowSeeOther: true, token, checkReadPolicy).ConfigureAwait(false);
+                checkReadPolicy?.Invoke(token);
+                if ((int)response.StatusCode is < 200 or >= 300 || response.StatusCode == HttpStatusCode.PartialContent)
                 {
-                    throw new FederationException(FederationErrorCode.LimitExceeded, "HTTP pagination repeated a page.");
-                }
-                if (response.StatusCode != HttpStatusCode.OK)
-                {
-                    var error = await FailureAsync(response, token).ConfigureAwait(false);
-                    throw visited.Count > 1 && error.Code is not (FederationErrorCode.PolicyDenied or FederationErrorCode.UnsupportedVersion)
+                    var error = await FailureAsync(response, token, checkReadPolicy).ConfigureAwait(false);
+                    throw pageNumber > 1 && error.Code is not (FederationErrorCode.PolicyDenied or FederationErrorCode.UnsupportedVersion)
                         ? new FederationException(FederationErrorCode.InconsistentSnapshot,
                             "A later collection page could not complete the capture.", error.Diagnostic, error)
-                        { HttpStatusCode = error.HttpStatusCode, HttpProblemDetails = error.HttpProblemDetails }
+                        {
+                            HttpStatusCode = error.HttpStatusCode, HttpProblemDetails = error.HttpProblemDetails,
+                            HttpTransactionId = error.HttpTransactionId, HasInvalidHttpTransactionId = error.HasInvalidHttpTransactionId
+                        }
                         : error;
                 }
-                var page = FederationJson.Parse(await BodyAsync(response, token).ConfigureAwait(false), _budget, token);
+                var page = await ReadMetadataBodyAsync(response, token, checkReadPolicy).ConfigureAwait(false);
+                var pageStart = (ulong)records.Count;
                 foreach (var record in page.EnumerateObject())
                 {
                     _budget.ChargeWork();
@@ -67,22 +79,41 @@ public sealed partial class HttpFederationReadSource
                     }
                     var xid = request.Target + "/" + record.Name;
                     ValidateIdentity(record.Value, xid);
-                    if (!records.TryAdd(record.Name, record.Value))
+                    if (request.Representation == FederationRepresentation.ApiView)
                     {
-                        throw new FederationException(FederationErrorCode.InconsistentSnapshot, "Collection pages repeated a member ID.");
+                        ValidateApiSelf(record.Value, [.. request.Parts, record.Name]);
                     }
-                    if (!identifiers.Add(record.Name))
+                    if (memberPages.TryGetValue(record.Name, out var firstPage))
                     {
-                        throw FederationJson.Invalid("Collection members have case-insensitively colliding Core IDs.");
+                        throw firstPage == pageNumber
+                            ? FederationJson.Invalid("An HTTP collection page contains colliding Core IDs.")
+                            : new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                "HTTP collection pages contain conflicting Core member IDs.");
                     }
+                    memberPages.Add(record.Name, pageNumber);
+                    records.Add(record.Name, record.Value);
                 }
-                RegistryHttpLink? next = null;
-                foreach (var link in RegistryHttpLink.Parse(response.Headers.TryGetValues("Link", out var fields) ? fields : []))
+                var pageEnd = (ulong)records.Count;
+                if (pageStart == pageEnd && nextHasOffset)
                 {
-                    if (!link.Relations.Any(relation => relation.Equals("next", StringComparison.OrdinalIgnoreCase) ||
-                        relation.Equals("prev", StringComparison.OrdinalIgnoreCase) ||
-                        relation.Equals("first", StringComparison.OrdinalIgnoreCase) ||
-                        relation.Equals("last", StringComparison.OrdinalIgnoreCase)))
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "A page advertised at a record offset contains no records.");
+                }
+                nextHasOffset = false;
+                largestPage = Math.Max(largestPage, pageEnd - pageStart);
+                RegistryHttpLink? next = null;
+                Dictionary<string, ulong>? offsetsByReference = null;
+                var links = ReadLinks(response);
+                foreach (var link in links)
+                {
+                    var hasCount = link.Parameters.TryGetValue("count", out var declared);
+                    var isSelf = link.HasRelation("self");
+                    var isNext = link.HasRelation("next");
+                    var isPrevious = link.HasRelation("prev");
+                    var isFirst = link.HasRelation("first");
+                    var isLast = link.HasRelation("last");
+                    if (!isNext && !isPrevious && !isFirst && !isLast &&
+                        !(isSelf && (hasCount || link.Parameters.ContainsKey("offset") || link.Parameters.ContainsKey("limit"))))
                     {
                         continue;
                     }
@@ -90,7 +121,7 @@ public sealed partial class HttpFederationReadSource
                     {
                         throw new FederationException(FederationErrorCode.UnsupportedOperation, "An anchored page link requires a different context.");
                     }
-                    if (link.Parameters.TryGetValue("count", out var declared))
+                    if (hasCount)
                     {
                         if (!ulong.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out var total) ||
                             count is not null && total != count)
@@ -99,7 +130,42 @@ public sealed partial class HttpFederationReadSource
                         }
                         count = total;
                     }
-                    if (link.HasRelation("next"))
+                    if (isPrevious && pageStart == 0)
+                    {
+                        throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                            "The start of an HTTP pagination sequence advertises a previous page.");
+                    }
+                    foreach (var (name, value) in link.ParameterEntries)
+                    {
+                        if (name.Equals("limit", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var declaredLimit) ||
+                                (limit is not null && limit != declaredLimit) || largestPage > declaredLimit)
+                            {
+                                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                    "The HTTP pagination limit changed or does not bound the captured pages.");
+                            }
+                            limit = declaredLimit;
+                            continue;
+                        }
+                        if (!name.Equals("offset", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var offset))
+                        {
+                            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                "An HTTP pagination offset disagrees with the captured record positions.");
+                        }
+                        offsetsByReference ??= new(StringComparer.Ordinal);
+                        if (!offsetsByReference.TryAdd(link.Reference, offset) && offsetsByReference[link.Reference] != offset)
+                        {
+                            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                "HTTP pagination links to the same reference advertise different offsets.");
+                        }
+                        largestOffset = Math.Max(largestOffset ?? 0, offset);
+                    }
+                    if (isNext)
                     {
                         if (next is not null && next.Reference != link.Reference)
                         {
@@ -108,24 +174,77 @@ public sealed partial class HttpFederationReadSource
                         next = link;
                     }
                 }
-                if (count is not null && ((ulong)records.Count > count || next is null && (ulong)records.Count != count))
+                if (offsetsByReference is not null)
+                {
+                    foreach (var link in links)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (link.Parameters.ContainsKey("anchor") || !offsetsByReference.TryGetValue(link.Reference, out var offset))
+                        {
+                            continue;
+                        }
+                        var isLast = link.HasRelation("last");
+                        if (link.HasRelation("self") && (offset != pageStart || pageStart == pageEnd) ||
+                            link.HasRelation("prev") && offset >= pageStart ||
+                            link.HasRelation("first") && offset != 0 ||
+                            isLast && lastOffset is not null && lastOffset != offset)
+                        {
+                            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                "An HTTP pagination offset disagrees with the captured record positions.");
+                        }
+                        if (link.HasRelation("next"))
+                        {
+                            if (offset != pageEnd)
+                            {
+                                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                    "An HTTP continuation offset disagrees with the captured record positions.");
+                            }
+                            nextHasOffset = true;
+                        }
+                        if (isLast) { lastOffset = offset; }
+                    }
+                }
+                if (lastOffset is { } last && (next is null ? last != pageStart || pageStart == pageEnd : last < pageEnd))
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The last-page offset disagrees with the captured record positions.");
+                }
+                if (limit is not null && largestPage > limit)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "An HTTP collection page exceeds the advertised limit.");
+                }
+                if (count is not null && (largestOffset >= count || (next is null ? pageEnd != count : pageEnd >= count)))
                 {
                     throw new FederationException(FederationErrorCode.InconsistentSnapshot, "HTTP pages do not match the advertised complete count.");
                 }
                 if (next is not null)
                 {
-                    _budget.ChargeRequest();
-                    _budget.ChargeObject();
+                    checkReadPolicy?.Invoke(token);
                     try
                     {
-                        var continuation = await _client.GetLinkAsync(current, next.Reference, token).ConfigureAwait(false);
-                        current = continuation.RequestUri;
+                        var continuation = await _client.GetLinkAsync(response.RequestUri, next.Reference,
+                            target => ValidatePageTarget(response.RequestUri, target), token)
+                            .ConfigureAwait(false);
                         pending = continuation.Response;
-                        Observe(pending, current, request.Target);
+                        Observe(pending, request.Target);
                     }
                     catch (InvalidDataException exception)
                     {
                         throw new FederationException(FederationErrorCode.PolicyDenied, "The HTTP page target failed locator validation.", innerException: exception);
+                    }
+                    catch (HttpRequestException exception)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                            "The transport could not complete the selected HTTP collection continuation.",
+                            innerException: exception)
+                        { HttpStatusCode = (int?)exception.StatusCode };
+                    }
+                    catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
+                    {
+                        throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                            "The HTTP request expired before obtaining the selected collection continuation.", innerException: exception);
                     }
                 }
             }
@@ -135,43 +254,74 @@ public sealed partial class HttpFederationReadSource
             pending?.Dispose();
         }
 
-        if (request.Selector is not null)
+        void ValidatePageTarget(Uri responseUri, Uri target)
         {
-            var matches = new List<KeyValuePair<string, JsonElement>>();
+            token.ThrowIfCancellationRequested();
+            if (!visited.Add(target.AbsoluteUri))
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "HTTP pagination repeated a page.");
+            }
+            RequireRegistryLinkPolicy(responseUri, target, status: null, token);
+            _budget.ChargeRequest();
+            _budget.ChargeObject();
+        }
+
+        if (request.Selector is { } selector)
+        {
+            var matches = 0;
+            string? selectedKey = null;
+            JsonObject? selectedEntity = null;
             foreach (var record in records)
             {
-                var metadata = await SelectionMetadataAsync(record.Value, [.. request.Parts, record.Key],
+                string[] memberParts = [.. request.Parts, record.Key];
+                var documentView = request.Representation == FederationRepresentation.DocumentView
+                    ? EnvelopeEntity(record.Value, memberParts, request.Representation, "/entity", token,
+                        "/" + PointerToken(record.Key))
+                    : null;
+                var metadata = await SelectionMetadataAsync(record.Value, memberParts,
                     request.Representation, token).ConfigureAwait(false);
-                if (request.Selector.Matches(metadata.TryGetProperty("labels", out var labels) ? labels : default))
+                if (selector.Matches(metadata.TryGetProperty("labels", out var labels) ? labels : default, _budget, token) &&
+                    ++matches == 1)
                 {
-                    matches.Add(record);
+                    selectedKey = record.Key;
+                    selectedEntity = documentView ?? EnvelopeEntity(record.Value, memberParts, request.Representation, "/entity", token);
                 }
             }
-            if (matches.Count != 1)
+            if (selectedKey is null || matches != 1)
             {
-                throw new FederationException(matches.Count == 0 ? FederationErrorCode.NotFound : FederationErrorCode.Ambiguous,
+                throw new FederationException(matches == 0 ? FederationErrorCode.NotFound : FederationErrorCode.Ambiguous,
                     "The complete HTTP collection does not contain exactly one literal label match.");
             }
-            var selected = matches[0];
-            return FromJson(request.Target + "/" + selected.Key, new JsonObject
+            return FromJson(request.Target + "/" + selectedKey, new JsonObject
             {
                 ["kind"] = Kind(request.Parts.Length + 1),
-                ["entity"] = EnvelopeEntity(selected.Value, [.. request.Parts, selected.Key], request.Representation,
-                    "/entity", "/" + PointerToken(selected.Key))
+                ["entity"] = selectedEntity
             }, token);
         }
 
-        var entities = new JsonObject();
-        foreach (var record in records)
+        return FromJson(request.Target, writer =>
         {
-            entities[record.Key] = EnvelopeEntity(record.Value, [.. request.Parts, record.Key], request.Representation, "/entities");
-        }
-        return FromJson(request.Target, new JsonObject
-        {
-            ["kind"] = "collection",
-            ["xid"] = request.Target,
-            ["complete"] = true,
-            ["entities"] = entities
+            writer.WriteStartObject();
+            writer.WriteString("kind", "collection");
+            writer.WriteString("xid", request.Target);
+            writer.WriteBoolean("complete", true);
+            writer.WriteStartObject("entities");
+            writer.Flush();
+            _budget.CheckResultBytes(writer.BytesCommitted + 2);
+            foreach (var record in records)
+            {
+                token.ThrowIfCancellationRequested();
+                writer.WritePropertyName(record.Key);
+                writer.Flush();
+                _budget.CheckResultBytes(writer.BytesCommitted + 4); // Empty member object and both closing braces.
+                var memberPointer = "/" + PointerToken(record.Key);
+                EnvelopeEntity(record.Value, [.. request.Parts, record.Key], request.Representation,
+                    "/entities" + memberPointer, token, memberPointer).WriteTo(writer);
+                writer.Flush();
+                _budget.CheckResultBytes(writer.BytesCommitted + 2);
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
         }, token);
     }
 
@@ -182,30 +332,72 @@ public sealed partial class HttpFederationReadSource
         {
             return entity;
         }
+        string? defaultId = null;
         if (entity.TryGetProperty("meta", out var meta) && meta.ValueKind == JsonValueKind.Object &&
-            meta.TryGetProperty("defaultversionid", out var defaultId) && defaultId.ValueKind == JsonValueKind.String &&
-            entity.TryGetProperty("versions", out var versions) && versions.ValueKind == JsonValueKind.Object)
+            meta.TryGetProperty("defaultversionid", out var capturedDefault))
         {
-            if (!versions.TryGetProperty(defaultId.GetString()!, out var version))
+            defaultId = ReadDefaultVersionId(capturedDefault);
+        }
+        if (defaultId is not null && entity.TryGetProperty("versions", out var versions) &&
+            versions.ValueKind == JsonValueKind.Object)
+        {
+            if (!versions.TryGetProperty(defaultId, out var version))
             {
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot, "Document-view default metadata is absent from its Version collection.");
             }
-            ValidateIdentity(version, "/" + WirePath(parts) + "/versions/" + Uri.EscapeDataString(defaultId.GetString()!));
+            foreach (var member in versions.EnumerateObject())
+            {
+                token.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                CheckDefaultMarker(member.Value, member.Name == defaultId);
+            }
+            ValidateIdentity(version, "/" + WirePath(parts) + "/versions/" + Uri.EscapeDataString(defaultId));
             return version;
         }
         var path = WirePath(parts);
-        if (DocumentTreeFormat.Resource(Model, parts).HasDocument) { path += "$details"; }
-        var projected = await MetadataAsync(path, "/" + WirePath(parts), null, token).ConfigureAwait(false);
-        if (meta.ValueKind == JsonValueKind.Object && meta.TryGetProperty("defaultversionid", out var capturedDefault) &&
-            (capturedDefault.ValueKind != JsonValueKind.String ||
-                !projected.TryGetProperty("versionid", out var observedDefault) || observedDefault.ValueKind != JsonValueKind.String ||
-                observedDefault.GetString() != capturedDefault.GetString()))
+        var xid = "/" + path;
+        var resource = DocumentTreeFormat.Resource(Model, parts);
+        var projected = await DependentMetadataAsync(resource.HasDocument ? path + "$details" : path, xid, token)
+            .ConfigureAwait(false);
+        if (meta.ValueKind == JsonValueKind.Object && meta.TryGetProperty("xref", out var capturedAlias))
+        {
+            var rechecked = await DependentMetadataAsync(path + "/meta", xid + "/meta", token).ConfigureAwait(false);
+            if (!rechecked.TryGetProperty("xref", out var observedAlias) ||
+                !FederationSyntax.SameXid(
+                    ReadAliasTarget(capturedAlias.GetString(), resource),
+                    ReadAliasTarget(observedAlias.ValueKind == JsonValueKind.String ? observedAlias.GetString() : null, resource)))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The alias target changed while acquiring metadata for document-view selection.");
+            }
+        }
+        var observedId = projected.TryGetProperty("versionid", out var observedDefault) ? ReadDefaultVersionId(observedDefault) : null;
+        if (defaultId is not null && observedId != defaultId)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "The default Version changed while acquiring metadata for document-view selection.");
         }
+        CheckDefaultMarker(projected, true);
         return projected;
+
+        static void CheckDefaultMarker(JsonElement metadata, bool expected)
+        {
+            if (!metadata.TryGetProperty("isdefault", out var marker)) { return; }
+            if (marker.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw FederationJson.Invalid("A Version's isdefault marker must be Boolean.");
+            }
+            if (marker.GetBoolean() != expected)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "A Version's isdefault marker contradicts the selected default.");
+            }
+        }
     }
+
+    private static string ReadDefaultVersionId(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String && value.GetString() is { } id && FederationSyntax.Id(id)
+            ? id : throw FederationJson.Invalid("A default Version's ID must be a valid Core ID.");
 
     private static string Kind(int segments) => segments switch
     {
@@ -235,9 +427,7 @@ public sealed partial class HttpFederationReadSource
         {
             return null;
         }
-        if (!Capabilities.TryGetProperty("flags", out var flags) || flags.ValueKind != JsonValueKind.Array ||
-            !flags.EnumerateArray().Any(flag => flag.ValueKind == JsonValueKind.String &&
-                string.Equals(flag.GetString(), "doc", StringComparison.OrdinalIgnoreCase)))
+        if (!HasEnabledFlag("doc"))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "This source has no positive evidence for the document-view flag.");
         }
@@ -245,18 +435,166 @@ public sealed partial class HttpFederationReadSource
     }
 
     private JsonObject EnvelopeEntity(JsonElement entity, string[] parts, FederationRepresentation representation,
-        string pointer, string sourcePointer = "")
+        string pointer, CancellationToken token, string sourcePointer = "")
     {
-        var result = JsonNode.Parse(entity.GetRawText())!.AsObject();
+        var result = JsonObject.Create(entity)!;
         if (representation == FederationRepresentation.DocumentView)
         {
             if (!entity.TryGetProperty("self", out var self) || self.ValueKind != JsonValueKind.String)
             {
                 throw FederationJson.Invalid("A document-view entity must retain its self pointer.");
             }
-            DocumentViewNavigation.Rebase(result, parts, Model, pointer, sourcePointer);
+            DocumentViewNavigation.Rebase(result, parts, Model, pointer, sourcePointer,
+                fragmentBudget: _budget, validate: ValidateNavigationEntity, cancellationToken: token);
         }
         return result;
+
+        void ValidateNavigationEntity(JsonObject value, string[] path)
+        {
+            token.ThrowIfCancellationRequested();
+            _budget.ChargeWork();
+            var aliasResource = path.Length == 4 && value["meta"] is JsonObject nestedMeta &&
+                nestedMeta.ContainsKey("xref");
+            JsonNode? alias = null;
+            var aliasMeta = path.Length == 5 && value.TryGetPropertyValue("xref", out alias);
+            if (aliasResource || aliasMeta || (path.Length > parts.Length && value.ContainsKey("xid")))
+            {
+                CheckEmbeddedIdentity(value, path);
+            }
+            if (path.Length > parts.Length)
+            {
+                foreach (var (member, id) in ExpectedIds(path))
+                {
+                    if (value.TryGetPropertyValue(member, out var supplied))
+                    {
+                        CheckId(member, supplied is JsonValue jsonId && jsonId.TryGetValue<string>(out var text) ? text : null, id);
+                    }
+                }
+            }
+            var expected = sourcePointer;
+            for (var index = parts.Length; index < path.Length; index++)
+            {
+                _budget.ChargeWork(1L + path[index].Length);
+                expected += "/" + PointerToken(path[index]);
+            }
+            CheckPointer(value, "self", expected);
+            foreach (var collection in DocumentViewNavigation.Collections(Model, path))
+            {
+                _budget.ChargeWork(1L + collection.Length);
+                if (value.TryGetPropertyValue(collection, out var included))
+                {
+                    if (included is not JsonObject members)
+                    {
+                        throw FederationJson.Invalid("An inlined HTTP collection must be an object keyed by Core IDs.");
+                    }
+                    var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var member in members)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        _budget.ChargeWork(1L + member.Key.Length);
+                        if (!FederationSyntax.Id(member.Key) || !ids.Add(member.Key))
+                        {
+                            throw FederationJson.Invalid("An inlined HTTP collection contains an invalid or colliding Core ID.");
+                        }
+                    }
+                    var countName = collection + "count";
+                    if (value.TryGetPropertyValue(countName, out var declaredCount))
+                    {
+                        if (declaredCount is not JsonValue jsonCount || !jsonCount.TryGetValue<ulong>(out var count))
+                        {
+                            throw FederationJson.Invalid("An inlined HTTP collection count must be an unsigned integer.");
+                        }
+                        if (count != (ulong)members.Count)
+                        {
+                            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                                "An inlined HTTP collection count does not match the returned members.");
+                        }
+                    }
+                    CheckPointer(value, collection + "url", expected + "/" + PointerToken(collection));
+                }
+                else { CheckUninlinedNavigation(value, collection + "url"); }
+            }
+            if (path.Length == 4)
+            {
+                var meta = value["meta"] as JsonObject;
+                var versions = value["versions"] as JsonObject;
+                if (meta is not null)
+                {
+                    CheckPointer(value, "metaurl", expected + "/meta");
+                    if (versions is not null && meta["defaultversionid"] is JsonValue defaultId &&
+                        defaultId.TryGetValue<string>(out var id) && id is not null && versions.ContainsKey(id))
+                    {
+                        CheckPointer(meta, "defaultversionurl", expected + "/versions/" + PointerToken(id));
+                    }
+                    else if (versions is null || meta.ContainsKey("defaultversionid") ||
+                        !PointsToIncludedVersion(meta, versions, expected + "/versions/"))
+                    {
+                        CheckUninlinedNavigation(meta, "defaultversionurl");
+                    }
+                }
+                else { CheckUninlinedNavigation(value, "metaurl"); }
+            }
+            if (path.Length == 5 && parts.Length == 5) { CheckUninlinedNavigation(value, "defaultversionurl"); }
+            if (aliasResource && value["versions"] is JsonObject { Count: > 0 })
+            {
+                throw FederationJson.Invalid("A document-view alias cannot contain its target's Version metadata.");
+            }
+            if (!aliasMeta) { return; }
+            _ = ReadAliasTarget(alias is JsonValue json && json.TryGetValue<string>(out var target) ? target : null,
+                DocumentTreeFormat.Resource(Model, path));
+            foreach (var member in value)
+            {
+                token.ThrowIfCancellationRequested();
+                _budget.ChargeWork(1L + member.Key.Length);
+                if (DocumentViewNavigation.IsAliasTargetState(member.Key))
+                {
+                    throw FederationJson.Invalid("A document-view alias Meta cannot contain projected target state.");
+                }
+            }
+        }
+
+        bool PointsToIncludedVersion(JsonObject meta, JsonObject versions, string prefix)
+        {
+            if (meta["defaultversionurl"] is not JsonValue value || !value.TryGetValue<string>(out var link) ||
+                link is null || !link.StartsWith('#'))
+            {
+                return false;
+            }
+            var target = DocumentViewNavigation.DecodeFragment(link, _budget, token);
+            return target.StartsWith(prefix, StringComparison.Ordinal) && versions.ContainsKey(target[prefix.Length..]);
+        }
+
+        void CheckUninlinedNavigation(JsonObject owner, string member)
+        {
+            if (owner[member] is JsonValue value && value.TryGetValue<string>(out var link) &&
+                link is not null && link.StartsWith('#'))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    $"A document-view {member} pointer cannot reference a target omitted from the response.");
+            }
+        }
+
+        void CheckPointer(JsonObject owner, string member, string expected)
+        {
+            if (!owner.TryGetPropertyValue(member, out var value)) { return; }
+            if (value is not JsonValue json || !json.TryGetValue<string>(out var link) ||
+                link is null || !link.StartsWith('#') ||
+                (link != "#" + expected && DocumentViewNavigation.DecodeFragment(link, _budget, token) != expected))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    $"A document-view {member} pointer must identify its target at its position in the response.");
+            }
+        }
+
+        void CheckEmbeddedIdentity(JsonObject value, string[] path)
+        {
+            if (value["xid"] is JsonValue id && id.TryGetValue<string>(out var xid) && xid is not null)
+            {
+                _budget.ChargeWork(1L + xid.Length);
+                if (FederationSyntax.SameXid(xid, "/" + WirePath(path))) { return; }
+            }
+            throw FederationJson.Invalid("A document-view entity XID must match its source position.");
+        }
     }
 
     private static string PointerToken(string token) => token.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);

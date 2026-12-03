@@ -14,6 +14,9 @@ public sealed class OpcUaRegistryEventEventArgs(OpcUaRegistryEvent value) : Even
     public OpcUaRegistryEvent Value { get; } = value;
 }
 
+/// <summary>Describes a select clause that the Server did not accept.</summary>
+public sealed record OpcUaEventFilterFieldIssue(string FieldName, int FieldIndex, ServiceResult Result);
+
 /// <summary>Discovers xRegistry EventTypes and owns an OPC UA event Subscription.</summary>
 public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
 {
@@ -21,6 +24,8 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
     private const int MaxTypeDepth = 32;
     private const int MaxNotifierDepth = 64;
     private const uint MaxReferencesPerBrowse = 1000;
+    private const string CompanionNamespaceUri = "http://opcfoundation.org/UA/xRegistry/";
+    private const string CompanionEventType = "XRegistryEventType";
     private static readonly Lazy<ITelemetryContext> s_telemetry =
         new(() => DefaultTelemetry.Create(static _ => { }));
 
@@ -50,14 +55,27 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
 
     private readonly ManagedSession session;
     private readonly Subscription subscription;
-    private readonly MonitoredItem monitoredItem;
+    private readonly EventMonitoredItem monitoredItem;
     private readonly OpcUaRegistryEventDecoder decoder;
     private readonly object stopGate = new();
     private Task? stopTask;
     private uint remoteSubscriptionId;
+    private SessionOwner? remoteSubscriptionOwner;
+    private bool creationCompleted;
+    private IReadOnlyList<OpcUaEventFilterFieldIssue> filterIssues = [];
+
+    private sealed record SessionOwner(NodeId SessionId, NodeId AuthenticationToken);
+
+    private sealed class EventMonitoredItem(ITelemetryContext telemetry, MonitoredItemOptions options)
+        : MonitoredItem(telemetry, options)
+    {
+        public void RecordCreation(MonitoredItemCreateRequest request, MonitoredItemCreateResult result,
+            ArrayOf<DiagnosticInfo> diagnostics, ResponseHeader responseHeader) =>
+            SetCreateResult(request, result, 0, diagnostics, responseHeader);
+    }
 
     private OpcUaRegistryEventSubscription(ManagedSession session, Subscription subscription,
-        MonitoredItem monitoredItem, OpcUaRegistryEventDecoder decoder)
+        EventMonitoredItem monitoredItem, OpcUaRegistryEventDecoder decoder)
     {
         this.session = session;
         this.subscription = subscription;
@@ -71,6 +89,9 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
 
     /// <summary>Raised when a subscription notification cannot be decoded.</summary>
     public event EventHandler<Exception>? NotificationFailed;
+
+    /// <summary>Optional event fields rejected by the Server when the MonitoredItem was created.</summary>
+    public IReadOnlyList<OpcUaEventFilterFieldIssue> FilterIssues => filterIssues;
 
     /// <summary>Discovers declared xRegistry EventTypes across the notifier hierarchy and ObjectType supertypes.</summary>
     public static async ValueTask<IReadOnlyDictionary<NodeId, string>> DiscoverEventTypesAsync(
@@ -110,7 +131,7 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
                 "The selected OPC UA Object does not support event subscriptions.");
         }
 
-        var discovered = new Dictionary<NodeId, string>();
+        var discovered = new EventTypeCatalog();
         var pendingNotifiers = new Queue<(NodeId Node, int Depth)>();
         var visitedNotifiers = new HashSet<NodeId>();
         budget.ChargeNotifier();
@@ -161,12 +182,20 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
             }
         }
 
-        if (discovered.Count == 0)
+        if (discovered.CanonicalTypes.Count == 0)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "The notifier hierarchy declares no recognized xRegistry EventTypes.");
         }
-        return discovered;
+        return discovered.CanonicalTypes;
+    }
+
+    private sealed class EventTypeCatalog
+    {
+        public Dictionary<NodeId, string> CanonicalTypes { get; } = [];
+        public Dictionary<NodeId, string> NamesByNode { get; } = [];
+        public Dictionary<string, NodeId> NodesByName { get; } = new(StringComparer.Ordinal);
+        public NodeId BaseType { get; set; } = NodeId.Null;
     }
 
     private sealed class DiscoveryBudget(int pages, int references, int notifiers)
@@ -191,7 +220,7 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
     }
 
     private static async ValueTask AddEventTypesForTypeHierarchyAsync(ISessionClient session,
-        NamespaceTable namespaceUris, NodeId typeDefinition, Dictionary<NodeId, string> discovered,
+        NamespaceTable namespaceUris, NodeId typeDefinition, EventTypeCatalog discovered,
         NodeId expectedSession, DiscoveryBudget budget, CancellationToken cancellationToken)
     {
         var visited = new HashSet<NodeId>();
@@ -216,19 +245,46 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
                 if (reference.BrowseName.Name is { } browseName &&
                     s_canonicalTypes.TryGetValue(browseName, out var canonicalType))
                 {
+                    if (reference.BrowseName.NamespaceIndex >= namespaceUris.Count)
+                    {
+                        throw new FederationException(FederationErrorCode.InvalidPackage,
+                            "An event BrowseName refers to an unknown namespace.");
+                    }
+                    if (!IsCompanionNamespace(namespaceUris, reference.BrowseName.NamespaceIndex))
+                    {
+                        continue;
+                    }
                     if (reference.NodeClass != NodeClass.ObjectType)
                     {
                         throw new FederationException(FederationErrorCode.InvalidPackage,
                             "A recognized GeneratesEvent declaration must identify an ObjectType.");
                     }
                     var eventTypeNode = ToLocalNodeId(namespaceUris, reference.NodeId);
-                    if (discovered.TryGetValue(eventTypeNode, out var existing) &&
-                        !string.Equals(existing, canonicalType, StringComparison.Ordinal))
+                    if (!IsCompanionNamespace(namespaceUris, eventTypeNode.NamespaceIndex))
                     {
                         throw new FederationException(FederationErrorCode.InvalidPackage,
-                            "One OPC UA EventType NodeId maps to multiple xRegistry event types.");
+                            "A companion EventType must have a NodeId in the companion namespace.");
                     }
-                    discovered[eventTypeNode] = canonicalType;
+                    if (discovered.NamesByNode.TryGetValue(eventTypeNode, out var existingName))
+                    {
+                        if (!string.Equals(existingName, browseName, StringComparison.Ordinal))
+                        {
+                            throw new FederationException(FederationErrorCode.InvalidPackage,
+                                "One OPC UA EventType NodeId has multiple companion BrowseNames.");
+                        }
+                        continue;
+                    }
+                    if (discovered.NodesByName.TryGetValue(browseName, out var existingNode) &&
+                        existingNode != eventTypeNode)
+                    {
+                        throw new FederationException(FederationErrorCode.InvalidPackage,
+                            "A companion EventType BrowseName identifies multiple NodeIds.");
+                    }
+                    await ValidateCompanionEventTypeAsync(session, namespaceUris, eventTypeNode,
+                        discovered, expectedSession, budget, cancellationToken).ConfigureAwait(false);
+                    discovered.NamesByNode.Add(eventTypeNode, browseName);
+                    discovered.NodesByName.Add(browseName, eventTypeNode);
+                    discovered.CanonicalTypes.Add(eventTypeNode, canonicalType);
                 }
             }
 
@@ -247,6 +303,50 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
             current = parents.Count == 0 ? NodeId.Null : ToLocalNodeId(namespaceUris, parents[0].NodeId);
         }
     }
+
+    private static async ValueTask ValidateCompanionEventTypeAsync(ISessionClient session,
+        NamespaceTable namespaceUris, NodeId eventType, EventTypeCatalog discovered, NodeId expectedSession,
+        DiscoveryBudget budget, CancellationToken cancellationToken)
+    {
+        var parents = await BrowseAllAsync(session, eventType, BrowseDirection.Inverse,
+            ReferenceTypeIds.HasSubtype, expectedSession, budget, cancellationToken).ConfigureAwait(false);
+        if (parents.Count != 1 || parents[0].NodeClass != NodeClass.ObjectType ||
+            !string.Equals(parents[0].BrowseName.Name, CompanionEventType, StringComparison.Ordinal) ||
+            !IsCompanionNamespace(namespaceUris, parents[0].BrowseName.NamespaceIndex))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "A companion EventType must have exactly one XRegistryEventType supertype.");
+        }
+        var baseType = ToLocalNodeId(namespaceUris, parents[0].NodeId);
+        if (!IsCompanionNamespace(namespaceUris, baseType.NamespaceIndex))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "XRegistryEventType must have a NodeId in the companion namespace.");
+        }
+        if (!discovered.BaseType.IsNull)
+        {
+            if (discovered.BaseType != baseType)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "Companion EventTypes identify different XRegistryEventType supertypes.");
+            }
+            return;
+        }
+
+        var baseParents = await BrowseAllAsync(session, baseType, BrowseDirection.Inverse,
+            ReferenceTypeIds.HasSubtype, expectedSession, budget, cancellationToken).ConfigureAwait(false);
+        if (baseParents.Count != 1 || baseParents[0].NodeClass != NodeClass.ObjectType ||
+            ToLocalNodeId(namespaceUris, baseParents[0].NodeId) != ObjectTypeIds.BaseEventType)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "XRegistryEventType must have exactly one BaseEventType supertype.");
+        }
+        discovered.BaseType = baseType;
+    }
+
+    private static bool IsCompanionNamespace(NamespaceTable namespaceUris, ushort index) =>
+        index < namespaceUris.Count &&
+        string.Equals(namespaceUris.GetString(index), CompanionNamespaceUri, StringComparison.Ordinal);
 
     /// <summary>Discovers EventTypes, creates a Reporting event MonitoredItem, and starts publishing.</summary>
     public static async ValueTask<OpcUaRegistryEventSubscription> CreateAsync(
@@ -269,8 +369,9 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
                 "Discovered xRegistry EventTypes do not share one namespace index.");
         }
 
-        var subscription = new Subscription(s_telemetry.Value, new SubscriptionOptions { PublishingEnabled = true });
-        var monitoredItem = new MonitoredItem(s_telemetry.Value, new MonitoredItemOptions
+        using var idReservation = connection.EventSubscriptionEngine.Reserve();
+        var subscription = new Subscription(s_telemetry.Value, new SubscriptionOptions { PublishingEnabled = false });
+        var monitoredItem = new EventMonitoredItem(s_telemetry.Value, new MonitoredItemOptions
         {
             StartNodeId = notifier,
             AttributeId = Attributes.EventNotifier,
@@ -278,10 +379,15 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
             Filter = CreateEventFilter(eventNamespace[0]),
         });
         var result = new OpcUaRegistryEventSubscription(connection.Session, subscription, monitoredItem, decoder);
-        subscription.AddItem(monitoredItem);
         try
         {
-            RequireSession(connection.Session, expectedSession);
+            var owner = CaptureSessionOwner(connection.Session);
+            if (owner.SessionId != expectedSession)
+            {
+                throw new FederationException(FederationErrorCode.Unavailable,
+                    "The OPC UA Session changed before creating the event Subscription.");
+            }
+            result.remoteSubscriptionOwner = owner;
         }
         catch
         {
@@ -297,30 +403,243 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
                 "The OPC UA Session rejected the event Subscription.");
         }
 
+        var creationAttempted = false;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            creationAttempted = true;
             await subscription.CreateAsync(cancellationToken).ConfigureAwait(false);
             result.remoteSubscriptionId = subscription.Id;
+            idReservation.Remember(result.remoteSubscriptionId);
+            result.RequireNotificationIdentity();
+            subscription.AddItem(monitoredItem);
+            await result.CreateMonitoredItemAsync(cancellationToken).ConfigureAwait(false);
+            result.RequireNotificationIdentity();
+            _ = await OpcUaSessionAdapter.InvokeAsync(async () =>
+            {
+                await subscription.SetPublishingModeAsync(true, cancellationToken).ConfigureAwait(false);
+                return true;
+            }).ConfigureAwait(false);
+            result.RequireNotificationIdentity();
+            var owner = result.RequireSubscriptionOwner();
+            // The SDK updates its local publishing state but does not expose an Uncertain result.
+            var confirmation = await OpcUaSessionAdapter.InvokeAsync(() => connection.Session.SetPublishingModeAsync(
+                new RequestHeader { AuthenticationToken = owner.AuthenticationToken }, true,
+                [result.remoteSubscriptionId], cancellationToken)).ConfigureAwait(false);
+            _ = OpcUaSessionAdapter.Single(confirmation.Results, static status => status,
+                confirmation.DiagnosticInfos, confirmation.ResponseHeader);
+            result.RequireNotificationIdentity();
+            Volatile.Write(ref result.creationCompleted, true);
             return result;
         }
         catch (Exception createFailure)
         {
             monitoredItem.Notification -= result.OnNotification;
+            var reusedId = createFailure.Data["OpcUa.SubscriptionIdReused"] is true;
+            if (result.remoteSubscriptionId == 0 && subscription.Created)
+            {
+                result.remoteSubscriptionId = subscription.Id;
+            }
+            if (result.remoteSubscriptionId != 0 && idReservation.IsPending)
+            {
+                idReservation.Remember(result.remoteSubscriptionId);
+            }
+            if (creationAttempted && result.remoteSubscriptionId == 0)
+            {
+                createFailure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] = true;
+            }
+            Exception reportedFailure = createFailure;
+            var native = createFailure switch
+            {
+                ServiceResultException direct => direct,
+                FederationException { InnerException: ServiceResultException mapped } => mapped,
+                _ => null,
+            };
+            if (cancellationToken.IsCancellationRequested &&
+                native?.StatusCode.CodeBits == StatusCodes.BadRequestInterrupted.CodeBits)
+            {
+                reportedFailure = new OperationCanceledException(
+                    "The Subscription creation request was cancelled.", createFailure, cancellationToken);
+                if (creationAttempted && result.remoteSubscriptionId == 0)
+                {
+                    reportedFailure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] = true;
+                }
+            }
             try
             {
-                _ = await connection.Session.RemoveSubscriptionAsync(subscription, CancellationToken.None)
-                    .ConfigureAwait(false);
+                if (reusedId)
+                {
+                    // The returned ID may still belong to another Subscription.
+                    result.DetachSubscription();
+                    subscription.Dispose();
+                }
+                else if (result.remoteSubscriptionId != 0)
+                {
+                    await result.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                else
+                {
+                    result.DetachSubscription();
+                    subscription.Dispose();
+                }
             }
             catch (Exception cleanupFailure)
             {
-                subscription.Dispose();
-                throw new AggregateException("Creating the OPC UA event Subscription failed and cleanup also failed.",
-                    createFailure, cleanupFailure);
+                if (reportedFailure is OperationCanceledException)
+                {
+                    reportedFailure.Data["OpcUa.SubscriptionCleanupFailure"] = cleanupFailure;
+                }
+                else
+                {
+                    reportedFailure = new AggregateException(
+                        "Creating the OPC UA event Subscription failed and cleanup also failed.",
+                        reportedFailure, cleanupFailure);
+                }
+                if (result.remoteSubscriptionId != 0 && !reusedId)
+                {
+                    reportedFailure.Data["OpcUa.SubscriptionId"] = result.remoteSubscriptionId;
+                    reportedFailure.Data["OpcUa.PendingSubscription"] = result;
+                }
             }
-            subscription.Dispose();
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(createFailure).Throw();
+            if (reusedId)
+            {
+                reportedFailure.Data["OpcUa.SubscriptionId"] = result.remoteSubscriptionId;
+                reportedFailure.Data["OpcUa.SubscriptionIdReused"] = true;
+                reportedFailure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] = true;
+            }
+            if (creationAttempted && result.remoteSubscriptionId == 0 &&
+                createFailure.Data.Contains("OpcUa.SubscriptionCreationOutcomeUnknown"))
+            {
+                reportedFailure.Data["OpcUa.SubscriptionCreationOutcomeUnknown"] = true;
+            }
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(reportedFailure).Throw();
             throw;
         }
+    }
+
+    private async ValueTask CreateMonitoredItemAsync(CancellationToken cancellationToken)
+    {
+        var owner = RequireSubscriptionOwner();
+        var filter = monitoredItem.Filter ?? throw new FederationException(FederationErrorCode.InvalidPackage,
+            "The OPC UA event MonitoredItem has no event filter.");
+        var request = new MonitoredItemCreateRequest
+        {
+            ItemToMonitor = new ReadValueId
+            {
+                NodeId = monitoredItem.ResolvedNodeId,
+                AttributeId = monitoredItem.AttributeId,
+                IndexRange = monitoredItem.IndexRange,
+                DataEncoding = monitoredItem.Encoding,
+            },
+            MonitoringMode = monitoredItem.MonitoringMode,
+            RequestedParameters = new MonitoringParameters
+            {
+                ClientHandle = monitoredItem.ClientHandle,
+                SamplingInterval = monitoredItem.SamplingInterval,
+                QueueSize = monitoredItem.QueueSize,
+                DiscardOldest = monitoredItem.DiscardOldest,
+                Filter = new ExtensionObject(filter),
+            },
+        };
+        var response = await OpcUaSessionAdapter.InvokeAsync(() => session.CreateMonitoredItemsAsync(
+            new RequestHeader { AuthenticationToken = owner.AuthenticationToken }, remoteSubscriptionId,
+            subscription.TimestampsToReturn, [request], cancellationToken)).ConfigureAwait(false);
+        var created = OpcUaSessionAdapter.Single(response.Results, static item => item.StatusCode,
+            response.DiagnosticInfos, response.ResponseHeader);
+        RequireNotificationIdentity();
+        filterIssues = ValidateFilterResult(created.FilterResult, decoder, session.MessageContext,
+            response.ResponseHeader);
+        monitoredItem.RecordCreation(request, created, response.DiagnosticInfos, response.ResponseHeader);
+        if (!monitoredItem.Status.Created)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The OPC UA event MonitoredItem was not created.");
+        }
+    }
+
+    internal static IReadOnlyList<OpcUaEventFilterFieldIssue> ValidateFilterResult(
+        ExtensionObject result, OpcUaRegistryEventDecoder decoder, IServiceMessageContext messageContext,
+        ResponseHeader? responseHeader)
+    {
+        ArgumentNullException.ThrowIfNull(decoder);
+        ArgumentNullException.ThrowIfNull(messageContext);
+        if (result.IsNull)
+        {
+            return [];
+        }
+        if (!result.TryGetValue<EventFilterResult>(out var eventResult, messageContext) ||
+            !MatchesFilterResultType(result.TypeId, eventResult, messageContext.NamespaceUris))
+        {
+            var failure = new FederationException(FederationErrorCode.InvalidPackage,
+                "The OPC UA event MonitoredItem returned an unexpected filter result type.");
+            failure.Data["OpcUa.EventFilterResult"] = result;
+            if (responseHeader is not null)
+            {
+                failure.Data["OpcUa.ResponseHeader"] = responseHeader;
+            }
+            throw failure;
+        }
+        var diagnostics = eventResult.SelectClauseDiagnosticInfos;
+        var where = eventResult.WhereClauseResult;
+        if (eventResult.SelectClauseResults.Count != OpcUaRegistryEventDecoder.EventFields.Length ||
+            (diagnostics.Count != 0 && diagnostics.Count != OpcUaRegistryEventDecoder.EventFields.Length) ||
+            where is null || where.ElementResults.Count != 0 || where.ElementDiagnosticInfos.Count != 0)
+        {
+            var failure = new FederationException(FederationErrorCode.InvalidPackage,
+                "The OPC UA event MonitoredItem returned a malformed filter result.");
+            failure.Data["OpcUa.EventFilterResult"] = eventResult;
+            if (responseHeader is not null)
+            {
+                failure.Data["OpcUa.ResponseHeader"] = responseHeader;
+            }
+            throw failure;
+        }
+
+        var issues = new List<OpcUaEventFilterFieldIssue>();
+        for (var index = 0; index < OpcUaRegistryEventDecoder.EventFields.Length; index++)
+        {
+            var status = eventResult.SelectClauseResults[index];
+            if (StatusCode.IsGood(status))
+            {
+                continue;
+            }
+            var detail = new ServiceResult(status, index, diagnostics, responseHeader?.StringTable ?? default);
+            var required = index < 7 || (index == 7 && decoder.RequiresEpoch) ||
+                (index == 8 && decoder.RequiresMetaEpoch);
+            if (required)
+            {
+                var failure = OpcUaSessionAdapter.StatusFailure(status, diagnostics, responseHeader,
+                    new ServiceResultException(detail));
+                failure.Data["OpcUa.EventFilterField"] = OpcUaRegistryEventDecoder.EventFields[index];
+                failure.Data["OpcUa.EventFilterFieldIndex"] = index;
+                failure.Data["OpcUa.EventFilterResult"] = eventResult;
+                throw failure;
+            }
+            issues.Add(new(OpcUaRegistryEventDecoder.EventFields[index], index, detail));
+        }
+        return issues.AsReadOnly();
+    }
+
+    private static bool MatchesFilterResultType(ExpandedNodeId actual, EventFilterResult expected,
+        NamespaceTable namespaceUris) =>
+        MatchesTypeId(actual, expected.TypeId, namespaceUris) ||
+        MatchesTypeId(actual, expected.BinaryEncodingId, namespaceUris) ||
+        MatchesTypeId(actual, expected.XmlEncodingId, namespaceUris);
+
+    private static bool MatchesTypeId(ExpandedNodeId actual, ExpandedNodeId expected, NamespaceTable namespaceUris)
+    {
+        if (actual.IsNull || expected.IsNull || actual.ServerIndex != 0 || expected.ServerIndex != 0)
+        {
+            return false;
+        }
+        if (actual == expected)
+        {
+            return true;
+        }
+        var actualLocal = ExpandedNodeId.ToNodeId(actual, namespaceUris, updateNamespaceTable: false);
+        var expectedLocal = ExpandedNodeId.ToNodeId(expected, namespaceUris, updateNamespaceTable: false);
+        return actualLocal is { IsNull: false } && expectedLocal is { IsNull: false } &&
+            actualLocal == expectedLocal;
     }
 
     /// <summary>Deletes the monitored item and Subscription from the Server.</summary>
@@ -342,39 +661,98 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
         monitoredItem.Notification -= OnNotification;
         try
         {
+            var owner = RequireSubscriptionOwner();
             if (subscription.Created)
             {
-                remoteSubscriptionId = subscription.Id;
+                if (subscription.Id != remoteSubscriptionId)
+                {
+                    throw new FederationException(FederationErrorCode.Unavailable,
+                        "The OPC UA Subscription was recreated before its original deletion was confirmed.");
+                }
             }
-            else if (remoteSubscriptionId != 0)
+            if (remoteSubscriptionId != 0)
             {
-                // SDK deletion clears Id even when the remote deletion fails.
                 var response = await OpcUaSessionAdapter.InvokeAsync(() => session.DeleteSubscriptionsAsync(
-                    new RequestHeader(), [remoteSubscriptionId], cancellationToken)).ConfigureAwait(false);
+                    new RequestHeader { AuthenticationToken = owner.AuthenticationToken },
+                    [remoteSubscriptionId], cancellationToken)).ConfigureAwait(false);
+                _ = RequireSubscriptionOwner();
                 _ = OpcUaSessionAdapter.Single(response.Results,
                     static status => status.CodeBits == StatusCodes.BadSubscriptionIdInvalid.CodeBits
                         ? StatusCodes.Good : status,
                     response.DiagnosticInfos, response.ResponseHeader);
+                if (subscription.Created && subscription.Id != remoteSubscriptionId)
+                {
+                    throw new FederationException(FederationErrorCode.Unavailable,
+                        "The OPC UA Subscription was recreated during deletion.");
+                }
             }
-            _ = await OpcUaSessionAdapter.InvokeAsync(async () =>
-                await session.RemoveSubscriptionAsync(subscription, cancellationToken).ConfigureAwait(false))
-                .ConfigureAwait(false);
+            DetachSubscription();
+            _ = RequireSubscriptionOwner();
             remoteSubscriptionId = 0;
+            remoteSubscriptionOwner = null;
         }
         catch (FederationException failure) when (cancellationToken.IsCancellationRequested &&
             failure.InnerException is ServiceResultException native &&
             native.StatusCode.CodeBits == StatusCodes.BadRequestInterrupted.CodeBits)
         {
-            monitoredItem.Notification += OnNotification;
+            if (Volatile.Read(ref creationCompleted))
+            {
+                monitoredItem.Notification += OnNotification;
+            }
             throw new OperationCanceledException("The Subscription deletion request was cancelled.",
                 failure, cancellationToken);
         }
         catch
         {
-            monitoredItem.Notification += OnNotification;
+            if (Volatile.Read(ref creationCompleted))
+            {
+                monitoredItem.Notification += OnNotification;
+            }
             throw;
         }
         subscription.Dispose();
+    }
+
+    private void DetachSubscription()
+    {
+        // Avoid an SDK deletion under a potentially different Session.
+        if (!session.RemoveTransferredSubscription(subscription))
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The OPC UA Subscription could not be removed from its Session.");
+        }
+    }
+
+    private SessionOwner RequireSubscriptionOwner()
+    {
+        var owner = remoteSubscriptionOwner;
+        if (owner is null || owner != CaptureSessionOwner(session))
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The OPC UA Session changed before Subscription deletion could be confirmed.");
+        }
+        return owner;
+    }
+
+    private static SessionOwner CaptureSessionOwner(ManagedSession session)
+    {
+        try
+        {
+            var first = session.SaveSessionConfiguration();
+            var second = session.SaveSessionConfiguration();
+            if (first.SessionId.IsNull || first.AuthenticationToken.IsNull ||
+                first.SessionId != second.SessionId || first.AuthenticationToken != second.AuthenticationToken)
+            {
+                throw new FederationException(FederationErrorCode.Unavailable,
+                    "The OPC UA Session identity is unavailable or changing.");
+            }
+            return new(first.SessionId, first.AuthenticationToken);
+        }
+        catch (ServiceResultException failure)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The OPC UA Session identity is unavailable.", innerException: failure);
+        }
     }
 
     /// <inheritdoc />
@@ -382,6 +760,10 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
 
     private void OnNotification(MonitoredItem item, MonitoredItemNotificationEventArgs args)
     {
+        if (!Volatile.Read(ref creationCompleted))
+        {
+            return;
+        }
         if (args.NotificationValue is not EventFieldList fields)
         {
             NotificationFailed?.Invoke(this, new InvalidOperationException(
@@ -393,7 +775,12 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
         bool recognized;
         try
         {
+            RequireNotificationIdentity();
             recognized = decoder.TryDecode(fields, out decoded);
+            if (recognized && decoded is not null)
+            {
+                RequireNotificationIdentity();
+            }
         }
         catch (FederationException exception)
         {
@@ -407,14 +794,19 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
         }
     }
 
+    private void RequireNotificationIdentity()
+    {
+        if (remoteSubscriptionOwner is not { } owner || owner != CaptureSessionOwner(session) ||
+            !subscription.Created || subscription.Id != remoteSubscriptionId)
+        {
+            throw new FederationException(FederationErrorCode.Unavailable,
+                "The OPC UA Session or Subscription changed after event discovery.");
+        }
+    }
+
     private static EventFilter CreateEventFilter(ushort eventNamespace)
     {
-        var fields = new[]
-        {
-            "EventId", "EventType", "SourceNode", "SourceName", "Time",
-            "SourceUrl", "Subject", "Epoch", "MetaEpoch", "Changed", "CorrelationId",
-        };
-        var selectClauses = fields.Select(name => new SimpleAttributeOperand(
+        var selectClauses = OpcUaRegistryEventDecoder.EventFields.Select(name => new SimpleAttributeOperand(
             ObjectTypeIds.BaseEventType,
             new QualifiedName(name, name is "EventId" or "EventType" or "SourceNode" or "SourceName" or "Time"
                 ? (ushort)0

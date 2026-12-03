@@ -37,7 +37,10 @@ public sealed class RegistryNumber : IEquatable<RegistryNumber>
     }
 
     /// <summary>Reads an exact number from an element without borrowing its storage.</summary>
-    public static RegistryNumber FromElement(JsonElement element, RegistryJsonLimits? limits = null)
+    public static RegistryNumber FromElement(JsonElement element, RegistryJsonLimits? limits = null) =>
+        FromElement(element, limits, chargeWork: null);
+
+    internal static RegistryNumber FromElement(JsonElement element, RegistryJsonLimits? limits, Action<long>? chargeWork)
     {
         if (element.ValueKind != JsonValueKind.Number)
         {
@@ -47,6 +50,7 @@ public sealed class RegistryNumber : IEquatable<RegistryNumber>
         limits ??= new RegistryJsonLimits();
         limits.Validate();
         var raw = element.GetRawText();
+        chargeWork?.Invoke(raw.Length);
         ValidateToken(raw, limits, "");
         var e = raw.IndexOfAny(['e', 'E']);
         var significandText = e < 0 ? raw : raw[..e];
@@ -88,6 +92,25 @@ public sealed class RegistryNumber : IEquatable<RegistryNumber>
     /// <summary>Compares mathematical values, ignoring spelling, negative zero and redundant decimal zeros.</summary>
     public bool Equals(RegistryNumber? other) =>
         other is not null && Significand == other.Significand && Exponent == other.Exponent;
+
+    internal int CompareNumeric(RegistryNumber other, Action<long> charge)
+    {
+        var sign = Significand.Sign.CompareTo(other.Significand.Sign);
+        if (sign != 0 || Significand.IsZero) { return sign; }
+
+        var left = BigInteger.Abs(Significand).ToString(CultureInfo.InvariantCulture);
+        var right = BigInteger.Abs(other.Significand).ToString(CultureInfo.InvariantCulture);
+        charge((long)left.Length + right.Length);
+        var magnitude = ((long)left.Length + Exponent).CompareTo((long)right.Length + other.Exponent);
+        if (magnitude == 0)
+        {
+            for (var index = 0; index < Math.Max(left.Length, right.Length) && magnitude == 0; index++)
+            {
+                magnitude = (index < left.Length ? left[index] : '0').CompareTo(index < right.Length ? right[index] : '0');
+            }
+        }
+        return magnitude * Significand.Sign;
+    }
 
     /// <inheritdoc />
     public override bool Equals(object? obj) => obj is RegistryNumber number && Equals(number);

@@ -166,6 +166,51 @@ public class CatalogServerPresetTests
             .GetProperty("registries").TryGetProperty("modelcompatiblewith", out _)).IsFalse();
     }
 
+    [Test]
+    public async Task CatalogDocumentViewRebasesNavigationWithoutRewritingRelationshipsOrExpandingAliases()
+    {
+        var engine = CreatePreset(false, new InMemoryRegistryPersistence());
+        const string target = "/categories/public/registries/target~one";
+        const string alias = "/categories/public/registries/alias";
+        await Send(engine, RegistryAction.Replace, target, """
+            {"xregurl":"https://target.example/registry",
+             "relationships":[{"type":"mirrors","target":"/categories/public/registries/alias"}]}
+            """);
+        await Send(engine, RegistryAction.Replace, alias, """
+            {"meta":{"xref":"/categories/public/registries/target~one"}}
+            """);
+
+        var partial = (await Send(engine, RegistryAction.Read, target, null,
+            new KeyValuePair<string, string?>("doc", null), new("inline", "meta"))).Metadata!.RootElement;
+        await Assert.That(partial.GetProperty("self").GetString()).IsEqualTo("#");
+        await Assert.That(partial.GetProperty("metaurl").GetString()).IsEqualTo("#/meta");
+        await Assert.That(partial.GetProperty("meta").GetProperty("defaultversionurl").GetString())
+            .IsEqualTo("https://registry.example/catalog" + target + "/versions/1");
+
+        var export = (await Send(engine, RegistryAction.Read, "/export")).Metadata!.RootElement;
+        var entries = export.GetProperty("categories").GetProperty("public").GetProperty("registries");
+        var ordinary = entries.GetProperty("target~one");
+        var aliasView = entries.GetProperty("alias");
+        const string pointer = "#/categories/public/registries/target~0one";
+        await Assert.That(ordinary.GetProperty("self").GetString()).IsEqualTo(pointer);
+        await Assert.That(ordinary.GetProperty("xid").GetString()).IsEqualTo(target);
+        await Assert.That(ordinary.TryGetProperty("xregurl", out _)).IsFalse();
+        await Assert.That(ordinary.GetProperty("meta").GetProperty("defaultversionurl").GetString())
+            .IsEqualTo(pointer + "/versions/1");
+        var current = ordinary.GetProperty("versions").GetProperty("1");
+        await Assert.That(current.GetProperty("self").GetString()).IsEqualTo(pointer + "/versions/1");
+        await Assert.That(current.GetProperty("relationships")[0].GetProperty("target").GetString()).IsEqualTo(alias);
+        await Assert.That(aliasView.GetProperty("xid").GetString()).IsEqualTo(alias);
+        await Assert.That(aliasView.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo(target);
+        await Assert.That(aliasView.TryGetProperty("versions", out _)).IsFalse();
+        await Assert.That(aliasView.TryGetProperty("xregurl", out _)).IsFalse();
+        foreach (var suffix in new[] { "/versions", "/versions/1" })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Read, alias + suffix, null,
+                new KeyValuePair<string, string?>("doc", null)), "cannot_doc_xref");
+        }
+    }
+
     private static RegistryEngine CreatePreset(bool all, IRegistryPersistence persistence) =>
         CreateEngine(all ? BuiltInRegistryModels.CompileAllForServer() :
             BuiltInRegistryModels.CompileForServer(RegistryModelKind.Registry), persistence);

@@ -30,6 +30,52 @@ public class RegistryConditionalPatchTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ActivatingBothConditionalDefinitionsRejectsTheWriteWithoutChangingState(bool reverse)
+    {
+        var engine = Create("""
+            {"groups":{"gs":{"singular":"g","attributes":{
+              "first":{"type":"string","ifvalues":{"on":{"siblingattributes":{"reading":"integer"}}}},
+              "second":{"type":"string","ifvalues":{"on":{"siblingattributes":{"reading":"integer"}}}}
+            }}}}
+            """);
+        const string path = "/gs/g";
+        await Send(engine, RegistryAction.Replace, path,
+            reverse ? """{"second":"on","reading":1}""" : """{"first":"on","reading":1}""");
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path,
+            reverse ? """{"first":"on","reading":2}""" : """{"second":"on","reading":2}"""), "invalid_attribute");
+        await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before);
+    }
+
+    [Test]
+    public async Task PatchResolvesChainedConditionalSiblingsFromRetainedDiscriminators()
+    {
+        var engine = Create("""
+            {
+              "groups":{"gs":{"singular":"g","attributes":{
+                "kind":{"type":"string","ifvalues":{"on":{"siblingattributes":{
+                  "phase":{"type":"string","ifvalues":{"ready":{"siblingattributes":{"extra":"integer"}}}}
+                }}}}
+              }}}
+            }
+            """);
+        const string path = "/gs/g";
+        await Send(engine, RegistryAction.Replace, path, """{"kind":"on","phase":"ready","extra":1}""");
+
+        await Send(engine, RegistryAction.Patch, path, """{"extra":2}""");
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(before.GetProperty("kind").GetString()).IsEqualTo("on");
+        await Assert.That(before.GetProperty("phase").GetString()).IsEqualTo("ready");
+        await Assert.That(before.GetProperty("extra").GetInt32()).IsEqualTo(2);
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, """{"extra":"invalid"}"""), "invalid_attribute");
+        await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before.GetRawText());
+    }
+
+    [Test]
     [Arguments("null")]
     [Arguments("\"not an integer\"")]
     [Arguments("""{"malformed":true}""")]

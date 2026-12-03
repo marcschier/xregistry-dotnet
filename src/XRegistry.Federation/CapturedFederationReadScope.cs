@@ -44,7 +44,9 @@ internal sealed class CapturedFederationReadScope
     {
         Check();
         _budget.ChargeRequest();
-        var result = await _source.ReadAsync(request, _token).ConfigureAwait(false);
+        var pending = _source.ReadAsync(request, _token);
+        var result = pending.IsCompletedSuccessfully ? pending.Result :
+            await pending.AsTask().WaitAsync(_token).ConfigureAwait(false);
         Check();
         if (result.Context != Context)
         {
@@ -61,6 +63,8 @@ internal sealed class CapturedFederationReadScope
 
     internal async ValueTask<JsonElement> MetadataAsync(FederationReadRequest request)
     {
+        Check();
+        _budget.CheckRemainingObjects(1);
         var result = await ReadAsync(request).ConfigureAwait(false);
         return Metadata(result.Metadata);
     }
@@ -69,10 +73,10 @@ internal sealed class CapturedFederationReadScope
     {
         Check();
         FederationJson.RequireObject(value);
+        _budget.CheckRemainingObjects(1);
         var count = Encoding.UTF8.GetByteCount(value.GetRawText());
         _budget.CheckObjectBytes(count);
-        _budget.ChargeBytes(count);
-        _budget.ChargeObject();
+        _budget.ReserveObject(count);
         RegistryJson parsed;
         try
         {

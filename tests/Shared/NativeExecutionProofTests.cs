@@ -32,8 +32,10 @@ public class NativeExecutionProofTests
             writer.WriteStartObject();
             writer.WriteBoolean("nativeAot", nativeAot);
             writer.WriteNumber("jitCompiledMethods", compiledMethods);
+            writer.WriteNumber("runtimeMajor", Environment.Version.Major);
             writer.WriteString("os", OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsLinux() ? "linux" : "other");
             writer.WriteString("processArchitecture", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
+            writer.WriteString("osArchitecture", RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant());
             writer.WriteEndObject();
             await writer.FlushAsync();
         }

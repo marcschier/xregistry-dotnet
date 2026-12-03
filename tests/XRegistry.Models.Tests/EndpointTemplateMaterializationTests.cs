@@ -181,6 +181,113 @@ public class EndpointTemplateMaterializationTests
     }
 
     [Test]
+    [Arguments("\u00A0", "%C2%A0")]
+    [Arguments("\uFFEF", "%EF%BF%AF")]
+    [Arguments("\U000E1000", "%F3%A1%80%80")]
+    public async Task UriTemplateLiteralsEncodePermittedUnicodeBeforeAndAfterExpressions(string literal, string encoded)
+    {
+        foreach (var before in new[] { true, false })
+        {
+            var input = UriTemplateWithLiteral(literal, before);
+            var authoredUri = input.RootElement.GetProperty("protocoloptions").GetProperty("endpoints")[0]
+                .GetProperty("uri").GetString();
+            EndpointDefinition.ValidateAuthored(input);
+            var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"name":"value"}"""));
+            var expected = before
+                ? "https://example.test/" + encoded + "/value"
+                : "https://example.test/value/" + encoded;
+
+            await Assert.That(result.GetProtocolOption("endpoints")[0].GetProperty("uri").GetString())
+                .IsEqualTo(expected);
+            await Assert.That(result.Authored.RootElement.GetProperty("protocoloptions").GetProperty("endpoints")[0]
+                .GetProperty("uri").GetString()).IsEqualTo(authoredUri);
+        }
+    }
+
+    [Test]
+    [Arguments("'")]
+    [Arguments("^")]
+    [Arguments("|")]
+    [Arguments("\uFDD0")]
+    [Arguments("\uFFF0")]
+    [Arguments("\uFFFD")]
+    [Arguments("\U000E0000")]
+    [Arguments("\U0010FFFE")]
+    public async Task UriTemplateLiteralsRejectDisallowedCharactersDuringMaterialization(string literal)
+    {
+        foreach (var before in new[] { true, false })
+        {
+            var input = UriTemplateWithLiteral(literal, before);
+            EndpointDefinition.ValidateAuthored(input);
+            var failure = await Assert.That(() => EndpointDefinition.Materialize(input,
+                RegistryJson.Parse("""{"name":"value"}"""))).Throws<RegistryException>()
+                ?? throw new InvalidOperationException("Expected a literal diagnostic.");
+
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_endpoint_template");
+            await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/uri");
+        }
+    }
+
+    [Test]
+    public async Task NonUriOptionLiteralsRemainUnrestrictedDuringExpansion()
+    {
+        var input = RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{"extension":"plain'^|%2\uFFF0/{name}"}}
+            """);
+        EndpointDefinition.ValidateAuthored(input);
+        var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"name":"a/b"}"""));
+
+        await Assert.That(result.GetProtocolOption("extension").GetString()).IsEqualTo("plain'^|%2\uFFF0/a%2Fb");
+        await Assert.That(result.Authored.RootElement.GetProperty("protocoloptions").GetProperty("extension").GetString())
+            .IsEqualTo("plain'^|%2\uFFF0/{name}");
+    }
+
+    [Test]
+    [Arguments("resourceuri")]
+    [Arguments("authorityuri")]
+    public async Task AuthorizationUriTemplatesUseTheSameUnicodeLiteralRules(string field)
+    {
+        var valid = AuthorizationTemplate(field, "\uFFEF");
+        var result = EndpointDefinition.Materialize(valid, RegistryJson.Parse("""{"name":"value"}"""));
+        await Assert.That(result.GetProtocolOption("authorization")[0].GetProperty(field).GetString())
+            .IsEqualTo("urn:example:%EF%BF%AF/value");
+
+        var invalid = AuthorizationTemplate(field, "\uFFF0");
+        EndpointDefinition.ValidateAuthored(invalid);
+        var failure = await Assert.That(() => EndpointDefinition.Materialize(invalid,
+            RegistryJson.Parse("""{"name":"value"}"""))).Throws<RegistryException>()
+            ?? throw new InvalidOperationException("Expected a literal diagnostic.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_endpoint_template");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/0/" + field);
+    }
+
+    [Test]
+    [Arguments("MQTT")]
+    [Arguments("MQTT/3.1.1")]
+    [Arguments("MQTT/5.0")]
+    public async Task MqttWillMessageTemplatesRejectDisallowedUnicodeLiterals(string protocol)
+    {
+        var input = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("usage");
+            writer.WriteStringValue("producer");
+            writer.WriteEndArray();
+            writer.WriteString("protocol", protocol);
+            writer.WriteStartObject("protocoloptions");
+            writer.WriteString("willmessage", "/messagegroups/g/messages/\uFFF0/{name}");
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        });
+        EndpointDefinition.ValidateAuthored(input);
+        var failure = await Assert.That(() => EndpointDefinition.Materialize(input,
+            RegistryJson.Parse("""{"name":"value"}"""))).Throws<RegistryException>()
+            ?? throw new InvalidOperationException("Expected a literal diagnostic.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_endpoint_template");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/willmessage");
+    }
+
+    [Test]
     [Arguments("""{"endpoints":[{"u{part}":"https://example.com"}]}""", "/protocoloptions/endpoints/0/u{part}")]
     [Arguments("""{"headers":[{"{part}":"X-A","value":"one"}]}""", "/protocoloptions/headers/0/{part}")]
     [Arguments("""{"authorization":[{"{part}":"SASL"}]}""", "/protocoloptions/authorization/0/{part}")]
@@ -203,5 +310,45 @@ public class EndpointTemplateMaterializationTests
             .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an incomplete literal percent triplet.");
         await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_endpoint_template");
         await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/uri");
+    }
+
+    private static RegistryJson AuthorizationTemplate(string field, string literal) =>
+        RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("usage");
+            writer.WriteStringValue("producer");
+            writer.WriteEndArray();
+            writer.WriteString("protocol", "HTTP");
+            writer.WriteStartObject("protocoloptions");
+            writer.WriteStartArray("authorization");
+            writer.WriteStartObject();
+            writer.WriteString("type", "OAuth2");
+            writer.WriteString(field, "urn:example:" + literal + "/{name}");
+            writer.WriteEndObject();
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        });
+
+    private static RegistryJson UriTemplateWithLiteral(string literal, bool before)
+    {
+        var uri = "https://example.test/" + (before ? literal + "/{name}" : "{name}/" + literal);
+        return RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartArray("usage");
+            writer.WriteStringValue("producer");
+            writer.WriteEndArray();
+            writer.WriteString("protocol", "HTTP");
+            writer.WriteStartObject("protocoloptions");
+            writer.WriteStartArray("endpoints");
+            writer.WriteStartObject();
+            writer.WriteString("uri", uri);
+            writer.WriteEndObject();
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        });
     }
 }

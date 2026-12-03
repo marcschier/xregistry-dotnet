@@ -1,26 +1,89 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using Newtonsoft.Json.Linq;
+using System.Text.Json;
 using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
 public static partial class WotJsonLdBaseResolver
 {
-    internal static async ValueTask<WotVersionResolutionRequest> ReadLocalReferenceRequirementsAsync(
+    private const string CompatibilityLineIri = "http://opcfoundation.org/UA/WoT-Binding/compatibilityLine";
+    internal static WotVersionResolutionRequest ReadLocalReferenceRequirements(
         WotResolvedDocument containing, WotAuthoredReferenceOccurrence reference, Uri documentUri,
         IReadOnlyDictionary<Uri, FederationDocument> capturedContexts, FederationReadBudget budget,
         CancellationToken cancellationToken)
+    {
+        CheckLocalOccurrence(reference);
+        var meanings = new Dictionary<(string Pointer, string Name), string?>();
+        var references = DiscoverExpandedReferences(containing.Document, documentUri, capturedContexts, budget,
+            cancellationToken, meanings: meanings);
+        return BuildLocalReferenceRequirements(containing, reference, references,
+            key => meanings.GetValueOrDefault(key), budget, cancellationToken);
+    }
+
+    internal static WotVersionResolutionRequest ReadExpandedLocalReferenceRequirements(WotCapturedDependencyNode node,
+        WotAuthoredReferenceOccurrence reference, FederationReadBudget budget, CancellationToken token)
+    {
+        CheckLocalOccurrence(reference);
+        var meanings = node.Inventory.ExpandedRequirementMeanings ??
+            throw FederationJson.Invalid("A captured local request requires replacement occurrence evidence.");
+        return BuildLocalReferenceRequirements(node.Document, reference, node.Inventory.OrdinaryReferences,
+            key => meanings.GetValueOrDefault(key), budget, token);
+    }
+
+    private static WotVersionResolutionRequest BuildLocalReferenceRequirements(WotResolvedDocument containing,
+        WotAuthoredReferenceOccurrence reference, IReadOnlyList<WotAuthoredReferenceOccurrence> references,
+        Func<(string Pointer, string Name), string?> readMeaning, FederationReadBudget budget, CancellationToken token)
+    {
+        var kind = ReadLocalReferenceKind(containing, reference, references, budget, token);
+        var root = ReadProjectionDocument(containing.Document, budget, token);
+        var pointer = reference.SourcePointer;
+        var occurrence = AuthoredObjectAtPointer(root, pointer, budget, token);
+        var floors = ReadExpandedFloors(occurrence, kind, ReadMeaning, budget, token);
+        var (minimum, minimumKind) = ReadMinimumVersion(floors, pointer);
+        string? line = null;
+        if (pointer.Length != 0)
+        {
+            foreach (var member in occurrence.EnumerateObject())
+            {
+                token.ThrowIfCancellationRequested();
+                var name = member.Name;
+                if (!name.StartsWith('@') && ReadMeaning(name) == CompatibilityLineIri)
+                {
+                    line = ReadCompatibilityLine(member.Value, pointer, line is not null);
+                }
+            }
+        }
+        return CreateLocalRequest(containing, kind, minimum, minimumKind, line);
+
+        string? ReadMeaning(string name)
+        {
+            budget.ChargeWork(1L + pointer.Length + name.Length);
+            return readMeaning((pointer, name));
+        }
+    }
+
+    private static void CheckLocalOccurrence(WotAuthoredReferenceOccurrence reference)
     {
         if (!reference.Target.IsDocumentLocal || reference.Operator is not ("tm:ref" or "td:ref"))
         {
             throw FederationJson.Invalid("A captured local request requires an ordinary document-local reference.");
         }
-        var contexts = ContextSnapshot(CaptureContextDocuments(capturedContexts, budget, cancellationToken));
-        var references = await DiscoverOrdinaryReferencesAsync(containing.Document, documentUri, contexts,
-            budget, cancellationToken).ConfigureAwait(false);
-        if (!references.Contains(reference))
+    }
+
+    private static WotReferenceTargetKind ReadLocalReferenceKind(WotResolvedDocument containing,
+        WotAuthoredReferenceOccurrence reference, IReadOnlyList<WotAuthoredReferenceOccurrence> references,
+        FederationReadBudget budget, CancellationToken token)
+    {
+        var found = false;
+        foreach (var occurrence in references)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (occurrence == reference) { found = true; break; }
+        }
+        if (!found)
         {
             throw FederationJson.Invalid("The local reference does not match an authored occurrence under captured contexts.");
         }
@@ -31,16 +94,14 @@ public static partial class WotJsonLdBaseResolver
             throw new RegistryException(new("invalid-floor", reference.SourcePointer,
                 "A local reference must have the containing document's WoT kind."));
         }
-        var root = await ParseDocumentAsync(containing.Document, budget, cancellationToken).ConfigureAwait(false);
-        var floors = await ReadAuthoredMinimumVersionsAsync(containing.Document, documentUri, root,
-            reference.SourcePointer, kind, contexts, budget, cancellationToken).ConfigureAwait(false);
-        var (minimum, minimumKind) = ReadMinimumVersion(floors, reference.SourcePointer);
-        var (line, _) = await ReadAuthoredSelectionMembersAsync(containing.Document, documentUri, root,
-            reference.SourcePointer, contexts, false, budget, cancellationToken).ConfigureAwait(false);
-        return new(containing.Version.WotId, kind, kind == WotReferenceTargetKind.ThingModel
+        return kind;
+    }
+
+    private static WotVersionResolutionRequest CreateLocalRequest(WotResolvedDocument containing, WotReferenceTargetKind kind,
+        string? minimum, WotMinimumVersionKind? minimumKind, string? line) =>
+        new(containing.Version.WotId, kind, kind == WotReferenceTargetKind.ThingModel
             ? WotReferenceOperator.ThingModel : WotReferenceOperator.ThingDescription, minimum, minimumKind,
             IsDocumentLocal: true) { CompatibilityLine = line };
-    }
 
     /// <summary>Derives a SemVer resolution request from an authored ordinary reference or dependency link.</summary>
     /// <remarks>
@@ -50,14 +111,12 @@ public static partial class WotJsonLdBaseResolver
     /// use ReadReferenceRequirementsAsync for mixed-profile targets. Deployed line selectors are retained
     /// for rejection by SemVer selection. An exact-Version URI association bypasses floor derivation.
     /// </remarks>
-    public static async ValueTask<WotVersionResolutionRequest> ReadSemVerReferenceRequirementsAsync(
+    public static ValueTask<WotVersionResolutionRequest> ReadSemVerReferenceRequirementsAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
         WotCapturedDependencyOccurrence dependency, IReadOnlyDictionary<Uri, FederationDocument> capturedContexts,
-        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
-    {
-        return await ReadReferenceRequirementsCoreAsync(document, documentUri, sourceKind, dependency,
-            capturedContexts, null, true, null, budget, cancellationToken).ConfigureAwait(false);
-    }
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default) =>
+        ReadStandaloneExpandedRequirementsAsync(document, documentUri, sourceKind, dependency, capturedContexts,
+            null, true, budget ?? new(), cancellationToken);
 
     /// <summary>Derives deployed and legacy reference requirements using independently captured target profiles.</summary>
     /// <remarks>
@@ -72,50 +131,207 @@ public static partial class WotJsonLdBaseResolver
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(capturedIdentities);
-        return ReadReferenceRequirementsCoreAsync(document, documentUri, sourceKind, dependency,
-            capturedContexts, capturedIdentities, false, null, budget, cancellationToken);
+        return ReadStandaloneExpandedRequirementsAsync(document, documentUri, sourceKind, dependency, capturedContexts,
+            capturedIdentities, false, budget ?? new(), cancellationToken);
     }
 
     /// <summary>Reads a projection source entry's profile-aware requirements and optional exact-byte digest pin.</summary>
-    /// <remarks>The returned digest pin uses the Registry digest spelling. It does not waive source requirements.</remarks>
-    public static async ValueTask<WotVersionResolutionRequest> ReadProjectionSourceRequirementsAsync(
+    /// <remarks>Requirements may be authored directly or under <c>@nest</c> on the same expanded source entry.
+    /// The returned digest pin uses Registry digest spelling and does not waive version requirements.</remarks>
+    public static ValueTask<WotVersionResolutionRequest> ReadProjectionSourceRequirementsAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
         WotProjectionSourceOccurrence source, IReadOnlyDictionary<Uri, FederationDocument> capturedContexts,
         WotCapturedUriIdentityIndex capturedIdentities, FederationReadBudget? budget = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(source);
-        ArgumentNullException.ThrowIfNull(capturedIdentities);
-        var readBudget = budget ?? new();
-        var sources = await DiscoverProjectionSourceReferencesAsync(document, documentUri, sourceKind,
-            capturedContexts, readBudget, cancellationToken).ConfigureAwait(false);
-        if (!sources.Contains(source))
-        {
-            throw FederationJson.Invalid("The supplied source does not match an authored projection manifest entry.");
-        }
-        var identity = capturedIdentities.ClassifyProjectionSource(source, readBudget, cancellationToken) ??
-            throw FederationJson.Invalid("A projection source cannot identify its containing plan.");
-        return await ReadReferenceRequirementsCoreAsync(document, documentUri, sourceKind,
-            new(source.Reference, identity), capturedContexts, capturedIdentities, false, source,
-            readBudget, cancellationToken).ConfigureAwait(false);
-    }
+        CancellationToken cancellationToken = default) =>
+        ReadStandaloneExpandedProjectionRequirementsAsync(document, documentUri, sourceKind, source, capturedContexts,
+            capturedIdentities, budget ?? new(), cancellationToken);
 
-    private static async ValueTask<WotVersionResolutionRequest> ReadReferenceRequirementsCoreAsync(
+    internal static ValueTask<WotVersionResolutionRequest> ReadDiscoveredProjectionRequirementsAsync(
+        WotResolvedDocument plan, WotProjectionSourceOccurrence source, WotCapturedResourceIdentity identity,
+        WotCapturedUriIdentityIndex identities, Dictionary<string, WotProjectionSourceMembers> meanings,
+        FederationReadBudget budget, CancellationToken token) =>
+        ReadExpandedRequirementsAsync(plan.Document, plan.Kind, new(source.Reference, identity),
+            source, identities, false, null, meanings, budget, token);
+
+    internal static ValueTask<WotVersionResolutionRequest> ReadExpandedInventoriedRequirementsAsync(
+        WotCapturedDependencyNode node, WotCapturedDependencyOccurrence dependency,
+        WotProjectionSourceOccurrence? projectionSource, WotCapturedUriIdentityIndex capturedIdentities,
+        bool readExactVersionRequirements, FederationReadBudget budget, CancellationToken token) =>
+        ReadExpandedRequirementsAsync(node.Document.Document, node.Document.Kind, dependency, projectionSource, capturedIdentities,
+            readExactVersionRequirements, node.Inventory, node.Inventory.ProjectionMemberMeanings, budget, token);
+
+    internal static ValueTask<WotVersionResolutionRequest> ReadStandaloneExpandedRequirementsAsync(
         FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
-        WotCapturedDependencyOccurrence dependency, IReadOnlyDictionary<Uri, FederationDocument> capturedContexts,
-        WotCapturedUriIdentityIndex? capturedIdentities, bool semVerOnly, WotProjectionSourceOccurrence? projectionSource,
-        FederationReadBudget? budget, CancellationToken cancellationToken)
+        WotCapturedDependencyOccurrence dependency, IReadOnlyDictionary<Uri, FederationDocument> contexts,
+        WotCapturedUriIdentityIndex? identities, bool semVerOnly, FederationReadBudget budget, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(documentUri);
         ArgumentNullException.ThrowIfNull(dependency);
         ArgumentNullException.ThrowIfNull(dependency.Reference);
         ArgumentNullException.ThrowIfNull(dependency.Target);
-        ArgumentNullException.ThrowIfNull(capturedContexts);
+        ArgumentNullException.ThrowIfNull(contexts);
         if (!Enum.IsDefined(sourceKind)) { throw new ArgumentOutOfRangeException(nameof(sourceKind)); }
+
+        var meanings = new Dictionary<(string Pointer, string Name), string?>();
+        var nestedLinkRequirements = new Dictionary<string, List<WotNestedLinkRequirement>>(StringComparer.Ordinal);
+        IReadOnlyList<WotAuthoredReferenceOccurrence>? links = null;
+        return ReadExpandedRequirementsAsync(document, sourceKind, dependency, null, identities, false, null, null,
+            budget, token, semVerOnly, ReadReferences, meanings, ReadStandaloneLinks, nestedLinkRequirements);
+
+        ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadReferences() =>
+            dependency.Reference.Operator is "tm:ref" or "td:ref"
+                ? ValueTask.FromResult(DiscoverExpandedReferences(document, documentUri, contexts, budget, token, meanings: meanings))
+                : ReadStandaloneLinks();
+
+        ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadStandaloneLinks() =>
+            ValueTask.FromResult(links ??= DiscoverExpandedLinkReferences(document, documentUri, sourceKind, contexts,
+                budget, token, meanings, nestedLinkRequirements));
+    }
+
+    internal static ValueTask<WotVersionResolutionRequest> ReadStandaloneExpandedProjectionRequirementsAsync(
+        FederationDocument document, Uri documentUri, WotReferenceTargetKind sourceKind,
+        WotProjectionSourceOccurrence source, IReadOnlyDictionary<Uri, FederationDocument> contexts,
+        WotCapturedUriIdentityIndex identities, FederationReadBudget budget, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(identities);
+        var meanings = new Dictionary<string, WotProjectionSourceMembers>(StringComparer.Ordinal);
+        var sources = DiscoverExpandedProjectionSources(document, documentUri, sourceKind, contexts, budget, meanings, token);
+        if (!sources.Contains(source))
+        {
+            throw FederationJson.Invalid("The supplied source does not match an authored projection manifest entry.");
+        }
+        var identity = identities.ClassifyProjectionSource(source, budget, token) ??
+            throw FederationJson.Invalid("A projection source cannot identify its containing plan.");
+        return ReadExpandedRequirementsAsync(document, sourceKind, new(source.Reference, identity),
+            source, identities, false, null, meanings, budget, token);
+    }
+
+    private static ValueTask<WotVersionResolutionRequest> ReadExpandedRequirementsAsync(FederationDocument document,
+        WotReferenceTargetKind sourceKind, WotCapturedDependencyOccurrence dependency, WotProjectionSourceOccurrence? projectionSource,
+        WotCapturedUriIdentityIndex? identities, bool readExactVersionRequirements, WotCapturedReferenceInventory? inventory,
+        Dictionary<string, WotProjectionSourceMembers>? projectionMeanings, FederationReadBudget budget, CancellationToken token,
+        bool semVerOnly = false, Func<ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>>>? readReferences = null,
+        Dictionary<(string Pointer, string Name), string?>? standaloneMeanings = null,
+        Func<ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>>>? readStandaloneLinks = null,
+        Dictionary<string, List<WotNestedLinkRequirement>>? standaloneNestedLinkRequirements = null)
+    {
+        JsonElement root = default;
+        var selectedPointer = dependency.Reference.SourcePointer;
+        WotProjectionSourceMembers? sourceMembers = null;
+        return BuildReferenceRequirementsAsync(sourceKind, dependency, identities, semVerOnly, projectionSource,
+            readExactVersionRequirements, readReferences, ReadRoot, ReadFloors, ReadLinks, ReadSelections, budget, token);
+
+        ValueTask<JsonElement> ReadRoot()
+        {
+            root = ReadProjectionDocument(document, budget, token);
+            return ValueTask.FromResult(root);
+        }
+
+        string? ReadMeaning(string pointer, string name)
+        {
+            if (projectionSource is not null && pointer == selectedPointer)
+            {
+                return ReadDiscoveredMemberMeaning(ProjectionMembers().Direct, name, budget);
+            }
+            budget.ChargeWork(1L + pointer.Length + name.Length);
+            if (inventory?.ExpandedRequirementMeanings is { } meanings)
+            {
+                return meanings.GetValueOrDefault((pointer, name));
+            }
+            return (standaloneMeanings ?? throw FederationJson.Invalid(
+                "A captured request requires replacement occurrence evidence.")).GetValueOrDefault((pointer, name));
+        }
+
+        ValueTask<List<(WotMinimumVersionKind Kind, JsonElement Value)>> ReadFloors(string pointer, WotReferenceTargetKind kind)
+        {
+            var floors = ReadExpandedFloors(AuthoredObjectAtPointer(root, pointer, budget, token), kind,
+                name => ReadMeaning(pointer, name), budget, token);
+            if (ReadNestedRequirements(pointer) is { } nested)
+            {
+                foreach (var member in nested)
+                {
+                    token.ThrowIfCancellationRequested();
+                    budget.ChargeWork();
+                    if (ReadMinimumVersionKind(member.Iri, kind) is { } mapped) { floors.Add((mapped, member.Value)); }
+                }
+            }
+            return ValueTask.FromResult(floors);
+        }
+
+        ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadLinks() =>
+            inventory is not null ? ValueTask.FromResult(inventory.Links) :
+            readStandaloneLinks?.Invoke() ?? throw FederationJson.Invalid(
+                "A captured type-link request requires a replacement link inventory.");
+
+        async ValueTask<(string? Line, string? Digest)> ReadSelections()
+        {
+            var (line, digest) = await ReadAuthoredSelectionMembersAsync(root, selectedPointer, projectionSource is not null,
+                budget, name => ValueTask.FromResult(ReadMeaning(selectedPointer, name)), token).ConfigureAwait(false);
+            if (ReadNestedRequirements(selectedPointer) is { } nested)
+            {
+                foreach (var member in nested)
+                {
+                    token.ThrowIfCancellationRequested();
+                    budget.ChargeWork();
+                    if (member.Iri == CompatibilityLineIri)
+                    {
+                        line = ReadCompatibilityLine(member.Value, selectedPointer, line is not null);
+                    }
+                    else if (projectionSource is not null && member.Iri == ProjectionVocabulary + "sourceDigest")
+                    {
+                        digest = ReadProjectionDigest(member.Value, digest is not null);
+                    }
+                }
+            }
+            return (line, digest);
+        }
+
+        WotProjectionSourceMembers ProjectionMembers()
+        {
+            if (sourceMembers is not null) { return sourceMembers; }
+            budget.ChargeWork(1L + selectedPointer.Length);
+            return sourceMembers = projectionMeanings?.GetValueOrDefault(selectedPointer) ??
+                throw FederationJson.Invalid("A captured request requires projection manifest evidence.");
+        }
+
+        List<WotNestedLinkRequirement>? ReadNestedRequirements(string pointer) =>
+            projectionSource is not null && pointer == selectedPointer ? ProjectionMembers().NestedRequirements :
+            projectionSource is null && dependency.Reference.Operator is not ("tm:ref" or "td:ref")
+                ? (inventory?.NestedLinkRequirements ?? standaloneNestedLinkRequirements)?.GetValueOrDefault(pointer)
+                : null;
+    }
+
+    private static List<(WotMinimumVersionKind Kind, JsonElement Value)> ReadExpandedFloors(
+        JsonElement occurrence, WotReferenceTargetKind kind, Func<string, string?> readMeaning,
+        FederationReadBudget budget, CancellationToken token)
+    {
+        var floors = new List<(WotMinimumVersionKind Kind, JsonElement Value)>();
+        foreach (var member in occurrence.EnumerateObject())
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            var name = member.Name;
+            if (!name.StartsWith('@') && ReadMinimumVersionKind(readMeaning(name), kind) is { } floor)
+            {
+                floors.Add((floor, member.Value));
+            }
+        }
+        return floors;
+    }
+
+    private static async ValueTask<WotVersionResolutionRequest> BuildReferenceRequirementsAsync(
+        WotReferenceTargetKind sourceKind, WotCapturedDependencyOccurrence dependency,
+        WotCapturedUriIdentityIndex? capturedIdentities, bool semVerOnly, WotProjectionSourceOccurrence? projectionSource,
+        bool readExactVersionRequirements, Func<ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>>>? readReferences,
+        Func<ValueTask<JsonElement>> readRoot, Func<string, WotReferenceTargetKind,
+            ValueTask<List<(WotMinimumVersionKind Kind, JsonElement Value)>>> readFloors,
+        Func<ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>>> readLinks,
+        Func<ValueTask<(string? Line, string? Digest)>> readSelections,
+        FederationReadBudget readBudget, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
-        var readBudget = budget ?? new();
-        var contexts = ContextSnapshot(CaptureContextDocuments(capturedContexts, readBudget, cancellationToken));
         var reference = dependency.Reference;
         var operation = reference.Operator switch
         {
@@ -151,46 +367,40 @@ public static partial class WotJsonLdBaseResolver
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "The SemVer requirement reader does not accept an incremental target.");
         }
-        if (projectionSource is null)
+        if (readReferences is not null)
         {
-            var authoredReferences = reference.Operator is "tm:ref" or "td:ref"
-                ? await DiscoverOrdinaryReferencesAsync(document, documentUri, contexts, readBudget, cancellationToken).ConfigureAwait(false)
-                : await DiscoverLinkReferencesAsync(document, documentUri, sourceKind, contexts, readBudget, cancellationToken).ConfigureAwait(false);
+            var authoredReferences = await readReferences().ConfigureAwait(false);
             if (!authoredReferences.Contains(reference))
             {
                 throw FederationJson.Invalid("The supplied reference does not match an authored occurrence under the captured contexts.");
             }
         }
-        if (projectionSource is null && dependency.Target.VersionId is { } exactVersion)
+        if (projectionSource is null && !readExactVersionRequirements &&
+            dependency.Target.VersionId is { } exactVersion)
         {
             return new(dependency.Target.WotId, targetKind, operation, VersionIdPin: exactVersion);
         }
-        var root = await ParseDocumentAsync(document, readBudget, cancellationToken).ConfigureAwait(false);
-        var occurrence = ObjectAtPointer(root, reference.SourcePointer, readBudget, cancellationToken);
-        if (occurrence[reference.PropertyName] is not JValue { Type: JTokenType.String } href ||
-            href.Value<string>() != reference.Href)
+        var root = await readRoot().ConfigureAwait(false);
+        var occurrence = AuthoredObjectAtPointer(root, reference.AuthoredMemberObjectPointer, readBudget, cancellationToken);
+        if (!occurrence.TryGetProperty(reference.PropertyName, out var href) ||
+            href.ValueKind != JsonValueKind.String || !href.ValueEquals(reference.Href))
         {
             throw FederationJson.Invalid("The reference requirement does not match the captured authored occurrence.");
         }
 
-        ValueTask<List<(WotMinimumVersionKind Kind, JToken Value)>> FloorsAsync(string pointer) =>
-            ReadAuthoredMinimumVersionsAsync(document, documentUri, root, pointer, targetKind,
-                contexts, readBudget, cancellationToken);
-
-        var selectedFloors = await FloorsAsync(reference.SourcePointer).ConfigureAwait(false);
+        var selectedFloors = await readFloors(reference.SourcePointer, targetKind).ConfigureAwait(false);
         var typeLinkCount = 1;
         var allTypeLinksHaveFloor = true;
         string? implicitFloor = null;
         if (operation == WotReferenceOperator.ThingModelTypeLink)
         {
-            JToken? authoredModel = null;
+            var authoredModel = default(JsonElement);
             if (profile == WotVersionProfile.SemVer &&
-                root["version"] is JObject version && version.TryGetValue("model", out var model))
+                root.TryGetProperty("version", out var version) && version.ValueKind == JsonValueKind.Object)
             {
-                authoredModel = model;
+                version.TryGetProperty("model", out authoredModel);
             }
-            var links = await DiscoverLinkReferencesAsync(document, documentUri, sourceKind, contexts,
-                readBudget, cancellationToken).ConfigureAwait(false);
+            var links = await readLinks().ConfigureAwait(false);
             typeLinkCount = 0;
             var semVerLinks = new List<WotAuthoredReferenceOccurrence>();
             foreach (var link in links)
@@ -210,68 +420,54 @@ public static partial class WotJsonLdBaseResolver
             {
                 typeLinkCount++;
                 var floors = link.SourcePointer == reference.SourcePointer
-                    ? selectedFloors : await FloorsAsync(link.SourcePointer).ConfigureAwait(false);
+                    ? selectedFloors : await readFloors(link.SourcePointer, targetKind).ConfigureAwait(false);
                 allTypeLinksHaveFloor &= floors.Any(floor => floor.Kind == WotMinimumVersionKind.ThingModel);
             }
             if (profile == WotVersionProfile.SemVer && typeLinkCount == 0)
             {
                 throw FederationJson.Invalid("The supplied occurrence is not an authored SemVer TD type link.");
             }
-            if (authoredModel is not null && typeLinkCount > 1 && !allTypeLinksHaveFloor)
+            if (profile == WotVersionProfile.Incremental && typeLinkCount == 0)
+            {
+                // Incremental links do not enter the SemVer subset but still represent one type link.
+                typeLinkCount = 1;
+            }
+            if (authoredModel.ValueKind != JsonValueKind.Undefined && typeLinkCount > 1 && !allTypeLinksHaveFloor)
             {
                 throw new RegistryException(new("ambiguous-floor", reference.SourcePointer,
                     "Every type link requires its own TM floor when the TD has version.model and several type links."));
             }
-            if (authoredModel is not null)
+            if (authoredModel.ValueKind != JsonValueKind.Undefined)
             {
-                if (authoredModel.Type != JTokenType.String)
+                if (authoredModel.ValueKind != JsonValueKind.String)
                 {
                     throw new RegistryException(new("invalid-version", "/version/model",
                         "A TD's implicit model floor must be an authored string."));
                 }
-                implicitFloor = authoredModel.Value<string>()!;
+                implicitFloor = authoredModel.GetString();
             }
         }
         var (minimum, minimumKind) = ReadMinimumVersion(selectedFloors, reference.SourcePointer);
-        var (compatibilityLine, sourceDigest) = await ReadAuthoredSelectionMembersAsync(document, documentUri, root,
-            reference.SourcePointer, contexts, projectionSource is not null, readBudget, cancellationToken).ConfigureAwait(false);
+        var (compatibilityLine, sourceDigest) = await readSelections().ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(dependency.Target.WotId, targetKind, operation, minimum, minimumKind, implicitFloor,
             typeLinkCount, allTypeLinksHaveFloor, DigestPin: sourceDigest) { CompatibilityLine = compatibilityLine };
     }
 
-    private static async ValueTask<List<(WotMinimumVersionKind Kind, JToken Value)>> ReadAuthoredMinimumVersionsAsync(
-        FederationDocument document, Uri documentUri, JObject root, string pointer, WotReferenceTargetKind targetKind,
-        IReadOnlyDictionary<Uri, FederationDocument> contexts, FederationReadBudget budget, CancellationToken token)
+    private static bool IsMinimumVersionIri(string? iri) => iri is "https://www.w3.org/2019/wot/tm#minVersion" or
+        "https://www.w3.org/2019/wot/td#minVersion" or "http://opcfoundation.org/UA/WoT-Binding/minVersion";
+
+    private static WotMinimumVersionKind? ReadMinimumVersionKind(string? iri, WotReferenceTargetKind targetKind) => iri switch
     {
-        var value = ObjectAtPointer(root, pointer, budget, token);
-        var floors = new List<(WotMinimumVersionKind Kind, JToken Value)>();
-        foreach (var member in value.Properties())
-        {
-            token.ThrowIfCancellationRequested();
-            budget.ChargeWork();
-            if (member.Name.StartsWith('@')) { continue; }
-            var iri = await ExpandMemberIriAsync(document, pointer, member.Name, documentUri, contexts,
-                budget, token).ConfigureAwait(false);
-            if (iri == "https://www.w3.org/2019/wot/tm#minVersion")
-            {
-                floors.Add((WotMinimumVersionKind.ThingModel, member.Value));
-            }
-            else if (iri == "https://www.w3.org/2019/wot/td#minVersion")
-            {
-                floors.Add((WotMinimumVersionKind.ThingDescription, member.Value));
-            }
-            else if (iri == "http://opcfoundation.org/UA/WoT-Binding/minVersion")
-            {
-                floors.Add((targetKind == WotReferenceTargetKind.ThingModel
-                    ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription, member.Value));
-            }
-        }
-        return floors;
-    }
+        "https://www.w3.org/2019/wot/tm#minVersion" => WotMinimumVersionKind.ThingModel,
+        "https://www.w3.org/2019/wot/td#minVersion" => WotMinimumVersionKind.ThingDescription,
+        "http://opcfoundation.org/UA/WoT-Binding/minVersion" => targetKind == WotReferenceTargetKind.ThingModel
+            ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription,
+        _ => null
+    };
 
     private static (string? Minimum, WotMinimumVersionKind? Kind) ReadMinimumVersion(
-        List<(WotMinimumVersionKind Kind, JToken Value)> floors, string pointer)
+        List<(WotMinimumVersionKind Kind, JsonElement Value)> floors, string pointer)
     {
         if (floors.Count > 1)
         {
@@ -280,50 +476,51 @@ public static partial class WotJsonLdBaseResolver
         }
         if (floors.Count == 0) { return (null, null); }
         var floor = floors[0];
-        if (floor.Value.Type != JTokenType.String)
+        if (floor.Value.ValueKind != JsonValueKind.String)
         {
             throw new RegistryException(new("invalid-version", pointer, "A minimum version must be an authored string."));
         }
-        return (floor.Value.Value<string>()!, floor.Kind);
+        return (floor.Value.GetString(), floor.Kind);
     }
 
-    private static async ValueTask<(string? Line, string? Digest)> ReadAuthoredSelectionMembersAsync(FederationDocument document,
-        Uri documentUri, JObject root, string pointer, IReadOnlyDictionary<Uri, FederationDocument> contexts,
-        bool projectionSource, FederationReadBudget budget, CancellationToken token)
+    private static async ValueTask<(string? Line, string? Digest)> ReadAuthoredSelectionMembersAsync(
+        JsonElement root, string pointer, bool projectionSource, FederationReadBudget budget,
+        Func<string, ValueTask<string?>> readMeaning, CancellationToken token)
     {
         string? line = null;
         string? sourceDigest = null;
-        var count = 0;
-        foreach (var member in ObjectAtPointer(root, pointer, budget, token).Properties())
+        foreach (var member in AuthoredObjectAtPointer(root, pointer, budget, token).EnumerateObject())
         {
             token.ThrowIfCancellationRequested();
             budget.ChargeWork();
             if (member.Name.StartsWith('@')) { continue; }
-            var iri = await ExpandMemberIriAsync(document, pointer, member.Name, documentUri,
-                contexts, budget, token).ConfigureAwait(false);
+            var iri = await readMeaning(member.Name).ConfigureAwait(false);
             if (projectionSource && iri == ProjectionVocabulary + "sourceDigest")
             {
-                if (sourceDigest is not null || member.Value.Type != JTokenType.String ||
-                    member.Value.Value<string>() is not { Length: 72 } digest ||
-                    !digest.StartsWith("sha-256:", StringComparison.Ordinal) ||
-                    digest.AsSpan(8).ContainsAnyExcept("0123456789abcdef".AsSpan()))
-                {
-                    throw FederationJson.Invalid("A projection source requires one sha-256 digest with 64 lowercase hexadecimal digits.");
-                }
-                sourceDigest = "sha256:" + digest[8..];
+                sourceDigest = ReadProjectionDigest(member.Value, sourceDigest is not null);
                 continue;
             }
-            if (iri != "http://opcfoundation.org/UA/WoT-Binding/compatibilityLine" || pointer.Length == 0) { continue; }
-            count++;
-            if (count > 1 || member.Value.Type != JTokenType.String)
-            {
-                throw new RegistryException(new("invalid-line", pointer,
-                    "One reference can carry only one string-valued target compatibility line."));
-            }
-            line = member.Value.Value<string>()!;
+            if (iri != CompatibilityLineIri || pointer.Length == 0) { continue; }
+            line = ReadCompatibilityLine(member.Value, pointer, line is not null);
         }
         return (line, sourceDigest);
     }
+
+    private static string ReadProjectionDigest(JsonElement value, bool duplicate)
+    {
+        if (duplicate || value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: 72 } digest ||
+            !digest.StartsWith("sha-256:", StringComparison.Ordinal) ||
+            digest.AsSpan(8).ContainsAnyExcept("0123456789abcdef".AsSpan()))
+        {
+            throw FederationJson.Invalid("A projection source requires one sha-256 digest with 64 lowercase hexadecimal digits.");
+        }
+        return "sha256:" + digest[8..];
+    }
+
+    private static string ReadCompatibilityLine(JsonElement value, string pointer, bool duplicate) =>
+        !duplicate && value.ValueKind == JsonValueKind.String ? value.GetString()! :
+            throw new RegistryException(new("invalid-line", pointer,
+                "One reference can carry only one string-valued target compatibility line."));
 
     private static WotVersionProfile TargetProfile(WotCapturedResourceIdentity identity) =>
         identity.Source.Model is { } model ? WotRegistryProfiles.Read(model) :

@@ -51,6 +51,8 @@ public class OciDocumentTests
                 "dab7faf03ac8e7ea11f6ffa3db448d742432fc9ed09dcbc7ca3a5f97c5475bfa," +
                 "643cfb6ca41afe6c0440ce8b210987e7a3b90955b3596f2a1635c1a75f0d6768," +
                 "63495a05486a49c7877f949dcd602eddc40e848329a64d00d6bdc11b76ae7d79," +
+                "29bb2c1054f8a7a401d8294f111102190135910d0bd7e97f56652822d3e69373," +
+                "b8545a900728c0125fb092cdc5f2a8333cbc1a4596d7c2d95a088999ea31a3d7," +
                 "e562cc019db9f5cb554d77b7cdd6b0e0640c1fd7a045e36b1b164879a24ac87d");
         await Assert.That(tree.DisposedStreams).IsEqualTo(tree.Reads.Count);
         await snapshot.DisposeAsync();

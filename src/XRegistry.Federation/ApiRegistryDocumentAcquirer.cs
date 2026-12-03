@@ -40,11 +40,32 @@ public sealed class ApiAcquiredDocument
 /// <summary>Acquires exact or captured Core-default API Versions without dependency retrieval or invocation.</summary>
 public static class ApiRegistryDocumentAcquirer
 {
+    /// <summary>Acquires the API entity addressed by decoded tokens in a captured Registry document view.</summary>
+    /// <remarks>
+    /// Pass the decoded Registry pointer tokens from <c>ApiOperationReference.RegistryEntityPointer</c>.
+    /// The pointer must identify an included Resource or exact Version in the supplied immutable capture.
+    /// Resource pointers select that capture's Core default. Missing associated Document bytes are not
+    /// replaced by following navigation or Document URLs.
+    /// </remarks>
+    public static ValueTask<ApiAcquiredDocument> AcquireDocumentViewAsync(CapturedRegistryReadSource source,
+        IReadOnlyList<string> registryEntityPointer, FederationReadBudget? budget = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(registryEntityPointer);
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new();
+        var (xid, isResource) = source.ResolveApiEntityPointer(registryEntityPointer, budget, cancellationToken);
+        return isResource
+            ? AcquireDefaultAsync(source, xid, budget, cancellationToken: cancellationToken)
+            : AcquireAsync(source, xid, budget, cancellationToken: cancellationToken);
+    }
+
     /// <summary>Reads exact Version metadata and document bytes from one caller-authorized source.</summary>
     /// <remarks>
     /// The selected model must identify an API Group and document-bearing API Resource.
     /// Missing Versions and external descriptors never fall back to defaults or another source.
-    /// The result does not claim format validity, frozen dependencies or an inferred retrieval base.
+    /// The result does not claim format validity or frozen dependencies. Only retained retrieval evidence supplies a base.
     /// </remarks>
     public static async ValueTask<ApiAcquiredDocument> AcquireAsync(IFederationReadSource source,
         string versionXid, FederationReadBudget? budget = null, ApiExternalDocumentResolver? resolveExternal = null,
@@ -104,15 +125,18 @@ public static class ApiRegistryDocumentAcquirer
         var version = new FederationReadRequest(FederationOperation.Entity,
             resource.Target + "/versions/" + Uri.EscapeDataString(defaultId));
         var acquired = await AcquireVersionAsync(reads, version, budget, resolveExternal, cancellationToken).ConfigureAwait(false);
-        var after = await reads.MetadataAsync(metaRequest).ConfigureAwait(false);
-        if (DefaultVersion(after, metaRequest.Target, resource.Parts[3]) != defaultId)
+        var after = MetaEntity(await RecheckMetadataAsync(reads, metaRequest, cancellationToken).ConfigureAwait(false),
+            metaRequest.Target, resource.Parts[3]);
+        if (after.TryGetProperty("xref", out _) ||
+            !after.TryGetProperty("defaultversionid", out var currentDefault) ||
+            currentDefault.ValueKind != JsonValueKind.String || !currentDefault.ValueEquals(defaultId))
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "The API Resource default changed during acquisition.");
         }
         if (alias is not null)
         {
-            var rechecked = await reads.MetadataAsync(originalMeta).ConfigureAwait(false);
+            var rechecked = await RecheckMetadataAsync(reads, originalMeta, cancellationToken).ConfigureAwait(false);
             var currentAlias = Alias(rechecked, originalMeta.Target, originalId);
             if (currentAlias is null || !FederationSyntax.SameXid(currentAlias, alias))
             {
@@ -122,6 +146,22 @@ public static class ApiRegistryDocumentAcquirer
         }
         reads.Check();
         return acquired;
+    }
+
+    private static async ValueTask<JsonElement> RecheckMetadataAsync(CapturedFederationReadScope reads,
+        FederationReadRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await reads.MetadataAsync(request).ConfigureAwait(false);
+        }
+        catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Unavailable)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "Previously observed API metadata could not be rechecked after Document acquisition.",
+                exception.Diagnostic, exception);
+        }
     }
 
     private static JsonElement MetaEntity(JsonElement metadata, string metaXid, string apiId)
@@ -149,19 +189,19 @@ public static class ApiRegistryDocumentAcquirer
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "API alias chains are not supported during default acquisition.");
         }
-        var id = FederationJson.String(entity, "defaultversionid");
-        if (id.Length == 0)
+        if (!entity.TryGetProperty("defaultversionid", out var value) ||
+            value.ValueKind != JsonValueKind.String || !RegistryId.IsValid(value.GetString()))
         {
-            throw FederationJson.Invalid("API Resource Meta has an empty default Version identity.");
+            throw FederationJson.Invalid("API Resource Meta has no valid default Version ID.");
         }
-        return id;
+        return value.GetString()!;
     }
 
     private static void RequireApi(CapturedFederationReadScope reads, FederationReadRequest request)
     {
-        if (!reads.Model.Groups.TryGetValue(request.Parts[0], out var group) || group.Singular != "apigroup" ||
+        if (!reads.Model.Groups.TryGetValue(request.Parts[0], out var group) ||
             !group.Resources.TryGetValue(request.Parts[2], out var resource) ||
-            resource.Singular != "api" || !resource.HasDocument)
+            !RegistryMetadataValidator.IsApiResource(group, resource) || !resource.HasDocument)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "The selected Version is not a document-bearing API Resource in the captured model.");
@@ -191,22 +231,55 @@ public static class ApiRegistryDocumentAcquirer
         {
             throw FederationJson.FromCore(exception);
         }
+        var declaredMediaType = entity.TryGetProperty("contenttype", out _) ? FederationJson.String(entity, "contenttype") : null;
+        if (declaredMediaType is not null)
+        {
+            budget.ChargeWork(1L + declaredMediaType.Length);
+            if (!FederationJson.TryParseConcreteMediaType(declaredMediaType, out _))
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The selected API Version declares an invalid Document media type.");
+            }
+        }
+        reads.Check();
+        budget.CheckRemainingObjects(1);
         var result = await reads.ReadAsync(new(FederationOperation.Document, versionXid)).ConfigureAwait(false);
         var document = result.Document;
+        if (document is not null && entity.TryGetProperty("apiurl", out _))
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The API source returned local bytes for a Version that declares an external document URL.");
+        }
+        (long Size, string Sha256)? externalIntegrity = null;
         if (document is null)
         {
-            if (resolveExternal is null || result.ExternalDocument.ValueKind != JsonValueKind.Object)
+            if (result.ExternalDocument.ValueKind == JsonValueKind.Undefined)
             {
                 throw new FederationException(FederationErrorCode.Unavailable,
                     "The selected API Version has no acquired bytes; no external resolver is authorized.");
             }
             var descriptor = reads.Metadata(result.ExternalDocument);
-            var uri = ExternalUri(descriptor, entity);
+            var uri = ExternalUri(descriptor, entity, budget, cancellationToken);
+            externalIntegrity = DocumentTreeFormat.ExternalIntegrity(descriptor);
+            if (resolveExternal is null)
+            {
+                throw new FederationException(FederationErrorCode.Unavailable,
+                    "The selected API Version declares an external Document but no resolver is authorized.");
+            }
+            if (externalIntegrity is { } expected)
+            {
+                budget.CheckObjectBytes(expected.Size);
+                budget.CheckResultBytes(expected.Size);
+                budget.CheckRemainingBytes(expected.Size);
+            }
+            budget.CheckRemainingObjects(1);
             reads.Check();
             budget.ChargeRequest();
             try
             {
-                document = await resolveExternal(uri, cancellationToken).ConfigureAwait(false);
+                var acquisition = resolveExternal(uri, cancellationToken);
+                document = acquisition.IsCompletedSuccessfully ? acquisition.Result :
+                    await acquisition.AsTask().WaitAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (UnauthorizedAccessException exception)
             {
@@ -219,63 +292,179 @@ public static class ApiRegistryDocumentAcquirer
                 throw new FederationException(FederationErrorCode.Unavailable,
                     "The authorized external resolver did not acquire the selected API document.");
             }
-            if (!Uri.TryCreate(document.Origin, UriKind.Absolute, out var effective) || effective.Fragment.Length != 0)
+            ChargeDocument(document);
+            if (externalIntegrity is { } declared && document.Length != declared.Size)
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The acquired API document differs from its captured size.");
+            }
+            if (document.Origin is not { } origin)
             {
                 throw FederationJson.Invalid("An external API document must retain its effective absolute retrieval origin.");
             }
-            FederationJson.AbsoluteUri(document.Origin!);
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.ChargeWork(1L + 6L * origin.Length);
+            if (!Uri.TryCreate(origin, UriKind.Absolute, out var effective) || effective.Fragment.Length != 0)
+            {
+                throw FederationJson.Invalid("An external API document must retain its effective absolute retrieval origin.");
+            }
+            FederationJson.AbsoluteUri(origin);
+            if (DocumentUriReference.ReinterpretsIpv4Host(origin, effective))
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The external API origin cannot be represented without changing its host.");
+            }
+            if (document.Base is { } documentBase)
+            {
+                FederationJson.DocumentAbsoluteReference(documentBase, budget, cancellationToken);
+            }
+            document = document.WithBase(origin);
+            cancellationToken.ThrowIfCancellationRequested();
         }
-        if (entity.TryGetProperty("contenttype", out _) &&
-            !string.Equals(FederationJson.String(entity, "contenttype"), document.ContentType,
-                StringComparison.OrdinalIgnoreCase))
+        else
         {
-            throw new FederationException(FederationErrorCode.IntegrityError,
-                "The acquired API document media type differs from its selected metadata.");
+            ChargeDocument(document);
+            if (document.Base is { } retainedBase)
+            {
+                FederationJson.DocumentAbsoluteReference(retainedBase, budget, cancellationToken);
+            }
+            if (document.Origin is { } retainedOrigin)
+            {
+                FederationJson.DocumentAbsoluteReference(retainedOrigin, budget, cancellationToken);
+                document = document.WithBase(retainedOrigin);
+            }
         }
-        budget.CheckObjectBytes(document.Length);
-        budget.CheckResultBytes(document.Length);
-        budget.ChargeBytes(document.Length);
-        budget.ChargeObject();
+        if (declaredMediaType is not null)
+        {
+            if (!FederationJson.SameDocumentMediaType(declaredMediaType, document.ContentType, budget))
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The acquired API document media type differs from its selected metadata.");
+            }
+        }
+        else if (document.ContentType is { } contentType)
+        {
+            budget.ChargeWork(1L + contentType.Length);
+            if (!FederationJson.TryParseConcreteMediaType(contentType, out _))
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The acquired API document has an invalid media type.");
+            }
+        }
         budget.ChargeWork(document.Length);
         using var stream = document.OpenRead();
         var digest = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
         reads.Check();
-        return new(versionXid, format, "sha256:" + Convert.ToHexString(digest).ToLowerInvariant(),
-            reads.Context, document);
+        var sha256 = Convert.ToHexString(digest).ToLowerInvariant();
+        if (externalIntegrity is { } integrity && !string.Equals(sha256, integrity.Sha256, StringComparison.Ordinal))
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError,
+                "The acquired API document differs from its captured SHA-256 digest.");
+        }
+        if (!reads.Context.IsImmutable)
+        {
+            var observed = await RecheckMetadataAsync(reads, request, cancellationToken).ConfigureAwait(false);
+            var observedEntity = observed.TryGetProperty("entity", out var current) ? current : observed;
+            if (!FederationJson.EqualBounded(entity, observedEntity, budget, cancellationToken))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The API Version metadata changed during Document acquisition.");
+            }
+        }
+        return new(versionXid, format, "sha256:" + sha256, reads.Context, document);
+
+        void ChargeDocument(FederationDocument acquired)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.CheckObjectBytes(acquired.Length);
+            budget.CheckResultBytes(acquired.Length);
+            budget.ReserveObject(acquired.Length);
+        }
     }
 
-    private static Uri ExternalUri(JsonElement descriptor, JsonElement metadata)
+    private static Uri ExternalUri(JsonElement descriptor, JsonElement metadata, FederationReadBudget budget,
+        CancellationToken cancellationToken)
     {
         if (FederationJson.String(descriptor, "kind") != "external")
         {
             throw FederationJson.Invalid("An API external descriptor must declare kind external.");
         }
         var reference = FederationJson.String(descriptor, "uri");
-        if (FederationJson.String(metadata, "apiurl") != reference)
+        var metadataReference = FederationJson.String(metadata, "apiurl");
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + reference.Length + metadataReference.Length);
+        if (!string.Equals(metadataReference, reference, StringComparison.Ordinal))
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "The external API descriptor differs from its selected Version URL.");
         }
-        FederationJson.UriReference(reference);
-        Uri uri;
-        if (Uri.TryCreate(reference, UriKind.Absolute, out var absolute))
+        var isAbsolute = FederationJson.DocumentUrlReference(reference, budget, cancellationToken);
+        string? declaredBase = null;
+        if (descriptor.TryGetProperty("base", out _))
         {
-            uri = absolute;
+            declaredBase = FederationJson.String(descriptor, "base");
+            FederationJson.DocumentAbsoluteReference(declaredBase, budget, cancellationToken);
+        }
+        Uri uri;
+        if (isAbsolute)
+        {
+            uri = RepresentAbsolute(reference, budget, cancellationToken);
         }
         else
         {
-            var declaredBase = FederationJson.String(descriptor, "base");
-            var baseUri = FederationJson.AbsoluteUri(declaredBase);
-            if (!Uri.TryCreate(baseUri, reference, out var resolved))
+            if (declaredBase is null)
             {
-                throw FederationJson.Invalid("A relative external API URL requires an absolute captured base.");
+                throw FederationJson.Invalid("A relative external API URL requires an explicit base.");
             }
-            uri = resolved;
+            if (reference.StartsWith("//", StringComparison.Ordinal))
+            {
+                var separator = declaredBase.IndexOf(':');
+                budget.ChargeWork(1L + separator + reference.Length);
+                uri = RepresentAbsolute(declaredBase[..separator] + ":" + reference, budget, cancellationToken);
+            }
+            else
+            {
+                var baseUri = RepresentAbsolute(declaredBase, budget, cancellationToken);
+                budget.ChargeWork(1L + declaredBase.Length + reference.Length);
+                if (!DocumentUriReference.TryResolve(baseUri, reference, out var resolved) ||
+                    !string.Equals(baseUri.Scheme, resolved.Scheme, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(baseUri.IdnHost, resolved.IdnHost,
+                        DocumentUriReference.HasIpv6Scope(baseUri) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) ||
+                    baseUri.Port != resolved.Port)
+                {
+                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                        "The relative external API URL cannot be resolved without changing its captured authority.");
+                }
+                uri = resolved;
+            }
         }
+        cancellationToken.ThrowIfCancellationRequested();
         if (uri.Fragment.Length != 0)
         {
             throw FederationJson.Invalid("An external API retrieval URL cannot contain a fragment.");
         }
-        return FederationJson.AbsoluteUri(uri.AbsoluteUri);
+        var serialized = DocumentUriReference.Serialize(uri);
+        budget.ChargeWork(1L + 3L * serialized.Length);
+        var result = FederationJson.AbsoluteUri(serialized);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    private static Uri RepresentAbsolute(string value, FederationReadBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + 4L * value.Length);
+        var separator = value.IndexOf(':');
+        if (separator <= 0 || !Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
+            !Uri.IsWellFormedUriString(value, UriKind.Absolute) ||
+            !value.AsSpan(0, separator).Equals(uri.Scheme, StringComparison.OrdinalIgnoreCase) ||
+            DocumentUriReference.ReinterpretsIpv4Host(value, uri))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The external API URL cannot be represented for acquisition.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return uri;
     }
 }

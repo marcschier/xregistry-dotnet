@@ -37,17 +37,91 @@ public class SharedQuerySemanticsTests
     }
 
     [Test]
-    [Arguments("info.owner=JOE")]
-    [Arguments("info.reviewers[*]=steve")]
-    [Arguments("info.reviewers[1]=Steve")]
-    [Arguments("info.addresses['home.office'].state=ca")]
-    [Arguments("info.addresses[\"home.office\"].state=CA")]
-    [Arguments("info.addresses.*.state=ca")]
-    [Arguments("info.addresses['*'].state=ny")]
-    public async Task NormativeDotPathsElideRegistryIdsButKeepMapKeysAndArrayIndexes(string filter)
+    [Arguments("octets=AA==", "a")]
+    [Arguments("octets=aA==", "b")]
+    [Arguments("octets!=AA==", "b,c,d,e")]
+    [Arguments("octets=", "c")]
+    [Arguments("octets=null", "d,e")]
+    public async Task BinaryEqualityMatchesOctetsWithoutStringCollation(string filter, string expected)
+    {
+        var source = Groups();
+        source.Add("/fleets/a", """{"fleetid":"a","octets":"AA=="}""");
+        source.Add("/fleets/b", """{"fleetid":"b","octets":"aA=="}""");
+        source.Add("/fleets/c", """{"fleetid":"c","octets":""}""");
+        using var budget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(source, budget, filters: [filter], defaultSort: true))).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("octets=AB==")]
+    [Arguments("octets=A*")]
+    [Arguments("octets<AA==")]
+    public async Task BinaryFiltersRejectNoncanonicalLiteralsAndUnspecifiedOrdering(string filter)
     {
         using var budget = new RegistryQueryBudget();
-        await Assert.That(Ids(await Evaluate(Groups(), budget, filters: [filter]))).IsEqualTo("a");
+        await ExpectCode(() => Evaluate(Groups(), budget, filters: [filter]), "bad_filter");
+    }
+
+    [Test]
+    public async Task DefaultAndSecondaryIdOrderingUseTheSameCollationAsExplicitIdSorting()
+    {
+        var source = new MemoryQuerySource();
+        source.Add("/fleets/a-b", """{"fleetid":"a-b","rank":1}""");
+        source.Add("/fleets/a_b", """{"fleetid":"a_b","rank":1}""");
+        using var explicitBudget = new RegistryQueryBudget();
+        using var defaultBudget = new RegistryQueryBudget();
+        using var secondaryBudget = new RegistryQueryBudget();
+        using var descendingBudget = new RegistryQueryBudget();
+
+        var expected = Ids(await Evaluate(source, explicitBudget, sort: "fleetid"));
+        await Assert.That(Ids(await Evaluate(source, defaultBudget, defaultSort: true))).IsEqualTo(expected);
+        await Assert.That(Ids(await Evaluate(source, secondaryBudget, sort: "rank"))).IsEqualTo(expected);
+        await Assert.That(Ids(await Evaluate(source, descendingBudget, sort: "rank=desc")))
+            .IsEqualTo(string.Join(",", Enumerable.Reverse(expected.Split(','))));
+    }
+
+    [Test]
+    public async Task ConditionalBinaryAttributesDoNotFallBackToStringSorting()
+    {
+        var source = Groups();
+        source.Add("/fleets/a", """{"fleetid":"a","kind":"binary","when":"AA=="}""");
+        source.Add("/fleets/b", """{"fleetid":"b","kind":"text","when":"aA=="}""");
+        using var budget = new RegistryQueryBudget();
+
+        await ExpectCode(() => Evaluate(source, budget, sort: "when"), "bad_sort");
+        using var textBudget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(source, textBudget, filters: ["kind=text"], sort: "when"))).IsEqualTo("b");
+    }
+
+    [Test]
+    [Arguments("info.owner=JOE", "a")]
+    [Arguments("info.reviewers[*]=steve", "a")]
+    [Arguments("info.reviewers[1]=Steve", "a")]
+    [Arguments("info.addresses['home.office'].state=ca", "a")]
+    [Arguments("info.addresses[\"home.office\"].state=CA", "a")]
+    [Arguments("info.addresses.*.state=ca", "a")]
+    [Arguments("info.addresses['*'].state=ny", "a")]
+    [Arguments("info.addresses['*'].state=ca", "")]
+    [Arguments("info.addresses[*].state=ca", "")]
+    [Arguments("info.reviewers.*=steve", "")]
+    public async Task NormativeDotPathsElideRegistryIdsButKeepMapKeysAndArrayIndexes(string filter, string expected)
+    {
+        using var budget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(Groups(), budget, filters: [filter]))).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("info.addresses['1'].state=CA", true)]
+    [Arguments("info.addresses[\"1\"].state=CA", true)]
+    [Arguments("info.addresses[1].state=CA", false)]
+    [Arguments("info.reviewers[1]=Steve", true)]
+    [Arguments("info.reviewers['1']=Steve", false)]
+    public async Task QuotedNumericKeysNeverActAsArrayIndexes(string filter, bool matches)
+    {
+        var source = Groups();
+        source.Add("/fleets/a", """{"fleetid":"a","info":{"addresses":{"1":{"state":"CA"}},"reviewers":["Joe","Steve"]}}""");
+        using var budget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(source, budget, filters: [filter]))).IsEqualTo(matches ? "a" : "");
     }
 
     [Test]
@@ -70,11 +144,15 @@ public class SharedQuerySemanticsTests
     public async Task AndRequiresOneMatchingSubtreeWhileRepeatedFiltersUnionParentsAndLeaves()
     {
         var source = Tree();
+        source.Add("/fleets/a", """{"fleetid":"a","name":"match","rank":10}""");
         using var budget = new RegistryQueryBudget();
         var intersection = await Evaluate(source, budget, filters: ["items.name=match,items.rank=10"]);
         await Assert.That(Ids(intersection)).IsEqualTo("b");
         await Assert.That(intersection.Includes(RegistryPath.Parse("/fleets/b/items/z/versions/1"))).IsTrue();
         await Assert.That(intersection.Includes(RegistryPath.Parse("/fleets/a/items/y"))).IsFalse();
+
+        var local = await Evaluate(source, budget, path: "/fleets/a/items", filters: ["name=match"]);
+        await Assert.That(Ids(local)).IsEqualTo("x");
 
         var union = await Evaluate(source, budget, filters: ["fleetid=a", "items.itemid=z"]);
         await Assert.That(Ids(union)).IsEqualTo("a,b");
@@ -201,6 +279,24 @@ public class SharedQuerySemanticsTests
     }
 
     [Test]
+    [Arguments("name=a*b", "a,b")]
+    [Arguments("name!=a*b", "c,d,e")]
+    [Arguments("name<>a*b", "c,d,e")]
+    [Arguments("name=*", "a,b,c,d")]
+    [Arguments("name=a\\*b", "")]
+    public async Task StringValueWildcardsMatchZeroOrMoreCharactersAndDistinguishEmptyFromAbsent(string filter, string expected)
+    {
+        var source = Groups();
+        source.Add("/fleets/a", """{"fleetid":"a","name":"ab"}""");
+        source.Add("/fleets/b", """{"fleetid":"b","name":"axxb"}""");
+        source.Add("/fleets/c", """{"fleetid":"c","name":"other"}""");
+        source.Add("/fleets/d", """{"fleetid":"d","name":""}""");
+        source.Add("/fleets/e", """{"fleetid":"e"}""");
+        using var budget = new RegistryQueryBudget();
+        await Assert.That(Ids(await Evaluate(source, budget, filters: [filter]))).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("rank>=null", "bad_filter")]
     [Arguments("active=TRUE", "bad_filter")]
     [Arguments("info=non-scalar", "bad_filter")]
@@ -291,6 +387,102 @@ public class SharedQuerySemanticsTests
         {
             await Assert.That(source.DocumentReads.Count).IsEqualTo(0);
         }
+    }
+
+    [Test]
+    [Arguments("application/example")]
+    [Arguments("application/octet-stream")]
+    [Arguments("")]
+    public async Task DocumentFactsExposeValidJsonWithoutAMatchingTypeMap(string contentType)
+    {
+        var source = new MemoryQuerySource();
+        var metadata = contentType.Length == 0 ? """{"versionid":"1"}""" :
+            $$"""{"versionid":"1","contenttype":"{{contentType}}"}""";
+        source.Resource("/fleets/g/docs/r", """{"defaultversionid":"1"}""", metadata,
+            System.Text.Encoding.UTF8.GetBytes("""{"a":1}"""));
+        using var budget = new RegistryQueryBudget();
+
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs", ["doc.a=1"]))).IsEqualTo("r");
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs", ["docbase64=eyJhIjoxfQ=="]))).IsEqualTo("r");
+    }
+
+    [Test]
+    [Arguments("application/json")]
+    [Arguments("application/example")]
+    public async Task DocumentFactsUseExactBase64ForInvalidUnicodeJson(string contentType)
+    {
+        var source = new MemoryQuerySource();
+        var bytes = System.Text.Encoding.UTF8.GetBytes("""{"broken":"\ud800"}""");
+        source.Resource("/fleets/g/docs/r", """{"defaultversionid":"1"}""",
+            $$"""{"versionid":"1","contenttype":"{{contentType}}"}""", bytes);
+        using var budget = new RegistryQueryBudget();
+
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs", ["doc=null"]))).IsEqualTo("r");
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs",
+            ["docbase64=" + Convert.ToBase64String(bytes)]))).IsEqualTo("r");
+    }
+
+    [Test]
+    public async Task DocumentFactsUseTheDeclaredTextCharset()
+    {
+        var source = new MemoryQuerySource();
+        source.Resource("/fleets/g/docs/r", """{"defaultversionid":"1"}""",
+            """{"versionid":"1","contenttype":"text/plain; charset=iso-8859-1"}""",
+            System.Text.Encoding.Latin1.GetBytes("caf\u00e9"));
+        using var budget = new RegistryQueryBudget();
+
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs", ["doc=caf\u00e9"]))).IsEqualTo("r");
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs", ["docbase64=Y2Fm6Q=="]))).IsEqualTo("r");
+    }
+
+    [Test]
+    [Arguments("text/xml", "iso-8859-1", "iso-8859-1", false)]
+    [Arguments("text/xml; charset=iso-8859-1", "iso-8859-1", "utf-8", false)]
+    [Arguments("text/xml; charset=utf-8", "utf-16BE", "iso-8859-1", true)]
+    [Arguments("text/xml; charset=unknown-encoding", "utf-16", "iso-8859-1", true)]
+    [Arguments("text/xml", "utf-8", "1utf-8", false)]
+    [Arguments("text/xml", "utf-16", "1utf-8", false)]
+    public async Task DocumentFactsUseXmlEncodingPrecedence(
+        string contentType, string actualCharset, string declaredCharset, bool bom)
+    {
+        var source = new MemoryQuerySource();
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"fleets":{"singular":"fleet","resources":{
+              "docs":{"singular":"doc","typemap":{"text/xml":"string"}}}}}}
+            """));
+        var text = "<?xml version=\"1.0\" encoding=\"" + declaredCharset + "\"?><document>caf\u00e9</document>";
+        var encoding = System.Text.Encoding.GetEncoding(actualCharset);
+        var bytes = (bom ? encoding.GetPreamble() : Array.Empty<byte>()).Concat(encoding.GetBytes(text)).ToArray();
+        source.Resource("/fleets/g/docs/r", """{"defaultversionid":"1"}""",
+            $$"""{"versionid":"1","contenttype":"{{contentType}}"}""", bytes);
+        using var budget = new RegistryQueryBudget();
+
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs",
+            ["doc=*caf\u00e9*"], model: model))).IsEqualTo("r");
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs",
+            ["docbase64=" + Convert.ToBase64String(bytes)], model: model))).IsEqualTo("r");
+    }
+
+    [Test]
+    [Arguments("unknown-encoding")]
+    [Arguments("utf-16")]
+    public async Task DocumentFactsUseExactBase64ForUnsupportedOrContradictoryXmlEncodings(string declaredCharset)
+    {
+        var source = new MemoryQuerySource();
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"fleets":{"singular":"fleet","resources":{
+              "docs":{"singular":"doc","typemap":{"text/xml":"string"}}}}}}
+            """));
+        var text = "<?xml version=\"1.0\" encoding=\"" + declaredCharset + "\"?><document>text</document>";
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        source.Resource("/fleets/g/docs/r", """{"defaultversionid":"1"}""",
+            """{"versionid":"1","contenttype":"text/xml"}""", bytes);
+        using var budget = new RegistryQueryBudget();
+
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs", ["doc=null"], model: model)))
+            .IsEqualTo("r");
+        await Assert.That(Ids(await Evaluate(source, budget, "/fleets/g/docs",
+            ["docbase64=" + Convert.ToBase64String(bytes)], model: model))).IsEqualTo("r");
     }
 
     [Test]

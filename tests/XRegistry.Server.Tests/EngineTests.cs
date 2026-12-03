@@ -16,6 +16,39 @@ public class EngineTests
         """;
 
     [Test]
+    public async Task DiscoveryPeersKeepAuthoredUrlsAndDoNotTrackConfigurationMutations()
+    {
+        const string peer = "https://other.example/%7Ecatalog/";
+        var peers = new List<Uri> { new(peer), new(peer) };
+        var engine = WithDiscoveryPeers(peers);
+        peers.Clear();
+        var result = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/.xregistry")), Reader());
+        var advertised = result.Metadata!.RootElement.EnumerateObject().Single();
+        await Assert.That(advertised.Name).IsEqualTo("registries");
+        await Assert.That(advertised.Value.EnumerateArray().Select(static entry => entry.GetString())
+            .SequenceEqual([peer, peer])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("relative/path")]
+    [Arguments("https://fixture-user@example.test/registry")]
+    [Arguments("https://@example.test/registry")]
+    public async Task DiscoveryPeersRejectInvalidPublicAddresses(string peer)
+    {
+        await Assert.That(() => WithDiscoveryPeers([new(peer, UriKind.RelativeOrAbsolute)]))
+            .Throws<ArgumentException>();
+    }
+
+    private static RegistryEngine WithDiscoveryPeers(IReadOnlyList<Uri> peers) => new(new()
+    {
+        RegistryId = "test",
+        PublicRoot = new Uri("https://registry.example/catalog"),
+        Model = RegistryModel.Compile(RegistryJson.Parse(Model)),
+        AllowAnonymousReads = true,
+        DiscoveryRegistries = peers
+    }, new InMemoryRegistryPersistence(), new PermitPolicy());
+
+    [Test]
     public async Task RootCapabilitiesAndDiscoveryUseConfiguredPublicRoot()
     {
         var engine = Create();

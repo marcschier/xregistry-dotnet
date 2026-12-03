@@ -25,7 +25,14 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
     {
         try
         {
-            var schema = await LoadAsync(bytes, context.Options.DocumentUri?.AbsoluteUri ?? "", 1).ConfigureAwait(false);
+            var origin = "";
+            if (context.Options.DocumentUri is { } documentUri)
+            {
+                context.Work(1L + 3L * documentUri.OriginalString.Length);
+                origin = DocumentUriReference.ReinterpretsIpv4Host(documentUri.OriginalString, documentUri)
+                    ? documentUri.OriginalString : DocumentUriReference.Serialize(documentUri);
+            }
+            var schema = await LoadAsync(bytes, origin, 1).ConfigureAwait(false);
             CheckDependencyDepth(schema, [], 1);
             context.Work(CompilationWork());
             var schemas = new XmlSchemaSet { XmlResolver = null };
@@ -109,8 +116,7 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
         context.Node(depth);
         var separator = catalogOrigin ? -1 : uri.IndexOf('#');
         var documentUri = separator < 0 ? uri : uri[..separator];
-        var pointer = separator < 0 ? null : XmlSchemaFragment.Parse(
-            Uri.UnescapeDataString(uri[(separator + 1)..]), context, "$", "xsd.schema_fragment");
+        var pointer = catalogOrigin ? null : XmlSchemaFragment.ParseReference(uri, context);
         var preflighted = false;
         if (!_containers.TryGetValue((documentUri, catalogOrigin), out var container))
         {
@@ -165,6 +171,12 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
                 ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$", "reference.unresolved",
                     "An XML Schema import has no explicit location or namespace registration.");
             }
+            if (catalog || !reference.StartsWith('#') ||
+                declarations[index].AncestorsAndSelf().Any(static element =>
+                    element.Attribute(XNamespace.Xml + "base") is { Value.Length: > 0 }))
+            {
+                context.MarkContextDependentReference();
+            }
             var key = catalog ? reference : DependencyUri(declarations[index], reference, catalogOrigin ? "" : documentUri);
             if (!_schemas.TryGetValue((key, catalog), out var dependency))
             {
@@ -182,13 +194,18 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
 
     private string DependencyUri(XElement declaration, string reference, string origin)
     {
+        if (origin.Length != 0) { context.Work(1L + 3L * origin.Length); }
         Uri.TryCreate(origin, UriKind.Absolute, out var baseUri);
+        var reinterpretedHost = baseUri is not null &&
+            DocumentUriReference.ReinterpretsIpv4Host(origin, baseUri);
+        var hasXmlBase = false;
         foreach (var element in declaration.AncestorsAndSelf().Reverse())
         {
             if (element.Attribute(XNamespace.Xml + "base") is { } xmlBase)
             {
                 if (xmlBase.Value.Length == 0) { continue; }
-                var value = Resolve(xmlBase.Value, baseUri);
+                hasXmlBase = true;
+                var value = Resolve(xmlBase.Value, baseUri, ref reinterpretedHost);
                 if (!Uri.TryCreate(value, UriKind.Absolute, out baseUri))
                 {
                     ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$", "dependency.base",
@@ -196,11 +213,22 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
                 }
             }
         }
-        return Resolve(reference, baseUri, allowFragment: true);
-
-        string Resolve(string value, Uri? relativeTo, bool allowFragment = false)
+        var result = Resolve(reference, baseUri, ref reinterpretedHost, allowFragment: true);
+        if (reinterpretedHost)
         {
-            context.Work(value.Length + 1L);
+            if (!hasXmlBase && origin.Length != 0 && reference.StartsWith('#'))
+            {
+                context.Work(1L + origin.Length + reference.Length);
+                return origin + reference;
+            }
+            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$", "reference.unresolved",
+                "The schema dependency host cannot be represented without changing its authored identity.");
+        }
+        return result;
+
+        string Resolve(string value, Uri? relativeTo, ref bool changedHost, bool allowFragment = false)
+        {
+            context.Work(1L + 4L * value.Length);
             var separator = value.IndexOf('#');
             var documentPart = allowFragment && separator >= 0 ? value[..separator] : value;
             if (allowFragment && separator >= 0)
@@ -217,7 +245,8 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
                 "$", "dependency.uri", "A schema location must be a well-formed URI reference.");
             if (!value.StartsWith('/') && Uri.TryCreate(value, UriKind.Absolute, out var absolute))
             {
-                return absolute.AbsoluteUri;
+                changedHost = DocumentUriReference.ReinterpretsIpv4Host(value, absolute);
+                return DocumentUriReference.Serialize(absolute);
             }
             if (relativeTo is null)
             {
@@ -232,9 +261,13 @@ internal sealed class XmlSchemaSyntax(ValidationContext context)
                 }
                 return value;
             }
-            ValidationContext.Require(Uri.TryCreate(relativeTo, value, out var resolved), "$", "dependency.uri",
+            ValidationContext.Require(DocumentUriReference.TryResolve(relativeTo, value, out var resolved), "$", "dependency.uri",
                 "The schema dependency URI cannot be resolved against its containing base.");
-            return resolved.AbsoluteUri;
+            if (value.StartsWith("//", StringComparison.Ordinal))
+            {
+                changedHost = DocumentUriReference.ReinterpretsIpv4Host(value, resolved);
+            }
+            return DocumentUriReference.Serialize(resolved);
         }
     }
 

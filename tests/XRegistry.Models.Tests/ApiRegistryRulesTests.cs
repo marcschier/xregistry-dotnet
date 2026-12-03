@@ -10,6 +10,24 @@ namespace XRegistry.Models.Tests;
 public class ApiRegistryRulesTests
 {
     [Test]
+    [Arguments("application/json", RegistryDocumentFormat.Json)]
+    [Arguments("APPLICATION/JSON; charset=utf-8", RegistryDocumentFormat.Json)]
+    [Arguments("application/vnd.oai.openapi+json", RegistryDocumentFormat.Json)]
+    [Arguments("application/graphql", RegistryDocumentFormat.String)]
+    [Arguments("application/yaml", RegistryDocumentFormat.String)]
+    [Arguments("text/plain", RegistryDocumentFormat.String)]
+    [Arguments("text/vnd.example+json", RegistryDocumentFormat.Binary)]
+    [Arguments("application/octet-stream", RegistryDocumentFormat.Binary)]
+    public async Task ApiDocumentMediaTypesFollowCoreAndExplicitTypeMappings(
+        string contentType, RegistryDocumentFormat expected)
+    {
+        var model = BuiltInRegistryModels.Compile(RegistryModelKind.Api);
+        var resource = model.Groups["apigroups"].Resources["apis"];
+
+        await Assert.That(resource.ResolveDocumentFormat(contentType)).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("""{"format":""}""")]
     [Arguments("""{"format":"/3.1"}""")]
     [Arguments("""{"format":"OpenAPI/"}""")]
@@ -24,10 +42,44 @@ public class ApiRegistryRulesTests
     }
 
     [Test]
-    public async Task ApiGroupMayOmitFormat()
+    [Arguments("{}")]
+    [Arguments("""{"format":null}""")]
+    public async Task ApiGroupMayOmitFormat(string metadata)
     {
-        var input = RegistryJson.Parse("{}");
+        var input = RegistryJson.Parse(metadata);
         await Assert.That(() => RegistryDomainRules.ValidateApiGroupMetadata(input.RootElement)).ThrowsNothing();
+    }
+
+    [Test]
+    [Arguments("""{"format":false}""")]
+    [Arguments("""{"format":17}""")]
+    [Arguments("""{"format":[]}""")]
+    [Arguments("""{"format":{}}""")]
+    public async Task ApiGroupRejectsNonStringFormat(string metadata)
+    {
+        var input = RegistryJson.Parse(metadata);
+        var failure = await Assert.That(() => RegistryDomainRules.ValidateApiGroupMetadata(input.RootElement))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an API format diagnostic.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/format");
+    }
+
+    [Test]
+    [Arguments("""{"format":false}""")]
+    [Arguments("""{"format":17}""")]
+    [Arguments("""{"format":[]}""")]
+    [Arguments("""{"format":{}}""")]
+    [Arguments("""{"format":""}""")]
+    [Arguments("""{"format":"OpenAPI/"}""")]
+    public async Task ApiVersionRejectsInvalidOwningGroupFormat(string metadata)
+    {
+        var group = RegistryJson.Parse(metadata);
+        var version = RegistryJson.Parse("""{"format":"Thrift"}""");
+        var failure = await Assert.That(() =>
+            RegistryDomainRules.ValidateApiVersionMetadata(version.RootElement, group.RootElement))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an API format diagnostic.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/format");
     }
 
     [Test]
@@ -41,9 +93,11 @@ public class ApiRegistryRulesTests
     }
 
     [Test]
-    public async Task ApiVersionMayUseAnUnversionedFormatIdentifier()
+    [Arguments("{}")]
+    [Arguments("""{"format":null}""")]
+    public async Task ApiVersionMayUseAnUnversionedFormatIdentifier(string groupMetadata)
     {
-        var group = RegistryJson.Parse("{}");
+        var group = RegistryJson.Parse(groupMetadata);
         var version = RegistryJson.Parse("""{"format":"Thrift"}""");
 
         await Assert.That(() => RegistryDomainRules.ValidateApiVersionMetadata(version.RootElement, group.RootElement))
@@ -77,7 +131,25 @@ public class ApiRegistryRulesTests
     }
 
     [Test]
-    public async Task ApiGroupEqualsConstraintUsesCaseInsensitiveFormatComparison()
+    [Arguments("""{"format":" "}""")]
+    [Arguments("""{"format":"/3.1"}""")]
+    [Arguments("""{"format":"OpenAPI/"}""")]
+    [Arguments("""{"format":"OpenAPI/3.1/preview"}""")]
+    [Arguments("""{"format":"Open API/3.1"}""")]
+    [Arguments("""{"format":31}""")]
+    public async Task ApiVersionFormatMustBeAnIdentifier(string metadata)
+    {
+        var group = RegistryJson.Parse("{}");
+        var version = RegistryJson.Parse(metadata);
+        var failure = await Assert.That(() =>
+            RegistryDomainRules.ValidateApiVersionMetadata(version.RootElement, group.RootElement))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an API format diagnostic.");
+
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/format");
+    }
+
+    [Test]
+    public async Task ApiBuiltInModelUsesDomainFormatComparisonWithoutCoreEquals()
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Api);
         var group = model.Groups["apigroups"];
@@ -85,8 +157,10 @@ public class ApiRegistryRulesTests
         var groupMetadata = RegistryJson.Parse("""{"format":"OpenAPI/3.1"}""");
         var versionMetadata = RegistryJson.Parse("""{"format":"openapi/3.1"}""");
 
-        await Assert.That(() => RegistryMetadataValidator.ValidateGroupConstraints(
-            versionMetadata, group, resource, groupMetadata.RootElement)).ThrowsNothing();
+        await Assert.That(group.Constraints.ContainsKey("apis.format")).IsFalse();
+        await Assert.That(resource.Attributes["format"].MatchVersions).IsFalse();
+        await Assert.That(() => RegistryDomainRules.ValidateApiVersionMetadata(
+            versionMetadata.RootElement, groupMetadata.RootElement)).ThrowsNothing();
     }
 
     [Test]

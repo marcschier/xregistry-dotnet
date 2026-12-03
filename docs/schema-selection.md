@@ -138,7 +138,7 @@ are rejected; `+` is not converted to a space. JSON Pointer then interprets `~0`
 and `~1`, once. For example, `%252F` denotes the literal characters `%2F`, not a
 path separator. A colon separator may itself be percent-encoded after the exact
 Document prefix. An explicit empty local `:` suffix is invalid, not an omitted
-Avro suffix.
+Avro suffix. These checks do not validate the complete URI-reference grammar.
 
 ## Embedded Avro and Protobuf schemas
 
@@ -239,6 +239,15 @@ multiple is `Ambiguous`, and a single metadata node is `Invalid`. Non-global
 type/element selection is explicitly `Unsupported` (`selection.xsd_scope`).
 The returned XML `TypeName` is `{targetNamespace}Name`, or `Name` with no target
 namespace.
+
+When `Validation.DocumentUri` identifies a schema inside an XML container by a
+fragment, validation and structural selection both use that schema. The result
+retains the complete container. The schema fragment uses XML ID shorthand or
+`element()` and is separate from the structural XPath selector. When the
+acquisition reference also contains the schema fragment, set `DocumentReference`
+to that exact reference and append the structural path to it. Missing,
+duplicate or wrong-kind fragment targets prevent selection. This path has not
+yet been validated on the target runtimes and platforms.
 
 ## Dependencies, limits and cancellation
 

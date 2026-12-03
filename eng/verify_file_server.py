@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import http.client
 import json
 import os
@@ -99,31 +98,42 @@ class Server:
 
 
 def main() -> int:
+    from run_native_suites import digest, native_host, verify_managed_proof, verify_process
+    from specification.native_receipt import RIDS, require_native_proof
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--managed-control", type=Path)
+    parser.add_argument("--rid", choices=sorted(RIDS), help="Expected native host RID; defaults to this host.")
     args = parser.parse_args()
+    host = native_host()
+    rid = args.rid or host
+    if rid != host:
+        parser.error("The requested RID does not match the native host.")
     executable = args.server.resolve(strict=True)
     args.data_root.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=True)
     report = args.output / "evidence.json"
     report.write_text('{"status":"running","passed":0}\n', encoding="utf-8")
+    server_sha256 = digest(executable)
+    control_path = args.managed_control.resolve(strict=True) if args.managed_control is not None else None
+    control_sha256 = digest(control_path) if control_path is not None else None
     checks: list[str] = []
-    runtime = json.loads(subprocess.run(
+    runtime = require_native_proof(json.loads(subprocess.run(
         [str(executable), "--RuntimeInfo", "true"], capture_output=True, check=True, timeout=20,
-    ).stdout)
-    require(runtime.get("nativeAot") is True and type(runtime.get("jitCompiledMethods")) is int
-            and runtime["jitCompiledMethods"] == 0, "The server sample is not actually Native AOT.")
+    ).stdout))
+    verify_process(runtime, rid, "net10.0")
     checks.append("actual-native-runtime")
-    if args.managed_control is not None:
+    managed = None
+    if control_path is not None:
         managed = json.loads(subprocess.run(
-            ["dotnet", str(args.managed_control.resolve(strict=True)), "--RuntimeInfo", "true"],
+            ["dotnet", str(control_path), "--RuntimeInfo", "true"],
             capture_output=True, check=True, timeout=20,
         ).stdout)
-        require(managed.get("nativeAot") is False and managed.get("jitCompiledMethods", 0) > 0,
-                "The managed server control incorrectly claimed native execution.")
+        verify_managed_proof(managed)
+        verify_process(managed, rid, "net10.0")
         checks.append("jit-negative-control")
     with tempfile.TemporaryDirectory(prefix="xregistry-http-store-", dir=args.data_root.resolve()) as temporary:
         data = Path(temporary) / "primary"
@@ -228,10 +238,12 @@ def main() -> int:
             status, _, body = request(server.port, "GET", "/registry/dirs/group/files/resource/versions/v1")
             require(status == 200 and body == BINARY, "The independently reopened backup lost exact Document bytes.")
             checks.append("offline-backup-and-restore")
-    with executable.open("rb") as binary:
-        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    require(digest(executable) == server_sha256 and (control_path is None or digest(control_path) == control_sha256),
+            "The native server or its managed control changed during verification.")
     report.write_text(json.dumps({
-        "schemaVersion": 1, "status": "passed", "serverSha256": digest, "runtime": runtime,
+        "schemaVersion": 1, "status": "passed", "serverSha256": server_sha256,
+        "managedControlSha256": control_sha256,
+        "rid": rid, "runtime": runtime, "managedControlRuntime": managed,
         "passed": len(checks), "failed": 0, "checks": checks,
         "scope": "Native durable HTTP in explicit loopback demo; production TLS/auth are separately exercised by SampleHosting tests.",
     }, indent=2) + "\n", encoding="utf-8")

@@ -113,24 +113,33 @@ public class MessagePropertyDeclarationTests
         string Metadata(string name, string value) => new JsonObject
         {
             ["protocol"] = "HTTP",
-            ["protocoloptions"] = new JsonObject { ["query"] = new JsonObject { [name] = value } }
+            ["protocoloptions"] = new JsonObject
+            {
+                ["query"] = new JsonArray(new JsonObject { ["name"] = name, ["value"] = value })
+            }
         }.ToJsonString();
         await ExpectCode(() => Send(engine, RegistryAction.Replace, path, Metadata("description", "{+device}")), "invalid_attribute");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
         await Send(engine, RegistryAction.Replace, path, Metadata("description", "orders/{device}"));
         var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
-        foreach (var name in new[] { "description", "specurl", "type", "required" })
+        foreach (var (name, value) in new[]
         {
-            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, Metadata(name, "{device*}")), "invalid_attribute");
+            ("description", "{device*}"), ("specurl", "{device*}"), ("type", "{device*}"), ("required", "{device*}"),
+            ("{+name}", "orders")
+        })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, Metadata(name, value)), "invalid_attribute");
             await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
             await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
         }
         var restarted = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message, store);
         await Assert.That((await Send(restarted, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
         var updated = await Send(engine, RegistryAction.Patch, path, Metadata("required", "replies/{device}"));
-        await Assert.That(updated.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("query").GetProperty("required").GetString())
-            .IsEqualTo("replies/{device}");
+        var declaration = updated.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("query")[0];
+        await Assert.That(declaration.GetProperty("name").GetString()).IsEqualTo("required");
+        await Assert.That(declaration.GetProperty("value").GetString()).IsEqualTo("replies/{device}");
+        await Assert.That(declaration.GetProperty("required").GetBoolean()).IsFalse();
     }
 
     [Test]
@@ -246,7 +255,7 @@ public class MessagePropertyDeclarationTests
     }
 
     [Test]
-    public async Task OpaqueHttpQueryMapRejectsInvalidShapesAtomicallyAndRetainsLiteralValues()
+    public async Task OpaqueHttpQueryDeclarationsRejectInvalidShapesAtomicallyAndCompleteRequiredFlags()
     {
         using var packaged = BuiltInRegistryModels.LoadSource(RegistryModelKind.Message);
         var model = JsonNode.Parse(packaged.RootElement.GetRawText())!;
@@ -257,14 +266,19 @@ public class MessagePropertyDeclarationTests
         var engine = Create(model.ToJsonString(), store);
         const string path = "/messagegroups/g/messages/m";
         string Metadata(string query) => """{"protocol":"HTTP","protocoloptions":{"query":""" + query + "}}";
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, path, Metadata("[]")), "invalid_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, path, Metadata("""{"q":"x"}""")), "invalid_attribute");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
-        const string valid = """{"q":"","a~/b":"orders/{device}"}""";
-        var created = await Send(engine, RegistryAction.Replace, path, Metadata(valid));
-        await Assert.That(created.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("query").GetRawText()).IsEqualTo(valid);
+        var created = await Send(engine, RegistryAction.Replace, path,
+            Metadata("""[{"name":"q","value":""},{"name":"a~/b","value":"orders/{device}","required":true}]"""));
+        await Assert.That(created.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("query").GetRawText())
+            .IsEqualTo("""[{"name":"q","value":"","required":false},{"name":"a~/b","value":"orders/{device}","required":true}]""");
         var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
-        foreach (var invalid in new[] { "[]", """{"q":1}""", """{"q":false}""", """{"q":[]}""" })
+        foreach (var invalid in new[]
+        {
+            "{}", "[null]", """[{"value":"x"}]""", """[{"name":"q","value":1}]""", """[{"name":"q","value":false}]""",
+            """[{"name":"q","value":[]}]""", """[{"name":"q","required":"yes"}]"""
+        })
         {
             await ExpectCode(() => Send(engine, RegistryAction.Patch, path, Metadata(invalid)), "invalid_attribute");
             await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
@@ -274,8 +288,8 @@ public class MessagePropertyDeclarationTests
         await Assert.That((await Send(restarted, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
         var cleared = await Send(engine, RegistryAction.Patch, path, Metadata("null"));
         await Assert.That(cleared.Metadata!.RootElement.GetProperty("protocoloptions").TryGetProperty("query", out _)).IsFalse();
-        var restored = await Send(engine, RegistryAction.Patch, path, Metadata("{}"));
-        await Assert.That(restored.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("query").GetRawText()).IsEqualTo("{}");
+        var restored = await Send(engine, RegistryAction.Patch, path, Metadata("[]"));
+        await Assert.That(restored.Metadata!.RootElement.GetProperty("protocoloptions").GetProperty("query").GetRawText()).IsEqualTo("[]");
     }
 
     [Test]
@@ -576,7 +590,10 @@ public class MessagePropertyDeclarationTests
 
     [Test]
     [Arguments("""{"id":{"required":false}}""")]
+    [Arguments("""{"type":{"required":false}}""")]
+    [Arguments("""{"source":{"required":false}}""")]
     [Arguments("""{"specversion":{"value":"2.0"}}""")]
+    [Arguments("""{"specversion":{"type":"uritemplate","value":"1.0"}}""")]
     [Arguments("""{"time":{"type":"string","value":"text"}}""")]
     [Arguments("""{"subject":{"type":"integer","value":42}}""")]
     [Arguments("""{"BadName":{"value":"text"}}""")]

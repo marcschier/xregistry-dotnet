@@ -632,6 +632,145 @@ class CorrectionCaptureTests(CorrectionFixture):
                 self.assertEqual(self.snapshot(), before)
                 self.assertEqual(self.active()[first["path"]], first)
 
+    def test_same_case_recapture_reads_manifest_through_bounded_snapshot(self) -> None:
+        first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n")
+        self.history([first])
+        self.inputs({first["path"]: b"retained\n"})
+        manifest = self.root / tool.CORRECTIONS
+        read_bytes = Path.read_bytes
+
+        def reject_unbounded_manifest_read(path: Path) -> bytes:
+            if path == manifest:
+                raise AssertionError("Correction manifest read without a bound.")
+            return read_bytes(path)
+
+        with mock.patch.object(tool, "verify_corpus", return_value=self.lock), \
+                mock.patch.object(Path, "read_bytes", autospec=True,
+                                  side_effect=reject_unbounded_manifest_read):
+            status, _, stderr = self.run_capture("SPEC-004", [first["path"]])
+        self.assertEqual((status, stderr), (0, ""))
+
+    def test_same_case_recapture_rechecks_retained_bytes_after_history_validation(self) -> None:
+        original = b"prior correction\n"
+        replacement = b"other correction\n"
+        first = self.entry("SPEC-004", "tools/federation_examples.py", original)
+        self.history([first])
+        self.inputs({first["path"]: replacement})
+        manifest = self.root / tool.CORRECTIONS
+        before = manifest.read_bytes()
+        retained = self.root / first["file"]
+        validate = tool.validate_corrections
+        swapped = False
+
+        def replace_after_validation(*args, **kwargs):
+            nonlocal swapped
+            result = validate(*args, **kwargs)
+            if not swapped:
+                retained.write_bytes(replacement)
+                swapped = True
+            return result
+
+        with mock.patch.object(tool, "verify_corpus", return_value=self.lock), \
+                mock.patch.object(tool, "validate_corrections", side_effect=replace_after_validation):
+            status, stdout, stderr = self.run_capture("SPEC-004", [first["path"]])
+        self.assertTrue(swapped)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("Source hash mismatch", stderr)
+        self.assertEqual(retained.read_bytes(), replacement)
+        self.assertEqual(manifest.read_bytes(), before)
+
+    def test_same_case_recapture_rejects_manifest_changed_during_validation(self) -> None:
+        first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n")
+        self.history([first])
+        self.inputs({first["path"]: b"retained\n"})
+        manifest = self.root / tool.CORRECTIONS
+        concurrent = manifest.read_bytes() + b" "
+        validate = tool.validate_corrections
+        changed = False
+
+        def change_after_validation(*args, **kwargs):
+            nonlocal changed
+            result = validate(*args, **kwargs)
+            if not changed:
+                manifest.write_bytes(concurrent)
+                changed = True
+            return result
+
+        with mock.patch.object(tool, "verify_corpus", return_value=self.lock), \
+                mock.patch.object(tool, "validate_corrections", side_effect=change_after_validation):
+            status, stdout, stderr = self.run_capture("SPEC-004", [first["path"]])
+        self.assertTrue(changed)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("manifest changed during capture", stderr)
+        self.assertEqual(manifest.read_bytes(), concurrent)
+        self.assertEqual((self.root / first["file"]).read_bytes(), b"retained\n")
+
+    def test_capture_rejects_manifest_replaced_after_snapshot(self) -> None:
+        first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n")
+        document = self.history([first])
+        self.inputs({first["path"]: b"successor\n"})
+        before = self.snapshot()
+        manifest = self.root / tool.CORRECTIONS
+        original = manifest.read_bytes()
+        altered = copy.deepcopy(document)
+        altered["entries"][0]["reason"] = "Replacement history that was not captured."
+        replacement = tool.encoded(altered)
+        read_json_bytes = tool.read_json_bytes
+        bounded_reads = 0
+
+        def simulate_manifest_replacement(path: Path) -> bytes:
+            nonlocal bounded_reads
+            if path == manifest:
+                bounded_reads += 1
+                return replacement if bounded_reads > 1 else original
+            return read_json_bytes(path)
+
+        with mock.patch.object(tool, "verify_corpus", return_value=self.lock), \
+                mock.patch.object(tool, "read_json_bytes", side_effect=simulate_manifest_replacement):
+            status, stdout, stderr = self.run_capture("SPEC-005", [first["path"]])
+        self.assertGreaterEqual(bounded_reads, 2)
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("manifest changed during capture", stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_capture_parses_the_manifest_snapshot_not_a_replacement_read(self) -> None:
+        first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n")
+        document = self.history([first])
+        self.inputs({first["path"]: b"successor\n"})
+        manifest = self.root / tool.CORRECTIONS
+        original = manifest.read_bytes()
+        altered = copy.deepcopy(document)
+        altered["entries"][0]["reason"] = "Replacement history that was not captured."
+        replacement = tool.encoded(altered)
+        read_bytes = Path.read_bytes
+        read_json_bytes = tool.read_json_bytes
+        direct_reads = 0
+
+        def simulate_unbounded_read(path: Path) -> bytes:
+            nonlocal direct_reads
+            if path == manifest:
+                direct_reads += 1
+                return original
+            return read_bytes(path)
+
+        def simulate_manifest_replacement(path: Path) -> bytes:
+            if path == manifest:
+                return replacement if direct_reads else original
+            return read_json_bytes(path)
+
+        with mock.patch.object(tool, "verify_corpus", return_value=self.lock), \
+                mock.patch.object(Path, "read_bytes", autospec=True, side_effect=simulate_unbounded_read), \
+                mock.patch.object(tool, "read_json_bytes", side_effect=simulate_manifest_replacement):
+            status, _, stderr = self.run_capture("SPEC-005", [first["path"]])
+        self.assertEqual((status, stderr), (0, ""))
+        captured = tool.read_json(manifest)
+        self.assertEqual(captured["entries"][0], document["entries"][0])
+        self.assertEqual((self.root / first["file"]).read_bytes(), b"retained\n")
+        self.assertEqual((self.root / captured["entries"][1]["file"]).read_bytes(), b"successor\n")
+
     def test_changed_same_case_fails_without_replacing_manifest_or_artifact(self) -> None:
         for version in (1, 2):
             with self.subTest(version=version):
@@ -796,10 +935,15 @@ class CorrectionCaptureTests(CorrectionFixture):
         self.assertIn("manifest changed during capture", stderr)
         self.assertEqual(manifest.read_bytes(), concurrent_bytes)
         self.assertEqual((self.root / first["file"]).read_bytes(), b"retained\n")
-        self.assertFalse((self.root / tool.CORRECTED_SOURCES / "SPEC-005" / first["path"]).exists())
-        self.assertEqual(self.active()[first["path"]], first)
+        retained = tool.CORRECTED_SOURCES / "SPEC-005" / first["path"]
+        self.assertEqual((self.root / retained).read_bytes(), b"successor\n")
+        self.assertIn(retained.as_posix(), stderr)
+        self.assertIn("before recovery", stderr)
+        self.assertIn("unlisted files block subsequent verification", stderr)
+        with self.assertRaisesRegex(tool.SpecificationError, "unlisted"):
+            self.active()
 
-    def test_failed_manifest_publication_removes_only_new_artifacts(self) -> None:
+    def test_failed_manifest_publication_retains_new_artifacts_for_inspection(self) -> None:
         first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n", legacy=True)
         self.history([first], version=1)
         self.inputs({first["path"]: b"successor\n", "tools/new_helper.py": b"new\n"})
@@ -809,8 +953,110 @@ class CorrectionCaptureTests(CorrectionFixture):
 
         self.assertEqual(status, 1)
         self.assertIn("synthetic publication failure", stderr)
+        for path, data in ((first["path"], b"successor\n"), ("tools/new_helper.py", b"new\n")):
+            relative = tool.CORRECTED_SOURCES / "SPEC-005" / path
+            before[relative.as_posix()] = data
+            self.assertIn(relative.as_posix(), stderr)
+        self.assertIn("before recovery", stderr)
         self.assertEqual(self.snapshot(), before)
-        self.assertEqual(self.active()[first["path"]], first)
+        with self.assertRaisesRegex(tool.SpecificationError, "unlisted"):
+            self.active()
+
+    def test_capture_fsync_failure_retains_the_created_artifact(self) -> None:
+        path = "tools/new_helper.py"
+        self.inputs({path: b"new\n"})
+        with mock.patch.object(capture.os, "fsync", side_effect=OSError("synthetic sync failure")):
+            status, stdout, stderr = self.run_capture("SPEC-001", [path])
+
+        retained = tool.CORRECTED_SOURCES / "SPEC-001" / path
+        self.assertEqual(status, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("synthetic sync failure", stderr)
+        self.assertIn(retained.as_posix(), stderr)
+        self.assertEqual((self.root / retained).read_bytes(), b"new\n")
+        self.assertFalse((self.root / tool.CORRECTIONS).exists())
+        with self.assertRaisesRegex(tool.SpecificationError, "unlisted"):
+            self.active()
+
+    def test_capture_failure_preserves_a_replaced_artifact(self) -> None:
+        first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n", legacy=True)
+        self.history([first], version=1)
+        self.inputs({first["path"]: b"successor\n"})
+        manifest = self.root / tool.CORRECTIONS
+        before = manifest.read_bytes()
+        retained = tool.CORRECTED_SOURCES / "SPEC-005" / first["path"]
+        target = self.root / retained
+        replacement = self.root / "concurrent-replacement"
+        replacement.write_bytes(b"other writer\n")
+        validate = tool.validate_corrections
+
+        def replace_then_fail(root: Path, original: dict, document: dict, **kwargs):
+            if target.exists() and not kwargs.get("pending"):
+                replacement.replace(target)
+                raise tool.SpecificationError("synthetic concurrent replacement")
+            return validate(root, original, document, **kwargs)
+
+        with mock.patch.object(tool, "validate_corrections", side_effect=replace_then_fail):
+            status, _, stderr = self.run_capture("SPEC-005", [first["path"]])
+
+        self.assertEqual(status, 1)
+        self.assertIn("synthetic concurrent replacement", stderr)
+        self.assertIn(retained.as_posix(), stderr)
+        self.assertEqual(target.read_bytes(), b"other writer\n")
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual((self.root / first["file"]).read_bytes(), b"retained\n")
+
+    def test_capture_failure_preserves_an_artifact_referenced_by_a_concurrent_manifest(self) -> None:
+        first = self.entry("SPEC-004", "tools/federation_examples.py", b"retained\n", legacy=True)
+        self.history([first], version=1)
+        self.inputs({first["path"]: b"successor\n"})
+        retained = tool.CORRECTED_SOURCES / "SPEC-005" / first["path"]
+        target = self.root / retained
+        manifest = self.root / tool.CORRECTIONS
+        validate = tool.validate_corrections
+        published = []
+
+        def publish_then_fail(root: Path, original: dict, document: dict, **kwargs):
+            if target.exists() and not kwargs.get("pending"):
+                published.append(tool.encoded(document))
+                manifest.write_bytes(published[-1])
+                raise tool.SpecificationError("synthetic concurrent publication")
+            return validate(root, original, document, **kwargs)
+
+        with mock.patch.object(tool, "validate_corrections", side_effect=publish_then_fail):
+            status, _, stderr = self.run_capture("SPEC-005", [first["path"]])
+
+        self.assertEqual(status, 1)
+        self.assertIn("synthetic concurrent publication", stderr)
+        self.assertIn(retained.as_posix(), stderr)
+        self.assertEqual(len(published), 1)
+        self.assertEqual(manifest.read_bytes(), published[0])
+        self.assertEqual(target.read_bytes(), b"successor\n")
+        self.assertEqual(self.active()[first["path"]]["case"], "SPEC-005")
+
+    def test_capture_failure_preserves_a_competing_second_destination(self) -> None:
+        first = "tools/first.py"
+        second = "tools/second.py"
+        self.inputs({first: b"first\n", second: b"second\n"})
+        first_relative = tool.CORRECTED_SOURCES / "SPEC-001" / first
+        second_relative = tool.CORRECTED_SOURCES / "SPEC-001" / second
+        second_target = self.root / second_relative
+        original_open = Path.open
+
+        def create_competing_file(path: Path, mode: str = "r", *args, **kwargs):
+            if path == second_target and mode == "xb":
+                with original_open(path, "wb") as stream:
+                    stream.write(b"other writer\n")
+            return original_open(path, mode, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", autospec=True, side_effect=create_competing_file):
+            status, _, stderr = self.run_capture("SPEC-001", [first, second])
+
+        self.assertEqual(status, 1)
+        self.assertIn(first_relative.as_posix(), stderr)
+        self.assertEqual((self.root / first_relative).read_bytes(), b"first\n")
+        self.assertEqual(second_target.read_bytes(), b"other writer\n")
+        self.assertFalse((self.root / tool.CORRECTIONS).exists())
 
 
 class CorrectionLedgerTests(CorrectionFixture):

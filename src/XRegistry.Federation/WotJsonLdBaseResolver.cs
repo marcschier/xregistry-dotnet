@@ -1,18 +1,14 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Security.Cryptography;
 using System.Text;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
-using VDS.RDF.JsonLd;
+using System.Text.Json;
 
 namespace XRegistry.Federation;
 
 /// <summary>Resolves WoT URI-references with JSON-LD 1.1 base processing and no live context retrieval.</summary>
 public static partial class WotJsonLdBaseResolver
 {
-    private const string ProbePredicatePrefix = "https://xregistry.invalid/.well-known/jsonld-probe/reference/";
 
     /// <summary>Resolves a URI-reference against its JSON-LD base at an authored JSON Pointer.</summary>
     /// <param name="document">The exact captured WoT document bytes.</param>
@@ -25,7 +21,7 @@ public static partial class WotJsonLdBaseResolver
     /// <param name="cancellationToken">The cancellation token for the operation.</param>
     /// <returns>The resolved target and its document-local classification.</returns>
     /// <exception cref="FederationException">The pointer, document, context set or JSON-LD expansion is invalid or unavailable.</exception>
-    public static async ValueTask<WotReferenceUri> ResolveReferenceUriAsync(FederationDocument document,
+    public static ValueTask<WotReferenceUri> ResolveReferenceUriAsync(FederationDocument document,
         string sourcePointer, string referencePropertyName, string reference, Uri documentUri,
         IReadOnlyDictionary<Uri, FederationDocument> capturedContexts,
         FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
@@ -36,190 +32,155 @@ public static partial class WotJsonLdBaseResolver
         ArgumentNullException.ThrowIfNull(reference);
         ArgumentNullException.ThrowIfNull(documentUri);
         ArgumentNullException.ThrowIfNull(capturedContexts);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var readBudget = budget ?? new();
-        var documentBase = FederationJson.AbsoluteUri(document.Base ?? documentUri.AbsoluteUri);
-        var root = await ParseDocumentAsync(document, readBudget, cancellationToken).ConfigureAwait(false);
-        var occurrence = ObjectAtPointer(root, sourcePointer, readBudget, cancellationToken);
-        if (referencePropertyName.Length == 0 ||
-            !occurrence.TryGetValue(referencePropertyName, StringComparison.Ordinal, out var authoredReference) ||
-            authoredReference?.Type != JTokenType.String || authoredReference.Value<string>() != reference)
-        {
-            throw FederationJson.Invalid("The reference value does not match the captured source pointer.");
-        }
-
-        FederationJson.UriReference(reference);
-        if (occurrence.TryGetValue("@context", StringComparison.Ordinal, out var resetContext) &&
-            resetContext?.Type == JTokenType.Null)
-        {
-            return WotReferenceUriResolver.Resolve(reference, documentBase, documentUri);
-        }
-
-        var contextDocuments = CaptureContextDocuments(capturedContexts, readBudget, cancellationToken);
-
-        var loadedContexts = new Dictionary<string, JToken>(StringComparer.Ordinal);
-        var baseline = ExpandCapturedDocument(root, documentBase, contextDocuments, loadedContexts,
-            readBudget, cancellationToken);
-        var scopedTarget = ResolveReferenceValue(root, occurrence, sourcePointer, referencePropertyName,
-            reference, documentBase, contextDocuments, loadedContexts, baseline, readBudget, cancellationToken);
-        if (scopedTarget is not null)
-        {
-            return WotReferenceUriResolver.ResolveTarget(scopedTarget, documentUri);
-        }
-        var marker = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-            sourcePointer + "\n" + referencePropertyName + "\n" + reference))).ToLowerInvariant();
-        var predicate = ProbePredicatePrefix + marker;
-        var suffix = 0;
-        while (ContainsProperty(root, predicate, readBudget, cancellationToken) ||
-            ContainsProperty(baseline, predicate, readBudget, cancellationToken) ||
-            loadedContexts.Values.Any(context => ContainsProperty(context, predicate, readBudget, cancellationToken)))
-        {
-            suffix++;
-            predicate = ProbePredicatePrefix + marker + ":" + suffix.ToString(
-                System.Globalization.CultureInfo.InvariantCulture);
-        }
-
-        occurrence[predicate] = new JObject { ["@id"] = reference };
-        readBudget.CheckResultBytes(Encoding.UTF8.GetByteCount(root.ToString(Formatting.None)));
-        var expanded = ExpandCapturedDocument(root, documentBase, contextDocuments, loadedContexts,
-            readBudget, cancellationToken);
-        var probeUris = new HashSet<string>(StringComparer.Ordinal);
-        CollectProbeUris(expanded, predicate, probeUris, readBudget, cancellationToken);
-        if (probeUris.Count != 1)
-        {
-            throw FederationJson.Invalid("The JSON-LD reference object has no unique resolved target.");
-        }
-
-        var resolvedTarget = FederationJson.AbsoluteUri(probeUris.Single());
-        return WotReferenceUriResolver.ResolveTarget(resolvedTarget, documentUri);
+        return ValueTask.FromResult(ResolveCapturedExpandedReference(document, sourcePointer, referencePropertyName,
+            reference, documentUri, capturedContexts, budget ?? new(), cancellationToken));
     }
 
-    private static async ValueTask<JObject> ParseDocumentAsync(FederationDocument document,
+    internal static Uri JsonLdDocumentBase(FederationDocument document, Uri documentUri,
         FederationReadBudget budget, CancellationToken cancellationToken)
     {
-        budget.CheckObjectBytes(document.Length);
-        using var stream = document.OpenRead();
-        RegistryJson parsed;
-        try
-        {
-            parsed = await RegistryJson.ParseAsync(stream, new RegistryJsonLimits
-            {
-                MaxBytes = budget.Limits.MaxObjectBytes,
-                MaxDepth = budget.Limits.MaxJsonDepth,
-                MaxNodes = (int)Math.Min(int.MaxValue, budget.Limits.MaxWork)
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        catch (RegistryException exception)
-        {
-            throw FederationJson.FromCore(exception);
-        }
-        FederationJson.RequireObject(parsed.RootElement);
-        FederationJson.CountWork(parsed.RootElement, budget, cancellationToken);
-        return JObject.Parse(parsed.RootElement.GetRawText());
-    }
-
-    private static RemoteDocument LoadContext(Uri uri, Dictionary<string, FederationDocument> contexts,
-        Dictionary<string, JToken> loaded, FederationReadBudget budget, Action<FederationException> setFailure,
-        CancellationToken cancellationToken, Action<JToken>? transform = null)
-    {
-        try
-        {
-            return LoadContextCore(uri, contexts, loaded, budget, transform, cancellationToken);
-        }
-        catch (FederationException exception)
-        {
-            setFailure(exception);
-            throw;
-        }
-    }
-
-    private static RemoteDocument LoadContextCore(Uri uri, Dictionary<string, FederationDocument> contexts,
-        Dictionary<string, JToken> loaded, FederationReadBudget budget,
-        Action<JToken>? transform, CancellationToken cancellationToken)
-    {
         cancellationToken.ThrowIfCancellationRequested();
-        var normalized = FederationJson.AbsoluteUri(uri.AbsoluteUri);
-        if (!contexts.TryGetValue(normalized.AbsoluteUri, out var document))
+        budget.ChargeWork(1L + documentUri.OriginalString.Length);
+        RequireSupportedJsonLdUri(documentUri);
+        var documentUriText = documentUri.AbsoluteUri;
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(documentUriText.Length);
+        _ = FederationJson.AbsoluteUri(documentUriText);
+
+        var baseText = document.Base ?? documentUriText;
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + (document.Base is null ? 1L : 2L) * baseText.Length);
+        if (document.Base is not null) { RequireSupportedJsonLdUriReference(baseText); }
+        var documentBase = RequireSupportedJsonLdUri(FederationJson.AbsoluteUri(baseText));
+        cancellationToken.ThrowIfCancellationRequested();
+        return documentBase;
+    }
+
+    internal static Uri RequireSupportedJsonLdUri(Uri uri)
+    {
+        if (!uri.IsAbsoluteUri)
+        {
+            throw FederationJson.Invalid("A JSON-LD document or context URI must be absolute.");
+        }
+        if (DocumentUriReference.HasIpv6Scope(uri))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "A JSON-LD context was not present in the captured context set.");
+                "JSON-LD processing does not support IPv6-scoped document, reference or context URIs.");
         }
-
-        if (!loaded.TryGetValue(normalized.AbsoluteUri, out var context))
-        {
-            budget.CheckObjectBytes(document.Length);
-            budget.ChargeBytes(document.Length);
-            budget.ChargeObject();
-            using var stream = document.OpenRead();
-            try
-            {
-                var bytes = new byte[(int)document.Length];
-                stream.ReadExactly(bytes);
-                var json = RegistryJson.Parse(bytes, new RegistryJsonLimits
-                {
-                    MaxBytes = budget.Limits.MaxObjectBytes,
-                    MaxDepth = budget.Limits.MaxJsonDepth,
-                    MaxNodes = (int)Math.Min(int.MaxValue, budget.Limits.MaxWork)
-                });
-                FederationJson.RequireObject(json.RootElement);
-                FederationJson.CountWork(json.RootElement, budget, cancellationToken);
-                context = JToken.Parse(json.RootElement.GetRawText());
-            }
-            catch (RegistryException exception)
-            {
-                throw FederationJson.FromCore(exception);
-            }
-            loaded.Add(normalized.AbsoluteUri, context);
-        }
-
-        var ownedContext = context.DeepClone();
-        transform?.Invoke(ownedContext);
-        budget.CheckResultBytes(Encoding.UTF8.GetByteCount(ownedContext.ToString(Formatting.None)));
-        return new RemoteDocument
-        {
-            DocumentUrl = FederationJson.AbsoluteUri(document.Base ?? normalized.AbsoluteUri),
-            Document = ownedContext
-        };
+        WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
+        return uri;
     }
 
-    private static JObject ObjectAtPointer(JToken root, string pointer, FederationReadBudget budget,
+    internal static void RequireSupportedJsonLdUriReference(string value)
+    {
+        var candidate = value.StartsWith("//", StringComparison.Ordinal) ? "https:" + value : value;
+        if (Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+        {
+            RequireSupportedJsonLdUri(uri);
+        }
+    }
+
+    internal static void CheckPreliminaryJsonLdTarget(Uri documentBase, string reference)
+    {
+        if (DocumentUriReference.TryResolve(documentBase, reference, out var target))
+        {
+            RequireSupportedJsonLdUri(target);
+        }
+    }
+
+    internal static (string Key, FederationDocument Document, Uri DocumentBase) ResolveCapturedContext(
+        Uri uri, Dictionary<string, FederationDocument> contexts, FederationReadBudget budget,
+        CancellationToken cancellationToken, string? missingDiagnostic = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + uri.OriginalString.Length);
+        RequireSupportedJsonLdUri(uri);
+        var normalized = FederationJson.AbsoluteUri(uri.AbsoluteUri);
+        var key = normalized.AbsoluteUri;
+        cancellationToken.ThrowIfCancellationRequested();
+        // Cover both dictionary lookups and a possible cache insertion.
+        budget.ChargeWork(3L * key.Length);
+        if (!contexts.TryGetValue(key, out var document))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "A JSON-LD context was not present in the captured context set.", missingDiagnostic);
+        }
+
+        return (key, document, JsonLdDocumentBase(document, normalized, budget, cancellationToken));
+    }
+
+    internal static JsonElement ReadCapturedContext(FederationDocument document, FederationReadBudget budget,
         CancellationToken cancellationToken)
     {
+        budget.CheckObjectBytes(document.Length);
+        budget.ChargeWork(document.Length);
+        budget.ChargeBytes(document.Length);
+        budget.ChargeObject();
+        return FederationJson.ParseSpan(document.ExactBytes, budget, cancellationToken);
+    }
+
+    internal static JsonElement AuthoredObjectAtPointer(JsonElement root, string pointer, FederationReadBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (pointer.Length != 0 && pointer[0] != '/')
         {
             throw FederationJson.Invalid("A source pointer must be an RFC 6901 JSON Pointer.");
         }
-
+        budget.ChargeWork(pointer.Length);
+        budget.CheckDepth(FederationJson.CountPointerDepth(pointer, cancellationToken));
         var current = root;
         foreach (var encoded in pointer.Length == 0 ? [] : pointer[1..].Split('/'))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            budget.CheckDepth(pointer.Length == 0 ? 0 : pointer.Count(character => character == '/'));
             budget.ChargeWork();
-            var token = DecodePointerToken(encoded);
-            if (current is JObject obj && obj.TryGetValue(token, StringComparison.Ordinal, out var property))
+            var name = DecodePointerToken(encoded, cancellationToken);
+            if (current.ValueKind == JsonValueKind.Array && IsArrayIndex(name, out var index) && index < current.GetArrayLength())
             {
-                current = property!;
+                budget.ChargeWork(1L + index);
+                current = current[index];
+                continue;
             }
-            else if (current is JArray array && IsArrayIndex(token, out var index) && index < array.Count)
+            if (current.ValueKind == JsonValueKind.Object)
             {
-                current = array[index]!;
+                var nameBytes = Encoding.UTF8.GetBytes(name);
+                var match = default(JsonElement);
+                foreach (var member in current.EnumerateObject())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    budget.ChargeWork(1L + nameBytes.Length);
+                    if (!member.NameEquals(nameBytes)) { continue; }
+                    match = member.Value;
+                    break;
+                }
+                if (match.ValueKind != JsonValueKind.Undefined)
+                {
+                    current = match;
+                    continue;
+                }
             }
-            else
-            {
-                throw FederationJson.Invalid("The source pointer does not identify a JSON value.");
-            }
+            throw FederationJson.Invalid("The source pointer does not identify a JSON value.");
         }
-
-        return current as JObject ?? throw FederationJson.Invalid("A reference occurrence pointer must identify an object.");
+        return current.ValueKind == JsonValueKind.Object ? current :
+            throw FederationJson.Invalid("A reference occurrence pointer must identify an object.");
     }
 
-    private static string DecodePointerToken(string token)
+    internal static string AppendPointer(string pointer, string segment, FederationReadBudget budget,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + pointer.Length + 2L * segment.Length);
+        return pointer + "/" +
+            segment.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+    }
+
+    internal static string DecodePointerToken(string token, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         var result = new StringBuilder(token.Length);
         for (var index = 0; index < token.Length; index++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (token[index] != '~') { result.Append(token[index]); continue; }
             if (++index >= token.Length || token[index] is not ('0' or '1'))
             {
@@ -230,54 +191,8 @@ public static partial class WotJsonLdBaseResolver
         return result.ToString();
     }
 
-    private static bool IsArrayIndex(string value, out int index) =>
+    internal static bool IsArrayIndex(string value, out int index) =>
         int.TryParse(value, System.Globalization.NumberStyles.None,
             System.Globalization.CultureInfo.InvariantCulture, out index) &&
         index >= 0 && index.ToString(System.Globalization.CultureInfo.InvariantCulture) == value;
-
-    private static bool ContainsProperty(JToken node, string name, FederationReadBudget budget,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        budget.ChargeWork();
-        if (node is JObject obj)
-        {
-            return obj.Property(name, StringComparison.Ordinal) is not null ||
-                obj.Properties().Any(property => ContainsProperty(property.Value, name, budget, cancellationToken));
-        }
-        return node is JArray array && array.Any(item => ContainsProperty(item, name, budget, cancellationToken));
-    }
-
-    private static void CollectProbeUris(JToken node, string predicate, HashSet<string> values,
-        FederationReadBudget budget, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        budget.ChargeWork();
-        if (node is JObject obj)
-        {
-            if (obj.Property("@value", StringComparison.Ordinal) is not null) { return; }
-            if (obj.TryGetValue(predicate, StringComparison.Ordinal, out var probe) && probe is JArray entries)
-            {
-                foreach (var entry in entries.OfType<JObject>())
-                {
-                    if (entry.TryGetValue("@id", StringComparison.Ordinal, out var id) &&
-                        id.Type == JTokenType.String && id.Value<string>() is { } value)
-                    {
-                        values.Add(value);
-                    }
-                }
-            }
-            foreach (var property in obj.Properties())
-            {
-                CollectProbeUris(property.Value, predicate, values, budget, cancellationToken);
-            }
-        }
-        else if (node is JArray array)
-        {
-            foreach (var item in array)
-            {
-                CollectProbeUris(item, predicate, values, budget, cancellationToken);
-            }
-        }
-    }
 }

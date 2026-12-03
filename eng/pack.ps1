@@ -40,7 +40,8 @@ try {
     }
     [ordered]@{
         schemaVersion = 1
-        releaseQualified = [bool]$Release
+        releaseChecksRequested = [bool]$Release
+        releaseQualified = $false
         packages = $outputs.ToArray()
     } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath artifacts\packages\inventory.json -Encoding utf8NoBOM
 }

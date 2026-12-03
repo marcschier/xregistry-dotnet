@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Globalization;
 using System.Numerics;
 
 namespace XRegistry.Models;
@@ -49,11 +48,12 @@ public sealed record WotVersionCandidate(
 }
 
 /// <summary>The selected WoT Resource and its captured Core Version state.</summary>
+/// <remarks>A null sticky flag means that the captured metadata omitted the value.</remarks>
 public sealed record WotVersionResource(
     string WotId,
     WotReferenceTargetKind Kind,
     string? DefaultVersionId,
-    bool DefaultVersionSticky,
+    bool? DefaultVersionSticky,
     IReadOnlyList<WotVersionCandidate> Versions)
 {
     /// <summary>Gets the profile established by the selected endpoint model.</summary>
@@ -183,7 +183,7 @@ public static class WotVersionResolver
         }
         RejectSemVerLine(request);
         var floor = DeriveFloor(request);
-        if (resource.DefaultVersionSticky)
+        if (RequireStickyState(resource))
         {
             var sticky = resource.DefaultVersionId is null ? null : resource.Versions.FirstOrDefault(version =>
                 StringComparer.Ordinal.Equals(version.VersionId, resource.DefaultVersionId));
@@ -276,7 +276,7 @@ public static class WotVersionResolver
         var versionIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var candidate in resource.Versions)
         {
-            if (candidate is null || string.IsNullOrEmpty(candidate.VersionId) ||
+            if (candidate is null || string.IsNullOrEmpty(candidate.VersionId) || candidate.VersionId.Length > 128 ||
                 !versionIds.Add(candidate.VersionId) ||
                 (resource.Profile == WotVersionProfile.Incremental
                     ? !WotIncrementalVersionAllocator.TryParseRevision(candidate.VersionId, out _)
@@ -326,7 +326,7 @@ public static class WotVersionResolver
     private static WotVersionCandidate SelectIncremental(WotVersionResource resource, WotVersionResolutionRequest request)
     {
         var floor = IncrementalFloor(request);
-        if (resource.DefaultVersionSticky)
+        if (RequireStickyState(resource))
         {
             var sticky = resource.Versions.FirstOrDefault(version => version.VersionId == resource.DefaultVersionId)
                 ?? throw Error("not-found", "The sticky default Version is absent from the selected Resource.");
@@ -351,11 +351,15 @@ public static class WotVersionResolver
             "The selected Resource has no incremental revision satisfying the explicit line and optional floor.");
     }
 
+    private static bool RequireStickyState(WotVersionResource resource) =>
+        resource.DefaultVersionSticky ?? throw Error("unavailable",
+            "The captured Resource Meta omits defaultversionsticky.");
+
     private static BigInteger IncrementalFloor(WotVersionResolutionRequest request)
     {
         if (request.CompatibilityLine is null)
         {
-            throw Error("compatibility-required", "An unpinned incremental reference requires an explicit compatibility line.");
+            throw Error("compatibility-required", "Checking an incremental reference requires an explicit compatibility line.");
         }
         ValidateLine(request.CompatibilityLine);
         if (request.MinimumVersion is null) { return BigInteger.Zero; }
@@ -475,7 +479,7 @@ public static class WotVersionResolver
 
         if (version.CompareTo(floor) < 0 ||
             targetKind == WotReferenceTargetKind.ThingDescription &&
-            version.Major >= floor.Major + BigInteger.One)
+            version.CompareMajorTo(floor) > 0)
         {
             throw Error("unsatisfied", "The selected Version is below the floor or outside the Thing Description major range.");
         }
@@ -519,7 +523,7 @@ public static class WotVersionResolver
     {
         private readonly string[]? _prerelease;
 
-        private WotSemanticVersion(BigInteger major, BigInteger minor, BigInteger patch, string[]? prerelease)
+        private WotSemanticVersion(string major, string minor, string patch, string[]? prerelease)
         {
             Major = major;
             Minor = minor;
@@ -527,17 +531,17 @@ public static class WotVersionResolver
             _prerelease = prerelease;
         }
 
-        internal BigInteger Major { get; }
-        private BigInteger Minor { get; }
-        private BigInteger Patch { get; }
+        private string Major { get; }
+        private string Minor { get; }
+        private string Patch { get; }
         internal bool IsPrerelease => _prerelease is not null;
-        internal bool IsGeneratedId => Major.IsZero && Minor.IsZero && Patch.IsZero &&
+        internal bool IsGeneratedId => Major == "0" && Minor == "0" && Patch == "0" &&
             _prerelease is [{ } identifier] && identifier != "0" && IsNumeric(identifier);
 
         internal static bool TryParse(string value, out WotSemanticVersion version)
         {
             version = null!;
-            if (value.Length is 0 or > 128 || value.Contains('+'))
+            if (value.Length == 0 || value.Contains('+'))
             {
                 return false;
             }
@@ -563,13 +567,11 @@ public static class WotVersionResolver
                 }
             }
 
-            version = new(
-                BigInteger.Parse(numbers[0], CultureInfo.InvariantCulture),
-                BigInteger.Parse(numbers[1], CultureInfo.InvariantCulture),
-                BigInteger.Parse(numbers[2], CultureInfo.InvariantCulture),
-                prerelease);
+            version = new(numbers[0], numbers[1], numbers[2], prerelease);
             return true;
         }
+
+        internal int CompareMajorTo(WotSemanticVersion other) => CompareNumeric(Major, other.Major);
 
         public int CompareTo(WotSemanticVersion? other)
         {
@@ -578,19 +580,19 @@ public static class WotVersionResolver
                 return 1;
             }
 
-            var comparison = Major.CompareTo(other.Major);
+            var comparison = CompareMajorTo(other);
             if (comparison != 0)
             {
                 return comparison;
             }
 
-            comparison = Minor.CompareTo(other.Minor);
+            comparison = CompareNumeric(Minor, other.Minor);
             if (comparison != 0)
             {
                 return comparison;
             }
 
-            comparison = Patch.CompareTo(other.Patch);
+            comparison = CompareNumeric(Patch, other.Patch);
             if (comparison != 0)
             {
                 return comparison;
@@ -608,7 +610,7 @@ public static class WotVersionResolver
                 var numericLeft = IsNumeric(left);
                 var numericRight = IsNumeric(right);
                 comparison = numericLeft && numericRight
-                    ? BigInteger.Parse(left, CultureInfo.InvariantCulture).CompareTo(BigInteger.Parse(right, CultureInfo.InvariantCulture))
+                    ? CompareNumeric(left, right)
                     : numericLeft != numericRight ? numericLeft ? -1 : 1 : StringComparer.Ordinal.Compare(left, right);
                 if (comparison != 0)
                 {
@@ -621,5 +623,8 @@ public static class WotVersionResolver
 
         private static bool IsNumeric(string value) =>
             value.Length != 0 && value.All(char.IsAsciiDigit);
+
+        private static int CompareNumeric(string left, string right) =>
+            left.Length != right.Length ? left.Length.CompareTo(right.Length) : StringComparer.Ordinal.Compare(left, right);
     }
 }

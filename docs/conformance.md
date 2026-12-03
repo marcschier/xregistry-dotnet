@@ -11,12 +11,12 @@ not evidence that the client/server implements them. Keyword extraction can
 combine multiple obligations and miss procedural or artifact-only requirements;
 each family requires explicit semantic coverage review.
 
-Historical pinned files: **318**. Historical normative documents: **17**. Combined extracted blocks: **4259**.
+Historical pinned files: **318**. Historical normative documents: **17**. Combined extracted blocks: **4466**.
 
 Historical sources and their reviews are retained separately from the
 successor composition; new source-qualified requirements do not inherit
 historical implementation claims.
-Successor files: **152**. Successor normative documents: **22**. Selected informative designs: **1**.
+Successor files: **248**. Successor normative documents: **25**. Selected informative designs: **1**. Individually selected normative blocks: **41**.
 
 A selected informative design is an implementation target, not an adopted
 standard. Its obligations still require explicit semantic review.
@@ -35,29 +35,32 @@ it does not transfer historical qualification to a successor.
 
 | Family | Blocks | Reviewed | Qualified |
 | --- | ---: | ---: | ---: |
-| api | 53 | 8 | 0 |
+| api | 53 | 53 | 0 |
 | catalog | 141 | 141 | 0 |
-| cloudevents | 8 | 4 | 0 |
-| core | 1209 | 1209 | 8 |
+| cloudevents | 8 | 8 | 0 |
+| core | 1216 | 1216 | 0 |
+| deployment | 25 | 25 | 0 |
+| descriptor | 42 | 42 | 0 |
 | endpoint | 189 | 189 | 0 |
-| events | 144 | 144 | 0 |
-| federation | 120 | 56 | 0 |
-| file | 41 | 19 | 0 |
-| git | 39 | 18 | 0 |
-| http | 520 | 397 | 0 |
-| http-federation | 84 | 36 | 0 |
-| mapping | 95 | 39 | 0 |
-| media-endpoints | 7 | 7 | 0 |
+| events | 146 | 146 | 0 |
+| federation | 129 | 129 | 0 |
+| file | 44 | 44 | 0 |
+| git | 39 | 39 | 0 |
+| http | 527 | 527 | 0 |
+| http-federation | 83 | 83 | 0 |
+| mapping | 95 | 95 | 0 |
+| media-endpoints | 16 | 16 | 0 |
 | message | 178 | 178 | 0 |
 | model | 487 | 487 | 0 |
-| oci | 140 | 60 | 0 |
-| opcua | 205 | 53 | 0 |
-| openusd | 122 | 59 | 0 |
-| pagination | 88 | 36 | 0 |
-| publication | 65 | 65 | 0 |
-| registry | 143 | 143 | 0 |
+| mqtt | 90 | 90 | 0 |
+| oci | 141 | 141 | 0 |
+| opcua | 205 | 205 | 0 |
+| openusd | 122 | 122 | 0 |
+| pagination | 94 | 94 | 0 |
+| publication | 70 | 70 | 0 |
+| registry | 145 | 145 | 0 |
 | schema | 47 | 47 | 0 |
-| wot | 134 | 56 | 0 |
+| wot | 134 | 134 | 0 |
 
 ## Artifacts and procedural coverage
 

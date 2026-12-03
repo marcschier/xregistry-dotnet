@@ -58,7 +58,7 @@ public sealed partial class RegistryEngine
         var suffix = slash < 0 ? "" : path[slash..];
         var canonical = (xid == "/" && suffix.Length != 0 ? "" : xid) + suffix + (details ? "$details" : "");
         var resolved = RegistryPath.Parse(canonical);
-        _ = Allowed(resolved, LoadModel(snapshot).Model);
+        _ = Allowed(resolved, LoadModel(snapshot, cancellationToken).Model);
         await AuthorizeRequestAsync(action, resolved, context, cancellationToken).ConfigureAwait(false);
         return resolved;
     }
@@ -143,7 +143,7 @@ public sealed partial class RegistryEngine
                 throw new InvalidDataException("An enabled shortself representation has no persisted entity identifier.");
             }
 
-            return _engine.Url(ShortPrefix + token + suffix);
+            return NavigationAttribute("shortself", _engine.Url(ShortPrefix + token + suffix));
         }
     }
 }

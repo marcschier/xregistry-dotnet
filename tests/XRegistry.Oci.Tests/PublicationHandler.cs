@@ -12,13 +12,23 @@ internal sealed class PublicationHandler : HttpMessageHandler
     internal Dictionary<(bool Manifest, string Digest), byte[]> Objects { get; } = [];
     internal string? CommittedDigest { get; private set; }
     internal Uri? UploadLocation { get; set; }
+    internal Func<string, HttpResponseMessage>? BlobHead { get; set; }
+    internal Func<Uri, HttpResponseMessage?>? Mount { get; set; }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Requests.Add(request.Method + " " + request.RequestUri!.PathAndQuery);
         var uri = request.RequestUri!;
+        if (request.Method == HttpMethod.Head && BlobHead is { } head)
+        {
+            return head(uri.AbsolutePath[(uri.AbsolutePath.LastIndexOf('/') + 1)..]);
+        }
         if (request.Method == HttpMethod.Post)
         {
+            if (Mount?.Invoke(uri) is { } mounted)
+            {
+                return mounted;
+            }
             var accepted = new HttpResponseMessage(HttpStatusCode.Accepted) { RequestMessage = request };
             accepted.Headers.Location = UploadLocation ?? new Uri("https://registry.example.org/v2/team/catalog/blobs/uploads/session?_state=opaque");
             return accepted;

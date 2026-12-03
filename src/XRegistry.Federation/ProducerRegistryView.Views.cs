@@ -1,7 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using XRegistry.Queries;
@@ -10,11 +10,63 @@ namespace XRegistry.Federation;
 
 public sealed partial class ProducerRegistryView
 {
-    private sealed class Presentation(ProducerRegistryView view, ProducerViewOptions options, RegistryQuerySelection? selection = null)
+    /// <summary>Captures the complete Core document-view metadata graph without acquiring domain Documents.</summary>
+    /// <remarks>
+    /// The graph retains the view's selected sources under its existing budget, not an atomic source-wide snapshot.
+    /// Its encoded JSON must fit both the object and result byte limits.
+    /// Document bytes, original identities, bases and immutable model-include provenance require separate capture.
+    /// </remarks>
+    public async ValueTask<ProducerRegistryResult> CaptureRegistryGraphAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (Interlocked.CompareExchange(ref _reading, 1, 0) != 0)
+        {
+            throw new InvalidOperationException("A producer view permits one active read.");
+        }
+        try
+        {
+            return (await CaptureRegistryGraphCoreAsync(cancellationToken).ConfigureAwait(false)).Graph;
+        }
+        catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
+        finally { Volatile.Write(ref _reading, 0); }
+    }
+
+    private async ValueTask<(ProducerRegistryResult Graph, byte[] Bytes, CapturedRegistryReadSource Index)>
+        CaptureRegistryGraphCoreAsync(CancellationToken token)
+    {
+        CheckCaptures(token);
+        var root = RegistryPath.Parse("/");
+        var options = new ProducerViewOptions
+        {
+            DocumentView = true,
+            Inline = ["*", "model", "modelsource", "capabilities"]
+        }.Capture(_model, root);
+        var value = await new Presentation(this, options, inlineDomainDocuments: false)
+            .MaterializeAsync(root, token).ConfigureAwait(false);
+        var limits = JsonLimits();
+        limits = limits with { MaxBytes = Math.Min(limits.MaxBytes, _budget.Limits.MaxObjectBytes) };
+        var encoded = RegistryJson.WriteBounded(writer => value.WriteTo(writer), limits);
+        var metadata = RegistryJson.Parse(encoded.WrittenSpan, limits).RootElement;
+        token.ThrowIfCancellationRequested();
+        var bytes = encoded.WrittenSpan.ToArray();
+        var graph = Result("/", metadata);
+        CheckCaptures(token);
+        var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var context = new NativeRegistryContext("producer-graph", "urn:xregistry:producer-graph:sha256:" + digest,
+            digest, true, digest);
+        var index = new CapturedRegistryReadSource(bytes, _model, context,
+            new Dictionary<string, FederationDocument>(StringComparer.Ordinal), _budget, false, token);
+        CheckCaptures(token);
+        return (graph, bytes, index);
+    }
+
+    private sealed class Presentation(ProducerRegistryView view, ProducerViewOptions options,
+        RegistryQuerySelection? selection = null, bool inlineDomainDocuments = true)
     {
         private readonly List<(JsonObject Entity, RegistryPath Path, string Pointer)> _entities = [];
         private readonly Dictionary<string, string> _entityPointers = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _collectionPointers = new(StringComparer.Ordinal);
+        private long _minimumInlineDocumentBytes;
 
         internal async ValueTask<ProducerRegistryResult> ReadAsync(RegistryPath path, CancellationToken token)
         {
@@ -25,6 +77,11 @@ public sealed partial class ProducerRegistryView
             {
                 return await view.ReadBaseAsync(path, token).ConfigureAwait(false);
             }
+            return view.Result(LogicalPath(path), view.Element(await MaterializeAsync(path, token).ConfigureAwait(false)));
+        }
+
+        internal async ValueTask<JsonObject> MaterializeAsync(RegistryPath path, CancellationToken token)
+        {
             if (selection is null && IsCollection(path))
             {
                 await view.EnsureCollectionOwnerAsync(path, token).ConfigureAwait(false);
@@ -33,7 +90,7 @@ public sealed partial class ProducerRegistryView
                 ? await CollectionAsync(path, options.Inline, "", token).ConfigureAwait(false)
                 : await EntityAsync(path, options.Inline, "", token).ConfigureAwait(false);
             if (options.DocumentView) { Pointers(); }
-            return view.Result(LogicalPath(path), view.Element(value));
+            return value;
         }
 
         private async ValueTask<JsonObject> CollectionAsync(RegistryPath path, IReadOnlyList<string> inline, string pointer, CancellationToken token)
@@ -110,7 +167,7 @@ public sealed partial class ProducerRegistryView
             }
             var metadataPath = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version ? PathFor(target, true) : path;
             var response = await view.ReadBaseAsync(metadataPath, token).ConfigureAwait(false);
-            var value = JsonNode.Parse(response.Metadata.GetRawText())!.AsObject();
+            var value = JsonObject.Create(response.Metadata)!;
             if (options.DocumentView && path.Kind == RegistryPathKind.Resource)
             {
                 var allowed = resource!.ResourceAttributes.Keys.ToHashSet(StringComparer.Ordinal);
@@ -120,17 +177,15 @@ public sealed partial class ProducerRegistryView
             {
                 value.Remove(resource.Singular);
                 value.Remove(resource.Singular + "base64");
-                if ((!options.DocumentView || path.Kind == RegistryPathKind.Version) && ProducerViewOptions.Includes(inline, resource.Singular))
+                if (inlineDomainDocuments && (!options.DocumentView || path.Kind == RegistryPathKind.Version) &&
+                    ProducerViewOptions.Includes(inline, resource.Singular))
                 {
                     await InlineDocumentAsync(value, path, resource, token).ConfigureAwait(false);
                 }
             }
             if (options.DocumentView && path.Kind == RegistryPathKind.Version)
             {
-                value.Remove("formatvalidated");
-                value.Remove("formatvalidatedreason");
-                value.Remove("compatibilityvalidated");
-                value.Remove("compatibilityvalidatedreason");
+                foreach (var name in DocumentViewVersionFields.Validation) { value.Remove(name); }
             }
             if (path.Kind == RegistryPathKind.Registry)
             {
@@ -139,8 +194,8 @@ public sealed partial class ProducerRegistryView
                     value.Remove(name);
                     if (ProducerViewOptions.Includes(inline, name, configuration: true))
                     {
-                        value[name] = JsonNode.Parse((name == "model" ? view._model.EffectiveModel.RootElement :
-                            name == "modelsource" ? view._model.Source.RootElement : view._capabilities).GetRawText());
+                        value[name] = JsonObject.Create(name == "model" ? view._model.EffectiveModel.RootElement :
+                            name == "modelsource" ? view._model.Source.RootElement : view._capabilities);
                     }
                 }
             }
@@ -192,47 +247,96 @@ public sealed partial class ProducerRegistryView
             var read = await view.ReadBaseAsync(PathFor(LogicalPath(path)), token).ConfigureAwait(false);
             if (read.ExternalDocument.ValueKind == JsonValueKind.Object)
             {
-                if (!read.ExternalDocument.TryGetProperty("kind", out var kind) || kind.GetString() != "external" ||
-                    !read.ExternalDocument.TryGetProperty("uri", out var uri) || uri.ValueKind != JsonValueKind.String)
-                {
-                    throw Invalid("The external Document descriptor is malformed.");
-                }
-                value[resource.Singular + "url"] = uri.GetString();
-                return;
+                throw Unsupported("An external Document descriptor without a modeled Document URL must be acquired before it can be inlined.");
             }
             var document = read.Document ?? throw Invalid("No Document bytes were supplied for inline output.");
             view._budget.CheckObjectBytes(document.Length);
-            view._budget.CheckResultBytes(document.Length);
-            var bytes = new byte[checked((int)document.Length)];
-            using (var stream = document.OpenRead()) { await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false); }
+            token.ThrowIfCancellationRequested();
+            var bytes = document.ExactBytes;
+            var contentType = value["contenttype"] switch
+            {
+                null => null,
+                JsonValue type when type.TryGetValue<string>(out var text) => text,
+                _ => throw Invalid("The captured Version content type must be a string.")
+            };
             var format = options.Binary ? RegistryDocumentFormat.Binary :
-                resource.ResolveDocumentFormat(document.ContentType ?? "application/octet-stream");
+                resource.ResolveInlineDocumentFormat(contentType);
             if (bytes.Length != 0 && format == RegistryDocumentFormat.Json)
             {
                 try
                 {
-                    var json = RegistryJson.Parse(bytes, view.JsonLimits());
-                    value[resource.Singular] = JsonNode.Parse(json.RootElement.GetRawText());
-                    return;
+                    using var json = RegistryJson.ParseDocument(bytes,
+                        view.JsonLimits() with { MaxBytes = view._budget.Limits.MaxObjectBytes });
+                    var root = json.RootElement;
+                    if (root.ValueKind != JsonValueKind.Null || bytes.SequenceEqual("null"u8))
+                    {
+                        ReserveInlineJson(resource.Singular, bytes, token);
+                        value[resource.Singular] = FederationJson.Materialize(root.Clone());
+                        return;
+                    }
                 }
-                catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_json" or "invalid_utf8" or "duplicate_member")
+                catch (RegistryException exception) when (exception.Diagnostic.Code is
+                    "invalid_json" or "invalid_utf8" or "invalid_unicode" or "duplicate_member")
                 {
                     // Invalid JSON remains exact bytes rather than becoming a lossy inline value.
                 }
             }
             else if (bytes.Length != 0 && format == RegistryDocumentFormat.String)
             {
-                try
+                if (RegistryDocumentTextEncoding.TryResolve(contentType, out var encoding, out _) &&
+                    encoding.TryDecode(bytes, out var text))
                 {
-                    value[resource.Singular] = new UTF8Encoding(false, true).GetString(bytes);
+                    ReserveInlineText(resource.Singular, text, token);
+                    value[resource.Singular] = text;
                     return;
                 }
-                catch (DecoderFallbackException)
-                {
-                    // Invalid UTF-8 remains exact bytes.
-                }
             }
-            value[resource.Singular + "base64"] = Convert.ToBase64String(bytes);
+            var binaryName = resource.Singular + "base64";
+            var overhead = _minimumInlineDocumentBytes + binaryName.Length + 7;
+            if (!JsonStringEncoding.TryCountBase64(bytes, view._budget.Limits.MaxResultBytes - overhead, token, out var size))
+            {
+                view._budget.CheckResultBytes(overhead + size);
+            }
+            _minimumInlineDocumentBytes = overhead + size;
+            value[binaryName] = Convert.ToBase64String(bytes);
+        }
+
+        private void ReserveInlineText(string name, string text, CancellationToken token)
+        {
+            long size = _minimumInlineDocumentBytes + name.Length + 7;
+            var remaining = text.AsSpan();
+            view._budget.CheckResultBytes(size + remaining.Length);
+            Span<char> scratch = stackalloc char[JsonStringEncoding.ChunkSize];
+            while (!remaining.IsEmpty)
+            {
+                token.ThrowIfCancellationRequested();
+                size += JsonStringEncoding.CountChunk(ref remaining, scratch);
+                view._budget.CheckResultBytes(size + remaining.Length);
+            }
+            _minimumInlineDocumentBytes = size;
+        }
+
+        private void ReserveInlineJson(string name, ReadOnlySpan<byte> bytes, CancellationToken token)
+        {
+            long size = _minimumInlineDocumentBytes + name.Length + 5;
+            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = view._budget.Limits.MaxJsonDepth });
+            while (reader.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                view._budget.ChargeWork();
+                size += reader.TokenType switch
+                {
+                    JsonTokenType.StartObject or JsonTokenType.EndObject or
+                        JsonTokenType.StartArray or JsonTokenType.EndArray => 1,
+                    JsonTokenType.String or JsonTokenType.PropertyName => 2L +
+                        (reader.TokenType == JsonTokenType.PropertyName ? 1 : 0) +
+                        // An escape can shrink up to six input bytes to one output byte.
+                        (reader.ValueIsEscaped ? (reader.ValueSpan.Length + 5L) / 6 : reader.ValueSpan.Length),
+                    _ => reader.ValueSpan.Length
+                };
+                view._budget.CheckResultBytes(size);
+            }
+            _minimumInlineDocumentBytes = size;
         }
 
         private async ValueTask<Slot> SourceAsync(string owner, CancellationToken token)

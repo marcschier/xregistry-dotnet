@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
-import importlib.util
+import contextlib
 import copy
+import importlib.util
+import io
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +23,12 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC is not None and SPEC.loader is not None
 tool = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(tool)
+
+# The C JSON scanner applies its own recursion or stack limit, which can exceed
+# sys.getrecursionlimit(), so nesting tests use a deeper payload that still fits
+# within the JSON byte limit.
+NESTING_DEPTH = 200_000
+assert 2 * NESTING_DEPTH + 64 < tool.MAX_JSON_BYTES
 
 
 class RequirementExtractionTests(unittest.TestCase):
@@ -115,6 +124,107 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(tool.encoded(document))
 
+    def test_verified_json_reads_are_bounded_before_hashing(self) -> None:
+        path = self.root / "bounded.json"
+        path.write_bytes(b"{}")
+        stream = mock.MagicMock()
+        stream.__enter__.return_value = stream
+        stream.read.return_value = b"x" * 9
+        with mock.patch.object(tool, "MAX_JSON_BYTES", 8), \
+                mock.patch.object(Path, "open", return_value=stream):
+            with self.assertRaisesRegex(tool.SpecificationError, "JSON byte limit exceeded"):
+                tool.read_verified_json(path, tool.sha256(b"{}"), "changed")
+        stream.read.assert_called_once_with(9)
+
+    def test_verified_json_preserves_inclusive_limit_and_duplicate_key_rejection(self) -> None:
+        path = self.root / "bounded.json"
+        path.write_bytes(b"{}")
+        with mock.patch.object(tool, "MAX_JSON_BYTES", 2):
+            self.assertEqual(tool.read_verified_json(path, tool.sha256(b"{}"), "changed"), {})
+        with mock.patch.object(tool, "MAX_JSON_BYTES", 1):
+            with self.assertRaisesRegex(tool.SpecificationError, "JSON byte limit exceeded"):
+                tool.read_verified_json(path, tool.sha256(b"{}"), "changed")
+        duplicate = b'{"value":1,"value":2}'
+        path.write_bytes(duplicate)
+        with self.assertRaisesRegex(tool.SpecificationError, "Duplicate JSON key"):
+            tool.read_verified_json(path, tool.sha256(duplicate), "changed")
+
+    def test_verified_json_reports_parser_nesting_limit(self) -> None:
+        depth = NESTING_DEPTH
+        data = b"[" * depth + b"0" + b"]" * depth
+        path = self.root / "nested.json"
+        path.write_bytes(data)
+        with self.assertRaisesRegex(tool.SpecificationError, "JSON nesting exceeds"):
+            tool.read_verified_json(path, tool.sha256(data), "changed")
+
+    def test_json_reports_integer_conversion_limit(self) -> None:
+        with mock.patch.object(tool.json, "loads", side_effect=ValueError("integer conversion limit")):
+            with self.assertRaisesRegex(tool.SpecificationError, "JSON number exceeds"):
+                tool.parse_json_bytes(b"0")
+
+    def test_verify_reports_parser_nesting_limit_without_traceback(self) -> None:
+        depth = NESTING_DEPTH
+        path = self.root / "eng" / "specification" / "scope.json"
+        path.write_bytes(b"[" * depth + b"0" + b"]" * depth)
+        stderr = io.StringIO()
+        with mock.patch.object(tool, "ROOT", self.root), contextlib.redirect_stderr(stderr):
+            status = tool.main(["verify"])
+        self.assertEqual(status, 1)
+        self.assertIn("Specification error: JSON nesting exceeds", stderr.getvalue())
+
+    def test_verified_json_parses_checked_bytes_when_path_is_temporarily_replaced(self) -> None:
+        path = self.root / "snapshot.json"
+        original = b'{"value":"original"}'
+        replacement = b'{"value":"replacement"}'
+        path.write_bytes(original)
+        expected = tool.sha256(original)
+        digest = tool.sha256
+        parse = tool.parse_json_bytes
+        swapped = False
+
+        def replace_after_hash(data: bytes) -> str:
+            nonlocal swapped
+            result = digest(data)
+            if not swapped:
+                path.write_bytes(replacement)
+                swapped = True
+            return result
+
+        def restore_before_parse(data: bytes):
+            path.write_bytes(original)
+            return parse(data)
+
+        with mock.patch.object(tool, "sha256", side_effect=replace_after_hash), \
+                mock.patch.object(tool, "parse_json_bytes", side_effect=restore_before_parse):
+            document = tool.read_verified_json(path, expected, "changed")
+        self.assertTrue(swapped)
+        self.assertEqual(document, {"value": "original"})
+
+    def test_verify_source_bounds_reads_and_rejects_size_changes(self) -> None:
+        path = self.root / "bounded-source"
+        data = b"abc"
+        entry = {"bytes": len(data), "sha256": tool.sha256(data)}
+        path.write_bytes(data)
+        self.assertEqual(tool.verify_source(self.root, path.name, entry), data)
+        for changed in (b"ab", b"abcd"):
+            with self.subTest(data=changed):
+                path.write_bytes(changed)
+                with self.assertRaisesRegex(tool.SpecificationError, "size mismatch"):
+                    tool.verify_source(self.root, path.name, entry)
+        path.write_bytes(b"")
+        self.assertEqual(
+            tool.verify_source(self.root, path.name, {"bytes": 0, "sha256": tool.sha256(b"")}),
+            b"",
+        )
+        path.write_bytes(data)
+        stream = mock.MagicMock()
+        stream.__enter__.return_value = stream
+        stream.read.return_value = b"abcd"
+        with mock.patch.object(Path, "open", return_value=stream):
+            with self.assertRaisesRegex(tool.SpecificationError, "size mismatch"):
+                tool.verify_source(self.root, path.name, entry)
+        stream.read.assert_called_once_with(len(data) + 1)
+
     def pin_successors(self) -> dict:
         files = {
             "LICENSE": (b"Independent successor license.\n", "license", "license"),
@@ -151,6 +261,55 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         self.lock["successorsSha256"] = digest
         self.write_json(Path("eng/specification/scope.json"), self.scope)
         self.write_json(tool.LOCK, self.lock)
+
+    def pin_baseline_successor(self, role: str, data: bytes) -> dict:
+        manifest = self.pin_successors()
+        path = "core/example.md"
+        target = self.root / tool.SUCCESSOR_CORPUS / "pr571" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        manifest["sources"][0]["files"].append({
+            "path": path,
+            "bytes": len(data),
+            "sha256": tool.sha256(data),
+            "kind": "informative" if role == "selected-design" else "normative",
+            "owner": "core",
+        })
+        manifest["composition"].append({"source": "pr571", "path": path, "role": role})
+        self.write_successors(manifest)
+        return manifest
+
+    def qualify_successor_rows(self, ledger: dict) -> None:
+        evidence = []
+        for framework in tool.FRAMEWORKS:
+            for rid in tool.RIDS:
+                path = Path(f"{framework}-{rid}.json")
+                receipt = {
+                    "schemaVersion": 1,
+                    "framework": framework,
+                    "rid": rid,
+                    "nativeExecutable": True,
+                    "passedTestIds": ["SelectedSourceTest"],
+                    "failedTestIds": [],
+                    "skippedTestIds": [],
+                }
+                self.write_json(path, receipt)
+                evidence.append({
+                    "framework": framework,
+                    "rid": rid,
+                    "report": path.as_posix(),
+                    "sha256": tool.sha256((self.root / path).read_bytes()),
+                })
+        for row in ledger["requirements"]:
+            if row["source"]["path"] == "core/example.md":
+                continue
+            row["review"] = {"status": "reviewed", "note": "Selected source fixture.", "roles": ["client"]}
+            row["implementation"] = {
+                "status": "qualified",
+                "testIds": ["SelectedSourceTest"],
+                "nativeEvidence": [dict(item) for item in evidence],
+            }
+        ledger["semanticCoverageReviewed"] = True
 
     def test_successors_append_source_qualified_unreviewed_obligations_without_rewriting_history(self) -> None:
         original = tool.generate_ledger(self.root, self.lock)
@@ -189,6 +348,50 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         (self.root / tool.SUCCESSORS).write_bytes(b"{}")
         with self.assertRaisesRegex(tool.SpecificationError, "manifest is missing or changed"):
             tool.successor_sources(self.root, self.scope)
+
+    def test_successor_manifest_cannot_change_between_hash_and_parse(self) -> None:
+        manifest = self.pin_successors()
+        path = self.root / tool.SUCCESSORS
+        original = path.read_bytes()
+        altered = copy.deepcopy(manifest)
+        altered["composition"][0]["role"] = "review-only"
+        replacement = tool.encoded(altered)
+        digest = tool.sha256
+        swapped = False
+
+        def replace_after_hash(data: bytes) -> str:
+            nonlocal swapped
+            result = digest(data)
+            if data == original and not swapped:
+                path.write_bytes(replacement)
+                swapped = True
+            return result
+
+        with mock.patch.object(tool, "sha256", side_effect=replace_after_hash):
+            with self.assertRaisesRegex(tool.SpecificationError, "manifest is missing or changed"):
+                tool.successor_sources(self.root, self.scope)
+        self.assertTrue(swapped)
+        self.assertEqual(path.read_bytes(), replacement)
+
+    def test_ledger_rechecks_successor_bytes_after_manifest_verification(self) -> None:
+        self.pin_successors()
+        lock = tool.verify_corpus(self.root)
+        path = self.root / tool.SUCCESSOR_CORPUS / "pr571" / "workingdrafts/bindings/opcua.md"
+        original = path.read_bytes()
+        replacement = original.replace(b"verify", b"forget")
+        self.assertNotEqual(original, replacement)
+        self.assertEqual(len(original), len(replacement))
+        get_sources = tool.successor_sources
+
+        def replace_after_verification(root: Path, scope: dict):
+            selected = get_sources(root, scope)
+            path.write_bytes(replacement)
+            return selected
+
+        with mock.patch.object(tool, "successor_sources", side_effect=replace_after_verification):
+            with self.assertRaisesRegex(tool.SpecificationError, "Source hash mismatch"):
+                tool.generate_ledger(self.root, lock)
+        self.assertEqual(path.read_bytes(), replacement)
 
     def test_successor_source_bytes_license_and_unlisted_files_fail_closed(self) -> None:
         manifest = self.pin_successors()
@@ -269,6 +472,97 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         with self.assertRaisesRegex(tool.SpecificationError, "explicit composition role"):
             tool.verify_corpus(self.root)
 
+    def test_selected_successor_blocks_retain_full_document_provenance(self) -> None:
+        manifest = self.pin_successors()
+        selection = manifest["composition"][0]
+        path = self.root / tool.SUCCESSOR_CORPUS / selection["source"] / selection["path"]
+        data = path.read_bytes() + b"\nA publisher MUST preserve the lineage.\n"
+        path.write_bytes(data)
+        manifest["sources"][0]["files"][1].update(bytes=len(data), sha256=tool.sha256(data))
+        selection.update(role="review-only", selectedBlocks=[[5, 5]])
+        self.write_successors(manifest)
+        ledger = tool.generate_ledger(self.root, tool.verify_corpus(self.root))
+        selected = [row for row in ledger["requirements"] if row["owner"] == "opcua"]
+        self.assertEqual(len(selected), 1)
+        row = selected[0]
+        self.assertEqual(row["text"], "A publisher MUST preserve the lineage.")
+        self.assertEqual(row["source"]["section"], "Contract")
+        self.assertEqual(row["source"]["role"], "selected-clause")
+        self.assertEqual(row["source"]["sha256"], tool.sha256(data))
+        self.assertEqual(row["source"]["firstLine"], 5)
+
+        self.write_json(tool.LEDGER, ledger)
+        del selection["selectedBlocks"]
+        self.write_successors(manifest)
+        lock = tool.verify_corpus(self.root)
+        with self.assertRaisesRegex(tool.SpecificationError, "Existing requirements disappeared"):
+            tool.generate_ledger(self.root, lock)
+        revised = tool.generate_ledger(self.root, lock, retire_superseded=True)
+        archive = tool.read_json(self.root / revised["supersededReviews"][-1]["file"])
+        self.assertEqual(archive["requirements"], [row])
+
+    def test_selected_successor_blocks_reject_partial_or_competing_ranges(self) -> None:
+        manifest = self.pin_successors()
+        for role, blocks in (
+            ("normative", [[3, 3]]),
+            ("review-only", [[3, 3], [3, 4]]),
+            ("review-only", [[2, 3]]),
+            ("review-only", [[4, 4]]),
+        ):
+            with self.subTest(role=role, blocks=blocks):
+                manifest["composition"][0].update(role=role, selectedBlocks=blocks)
+                self.write_successors(manifest)
+                with self.assertRaisesRegex(tool.SpecificationError, "[Ss]elected block"):
+                    tool.generate_ledger(self.root, tool.verify_corpus(self.root))
+
+    def test_exact_clause_replacement_archives_only_the_target_and_preserves_its_evidence(self) -> None:
+        manifest = self.pin_successors()
+        original = manifest["composition"][0]
+        path = original["path"]
+        old_path = self.root / tool.SUCCESSOR_CORPUS / original["source"] / path
+        old_data = old_path.read_bytes() + b"\nA reader MUST preserve other retained metadata.\n"
+        old_path.write_bytes(old_data)
+        manifest["sources"][0]["files"][1].update(bytes=len(old_data), sha256=tool.sha256(old_data))
+        self.write_successors(manifest)
+        ledger = tool.generate_ledger(self.root, tool.verify_corpus(self.root))
+        old, retained = [row for row in ledger["requirements"] if row["source"].get("originalPath") == path]
+        old["review"].update(status="reviewed", note="Preserve this independent review.", roles=["client"])
+        self.write_json(tool.LEDGER, ledger)
+
+        updated = {"id": "pr-next", "repository": "https://github.com/xregistry/spec",
+                   "commit": "d" * 40, "status": "working-draft", "files": []}
+        for name, kind, owner, data in (
+            (path, "normative", "opcua", b"# Contract\n\nA reader MUST verify exact bytes and their length.\n"),
+            ("LICENSE", "license", "license", b"Independent successor license.\n"),
+        ):
+            target = self.root / tool.SUCCESSOR_CORPUS / updated["id"] / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            updated["files"].append({"path": name, "bytes": len(data), "sha256": tool.sha256(data),
+                                     "kind": kind, "owner": owner})
+        manifest["sources"].append(updated)
+        selection = {"source": updated["id"], "path": path, "role": "review-only", "selectedBlocks": [[3, 3]],
+                     "replaces": [{"source": original["source"], "old": [3, 3], "new": [3, 3]}]}
+        manifest["composition"].extend([selection, {"source": updated["id"], "path": "LICENSE", "role": "review-only"}])
+        self.write_successors(manifest)
+        lock = tool.verify_corpus(self.root)
+        with self.assertRaisesRegex(tool.SpecificationError, "Existing requirements disappeared"):
+            tool.generate_ledger(self.root, lock)
+        revised = tool.generate_ledger(self.root, lock, retire_superseded=True)
+        archive = tool.read_json(self.root / revised["supersededReviews"][-1]["file"])
+        self.assertEqual(archive["requirements"], [old])
+        self.assertIn(retained, revised["requirements"])
+        selected = next(row for row in revised["requirements"] if row["source"].get("sourceId") == updated["id"])
+        self.assertEqual(selected["source"]["role"], "selected-clause")
+        self.assertEqual(selected["review"]["status"], "unreviewed")
+
+        for bad in ([2, 3], [4, 4]):
+            with self.subTest(bad=bad):
+                selection["replaces"][0]["old"] = bad
+                self.write_successors(manifest)
+                with self.assertRaisesRegex(tool.SpecificationError, "replaced block"):
+                    tool.generate_ledger(self.root, tool.verify_corpus(self.root), retire_superseded=True)
+
     def test_successor_composition_change_invalidates_completed_semantic_review(self) -> None:
         self.pin_successors()
         ledger = tool.generate_ledger(self.root, tool.verify_corpus(self.root))
@@ -319,19 +613,20 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
         sources = {source["id"]: source for source in freezer.sources()}
-        self.assertEqual(set(sources), {
+        self.assertTrue({
             "upstream-4a7e7f5e", "pr571-811de7d2", "pr571-514f6eac",
             "pr715-5f9d0134", "pr716-9613f002", "upstream-d290b1ec", "pr571-d757328e",
             "pr571-f69085fb", "pr571-a1da400e", "pr677-b0d2d817", "pr686-9e103e2b",
             "pr571-ab91328d", "pr571-890b4a62", "upstream-801aaf21", "pr571-aafe5b18",
-        })
+            "pr571-2c460f9a", "pr571-da752b20", "pr571-b9fcc009", "upstream-c196b8c4",
+        }.issubset(sources))
         prior = sources["pr571-811de7d2"]
         current = sources["pr571-514f6eac"]
         self.assertEqual(prior["commit"], "811de7d20711dd3edc8c676ae634adebee235188")
         self.assertEqual(current["commit"], "514f6eacd6297821e949dcb81a03e2943f5cb88e")
         expected = {
             "workingdrafts/models/wot/spec.md": "review-only",
-            "workingdrafts/publication/spec.md": "normative",
+            "workingdrafts/publication/spec.md": "review-only",
             "workingdrafts/publication/design/design.md": "selected-design",
         }
         old_roles = {entry["path"]: entry["role"] for entry in prior["files"]}
@@ -342,7 +637,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             self.assertEqual(new_roles[path], expected[path], path)
         self.assertEqual(old_roles["workingdrafts/models/wot/model.json"], "review-only")
         self.assertEqual(old_roles["workingdrafts/bindings/oci.md"], "review-only")
-        self.assertEqual(new_roles["workingdrafts/bindings/oci.md"], "normative")
+        self.assertEqual(new_roles["workingdrafts/bindings/oci.md"], "review-only")
         self.assertEqual(sources["upstream-d290b1ec"]["commit"], freezer.CURRENT_MERGED)
         self.assertEqual(sources["pr571-d757328e"]["commit"], freezer.CURRENT_DRAFT)
         self.assertEqual(new_roles["workingdrafts/models/wot/samples/cloudevents.json"], "review-only")
@@ -361,6 +656,44 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         self.assertEqual({(entry["path"], entry["role"]) for entry in events["files"]}, {
             ("core/events.md", "review-only"), ("LICENSE", "review-only"),
         })
+
+    def test_alignment_intake_activates_only_explicitly_selected_documents(self) -> None:
+        spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
+        freezer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(freezer)
+        sources = {source["id"]: source for source in freezer.sources()}
+        locked = tool.successor_sources(ROOT, tool.load_scope(ROOT))
+        activated = {
+            "pr571-a20aed15": {
+                "workingdrafts/bindings/deployment.md", "workingdrafts/bindings/mqtt.md",
+                "workingdrafts/publication/spec.md", "workingdrafts/models/registry/spec.md",
+                "workingdrafts/bindings/http-federation.md", "workingdrafts/bindings/mapping.md",
+                "workingdrafts/bindings/file.md", "workingdrafts/bindings/git.md", "workingdrafts/bindings/oci.md",
+            },
+            "pr689-7af5c684": {"pagination/spec.md"},
+            "pr796-2791038c": {"workingdrafts/models/descriptor/spec.md"},
+            "pr799-5d6636dd": {"core/events.md"},
+        }
+        for source_id in (
+            "upstream-4165ba00", "pr571-a20aed15", "pr677-2e53cec6", "pr689-7af5c684",
+            "pr715-e86c3b4c", "pr716-832c7f9a", "pr789-de406279", "pr796-2791038c",
+            "pr799-5d6636dd", "pr802-c1d9eb4b", "cloudevents-pr1406-278dcbde",
+        ):
+            with self.subTest(source=source_id):
+                expected = {entry["path"]: "normative" if entry["path"] in activated.get(source_id, ()) else "review-only"
+                            for entry in sources[source_id]["files"]}
+                self.assertEqual({entry["path"]: entry["role"] for entry in sources[source_id]["files"]}, expected)
+                self.assertEqual({entry["path"]: entry["role"] for entry in locked if entry["sourceId"] == source_id},
+                                 expected)
+                self.assertEqual({entry["path"]: entry["selectedBlocks"] for entry in sources[source_id]["files"]
+                                  if "selectedBlocks" in entry},
+                                 {entry["path"]: entry["selectedBlocks"] for entry in locked
+                                  if entry["sourceId"] == source_id and "selectedBlocks" in entry})
+        self.assertEqual({(entry["sourceId"], entry["path"]): entry["excludedBlocks"] for entry in locked
+                          if "excludedBlocks" in entry}, {("upstream-d290b1ec", "core/http.md"): [
+                              (439, 440), (1694, 1697), (1732, 1735), (2026, 2029), (2170, 2173),
+                              (2349, 2352), (2853, 2856), (3254, 3257),
+                          ], ("pr571-d757328e", "workingdrafts/models/api/spec.md"): [(268, 272)]})
 
     def test_frozen_merged_sources_pin_reproduction_inputs_without_replacing_clause_reviews(self) -> None:
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
@@ -386,9 +719,9 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         normative = {entry["path"] for entry in sources["upstream-d290b1ec"]["files"]
                      if entry["role"] == "normative"}
         self.assertEqual(normative, {
-            "core/spec.md", "core/model.md", "core/http.md", "core/events.md",
+            "core/spec.md", "core/model.md", "core/http.md",
             "endpoint/spec.md", "message/spec.md", "schema/spec.md",
-            "cloudevents/spec.md", "pagination/spec.md",
+            "cloudevents/spec.md",
         })
 
     def test_frozen_merged_normative_drift_rejects_before_writing_sources_or_composition(self) -> None:
@@ -428,15 +761,15 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         self.assertEqual((self.root / tool.LOCK).read_bytes(), lock_before)
         self.assertEqual((self.root / "eng/specification/scope.json").read_bytes(), scope_before)
 
-    def test_frozen_merged_normative_bytes_match_the_retained_selected_clause_sources(self) -> None:
+    def test_frozen_merged_normative_bytes_match_the_retained_merged_predecessor(self) -> None:
         records = tool.successor_sources(ROOT, tool.load_scope(ROOT))
         frozen = {entry["path"]: entry for entry in records
                   if entry["sourceId"] == "upstream-801aaf21" and entry["kind"] == "normative"}
-        selected = {entry["path"]: entry for entry in records
-                    if entry["status"] == "merged" and entry["role"] == "normative"}
-        self.assertEqual(set(frozen), set(selected))
-        self.assertEqual(len(selected), 9)
-        for path, entry in selected.items():
+        predecessor = {entry["path"]: entry for entry in records
+                       if entry["sourceId"] == "upstream-d290b1ec" and entry["kind"] == "normative"}
+        self.assertEqual(set(frozen), set(predecessor))
+        self.assertEqual(len(predecessor), 9)
+        for path, entry in predecessor.items():
             with self.subTest(path=path):
                 self.assertEqual(frozen[path]["sha256"], entry["sha256"])
                 self.assertEqual(frozen[path]["bytes"], entry["bytes"])
@@ -472,6 +805,85 @@ class ProvenanceAndReviewTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(tool.read_json(output),
                                      tool.read_json(source / owner / "schemas" / filename))
+
+    def test_pinned_avro_proposal_reproduces_all_four_domain_schemas(self) -> None:
+        retained = ROOT / tool.SUCCESSOR_CORPUS
+        previous = retained / "upstream-801aaf21"
+        merged = retained / "upstream-4165ba00"
+        proposal = retained / "pr789-de406279"
+        models = {
+            "endpoint": previous / "endpoint/model.json",
+            "message": merged / "message/model.json",
+            "schema": previous / "schema/model.json",
+        }
+        for owner in (*models, "cloudevents"):
+            with self.subTest(owner=owner):
+                inputs = tuple(models.values()) if owner == "cloudevents" else (models[owner],)
+                output = self.root / f"{owner}.avsc"
+                result = subprocess.run(
+                    [sys.executable, "-B", str(proposal / "tools/schema-generator.py"),
+                     "--type", "avro-schema", "--output", str(output), *map(str, inputs)],
+                    cwd=retained, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(tool.read_json(output),
+                                 tool.read_json(proposal / owner / "schemas/document-schema.avsc"))
+
+    def test_pinned_descriptor_avro_reproduces_nullable_optional_fields(self) -> None:
+        proposal = ROOT / tool.SUCCESSOR_CORPUS / "pr796-2791038c"
+        descriptor = proposal / "workingdrafts/models/descriptor"
+        output = self.root / "descriptor.avsc"
+        result = subprocess.run(
+            [sys.executable, "-B", str(proposal / "tools/schema-generator.py"),
+             "--type", "avro-schema", "--avro-nullable-optionals", "--output", str(output),
+             str(descriptor / "model.json")],
+            cwd=proposal, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(tool.read_json(output),
+                         tool.read_json(descriptor / "schemas/document-schema.avsc"))
+
+    def test_pinned_descriptor_artifact_drift_is_reproducible(self) -> None:
+        retained = ROOT / tool.SUCCESSOR_CORPUS
+        proposal = retained / "pr796-2791038c"
+        descriptor = proposal / "workingdrafts/models/descriptor"
+        generator = self.root / "tools/schema-generator.py"
+        generator.parent.mkdir()
+        shutil.copyfile(proposal / "tools/schema-generator.py", generator)
+        template = Path("core/templates/xregistry_openapi_template.json")
+        (self.root / template).parent.mkdir(parents=True)
+        # PR #796 uses this exact template blob from the retained merged baseline.
+        shutil.copyfile(retained / "upstream-4165ba00" / template, self.root / template)
+
+        artifacts = (
+            ("json-schema", "document-schema.json", ("definitions", "descriptorgroup-schema", "descriptor")),
+            ("json-structure", "document-schema.struct.json", ("definitions", "Descriptorgroups", "Descriptor")),
+            ("openapi", "openapi.json", ("components", "schemas", "descriptor")),
+        )
+        metadata = {"entries", "entityid", "entitytype", "bundleurl"}
+        for format_name, filename, resource_path in artifacts:
+            with self.subTest(format=format_name):
+                published = tool.read_json(descriptor / "schemas" / filename)
+                output = self.root / filename
+                arguments = [sys.executable, "-B", str(generator),
+                             "--type", format_name, "--output", str(output)]
+                if format_name != "openapi":
+                    arguments.extend(["--schema-id", published["$id"]])
+                if format_name == "json-structure":
+                    arguments.extend(["--schema-name", published["name"]])
+                result = subprocess.run([*arguments, str(descriptor / "model.json")],
+                                        cwd=self.root, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                generated = tool.read_json(output)
+                published_resource, generated_resource = published, generated
+                for key in resource_path:
+                    published_resource, generated_resource = published_resource[key], generated_resource[key]
+                self.assertTrue(metadata.isdisjoint(published_resource["properties"]))
+                self.assertLessEqual(metadata, generated_resource["properties"].keys())
+                if format_name == "openapi":
+                    self.assertIn("resource-description", published["components"]["headers"])
+                    self.assertNotIn("resource-description", generated["components"]["headers"])
+                    self.assertIn("xRegistry-description", generated["components"]["headers"])
 
     def test_partial_w25_contracts_retain_exact_artifacts_without_replacing_active_wot_sources(self) -> None:
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
@@ -513,7 +925,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             ("workingdrafts/models/wot/spec.md", "normative"), ("LICENSE", "review-only"),
         })
         retained = {entry["path"]: entry["role"] for entry in sources["pr571-d757328e"]["files"]}
-        self.assertEqual(retained["workingdrafts/publication/spec.md"], "normative")
+        self.assertEqual(retained["workingdrafts/publication/spec.md"], "review-only")
         self.assertEqual(retained["workingdrafts/publication/design/design.md"], "selected-design")
 
     def test_corrected_closure_schema_only_removes_the_empty_href_restriction(self) -> None:
@@ -527,7 +939,113 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         self.assertIn("href", corrected["properties"]["bindings"]["items"]["required"])
         self.assertEqual(len(properties["operator"]["enum"]), 8)
 
-    def test_http_selector_models_are_pinned_from_the_current_pr_head_as_review_only_artifacts(self) -> None:
+    def test_native_alias_correction_retains_only_the_selected_document_view_change(self) -> None:
+        spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
+        freezer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(freezer)
+        sources = {source["id"]: source for source in freezer.sources()}
+        correction = sources["pr571-2c460f9a"]
+        self.assertEqual(correction["repository"], "https://github.com/marcschier/xregistry-drafts")
+        self.assertEqual(correction["commit"], "2c460f9a747607830811be43dcb6fa247af62ea7")
+        self.assertEqual({(entry["path"], entry["kind"], entry["role"]) for entry in correction["files"]}, {
+            ("workingdrafts/bindings/opcua.md", "normative", "review-only"),
+            ("LICENSE", "license", "review-only"),
+        })
+        self.assertEqual(sources["pr571-f69085fb"]["files"][0]["role"], "normative")
+
+        relative = "workingdrafts/bindings/opcua.md"
+        prior = (ROOT / tool.SUCCESSOR_CORPUS / "pr571-f69085fb" / relative).read_bytes()
+        corrected = (ROOT / tool.SUCCESSOR_CORPUS / "pr571-2c460f9a" / relative).read_bytes()
+        old = (
+            b"- Keep a local `xref` as the source Resource's identity and `meta.xref`.\n"
+            b"  When its same-Registry target is accessible, expose the Core-derived target\n"
+            b"  attributes under the source identity; do not substitute the target's ID,\n"
+            b"  XID or self reference, or follow a target `xref` transitively. If the target\n"
+            b"  is inaccessible or dangling, expose only the source identity and `meta.xref`;\n"
+            b"  no local Version storage is REQUIRED. Requests for an alias's Versions in\n"
+            b"  document view retain `cannot_doc_xref`, mapped to `unsupported_operation`\n"
+            b"  by a resolver.\n"
+        )
+        new = (
+            b"- For a Resource with a local `xref`, retain the source ID, XID, self\n"
+            b"  reference and `meta.xref`. In document view, exclude the target Resource's\n"
+            b"  attributes whether the target is accessible, dangling or itself an alias.\n"
+            b"  An alias does not require local Version storage. Requests for an alias's\n"
+            b"  Versions or Versions collection in document view retain `cannot_doc_xref`,\n"
+            b"  mapped to `unsupported_operation` by a resolver.\n"
+        )
+        self.assertEqual(prior.count(old), 1)
+        self.assertEqual(corrected.count(new), 1)
+        self.assertEqual(corrected, prior.replace(old, new))
+
+    def test_native_deprecation_precedence_correction_changes_only_the_selected_clause(self) -> None:
+        spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
+        freezer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(freezer)
+        sources = {source["id"]: source for source in freezer.sources()}
+        correction = sources["pr571-da752b20"]
+        self.assertEqual(correction["repository"], "https://github.com/marcschier/xregistry-drafts")
+        self.assertEqual(correction["commit"], "da752b200afeb6ec9ea6bbf51bcca9ba4b8117ea")
+        self.assertEqual({(entry["path"], entry["kind"], entry["role"]) for entry in correction["files"]}, {
+            ("workingdrafts/bindings/opcua.md", "normative", "review-only"),
+            ("LICENSE", "license", "review-only"),
+        })
+        self.assertEqual(sources["pr571-f69085fb"]["files"][0]["role"], "normative")
+
+        relative = "workingdrafts/bindings/opcua.md"
+        prior = (ROOT / tool.SUCCESSOR_CORPUS / "pr571-2c460f9a" / relative).read_bytes()
+        corrected = (ROOT / tool.SUCCESSOR_CORPUS / "pr571-da752b20" / relative).read_bytes()
+        old = (
+            b"The Core `deprecated` events MUST NOT include a `changed` list. Core also\n"
+            b"requires a containing `group.updated` or `resource.updated` event; its\n"
+            b"`changed` list, if present, MUST include `deprecated` or `meta.deprecated`,\n"
+            b"respectively. The companion deprecated EventTypes have no `Changed` field, so\n"
+        )
+        new = (
+            b"The Core `deprecated` events MUST NOT include a `changed` list. A change\n"
+            b"that generates a `deprecated` event also generates a `group.updated` or\n"
+            b"`resource.updated` event unless the precedence rules in Section 9.4 select\n"
+            b"`created` or `deleted` for the same subject. The `updated` event's `changed`\n"
+            b"list, if present, MUST include `deprecated` or `meta.deprecated`, respectively.\n"
+            b"The companion deprecated EventTypes have no `Changed` field, so\n"
+        )
+        self.assertEqual(prior.count(old), 1)
+        self.assertEqual(corrected.count(new), 1)
+        self.assertEqual(corrected, prior.replace(old, new))
+
+    def test_publication_identity_correction_changes_only_the_selected_clause(self) -> None:
+        spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
+        freezer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(freezer)
+        sources = {source["id"]: source for source in freezer.sources()}
+        correction = sources["pr571-b9fcc009"]
+        self.assertEqual(correction["repository"], "https://github.com/marcschier/xregistry-drafts")
+        self.assertEqual(correction["commit"], "b9fcc0091c300c139f9d8f2112d63ff95505378e")
+        self.assertEqual({(entry["path"], entry["kind"], entry["role"]) for entry in correction["files"]}, {
+            ("workingdrafts/publication/spec.md", "normative", "review-only"),
+            ("LICENSE", "license", "review-only"),
+        })
+        relative = "workingdrafts/publication/spec.md"
+        selected = next(entry for entry in sources["pr571-d757328e"]["files"] if entry["path"] == relative)
+        self.assertEqual(selected["role"], "review-only")
+        approved = next(entry for entry in sources["pr571-a20aed15"]["files"] if entry["path"] == relative)
+        self.assertEqual(approved["role"], "normative")
+
+        prior = (ROOT / tool.SUCCESSOR_CORPUS / "pr571-d757328e" / relative).read_bytes()
+        corrected = (ROOT / tool.SUCCESSOR_CORPUS / "pr571-b9fcc009" / relative).read_bytes()
+        old = (
+            b"- Core's case-insensitive entity-name rules apply, while Version IDs retain\r\n"
+            b"  their case-sensitive identity.\r\n"
+        )
+        new = (
+            b"- Group, Resource and Version IDs compare case-sensitively. Core's\r\n"
+            b"  case-insensitive uniqueness rule does not make different-case XIDs equal.\r\n"
+        )
+        self.assertEqual(prior.count(old), 1)
+        self.assertEqual(corrected.count(new), 1)
+        self.assertEqual(corrected, prior.replace(old, new))
+
+    def test_http_selector_models_are_pinned_from_a_historical_pr_head_as_review_only_artifacts(self) -> None:
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
@@ -542,6 +1060,64 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             ("workingdrafts/models/media-endpoints/sources/message-model.source.json", "artifact", "review-only"),
             ("LICENSE", "license", "review-only"),
         })
+
+    def test_merged_http_selector_correction_preserves_the_normative_composition(self) -> None:
+        spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
+        freezer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(freezer)
+        sources = {source["id"]: source for source in freezer.sources()}
+        correction = sources["upstream-c196b8c4"]
+        self.assertEqual(correction["repository"], "https://github.com/xregistry/spec")
+        self.assertEqual(correction["commit"], "c196b8c48e928d30b58a2eaff707c4de3bcc20b5")
+        self.assertEqual(correction["status"], "merged")
+        self.assertEqual({(item["path"], item["kind"], item["role"]) for item in correction["files"]}, {
+            ("endpoint/spec.md", "normative", "review-only"),
+            ("message/spec.md", "normative", "review-only"),
+            ("LICENSE", "license", "review-only"),
+        })
+        current = {item["path"]: item["role"] for item in sources["upstream-d290b1ec"]["files"]}
+        self.assertEqual(current["endpoint/spec.md"], "normative")
+        self.assertEqual(current["message/spec.md"], "normative")
+
+        before = ROOT / tool.SUCCESSOR_CORPUS / "upstream-801aaf21"
+        after = ROOT / tool.SUCCESSOR_CORPUS / "upstream-c196b8c4"
+        replacements = {
+            "endpoint": [
+                ('      "protocol": "<STRING>", ?                   # e.g. HTTP/1.1\n',
+                 '      "protocol": "<STRING>", ?                   # e.g. HTTP\n', 1),
+                ('  "protocol": "HTTP/1.1",\n', '  "protocol": "HTTP",\n', 2),
+            ],
+            "message": [
+                ('      - ["HTTP/1.1", "HTTP/2", "HTTP/3" protocols](#http11-http2-http3-protocols)\n',
+                 '      - [HTTP protocol](#http-protocol)\n', 1),
+                ('      "protocol": "<STRING>", ?                 # e.g. HTTP/1.1\n',
+                 '      "protocol": "<STRING>", ?                 # e.g. HTTP\n', 1),
+                ('          "protocol": "<STRING>", ?            # e.g. HTTP/1.1\n',
+                 '          "protocol": "<STRING>", ?            # e.g. HTTP\n', 1),
+                ('##### "HTTP/1.1", "HTTP/2", "HTTP/3" protocols\n', '##### HTTP protocol\n', 1),
+                ('| `status`  | `string`      | The HTTP status code        |\n',
+                 '| `status`  | `string`      | The HTTP status code (e.g., "200") |\n', 1),
+                ('The `status` property is a string that MUST be a valid HTTP response\n'
+                 'code. The `status` and `method` properties are mutually exclusive and\n'
+                 'MUST NOT be present at the same time.\n',
+                 'The `status` property is a string containing the numeric HTTP response status\n'
+                 'code, such as `200`; it MUST NOT contain the reason phrase. After any\n'
+                 'placeholder substitution, it MUST be a valid HTTP response code. The `status`\n'
+                 'and `method` properties are mutually exclusive and MUST NOT be present at the\n'
+                 'same time.\n', 1),
+                ('The following example defines a message that is sent over HTTP/1.1:\n',
+                 'The following example defines a message that is sent over HTTP:\n', 1),
+                ('| `content_type`             | `symbol`      | no         | yes      | MIME content type of the payload |\n',
+                 '| `content_type`             | `uritemplate` | no         | yes      | MIME content type of the payload |\n', 1),
+            ],
+        }
+        for owner, changes in replacements.items():
+            with self.subTest(owner=owner):
+                prior = (before / owner / "spec.md").read_text(encoding="utf-8")
+                for old, new, count in changes:
+                    self.assertEqual(prior.count(old), count)
+                    prior = prior.replace(old, new)
+                self.assertEqual(prior, (after / owner / "spec.md").read_text(encoding="utf-8"))
 
     def test_native_events_refresh_selects_only_opcua_and_preserves_other_sources(self) -> None:
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
@@ -562,12 +1138,12 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         roles = {entry["path"]: entry["role"] for entry in prior["files"]}
         self.assertEqual(roles["workingdrafts/bindings/opcua.md"], "review-only")
         for path, role in {
-            "workingdrafts/models/registry/spec.md": "normative",
+            "workingdrafts/models/registry/spec.md": "review-only",
             "workingdrafts/models/registry/model.json": "review-only",
             "workingdrafts/models/wot/spec.md": "review-only",
-            "workingdrafts/publication/spec.md": "normative",
+            "workingdrafts/publication/spec.md": "review-only",
             "workingdrafts/publication/design/design.md": "selected-design",
-            "workingdrafts/bindings/oci.md": "normative",
+            "workingdrafts/bindings/oci.md": "review-only",
         }.items():
             self.assertEqual(roles[path], role, path)
         for source_id in ("pr715-5f9d0134", "pr716-9613f002"):
@@ -600,6 +1176,30 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         path.write_bytes(path.read_bytes() + b" ")
         with self.assertRaisesRegex(tool.SpecificationError, "archive is missing or changed"):
             tool.generate_ledger(self.root, lock)
+
+    def test_retirement_rechecks_retained_source_before_creating_archive(self) -> None:
+        manifest = self.pin_successors()
+        ledger = tool.generate_ledger(self.root, tool.verify_corpus(self.root))
+        self.write_json(tool.LEDGER, ledger)
+        manifest["composition"][0]["role"] = "review-only"
+        self.write_successors(manifest)
+        lock = tool.verify_corpus(self.root)
+        path = self.root / tool.SUCCESSOR_CORPUS / "pr571" / "workingdrafts/bindings/opcua.md"
+        original = path.read_bytes()
+        replacement = original.replace(b"# Contract\n", b"# Contract \n", 1)[:-1]
+        self.assertNotEqual(original, replacement)
+        self.assertEqual(len(original), len(replacement))
+        get_sources = tool.successor_sources
+
+        def replace_after_verification(root: Path, scope: dict):
+            selected = get_sources(root, scope)
+            path.write_bytes(replacement)
+            return selected
+
+        with mock.patch.object(tool, "successor_sources", side_effect=replace_after_verification):
+            with self.assertRaisesRegex(tool.SpecificationError, "Source hash mismatch"):
+                tool.generate_ledger(self.root, lock, retire_superseded=True)
+        self.assertFalse((self.root / "tests/Conformance/Reviews").exists())
 
     def test_retirement_cannot_hide_historical_or_forged_requirements(self) -> None:
         manifest = self.pin_successors()
@@ -666,6 +1266,42 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             tool.import_snapshot(receiver, snapshot)
         self.assertEqual(target.read_bytes(), b"changed evidence")
 
+    def test_import_rejects_a_baseline_manifest_replaced_after_hashing(self) -> None:
+        snapshot = self.root / "snapshot-race"
+        receiver = self.root / "receiver-race"
+        for path, data in self.files.items():
+            target = snapshot / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        baseline = {
+            "commit": self.scope["commit"], "branch": "main",
+            "fileCount": len(self.files), "files": self.lock["files"],
+        }
+        original = tool.encoded(baseline)
+        replacement = tool.encoded({**baseline, "unverified": True})
+        manifest_path = snapshot / "baseline-manifest.json"
+        manifest_path.write_bytes(original)
+        scope = {**self.scope, "baselineManifestSha256": tool.sha256(original)}
+        scope_file = receiver / "eng" / "specification" / "scope.json"
+        scope_file.parent.mkdir(parents=True)
+        scope_file.write_bytes(tool.encoded(scope))
+        digest = tool.sha256
+        swapped = False
+
+        def replace_after_hash(data: bytes) -> str:
+            nonlocal swapped
+            result = digest(data)
+            if data == original and not swapped:
+                manifest_path.write_bytes(replacement)
+                swapped = True
+            return result
+
+        with mock.patch.object(tool, "sha256", side_effect=replace_after_hash):
+            with self.assertRaisesRegex(tool.SpecificationError, "baseline manifest hash"):
+                tool.import_snapshot(receiver, snapshot)
+        self.assertTrue(swapped)
+        self.assertFalse((receiver / tool.LOCK).exists())
+
     def correction(self, data: bytes) -> dict:
         path = "core/example.md"
         entry = {
@@ -700,6 +1336,56 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         ledger = tool.generate_ledger(self.root, verified)
         self.assertEqual(ledger["requirements"][0]["text"], "A reader MUST reject inconsistent bytes.")
         self.assertEqual(ledger["requirements"][0]["source"]["sha256"], digest)
+
+    def test_active_corrected_source_is_rechecked_after_history_validation(self) -> None:
+        original = b"# Contract\n\nA reader MUST reject inconsistent bytes.\n"
+        entry = self.correction(original)
+        path = self.root / entry["file"]
+        replacement = original.replace(b"reject", b"accept")
+        self.assertNotEqual(original, replacement)
+        self.assertEqual(len(original), len(replacement))
+        get_corrections = tool.correction_records
+
+        def replace_after_validation(root: Path, records: dict):
+            corrections = get_corrections(root, records)
+            path.write_bytes(replacement)
+            return corrections
+
+        with mock.patch.object(tool, "correction_records", side_effect=replace_after_validation):
+            with self.assertRaisesRegex(tool.SpecificationError, "Source hash mismatch"):
+                tool.active_source(self.root, "core/example.md", tool.source_records(self.lock))
+        self.assertEqual(path.read_bytes(), replacement)
+
+    def test_ledger_rejects_correction_manifest_changed_after_snapshot(self) -> None:
+        self.correction(b"# Contract\n\nA reader MUST preserve the correction.\n")
+        path = self.root / tool.CORRECTIONS
+        manifest = tool.read_json(path)
+        manifest["entries"][0]["reason"] = "A different correction rationale."
+        replacement = tool.encoded(manifest)
+        get_sources = tool.successor_sources
+
+        def replace_after_snapshot(root: Path, scope: dict):
+            selected = get_sources(root, scope)
+            path.write_bytes(replacement)
+            return selected
+
+        with mock.patch.object(tool, "successor_sources", side_effect=replace_after_snapshot):
+            with self.assertRaisesRegex(tool.SpecificationError, "correction manifest changed"):
+                tool.generate_ledger(self.root, self.lock)
+        self.assertEqual(path.read_bytes(), replacement)
+
+    def test_ledger_rejects_correction_manifest_created_after_snapshot(self) -> None:
+        get_sources = tool.successor_sources
+
+        def add_after_snapshot(root: Path, scope: dict):
+            selected = get_sources(root, scope)
+            self.correction(b"# Contract\n\nA reader MUST preserve the correction.\n")
+            return selected
+
+        with mock.patch.object(tool, "successor_sources", side_effect=add_after_snapshot):
+            with self.assertRaisesRegex(tool.SpecificationError, "correction manifest or inventory changed"):
+                tool.generate_ledger(self.root, self.lock)
+        self.assertTrue((self.root / tool.CORRECTIONS).is_file())
 
     def test_correction_requires_original_hash_and_unchanged_successor_bytes(self) -> None:
         entry = self.correction(b"# Changed\n\nA reader MUST check.\n")
@@ -801,6 +1487,29 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"original")
         tool.write_output(path, b"original", check=True)
 
+    def test_existing_output_comparison_reads_at_most_expected_size_plus_one(self) -> None:
+        path = self.root / "output.json"
+        path.write_bytes(b"untouched")
+        for expected, actual, stale in (
+            (b"abc", b"abc", False),
+            (b"abc", b"ab", True),
+            (b"abc", b"abcd", True),
+            (b"", b"", False),
+            (b"", b"x", True),
+        ):
+            with self.subTest(expected=expected, actual=actual):
+                stream = mock.MagicMock()
+                stream.__enter__.return_value = stream
+                stream.read.return_value = actual
+                with mock.patch.object(Path, "open", return_value=stream):
+                    if stale:
+                        with self.assertRaisesRegex(tool.SpecificationError, "stale"):
+                            tool.write_output(path, expected, check=True)
+                    else:
+                        tool.write_output(path, expected, check=True)
+                stream.read.assert_called_once_with(len(expected) + 1)
+        self.assertEqual(path.read_bytes(), b"untouched")
+
     def test_release_requires_semantic_review_nonempty_requirements_and_qualified_evidence(self) -> None:
         ledger = tool.generate_ledger(self.root, self.lock)
         with self.assertRaisesRegex(tool.SpecificationError, "Semantic"):
@@ -810,6 +1519,168 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             tool.release_check(self.root, ledger)
         with self.assertRaises(tool.SpecificationError):
             tool.release_check(self.root, {**ledger, "requirements": []})
+
+    def test_stable_release_requires_qualifiable_selected_rows(self) -> None:
+        ledger = tool.generate_ledger(self.root, self.lock)
+        ledger["semanticCoverageReviewed"] = True
+        for row in ledger["requirements"]:
+            row["review"] = {"status": "informative", "note": "Fixture has no applicable behavior.", "roles": []}
+
+        with self.assertRaisesRegex(tool.SpecificationError, "at least one applicable selected requirement"):
+            tool.release_check(self.root, ledger)
+        tool.release_check(self.root, ledger, alpha=True)
+
+    def test_release_checks_selected_normative_source_instead_of_superseded_baseline(self) -> None:
+        evidence_check = self.enterContext(mock.patch.object(tool, "check_native_release_evidence"))
+        self.pin_baseline_successor("normative", b"# Contract\n\nA reader MUST preserve its state.\n")
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.qualify_successor_rows(ledger)
+        baseline = next(row for row in ledger["requirements"] if row["source"]["path"] == "core/example.md")
+        selected = next(row for row in ledger["requirements"]
+                        if row["source"].get("originalPath") == "core/example.md")
+
+        self.assertEqual(baseline["implementation"]["status"], "pending")
+        tool.release_check(self.root, ledger)
+        evidence_check.assert_any_call(self.root, selected)
+        self.assertNotIn((self.root, baseline), [call.args for call in evidence_check.call_args_list])
+        selected["implementation"]["status"] = "pending"
+        with self.assertRaisesRegex(tool.SpecificationError, selected["id"]):
+            tool.release_check(self.root, ledger)
+        selected["implementation"]["status"] = "qualified"
+        baseline["review"]["status"] = "invalid"
+        with self.assertRaises(tool.SpecificationError):
+            tool.release_check(self.root, ledger)
+        baseline["review"]["status"] = "unreviewed"
+        selected["source"]["path"] = "core/example.md"
+        with self.assertRaisesRegex(tool.SpecificationError, "Successor requirement uses a historical path"):
+            tool.release_check(self.root, ledger)
+        selected["source"] = {}
+        with self.assertRaisesRegex(tool.SpecificationError, "Requirement source is invalid"):
+            tool.release_check(self.root, ledger)
+
+    def test_release_status_separates_superseded_rows_from_selected_gaps(self) -> None:
+        self.pin_baseline_successor("normative", b"# Contract\n\nA reader MUST preserve its state.\n")
+        ledger = tool.generate_ledger(self.root, self.lock)
+        baseline = next(row for row in ledger["requirements"] if row["source"]["path"] == "core/example.md")
+        self.qualify_successor_rows(ledger)
+        baseline["implementation"]["testIds"] = ["ObsoleteEvidence"]
+        with mock.patch.object(tool, "check_native_release_evidence") as receipts:
+            status = tool.release_status(self.root, ledger, self.lock)
+        receipts.assert_not_called()
+        selected = status["releaseScope"]
+        self.assertEqual(selected["supersededRequirements"], 1)
+        self.assertEqual(selected["totals"]["requirements"], status["totals"]["requirements"] - 1)
+        self.assertEqual(status["totals"]["qualificationGaps"], 1)
+        self.assertEqual(selected["totals"]["qualificationGaps"], 0)
+        self.assertEqual(selected["totals"]["testMapped"], status["totals"]["testMapped"] - 1)
+
+    def test_strict_release_accepts_only_detached_verified_matrix_after_semantic_checks(self) -> None:
+        self.pin_baseline_successor("normative", b"# Contract\n\nA reader MUST preserve its state.\n")
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.qualify_successor_rows(ledger)
+        cells = [(framework, rid, self.root / f"{framework}-{rid}") for framework in tool.FRAMEWORKS for rid in tool.RIDS]
+        with mock.patch.object(tool, "check_native_release_matrix") as matrix, \
+                mock.patch.object(tool, "check_native_release_evidence") as receipts:
+            with self.assertRaisesRegex(tool.SpecificationError, "cannot be combined with ledger receipts"):
+                tool.release_check(self.root, ledger, native_cells=cells)
+            for row in ledger["requirements"]:
+                row["implementation"]["nativeEvidence"] = []
+                if row["implementation"]["status"] == "qualified":
+                    row["implementation"]["status"] = "implemented"
+
+            with self.assertRaisesRegex(tool.SpecificationError, "Semantic coverage review is incomplete"):
+                tool.release_check(self.root, {**ledger, "semanticCoverageReviewed": False}, native_cells=cells)
+            with self.assertRaisesRegex(tool.SpecificationError, "alpha exception cannot be combined"):
+                tool.release_check(self.root, ledger, alpha=True, native_cells=cells)
+            selected = next(row for row in ledger["requirements"] if row["implementation"]["status"] == "implemented")
+            selected["implementation"]["status"] = "pending"
+            with self.assertRaisesRegex(tool.SpecificationError, "not reviewed and implemented"):
+                tool.release_check(self.root, ledger, native_cells=cells)
+            selected["implementation"]["status"] = "implemented"
+            with self.assertRaisesRegex(tool.SpecificationError, "not qualified"):
+                tool.release_check(self.root, ledger)
+            matrix.assert_not_called()
+            tool.release_check(self.root, ledger, native_cells=cells)
+            matrix.assert_called_once_with(self.root, cells, tool.sha256(tool.encoded(ledger)))
+            receipts.assert_not_called()
+            self.assertEqual(selected["implementation"]["status"], "implemented")
+
+    def test_detached_matrix_requires_exact_cells_and_rechecks_raw_artifacts(self) -> None:
+        cells = [(framework, rid, self.root / f"{framework}-{rid}") for framework in tool.FRAMEWORKS for rid in tool.RIDS]
+        with mock.patch.object(tool.subprocess, "run") as verify:
+            for invalid in (cells[:-1], [*cells[:-1], cells[0]]):
+                with self.assertRaisesRegex(tool.SpecificationError, "exactly one native run"):
+                    tool.check_native_release_matrix(self.root, invalid, "a" * 64)
+            verify.assert_not_called()
+
+            verify.return_value = subprocess.CompletedProcess([], 1, "", "The retained native source inventories differ.\n")
+            with self.assertRaisesRegex(tool.SpecificationError, "matrix did not verify: The retained native source inventories differ"):
+                tool.check_native_release_matrix(self.root, cells, "a" * 64)
+            command = verify.call_args.args[0]
+            self.assertEqual(command[:4], [sys.executable, str(self.root / "eng" / "run_native_suites.py"),
+                                           "verify-observed-matrix", "--require-requirement-coverage"])
+            self.assertEqual(command[4:6], ["--expected-ledger-sha256", "a" * 64])
+            self.assertEqual(command[6:], [value for framework, rid, path in cells
+                                          for value in ("--cell", framework, rid, str(path.resolve()))])
+            self.assertEqual(verify.call_args.kwargs["cwd"], self.root)
+
+    def test_release_keeps_baseline_for_review_only_and_selected_design_sources(self) -> None:
+        for role in ("review-only", "selected-design"):
+            with self.subTest(role=role):
+                self.pin_baseline_successor(role, b"# Contract\n\nA reader MUST preserve its state.\n")
+                ledger = tool.generate_ledger(self.root, self.lock)
+                self.qualify_successor_rows(ledger)
+                baseline = next(row for row in ledger["requirements"]
+                                if row["source"]["path"] == "core/example.md")
+                with self.assertRaisesRegex(tool.SpecificationError, baseline["id"]):
+                    tool.release_check(self.root, ledger)
+
+    def test_release_replaces_baseline_even_when_successor_has_no_extracted_requirements(self) -> None:
+        evidence_check = self.enterContext(mock.patch.object(tool, "check_native_release_evidence"))
+        self.pin_baseline_successor("normative", b"# Contract\n\nThis edition contains no obligations.\n")
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.qualify_successor_rows(ledger)
+        self.assertFalse(any(row["source"].get("originalPath") == "core/example.md"
+                             for row in ledger["requirements"]))
+
+        tool.release_check(self.root, ledger)
+        evidence_check.assert_called()
+
+    def test_release_rejects_an_empty_selected_inventory_after_replacement(self) -> None:
+        manifest = self.pin_baseline_successor(
+            "normative", b"# Contract\n\nThis edition contains no obligations.\n")
+        for selection in manifest["composition"]:
+            if selection["path"] in ("workingdrafts/bindings/opcua.md", "design.md"):
+                selection["role"] = "review-only"
+        self.write_successors(manifest)
+        ledger = tool.generate_ledger(self.root, self.lock)
+        ledger["semanticCoverageReviewed"] = True
+
+        with self.assertRaisesRegex(tool.SpecificationError, "nonempty selected requirement inventory"):
+            tool.release_check(self.root, ledger)
+        tool.release_check(self.root, ledger, alpha=True)
+
+    def test_release_rejects_stale_ledger_or_changed_successor_manifest(self) -> None:
+        self.pin_baseline_successor("normative", b"# Contract\n\nA reader MUST preserve its state.\n")
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.qualify_successor_rows(ledger)
+        with self.assertRaisesRegex(tool.SpecificationError, "selected source scope"):
+            tool.release_check(self.root, {**ledger, "successorsSha256": "0" * 64})
+        changed_scope = copy.deepcopy(self.scope)
+        changed_scope["normative"]["core/other.md"] = "core"
+        self.write_json(Path("eng/specification/scope.json"), changed_scope)
+        with self.assertRaisesRegex(tool.SpecificationError, "selected source scope"):
+            tool.release_check(self.root, ledger)
+        self.write_json(Path("eng/specification/scope.json"), self.scope)
+        successor = self.root / tool.SUCCESSOR_CORPUS / "pr571" / "core/example.md"
+        original_source = successor.read_bytes()
+        successor.write_bytes(b"changed")
+        with self.assertRaisesRegex(tool.SpecificationError, "Successor source is missing or changed"):
+            tool.release_check(self.root, ledger)
+        successor.write_bytes(original_source)
+        (self.root / tool.SUCCESSORS).write_bytes(b"{}")
+        with self.assertRaisesRegex(tool.SpecificationError, "Successor manifest is missing or changed"):
+            tool.release_check(self.root, ledger)
 
     def test_accounting_summarizes_review_implementation_and_evidence_gaps(self) -> None:
         ledger = tool.generate_ledger(self.root, self.lock)
@@ -846,6 +1717,27 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             tool.release_check(self.root, {**ledger, "semanticCoverageReviewed": True})
         tool.release_check(self.root, ledger, alpha=True)
 
+    def test_strict_release_cli_applies_stable_gate_without_changing_alpha_version(self) -> None:
+        self.write_json(tool.VERSION_FILE, {"version": "0.1.0-alpha"})
+        ledger = tool.generate_ledger(self.root, self.lock)
+        self.write_json(tool.LEDGER, ledger)
+        report = self.root / tool.REPORT
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_bytes(tool.render_report(ledger, self.lock))
+        with mock.patch.object(tool, "ROOT", self.root), contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()) as alpha:
+                self.assertEqual(tool.main(["release"]), 0)
+            with contextlib.redirect_stderr(io.StringIO()) as strict:
+                self.assertEqual(tool.main(["release", "--strict"]), 1)
+        self.assertIn("ALPHA PRERELEASE EXCEPTION", alpha.getvalue())
+        self.assertNotIn("Selected scope:", alpha.getvalue())
+        self.assertIn("Semantic coverage review is incomplete", strict.getvalue())
+        self.assertIn("Selected scope: 1 unreviewed, 1 awaiting implementation, 1 awaiting qualification (1 applicable).",
+                      strict.getvalue())
+        self.assertIn("Awaiting implementation by owner: core=1", strict.getvalue())
+        self.assertNotIn("ALPHA PRERELEASE EXCEPTION", strict.getvalue())
+        self.assertTrue(tool.source_version_is_alpha(self.root))
+
     def test_alpha_does_not_relax_a_nonempty_requirement_inventory_or_row_structure(self) -> None:
         ledger = tool.generate_ledger(self.root, self.lock)
         with self.assertRaises(tool.SpecificationError):
@@ -863,6 +1755,19 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         self.assertFalse(tool.source_version_is_alpha(self.root))
         (self.root / tool.VERSION_FILE).write_bytes(b"{not json")
         self.assertFalse(tool.source_version_is_alpha(self.root))
+
+    def test_alpha_version_rejects_nested_json_exceeding_parser_limit(self) -> None:
+        depth = NESTING_DEPTH
+        nested = b"[" * depth + b"0" + b"]" * depth
+        (self.root / tool.VERSION_FILE).write_bytes(
+            b'{"version":"0.1.0-alpha","metadata":' + nested + b"}"
+        )
+        self.assertFalse(tool.source_version_is_alpha(self.root))
+
+    def test_alpha_version_rejects_integer_conversion_limit(self) -> None:
+        (self.root / tool.VERSION_FILE).write_bytes(b'{"version":"0.1.0-alpha"}')
+        with mock.patch.object(tool.json, "loads", side_effect=ValueError("integer conversion limit")):
+            self.assertFalse(tool.source_version_is_alpha(self.root))
 
     def test_arbitrary_hashed_files_do_not_prove_native_execution(self) -> None:
         ledger = tool.generate_ledger(self.root, self.lock)
@@ -883,10 +1788,10 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             for framework in tool.FRAMEWORKS
             for rid in tool.RIDS
         ]
-        with self.assertRaisesRegex(tool.SpecificationError, "receipt"):
+        with self.assertRaisesRegex(tool.SpecificationError, "Native execution receipt is invalid"):
             tool.release_check(self.root, ledger)
 
-    def test_release_checks_each_receipt_tfm_rid_tests_and_failure_counts(self) -> None:
+    def schema_one_release_ledger(self) -> dict:
         ledger = tool.generate_ledger(self.root, self.lock)
         ledger["semanticCoverageReviewed"] = True
         row = ledger["requirements"][0]
@@ -910,22 +1815,120 @@ class ProvenanceAndReviewTests(unittest.TestCase):
                 row["implementation"]["nativeEvidence"].append(
                     {"framework": framework, "rid": rid, "report": path, "sha256": tool.sha256(data)}
                 )
-        tool.release_check(self.root, ledger)
-        entry = row["implementation"]["nativeEvidence"][0]
-        receipt = tool.read_json(self.root / entry["report"])
-        for key, value in (
-            ("framework", "net7.0"),
-            ("rid", "linux-riscv64"),
-            ("nativeExecutable", False),
-            ("passedTestIds", []),
-            ("failedTestIds", ["FailedTest"]),
-            ("skippedTestIds", ["ReaderPreservesExactBytes"]),
-        ):
-            data = tool.encoded({**receipt, key: value})
-            (self.root / entry["report"]).write_bytes(data)
+        return ledger
+
+    def test_release_checks_each_receipt_tfm_rid_tests_and_failure_counts(self) -> None:
+        ledger = self.schema_one_release_ledger()
+        row = ledger["requirements"][0]
+        with self.assertRaisesRegex(tool.SpecificationError, "not source-bound or release-qualified"):
+            tool.release_check(self.root, ledger)
+        for index in (0, -1):
+            entry = row["implementation"]["nativeEvidence"][index]
+            path = self.root / entry["report"]
+            original = path.read_bytes()
+            receipt = tool.read_json(path)
+            for key, value in (
+                ("schemaVersion", True),
+                ("schemaVersion", 2),
+                ("framework", "net7.0"),
+                ("rid", "linux-riscv64"),
+                ("nativeExecutable", False),
+                ("passedTestIds", []),
+                ("passedTestIds", ["ReaderPreservesExactBytes", 1]),
+                ("failedTestIds", ["FailedTest"]),
+                ("skippedTestIds", ["ReaderPreservesExactBytes"]),
+            ):
+                data = tool.encoded({**receipt, key: value})
+                path.write_bytes(data)
+                entry["sha256"] = tool.sha256(data)
+                with self.subTest(index=index, key=key, value=value), self.assertRaisesRegex(
+                    tool.SpecificationError, "Native execution receipt is invalid"
+                ):
+                    tool.release_check(self.root, ledger)
+            path.write_bytes(original)
+            entry["sha256"] = tool.sha256(original)
+
+    def test_release_rejects_unbound_receipts_even_when_all_cells_and_test_ids_match(self) -> None:
+        ledger = self.schema_one_release_ledger()
+        row = ledger["requirements"][0]
+        before = {
+            entry["report"]: (self.root / entry["report"]).read_bytes()
+            for entry in row["implementation"]["nativeEvidence"]
+        }
+
+        with self.assertRaisesRegex(tool.SpecificationError, "not source-bound or release-qualified"):
+            tool.release_check(self.root, ledger)
+
+        self.assertEqual(
+            {name: (self.root / name).read_bytes() for name in before},
+            before,
+        )
+
+    def test_release_rejects_self_asserted_source_metadata_on_schema_one_receipts(self) -> None:
+        ledger = self.schema_one_release_ledger()
+        for entry in ledger["requirements"][0]["implementation"]["nativeEvidence"]:
+            path = self.root / entry["report"]
+            receipt = tool.read_json(path)
+            receipt.update({
+                "releaseQualified": True,
+                "sourceCommit": "a" * 40,
+                "sourceSha256": "b" * 64,
+                "project": "Example.Tests",
+                "trxSha256": "c" * 64,
+                "proofSha256": "d" * 64,
+            })
+            data = tool.encoded(receipt)
+            path.write_bytes(data)
             entry["sha256"] = tool.sha256(data)
-            with self.subTest(key=key), self.assertRaisesRegex(tool.SpecificationError, "receipt"):
+
+        with self.assertRaisesRegex(tool.SpecificationError, "not source-bound or release-qualified"):
+            tool.release_check(self.root, ledger)
+
+    def test_release_still_requires_every_native_cell(self) -> None:
+        ledger = self.schema_one_release_ledger()
+        evidence = ledger["requirements"][0]["implementation"]["nativeEvidence"]
+        for count in (0, len(evidence) - 1):
+            with self.subTest(count=count):
+                candidate = copy.deepcopy(ledger)
+                candidate["requirements"][0]["implementation"]["nativeEvidence"] = evidence[:count]
+                with self.assertRaisesRegex(tool.SpecificationError, "cells are incomplete"):
+                    tool.release_check(self.root, candidate)
+
+    def test_alpha_exception_does_not_read_native_receipts(self) -> None:
+        ledger = self.schema_one_release_ledger()
+        entry = ledger["requirements"][0]["implementation"]["nativeEvidence"][0]
+        (self.root / entry["report"]).unlink()
+
+        tool.release_check(self.root, ledger, alpha=True)
+        with self.assertRaisesRegex(tool.SpecificationError, "Native report is missing or changed"):
+            tool.release_check(self.root, ledger)
+
+    def test_release_receipt_cannot_change_between_hash_and_parse(self) -> None:
+        ledger = self.schema_one_release_ledger()
+        evidence = ledger["requirements"][0]["implementation"]["nativeEvidence"][0]
+        path = self.root / evidence["report"]
+        passing = path.read_bytes()
+        receipt = tool.read_json(path)
+        receipt["failedTestIds"] = ["FailedTest"]
+        failing = tool.encoded(receipt)
+        path.write_bytes(failing)
+        evidence["sha256"] = tool.sha256(failing)
+        digest = tool.sha256
+        swapped = False
+
+        def replace_after_hash(data: bytes) -> str:
+            nonlocal swapped
+            result = digest(data)
+            if data == failing and not swapped:
+                path.write_bytes(passing)
+                swapped = True
+            return result
+
+        with mock.patch.object(tool, "sha256", side_effect=replace_after_hash):
+            with self.assertRaisesRegex(tool.SpecificationError, "Native report is missing or changed"):
                 tool.release_check(self.root, ledger)
+        self.assertTrue(swapped)
+        self.assertEqual(path.read_bytes(), passing)
 
 
 if __name__ == "__main__":

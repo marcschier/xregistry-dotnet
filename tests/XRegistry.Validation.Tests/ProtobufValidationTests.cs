@@ -49,6 +49,9 @@ public class ProtobufValidationTests
     [Arguments("string first=1 [json_name='fooBar']; string foo_bar=2;")]
     [Arguments("string foo_bar=1; oneof choice {string fooBar=2;}")]
     [Arguments("map<string,int32> foo_bar=1; string fooBar=2;")]
+    [Arguments("string foo_bar=1 [json_name='first']; string fooBar=2;")]
+    [Arguments("string first=1 [json_name='[pkg.extension]'];")]
+    [Arguments("option deprecated_legacy_json_field_conflicts=false; string foo_bar=1; string fooBar=2;")]
     public async Task Proto3DerivedJsonNamesMustBeUnique(string fields)
     {
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3",
@@ -58,18 +61,28 @@ public class ProtobufValidationTests
     }
 
     [Test]
-    public async Task JsonNameOverridesDisambiguateDerivedNamesWithoutChangingOtherScopes()
+    public async Task JsonNamesRemainIndependentAcrossMessageScopes()
     {
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3",
             Encoding.UTF8.GetBytes("""
                 syntax='proto3';
                 message Root{
                   string foo_bar=1 [json_name='first'];
-                  string fooBar=2;
+                  string another=2;
                   message Child{string foo_bar=1;}
                 }
                 message Other{string foo_bar=1;}
                 """));
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+    }
+
+    [Test]
+    [Arguments("string foo_bar=1; string fooBar=2; option deprecated_legacy_json_field_conflicts=true;")]
+    [Arguments("option deprecated_legacy_json_field_conflicts=true; string first=1 [json_name='[pkg.extension]'];")]
+    public async Task Proto3LegacyJsonConflictOptionAppliesToTheWholeMessage(string fields)
+    {
+        var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3",
+            Encoding.UTF8.GetBytes("syntax='proto3'; message Root{" + fields + "}"));
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
     }
 
@@ -81,6 +94,37 @@ public class ProtobufValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/2",
             Encoding.UTF8.GetBytes("syntax='proto2'; message Root{" + fields + "}"));
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    public async Task GrpcSourceChecksLiteRuntimeOnResolvedImports(bool rootLite, bool valid)
+    {
+        var source = "syntax='proto3'; import 'child.proto'; message Row{} service S{rpc Get(Row)returns(Row);}" +
+            (rootLite ? "option optimize_for=LITE_RUNTIME;" : "");
+        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3", Encoding.UTF8.GetBytes(source),
+            new()
+            {
+                ResolveReference = (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                    "syntax='proto3'; option optimize_for=LITE_RUNTIME; message Imported{}"u8.ToArray())
+            });
+
+        await Assert.That(result.Status).IsEqualTo(valid ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        if (!valid) { await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("protobuf.lite_import"); }
+    }
+
+    [Test]
+    [Arguments("cc_generic_services", false)]
+    [Arguments("java_generic_services", false)]
+    [Arguments("py_generic_services", true)]
+    public async Task LiteRuntimeSourceWithServicesChecksNativeGenericOptions(string option, bool valid)
+    {
+        var source = "syntax='proto3'; message Row{} service S{rpc Get(Row)returns(Row);}" +
+            $"option optimize_for=LITE_RUNTIME; option {option}=true;";
+        var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3", Encoding.UTF8.GetBytes(source));
+        await Assert.That(result.Status).IsEqualTo(valid ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        if (!valid) { await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("protobuf.lite_service"); }
     }
 
     [Test]
@@ -118,18 +162,21 @@ public class ProtobufValidationTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
-    public async Task LegacyJsonConflictOptionDoesNotSilentlyDisableValidation(int syntax)
+    public async Task LegacyJsonConflictOptionDoesNotPermitNul(int syntax)
     {
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/" + syntax,
             Encoding.UTF8.GetBytes("syntax='proto" + syntax + "'; message Root{" +
-                "option deprecated_legacy_json_field_conflicts=true; optional string foo_bar=1; optional string fooBar=2;}"));
-        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Unsupported);
-        await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.unsupported");
+                "option deprecated_legacy_json_field_conflicts=true; optional string value=1 [json_name='a\\000b'];}"));
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.json_name");
     }
 
     [Test]
     [Arguments("foo", "FooEntry")]
     [Arguments("map_field", "MapFieldEntry")]
+    [Arguments("a1b", "A1bEntry")]
+    [Arguments("a_1b", "A1bEntry")]
+    [Arguments("abc123xyz", "Abc123xyzEntry")]
     public async Task MapEntryNamesReserveSymbolsInTheirMessageScope(string mapName, string entryName)
     {
         foreach (var syntax in new[] { 2, 3 })
@@ -173,6 +220,7 @@ public class ProtobufValidationTests
     [Test]
     [Arguments("foo", "Foo")]
     [Arguments("map_field", "MapField")]
+    [Arguments("a1b", "a_1b")]
     public async Task MapsCannotShareTheSameSyntheticEntryName(string first, string second)
     {
         foreach (var syntax in new[] { 2, 3 })
@@ -186,31 +234,89 @@ public class ProtobufValidationTests
     }
 
     [Test]
-    public async Task GrpcSourceRejectsMapEntrySymbolCollisions()
+    [Arguments("a1b", "a1_b")]
+    [Arguments("a1b", "a1B")]
+    [Arguments("_1a", "_1_a")]
+    public async Task MapEntryNamesPreserveLettersAfterDigitsUnlessSeparatedByUnderscores(
+        string first, string second)
     {
-        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3",
-            Encoding.UTF8.GetBytes("syntax='proto3'; message Row{map<string,int32> foo=1;message FooEntry{}} " +
-                "service S{rpc Get(Row)returns(Row);}"));
-        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
-        await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.duplicate");
+        foreach (var syntax in new[] { 2, 3 })
+        {
+            var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/" + syntax,
+                Encoding.UTF8.GetBytes("syntax='proto" + syntax + "'; message Root{" +
+                    "map<string,int32> " + first + "=1; map<string,int32> " + second + "=2;}"));
+            await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+            await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
+        }
     }
 
     [Test]
-    public async Task MapEntryCollisionInImportedSourceCannotBeHiddenByValidRootTypes()
+    [Arguments("foo", "FooEntry")]
+    [Arguments("a1b", "A1bEntry")]
+    public async Task GrpcSourceRejectsMapEntrySymbolCollisions(string mapName, string entryName)
     {
-        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3",
-            Encoding.UTF8.GetBytes("syntax='proto3'; import 'child.proto'; message Row{} service S{rpc Get(Row)returns(Row);}"),
+        var source = Encoding.UTF8.GetBytes("syntax='proto3'; message Row{map<string,int32> " + mapName +
+            "=1;message " + entryName + "{}} service S{rpc Get(Row)returns(Row);}");
+        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3", source);
+        var selection = ApiOperationDocumentResolver.Resolve("gRPC/proto3", "text/plain", source,
+            ApiOperationReference.Parse("/apigroups/g/apis/a#services/S/operations/Get"));
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.duplicate");
+        await Assert.That(selection.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(selection.Diagnostic!.Code).IsEqualTo("protobuf.duplicate");
+        await Assert.That(selection.GrpcOperation).IsNull();
+    }
+
+    [Test]
+    [Arguments("a1b", "a1_b")]
+    [Arguments("_1a", "_1_a")]
+    public async Task GrpcSourceSelectsMapsWithDistinctDigitEntryNames(string first, string second)
+    {
+        var source = Encoding.UTF8.GetBytes("syntax='proto3'; message Row{map<string,int32> " + first +
+            "=1;map<string,int32> " + second + "=2;} service S{rpc Get(Row)returns(Row);}");
+        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3", source);
+        var selection = ApiOperationDocumentResolver.Resolve("gRPC/proto3", "text/plain", source,
+            ApiOperationReference.Parse("/apigroups/g/apis/a#services/S/operations/Get"));
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(result.Diagnostics).IsEmpty();
+        await Assert.That(selection.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(selection.GrpcOperation!.RequestType).IsEqualTo("Row");
+    }
+
+    [Test]
+    [Arguments("foo", "FooEntry", 2)]
+    [Arguments("foo", "FooEntry", 3)]
+    [Arguments("a1b", "A1bEntry", 2)]
+    [Arguments("a1b", "A1bEntry", 3)]
+    public async Task MapEntryCollisionInImportedSourceCannotBeHiddenByValidRootTypes(
+        string mapName, string entryName, int dependencySyntax)
+    {
+        var source = Encoding.UTF8.GetBytes(
+            "syntax='proto3'; import 'child.proto'; message Row{} service S{rpc Get(Row)returns(Row);}");
+        var dependency = Encoding.UTF8.GetBytes("syntax='proto" + dependencySyntax +
+            "'; message Child{map<string,int32> " + mapName + "=1;message " + entryName + "{}}");
+        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3", source,
             new()
             {
                 ResolveReference = (reference, _) =>
                 {
                     if (reference != "child.proto") { throw new InvalidOperationException("An unexpected dependency was requested."); }
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(
-                        "syntax='proto3'; message Child{map<string,int32> foo=1;message FooEntry{}}"));
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(dependency);
                 }
             });
+        var selection = await ApiOperationDocumentResolver.ResolveAsync("gRPC/proto3", "text/plain", source,
+            ApiOperationReference.Parse("/apigroups/g/apis/a#services/S/operations/Get"),
+            new Uri("https://example.test/root.proto"),
+            (reference, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                reference == "https://example.test/child.proto" ? dependency : null));
+
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
         await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.duplicate");
+        await Assert.That(selection.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(selection.Diagnostic!.Code).IsEqualTo("protobuf.duplicate");
+        await Assert.That(selection.GrpcOperation).IsNull();
     }
 
     [Test]
@@ -218,7 +324,7 @@ public class ProtobufValidationTests
     [Arguments(false, true)]
     [Arguments(true, false)]
     [Arguments(true, true)]
-    public async Task RpcCompoundTypeLookupHonorsServiceMethodOwnership(bool absolute, bool ownerFirst)
+    public async Task RpcCompoundTypeLookupIgnoresServiceMethodNames(bool absolute, bool ownerFirst)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
@@ -230,11 +336,50 @@ public class ProtobufValidationTests
                 (ownerFirst ? owner + selected : selected + owner) + " }";
             var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/" + syntax,
                 Encoding.UTF8.GetBytes(source));
-            await Assert.That(result.Status).IsEqualTo(absolute ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
-            if (!absolute)
-            {
-                await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.type");
-            }
+            await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+            await Assert.That(result.Diagnostics).IsEmpty();
+        }
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task RpcSingleRelativeTypeLookupChecksAllMethodNames(bool absolute, bool requestFirst)
+    {
+        foreach (var syntax in new[] { 2, 3 })
+        {
+            var type = absolute ? ".p.Request" : "Request";
+            var request = "rpc Request(.p.Request) returns(.p.Response);";
+            var selected = "rpc Get(" + type + ") returns(.p.Response);";
+            var source = "syntax='proto" + syntax + "'; package p; message Request {} message Response {} " +
+                "service S { " + (requestFirst ? request + selected : selected + request) + " }";
+            var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/" + syntax,
+                Encoding.UTF8.GetBytes(source));
+            await Assert.That(result.Status).IsEqualTo(absolute
+                ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+            if (absolute) { await Assert.That(result.Diagnostics).IsEmpty(); }
+            else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.type"); }
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RpcSingleRelativeTypeCannotResolveToItsOwnMethod(bool absolute)
+    {
+        foreach (var syntax in new[] { 2, 3 })
+        {
+            var type = absolute ? ".p.Request" : "Request";
+            var source = "syntax='proto" + syntax + "'; package p; message Request {} message Response {} " +
+                "service S { rpc Request(" + type + ") returns(.p.Response); }";
+            var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/" + syntax,
+                Encoding.UTF8.GetBytes(source));
+            await Assert.That(result.Status).IsEqualTo(absolute
+                ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+            if (absolute) { await Assert.That(result.Diagnostics).IsEmpty(); }
+            else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.type"); }
         }
     }
 
@@ -343,6 +488,86 @@ public class ProtobufValidationTests
         await Assert.That(result.Diagnostics[0].Code).IsEqualTo("dependency.cycle");
         await Assert.That(result.Diagnostics[0].Path).IsEqualTo("$/import");
         await Assert.That(calls.SequenceEqual(transitive ? ["child.proto"] : Array.Empty<string>())).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false, 3, DocumentValidationStatus.Indeterminate)]
+    [Arguments(false, 4, DocumentValidationStatus.Valid)]
+    [Arguments(true, 3, DocumentValidationStatus.Indeterminate)]
+    [Arguments(true, 4, DocumentValidationStatus.Valid)]
+    public async Task GrpcDocumentValidationBoundsImportDepthAcrossSharedPaths(bool shared, int maxDepth,
+        DocumentValidationStatus expected)
+    {
+        var calls = new List<string>();
+        var imports = shared ? "import 'shared.proto'; import 'branch.proto';" : "import 'branch.proto';";
+        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3",
+            Encoding.UTF8.GetBytes($"syntax='proto3'; {imports} service S {{}}"), new DocumentValidationOptions
+            {
+                MaxDepth = maxDepth,
+                ResolveReference = (name, _) =>
+                {
+                    calls.Add(name);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(name switch
+                    {
+                        "branch.proto" => "syntax='proto3'; import 'shared.proto';",
+                        "shared.proto" => "syntax='proto3'; import 'leaf.proto';",
+                        "leaf.proto" => "syntax='proto3'; message Row {}",
+                        _ => throw new InvalidOperationException("Unexpected import.")
+                    }));
+                }
+            });
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code)
+            .IsEqualTo(expected == DocumentValidationStatus.Valid ? null : "limit.depth");
+        await Assert.That(calls.SequenceEqual(shared ? ["shared.proto", "branch.proto", "leaf.proto"]
+            : maxDepth == 3 ? ["branch.proto", "shared.proto"] : ["branch.proto", "shared.proto", "leaf.proto"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("Protobuf/3")]
+    [Arguments("gRPC/proto3")]
+    public async Task ProtobufSourceTreeValidationDetectsTheExplicitEntryCycleWithoutReacquisition(string format)
+    {
+        var requests = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync(format, """
+            syntax='proto3'; import 'dep/base.proto'; service S {}
+            """u8.ToArray(), new()
+            {
+                DocumentUri = new Uri("https://registry.example/revisions/service.proto"),
+                ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
+                ProtobufSourceTree = new("app/service.proto", (name, _) =>
+                {
+                    requests.Add(name);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                        "syntax='proto3'; import 'app/service.proto';"u8.ToArray());
+                })
+            });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("dependency.cycle");
+        await Assert.That(requests.SequenceEqual(["dep/base.proto"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("Protobuf/3")]
+    [Arguments("gRPC/proto3")]
+    public async Task DeniedVirtualProtobufImportsLeaveValidationUnchecked(string format)
+    {
+        var result = await new BuiltInDocumentValidator().ValidateAsync(format, """
+            syntax='proto3'; import 'private.proto'; service S {}
+            """u8.ToArray(), new()
+            {
+                ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
+                ProtobufSourceTree = new("entry.proto", (name, _) => name == "private.proto"
+                    ? throw new UnauthorizedAccessException("Internal policy detail.")
+                    : throw new InvalidOperationException("Unexpected import."))
+            });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Indeterminate);
+        var diagnostic = result.Diagnostics.Single();
+        await Assert.That(diagnostic.Code).IsEqualTo("dependency.denied");
+        await Assert.That(diagnostic.Path).IsEqualTo("$/import");
+        await Assert.That(diagnostic.Detail).IsEqualTo("Caller policy denied access to a Protobuf import.");
     }
 
     [Test]
@@ -531,13 +756,13 @@ public class ProtobufValidationTests
     }
 
     [Test]
-    [Arguments("message Name {}")]
-    [Arguments("enum Name { ZERO=0; }")]
-    [Arguments("message Name { message Other {} }")]
-    [Arguments("optional string Name=2;")]
-    [Arguments("oneof Name { string text=2; }")]
-    [Arguments("enum Local { Name=0; }")]
-    public async Task RelativeCompoundTypeNamesDoNotBypassNearerTypeOwners(string local)
+    [Arguments("message Name {}", true)]
+    [Arguments("enum Name { ZERO=0; }", true)]
+    [Arguments("message Name { message Other {} }", true)]
+    [Arguments("optional string Name=2;", false)]
+    [Arguments("oneof Name { string text=2; }", false)]
+    [Arguments("enum Local { Name=0; }", false)]
+    public async Task RelativeCompoundTypeNamesRespectNearerTypeOwners(string local, bool blocks)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
@@ -553,9 +778,10 @@ public class ProtobufValidationTests
                     var result = await new BuiltInDocumentValidator().ValidateAsync($"Protobuf/{syntax}",
                         Encoding.UTF8.GetBytes($"syntax='proto{syntax}'; package example; " +
                             "message Name { message Child {} } message Root { " + local + field + " }"));
-                    await Assert.That(result.Status).IsEqualTo(type.StartsWith('.')
+                    var valid = type.StartsWith('.') || !blocks;
+                    await Assert.That(result.Status).IsEqualTo(valid
                         ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
-                    if (type.StartsWith('.')) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
+                    if (valid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
                     else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.type"); }
                 }
             }
@@ -581,7 +807,7 @@ public class ProtobufValidationTests
     [Arguments("optional string Name=2;")]
     [Arguments("oneof Name { string text=2; }")]
     [Arguments("enum Local { Name=0; }")]
-    public async Task CompoundTypeShadowingIsIndependentOfDeclarationOrder(string local)
+    public async Task CompoundTypesIgnoreNonTypeDeclarationsRegardlessOfOrder(string local)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
@@ -592,10 +818,35 @@ public class ProtobufValidationTests
                     Encoding.UTF8.GetBytes($"syntax='proto{syntax}'; package example; " +
                         "message Name { message Child {} } message Root { " +
                         (before ? local + field : field + local) + " }"));
-                await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
-                await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.type");
+                await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+                await Assert.That(result.Diagnostics).IsEmpty();
             }
         }
+    }
+
+    [Test]
+    public async Task RelativeSourceTypeLookupIgnoresPrivateTransitiveOwners()
+    {
+        const string root = """
+            syntax='proto3'; package p.q; import 'outer.proto'; import 'bridge.proto';
+            message Row { Owner.Child value=1 [lazy=true]; }
+            service S { rpc Get(Owner.Child) returns(Row); }
+            """;
+        var result = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3",
+            Encoding.UTF8.GetBytes(root), new()
+            {
+                ResolveReference = (name, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                    Encoding.UTF8.GetBytes(name switch
+                    {
+                        "outer.proto" => "syntax='proto3'; package p; message Owner { message Child {} }",
+                        "bridge.proto" => "syntax='proto3'; import 'hidden.proto';",
+                        "hidden.proto" => "syntax='proto3'; package p.q; message Owner {}",
+                        _ => throw new InvalidOperationException("Unexpected import: " + name)
+                    }))
+            });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(result.Diagnostics).IsEmpty();
     }
 
     [Test]
@@ -688,8 +939,7 @@ public class ProtobufValidationTests
                         "syntax='proto2'; package dep; message M {} service Imported {}"u8.ToArray());
                 }
             });
-        await Assert.That(calls.Count).IsEqualTo(1);
-        await Assert.That(calls[0]).IsEqualTo("dep.proto");
+        await Assert.That(calls.SequenceEqual(rootService ? ["dep.proto"] : Array.Empty<string>())).IsTrue();
         await Assert.That(result.Status).IsEqualTo(rootService ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
         if (rootService) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
         else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("grpc.service"); }
@@ -776,6 +1026,81 @@ public class ProtobufValidationTests
     {
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/2", Encoding.UTF8.GetBytes(schema));
         await Assert.That(result.Status).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("int32", "5", DocumentValidationStatus.Valid)]
+    [Arguments("string", "'hello'", DocumentValidationStatus.Valid)]
+    [Arguments("E", "ONE", DocumentValidationStatus.Valid)]
+    [Arguments("int32", "2147483648", DocumentValidationStatus.Invalid)]
+    [Arguments("E", "MISSING", DocumentValidationStatus.Invalid)]
+    [Arguments("Node", "5", DocumentValidationStatus.Invalid)]
+    public async Task ProtoTwoOneofFieldsHonorTypedDefaults(
+        string type, string value, DocumentValidationStatus expected)
+    {
+        var schema = "syntax='proto2'; enum E{ZERO=0; ONE=1;} message Node{} " +
+            "message Root{oneof choice{" + type + " value=1 [default=" + value + "];}}";
+        var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/2", Encoding.UTF8.GetBytes(schema));
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == DocumentValidationStatus.Valid) { await Assert.That(result.Diagnostics).IsEmpty(); }
+        else { await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("protobuf.default"); }
+    }
+
+    [Test]
+    [Arguments(2, "", false)]
+    [Arguments(2, ";", false)]
+    [Arguments(2, "; int32 value=1;", false)]
+    [Arguments(2, "int32 value=1;;", false)]
+    [Arguments(2, "int32 value=1;", true)]
+    [Arguments(3, "", false)]
+    [Arguments(3, ";", false)]
+    [Arguments(3, "; int32 value=1;", false)]
+    [Arguments(3, "int32 value=1;;", false)]
+    [Arguments(3, "int32 value=1;", true)]
+    public async Task ProtobufOneofsRequireFieldsAndRejectEmptyStatements(int syntax, string body, bool valid)
+    {
+        var schema = "syntax='proto" + syntax + "'; message Root{oneof choice{" + body + "}}";
+        var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/" + syntax, Encoding.UTF8.GetBytes(schema));
+
+        await Assert.That(result.Status).IsEqualTo(valid ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        if (valid) { await Assert.That(result.Diagnostics).IsEmpty(); }
+        else if (body.Length == 0) { await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("protobuf.oneof"); }
+    }
+
+    [Test]
+    public async Task ProtoThreeOneofFieldsRejectExplicitDefaults()
+    {
+        var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3",
+            "syntax='proto3'; message Root{oneof choice{int32 value=1 [default=5];}}"u8.ToArray());
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("protobuf.default");
+    }
+
+    [Test]
+    public async Task GrpcSourceAcceptsImportedProtoTwoOneofDefaults()
+    {
+        var root = "syntax='proto3'; import 'types.proto'; message Reply{} " +
+            "service S{rpc Get(Request) returns(Reply);}";
+        var dependency = "syntax='proto2'; message Request{oneof choice{int32 value=1 [default=5];}}";
+        var bytes = Encoding.UTF8.GetBytes(root);
+        var validation = await new BuiltInDocumentValidator().ValidateAsync("gRPC/proto3", bytes, new()
+        {
+            ResolveReference = (reference, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                reference == "types.proto" ? Encoding.UTF8.GetBytes(dependency) : null)
+        });
+        var selection = await ApiOperationDocumentResolver.ResolveAsync("gRPC/proto3", "text/plain", bytes,
+            ApiOperationReference.Parse("/apigroups/g/apis/a#services/S/operations/Get"),
+            new Uri("https://example.test/root.proto"),
+            (reference, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                reference == "https://example.test/types.proto" ? Encoding.UTF8.GetBytes(dependency) : null));
+
+        await Assert.That(validation.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(validation.Diagnostics).IsEmpty();
+        await Assert.That(selection.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(selection.GrpcOperation!.RequestType).IsEqualTo("Request");
+        await Assert.That(selection.GrpcOperation.ResponseType).IsEqualTo("Reply");
     }
 
     [Test]
@@ -994,8 +1319,9 @@ public class ProtobufValidationTests
         foreach (var syntax in new[] { 2, 3 })
         {
             var defaultOption = syntax == 2 ? $", default=\"{value}\"" : "";
+            var messageOption = value == "[]" ? "option deprecated_legacy_json_field_conflicts=true;" : "";
             var schema = $"syntax=\"proto{syntax}\"; option java_package=\"{value}\"; " +
-                $"message M {{ optional string value=1 [json_name=\"{value}\"{defaultOption}]; }}";
+                $"message M {{ {messageOption} optional string value=1 [json_name=\"{value}\"{defaultOption}]; }}";
             var result = await new BuiltInDocumentValidator().ValidateAsync(
                 $"Protobuf/{syntax}", Encoding.UTF8.GetBytes(schema));
             await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
@@ -1171,7 +1497,7 @@ public class ProtobufValidationTests
     [Arguments("map<int32,int32> value=1")]
     [Arguments("map<string,State> value=1")]
     [Arguments("map<string,Child> value=1")]
-    public async Task ExplicitPackedOptionsRejectNonPackableFieldsEvenWhenFalse(string field)
+    public async Task OnlyPackedTrueRejectsNonPackableFields(string field)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
@@ -1181,9 +1507,9 @@ public class ProtobufValidationTests
                     $"message M {{ {field}{option}; }}";
                 var result = await new BuiltInDocumentValidator().ValidateAsync(
                     $"Protobuf/{syntax}", Encoding.UTF8.GetBytes(schema));
-                await Assert.That(result.Status).IsEqualTo(option.Length == 0
-                    ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
-                if (option.Length == 0) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
+                var invalid = option == " [packed=true]";
+                await Assert.That(result.Status).IsEqualTo(invalid ? DocumentValidationStatus.Invalid : DocumentValidationStatus.Valid);
+                if (!invalid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
                 else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.packed"); }
             }
         }
@@ -1194,7 +1520,7 @@ public class ProtobufValidationTests
     [Arguments("State")]
     [Arguments("string")]
     [Arguments("Child")]
-    public async Task ExplicitPackedOptionsRejectOneofFieldsEvenWhenFalse(string type)
+    public async Task OnlyPackedTrueRejectsOneofFields(string type)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
@@ -1204,9 +1530,9 @@ public class ProtobufValidationTests
                     $"message M {{ oneof choice {{ {type} value=1{option}; }} }}";
                 var result = await new BuiltInDocumentValidator().ValidateAsync(
                     $"Protobuf/{syntax}", Encoding.UTF8.GetBytes(schema));
-                await Assert.That(result.Status).IsEqualTo(option.Length == 0
-                    ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
-                if (option.Length == 0) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
+                var invalid = option == " [packed=true]";
+                await Assert.That(result.Status).IsEqualTo(invalid ? DocumentValidationStatus.Invalid : DocumentValidationStatus.Valid);
+                if (!invalid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
                 else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.packed"); }
             }
         }
@@ -1235,9 +1561,9 @@ public class ProtobufValidationTests
                         }
                     });
                 await Assert.That(calls).IsEqualTo(1);
-                await Assert.That(result.Status).IsEqualTo(type == "dep.State"
-                    ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
-                if (type == "dep.State") { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
+                var invalid = type == "dep.Child" && value == "true";
+                await Assert.That(result.Status).IsEqualTo(invalid ? DocumentValidationStatus.Invalid : DocumentValidationStatus.Valid);
+                if (!invalid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
                 else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.packed"); }
             }
         }
@@ -1278,19 +1604,20 @@ public class ProtobufValidationTests
     [Arguments("bytes")]
     [Arguments("E")]
     [Arguments("map<string,Child>")]
-    public async Task ExplicitLazyOptionsRejectNonMessageTypes(string type)
+    public async Task OnlyEnabledLazyOptionsRequireMessageTypes(string type)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
-            foreach (var option in new[] { "", "[lazy=false]", "[lazy=true]", "[unverified_lazy=false]", "[unverified_lazy=true]" })
+            foreach (var option in new[] { "", "[lazy=false]", "[lazy=true]", "[unverified_lazy=false]",
+                "[unverified_lazy=true]", "[lazy=true, unverified_lazy=false]" })
             {
                 var label = type.StartsWith("map", StringComparison.Ordinal) ? "" : "optional ";
                 var result = await new BuiltInDocumentValidator().ValidateAsync($"Protobuf/{syntax}",
                     Encoding.UTF8.GetBytes($"syntax='proto{syntax}'; enum E {{ ZERO=0; }} message Child {{}} " +
                         $"message Root {{ {label}{type} value=1 {option}; }}"));
-                await Assert.That(result.Status).IsEqualTo(option.Length == 0
-                    ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
-                if (option.Length == 0) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
+                var invalid = label.Length != 0 && option.Contains("=true", StringComparison.Ordinal);
+                await Assert.That(result.Status).IsEqualTo(invalid ? DocumentValidationStatus.Invalid : DocumentValidationStatus.Valid);
+                if (!invalid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
                 else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.lazy"); }
             }
         }
@@ -1344,8 +1671,10 @@ public class ProtobufValidationTests
                 });
             await Assert.That(requests.Count).IsEqualTo(1);
             await Assert.That(requests[0]).IsEqualTo("dep.proto");
-            await Assert.That(result.Status).IsEqualTo(expected);
-            if (expected == DocumentValidationStatus.Valid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
+            var actualExpected = code == "protobuf.lazy" && option.EndsWith("=false", StringComparison.Ordinal)
+                ? DocumentValidationStatus.Valid : expected;
+            await Assert.That(result.Status).IsEqualTo(actualExpected);
+            if (actualExpected == DocumentValidationStatus.Valid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
             else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo(code); }
         }
     }
@@ -1454,7 +1783,7 @@ public class ProtobufValidationTests
     [Arguments("Child")]
     [Arguments("E")]
     [Arguments("map<string,int64>")]
-    public async Task JsTypeOptionsRejectTypesOutsideTheDeclaredIntegralSet(string type)
+    public async Task JsTypeOptionsAcceptOnlyTheDefaultOutsideTheDeclaredIntegralSet(string type)
     {
         foreach (var syntax in new[] { 2, 3 })
         {
@@ -1464,8 +1793,16 @@ public class ProtobufValidationTests
                 var result = await new BuiltInDocumentValidator().ValidateAsync($"Protobuf/{syntax}",
                     Encoding.UTF8.GetBytes($"syntax='proto{syntax}'; enum E {{ ZERO=0; }} message Child {{}} " +
                         $"message Root {{ {label}{type} value=1 [jstype={value}]; }}"));
-                await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
-                await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.jstype");
+                if (value == "JS_NORMAL")
+                {
+                    await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+                    await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
+                }
+                else
+                {
+                    await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
+                    await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("protobuf.jstype");
+                }
             }
         }
     }

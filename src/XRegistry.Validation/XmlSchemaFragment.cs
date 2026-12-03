@@ -10,6 +10,13 @@ namespace XRegistry.Validation;
 
 internal static class XmlSchemaFragment
 {
+    internal static List<(string Id, string[] Steps)>? ParseReference(string reference, ValidationContext budget)
+    {
+        var separator = reference.IndexOf('#');
+        return separator < 0 ? null : Parse(Uri.UnescapeDataString(reference[(separator + 1)..]),
+            budget, "$", "xsd.schema_fragment");
+    }
+
     internal static List<(string Id, string[] Steps)> Parse(string fragment, ValidationContext budget,
         string path, string unsupportedCode)
     {

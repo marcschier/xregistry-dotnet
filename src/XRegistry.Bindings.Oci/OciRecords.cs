@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using XRegistry.Federation;
+using XRegistry.Models;
 
 namespace XRegistry.Bindings.Oci;
 
@@ -22,6 +23,18 @@ internal static class OciRecords
         Group(model, parts).Resources.TryGetValue(parts[2], out var resource)
             ? resource : throw OciJson.Invalid("Unknown captured Resource model type.");
 
+    internal static RegistryGroupDefinition InstanceGroup(RegistryModel model, string[] parts, JsonElement metadata,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        var constraints = metadata.TryGetProperty("constraints", out var value) ? value : default;
+        try
+        {
+            return RegistryMetadataValidator.ApplyGroupInstanceConstraints(
+                Group(model, parts), constraints, OciJson.Limits(budget), budget.ChargeWork, cancellationToken);
+        }
+        catch (RegistryException exception) { throw OciJson.CoreError(exception); }
+    }
+
     internal static string[] Collections(RegistryModel model, string kind, string xid, bool alias = false)
     {
         IEnumerable<string> names = kind switch
@@ -35,7 +48,8 @@ internal static class OciRecords
     }
 
     internal static OciRecord Validate(JsonElement data, string kind, string xid, RegistryModel model,
-        FederationReadBudget budget, CancellationToken cancellationToken, JsonElement groupMetadata = default)
+        FederationReadBudget budget, CancellationToken cancellationToken, JsonElement groupMetadata = default,
+        RegistryGroupDefinition? instanceGroup = null)
     {
         OciJson.Fields(data, "formatversion", "kind", "entity", "snapshot", "modelresolved", "document");
         if (OciJson.Integer(data, "formatversion") != 1)
@@ -55,7 +69,8 @@ internal static class OciRecords
         {
             throw OciJson.Invalid("Config fields are not valid for this entity kind.");
         }
-        var group = parts.Length >= 2 ? Group(model, parts) : null;
+        var group = kind == "version" && instanceGroup is not null ? instanceGroup :
+            parts.Length >= 2 ? Group(model, parts) : null;
         var resource = parts.Length >= 4 ? Resource(model, parts) : null;
         var identifier = kind == "registry" ? "registryid" : kind == "group" ? group!.Singular + "id" : resource!.Singular + "id";
         var id = OciJson.Text(entity, identifier);
@@ -109,7 +124,7 @@ internal static class OciRecords
                 throw OciJson.Invalid("Version identity or ancestry is malformed.");
             }
             OciJson.Boolean(entity, "isdefault");
-            Document(data, resource!, entity);
+            Document(data, resource!, entity, budget, cancellationToken);
         }
         IReadOnlyDictionary<string, RegistryAttributeDefinition> definitions = kind switch
         {
@@ -141,6 +156,7 @@ internal static class OciRecords
                     Group = group,
                     GroupMetadata = groupMetadata,
                     Limits = OciJson.Limits(budget),
+                    ChargeWork = budget.ChargeWork,
                 }, cancellationToken);
             if (validation.Obligations.Any(o => o.Kind == "target"))
             {
@@ -148,8 +164,23 @@ internal static class OciRecords
                     "A captured URI target constraint requires separately authorized target validation.");
             }
             CheckStorageFields(validation.Metadata.RootElement, forbidden);
-            if (kind == "version") { Document(data, resource!, validation.Metadata.RootElement); }
+            if (kind == "version")
+            {
+                Document(data, resource!, validation.Metadata.RootElement, budget, cancellationToken);
+            }
             OciJson.Charge(validation.Metadata.RootElement, budget, cancellationToken);
+            if (kind == "group" && group!.Singular == "apigroup")
+            {
+                FederationJson.ChargeDomainField(validation.Metadata.RootElement, "format", budget, cancellationToken);
+                RegistryDomainRules.ValidateApiGroupMetadata(validation.Metadata.RootElement, cancellationToken);
+            }
+            else if (kind == "version" && RegistryMetadataValidator.IsApiResource(group!, resource!))
+            {
+                FederationJson.ChargeDomainField(validation.Metadata.RootElement, "format", budget, cancellationToken);
+                FederationJson.ChargeDomainField(groupMetadata, "format", budget, cancellationToken);
+                RegistryDomainRules.ValidateApiVersionMetadata(
+                    validation.Metadata.RootElement, groupMetadata, cancellationToken);
+            }
             return new(data, kind, xid, validation.Metadata);
         }
         catch (RegistryException exception) { throw OciJson.CoreError(exception); }
@@ -175,7 +206,8 @@ internal static class OciRecords
         }
     }
 
-    private static void Document(JsonElement data, RegistryResourceDefinition resource, JsonElement entity)
+    private static void Document(JsonElement data, RegistryResourceDefinition resource, JsonElement entity,
+        FederationReadBudget budget, CancellationToken cancellationToken)
     {
         var document = OciJson.Required(data, "document");
         OciJson.Fields(document, "mode", "base", "origin");
@@ -193,10 +225,14 @@ internal static class OciRecords
             if (document.TryGetProperty(name, out _))
             {
                 if (mode != "embedded") { throw OciJson.Invalid("Only embedded documents retain base or origin."); }
-                OciJson.AbsoluteUri(OciJson.Text(document, name));
+                FederationJson.DocumentAbsoluteReference(OciJson.Text(document, name), budget, cancellationToken);
             }
         }
-        if (mode == "external") { OciJson.AbsoluteUri(OciJson.Text(entity, locatorName)); }
+        if (mode == "external" &&
+            !FederationJson.DocumentUrlReference(OciJson.Text(entity, locatorName), budget, cancellationToken))
+        {
+            throw OciJson.Invalid("A captured external document locator must be an absolute URI.");
+        }
     }
 }
 

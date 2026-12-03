@@ -6,7 +6,9 @@ param(
     [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')]
     [string]$RuntimeIdentifier,
     [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) })]
-    [string]$ArtifactsRoot
+    [string]$ArtifactsRoot,
+    [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) })]
+    [string]$DependencyFeed
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,28 +69,36 @@ try {
         -Destination (Join-Path $consumer 'ModelConsumer.csproj')
     Copy-Item -LiteralPath (Join-Path $templates 'ModelConsumer.cs') -Destination (Join-Path $consumer 'Program.cs')
     $escapedFeed = [Security.SecurityElement]::Escape($feed)
+    $dependencySource = if ($PSBoundParameters.ContainsKey('DependencyFeed')) {
+        [IO.Path]::GetFullPath($DependencyFeed)
+    }
+    else {
+        'https://api.nuget.org/v3/index.json'
+    }
+    $escapedDependencies = [Security.SecurityElement]::Escape($dependencySource)
     $configuration = @"
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <packageSources>
     <clear />
     <add key="probe" value="$escapedFeed" />
-    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="dependencies" value="$escapedDependencies" />
   </packageSources>
   <packageSourceMapping>
     <clear />
     <packageSource key="probe"><package pattern="XRegistry*" /></packageSource>
-    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+    <packageSource key="dependencies"><package pattern="*" /></packageSource>
   </packageSourceMapping>
 </configuration>
 "@
-    [IO.File]::WriteAllText((Join-Path $consumer 'NuGet.config'), $configuration)
+    $restoreConfig = Join-Path $consumer 'NuGet.config'
+    [IO.File]::WriteAllText($restoreConfig, $configuration)
 
     foreach ($framework in @('net8.0', 'net10.0')) {
         $output = Join-Path $run ($framework + '-' + $RuntimeIdentifier)
         & dotnet publish (Join-Path $consumer 'ModelConsumer.csproj') -c Release -r $RuntimeIdentifier `
             "-p:ProbeFramework=$framework" "-p:XRegistryPackageVersion=$version" `
-            "-p:RestorePackagesPath=$cache" -o $output --nologo -v minimal
+            "-p:RestoreConfigFile=$restoreConfig" "-p:RestorePackagesPath=$cache" -o $output --nologo -v minimal
         if ($LASTEXITCODE -ne 0) { throw "Native clean-package publication failed for $framework." }
         $name = if ($IsWindows) { 'ModelConsumer.exe' } else { 'ModelConsumer' }
         $executable = Join-Path $output $name

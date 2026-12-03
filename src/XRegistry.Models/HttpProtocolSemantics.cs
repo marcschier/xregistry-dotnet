@@ -5,6 +5,6 @@ namespace XRegistry.Models;
 
 internal static class HttpProtocolSemantics
 {
-    internal static bool IsHttp(string? protocol) => protocol?.ToUpperInvariant() is
-        "HTTP" or "HTTP/1.1" or "HTTP/2" or "HTTP/3";
+    internal static bool IsHttp(string? protocol) =>
+        string.Equals(protocol, "HTTP", StringComparison.OrdinalIgnoreCase);
 }

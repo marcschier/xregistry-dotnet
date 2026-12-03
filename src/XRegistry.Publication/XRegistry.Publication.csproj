@@ -13,5 +13,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="XRegistry.Publication.Tests" />
+    <InternalsVisibleTo Include="XRegistry.Federation" />
+    <InternalsVisibleTo Include="XRegistry.AspNetCore" />
+    <InternalsVisibleTo Include="XRegistry.Publication.Server" />
   </ItemGroup>
 </Project>

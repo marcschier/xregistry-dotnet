@@ -8,6 +8,7 @@ using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
+using XRegistry.Validation;
 
 namespace XRegistry.Federation.Tests;
 
@@ -38,13 +39,432 @@ public class ApiRegistryDocumentAcquirerTests
         await Assert.That(acquired.Document.Origin).IsEqualTo("https://effective.example/contracts/api.json");
         await Assert.That(acquired.ContentDigest).IsEqualTo(
             "sha256:" + Convert.ToHexString(SHA256.HashData(Source.Bytes)).ToLowerInvariant());
-        await Assert.That(budget.Requests).IsEqualTo(3L);
-        await Assert.That(budget.ObjectsRead).IsEqualTo(3L);
+        await Assert.That(budget.Requests).IsEqualTo(4L);
+        await Assert.That(budget.ObjectsRead).IsEqualTo(4L);
         Array.Fill(bytes, (byte)'!');
         using var retained = acquired.Document.OpenRead();
         using var memory = new MemoryStream();
         await retained.CopyToAsync(memory);
         await Assert.That(memory.ToArray().SequenceEqual(Source.Bytes)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("/root/api.json", "https://external.example/root/api.json")]
+    [Arguments("//mirror.example/contracts/api.json", "https://mirror.example/contracts/api.json")]
+    [Arguments("//mirror.example/contracts/../api.json", "https://mirror.example/api.json")]
+    [Arguments("//[::1]:8080/contracts/api.json", "https://[::1]:8080/contracts/api.json")]
+    [Arguments("../other.json", "https://external.example/other.json")]
+    [Arguments("api.json?part=%25", "https://external.example/contracts/api.json?part=%25")]
+    public async Task ExternalApiReferencesResolveAgainstTheCapturedBaseBeforeAuthorizedDispatch(
+        string reference, string expectedUri)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = reference;
+        source.External["uri"] = reference;
+        var calls = new List<Uri>();
+
+        var acquired = await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path,
+            resolveExternal: (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add(uri);
+                return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                    documentOrigin: "https://effective.example/api.json"));
+            });
+
+        await Assert.That(calls.Count).IsEqualTo(1);
+        await Assert.That(calls[0].AbsoluteUri).IsEqualTo(expectedUri);
+        await Assert.That(acquired.VersionXid).IsEqualTo(Source.Path);
+    }
+
+    [Test]
+    [Arguments("https://127.1/api.json")]
+    [Arguments("https://2130706433/api.json")]
+    [Arguments("https://0x7f000001/api.json")]
+    [Arguments("https://0177.0.0.1/api.json")]
+    [Arguments("//127.1/api.json")]
+    [Arguments("//0x7f000001/api.json")]
+    public async Task ExternalApiNumericRegisteredNamesDoNotReachTheResolverAsDifferentIpv4Hosts(string reference)
+    {
+        var absolute = reference.StartsWith("//", StringComparison.Ordinal) ? "https:" + reference : reference;
+        var parsed = new Uri(absolute);
+        await Assert.That(parsed.HostNameType).IsEqualTo(UriHostNameType.IPv4);
+        await Assert.That(parsed.Host).IsEqualTo("127.0.0.1");
+
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = reference;
+        source.External["uri"] = reference;
+        var calls = 0;
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected host identity rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("https://127.1/contracts/entry.json")]
+    [Arguments("https://0x7f000001/contracts/entry.json")]
+    public async Task ExternalApiRelativeReferencesRejectReinterpretedCapturedBaseHosts(string documentBase)
+    {
+        var source = ExternalSource(relative: true);
+        source.External["base"] = documentBase;
+        var calls = 0;
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected base host identity rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("https://127.0.0.1/api.json", "https://127.0.0.1/api.json")]
+    [Arguments("//127.0.0.1/api.json", "https://127.0.0.1/api.json")]
+    [Arguments("https://127.1.example/api.json", "https://127.1.example/api.json")]
+    public async Task ExternalApiCanonicalIpv4AndOrdinaryRegisteredNamesRemainAvailable(
+        string reference, string expected)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = reference;
+        source.External["uri"] = reference;
+        Uri? dispatched = null;
+        await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (uri, _) =>
+        {
+            dispatched = uri;
+            return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                documentOrigin: "https://effective.example/api.json"));
+        });
+
+        await Assert.That(dispatched).IsNotNull();
+        await Assert.That(dispatched!.AbsoluteUri).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("https://mirror.example/api.json")]
+    [Arguments("//mirror.example/api.json")]
+    public async Task ExternalApiAbsoluteAndNetworkPathReferencesDoNotUseTheCapturedBaseHost(string reference)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = reference;
+        source.External["uri"] = reference;
+        source.External["base"] = "https://127.1/contracts/entry.json";
+        Uri? dispatched = null;
+        await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (uri, _) =>
+        {
+            dispatched = uri;
+            return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                documentOrigin: "https://effective.example/api.json"));
+        });
+
+        await Assert.That(dispatched).IsNotNull();
+        await Assert.That(dispatched!.AbsoluteUri).IsEqualTo("https://mirror.example/api.json");
+    }
+
+    [Test]
+    [Arguments("https://127.1/api.json")]
+    [Arguments("https://0x7f000001/api.json")]
+    public async Task ExternalApiResolverCannotReportAnOriginWithAReinterpretedNumericHost(string origin)
+    {
+        var calls = 0;
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path,
+                resolveExternal: (_, _) =>
+                {
+                    calls++;
+                    return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                        documentOrigin: origin));
+                })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected origin host identity rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ExternalApiResolutionPreservesTheCapturedScopedBaseIdentity()
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = "?revision=2";
+        source.External["uri"] = "?revision=2";
+        source.External["base"] = "http://[fe80::1%251]/api/model.json?revision=1";
+        Uri? dispatched = null;
+
+        await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path,
+            resolveExternal: (uri, _) =>
+            {
+                dispatched = uri;
+                return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                    documentOrigin: "https://effective.example/api.json"));
+            });
+
+        await Assert.That(dispatched).IsNotNull();
+        await Assert.That(dispatched!.GetComponents(UriComponents.SerializationInfoString, UriFormat.UriEscaped))
+            .IsEqualTo("http://[fe80::1%251]/api/model.json?revision=2");
+    }
+
+    [Test]
+    [Arguments("https://[v1.a:~]/contracts/")]
+    [Arguments("https://external.example:65536/contracts/")]
+    public async Task NetworkPathReferencesUseTheCapturedBaseSchemeWithoutRepresentingItsAuthority(string documentBase)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = "//mirror.example/api.json";
+        source.External["uri"] = "//mirror.example/api.json";
+        source.External["base"] = documentBase;
+        Uri? dispatched = null;
+
+        await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path,
+            resolveExternal: (uri, _) =>
+            {
+                dispatched = uri;
+                return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                    documentOrigin: "https://effective.example/api.json"));
+            });
+
+        await Assert.That(dispatched).IsNotNull();
+        await Assert.That(dispatched!.AbsoluteUri).IsEqualTo("https://mirror.example/api.json");
+    }
+
+    [Test]
+    [Arguments("https://[v1.a:~]/contracts/", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("https://external.example:65536/contracts/", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("relative/contracts/", FederationErrorCode.InvalidPackage)]
+    [Arguments("https://user@external.example/contracts/", FederationErrorCode.PolicyDenied)]
+    [Arguments("https://external.example:port/contracts/", FederationErrorCode.InvalidPackage)]
+    public async Task UnusableExternalApiBasesNeverReachTheResolver(string documentBase, FederationErrorCode expected)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = "api.json";
+        source.External["uri"] = "api.json";
+        source.External["base"] = documentBase;
+        var calls = 0;
+
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected base rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(expected);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("relative/contracts/", FederationErrorCode.InvalidPackage)]
+    [Arguments("https://user@external.example/contracts/", FederationErrorCode.PolicyDenied)]
+    [Arguments("https://external.example:port/contracts/", FederationErrorCode.InvalidPackage)]
+    public async Task InvalidOptionalBaseIsRejectedEvenForAbsoluteExternalApiUrls(
+        string documentBase, FederationErrorCode expected)
+    {
+        var source = ExternalSource();
+        source.External["base"] = documentBase;
+        var calls = 0;
+
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected base rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(expected);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AbsoluteExternalApiUrlDoesNotRequireItsOptionalBaseToBeRuntimeRepresentable()
+    {
+        var source = ExternalSource();
+        source.External["base"] = "https://[v1.a:~]/contracts/";
+        Uri? dispatched = null;
+
+        await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path,
+            resolveExternal: (uri, _) =>
+            {
+                dispatched = uri;
+                return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                    documentOrigin: "https://effective.example/api.json"));
+            });
+
+        await Assert.That(dispatched).IsNotNull();
+        await Assert.That(dispatched!.AbsoluteUri).IsEqualTo("https://external.example/contracts/api.json");
+    }
+
+    [Test]
+    [Arguments("//documents.example:port/api.json", FederationErrorCode.InvalidPackage)]
+    [Arguments("//[v1.]/api.json", FederationErrorCode.InvalidPackage)]
+    [Arguments("//user@documents.example/api.json", FederationErrorCode.PolicyDenied)]
+    [Arguments("https://user@documents.example/api.json", FederationErrorCode.PolicyDenied)]
+    [Arguments("https://documents.example:65536/api.json", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("//documents.example:65536/api.json", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("/contracts/api.json#section", FederationErrorCode.InvalidPackage)]
+    public async Task InvalidOrUnrepresentableExternalApiUrlsNeverReachTheResolver(
+        string reference, FederationErrorCode expected)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = reference;
+        source.External["uri"] = reference;
+        var calls = 0;
+
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected URL rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(expected);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("/contracts/api.json")]
+    [Arguments("//documents.example/api.json")]
+    public async Task ExternalApiRelativeReferencesRequireADeclaredBaseBeforeDispatch(string reference)
+    {
+        var source = ExternalSource(relative: true);
+        source.Metadata["apiurl"] = reference;
+        source.External["uri"] = reference;
+        source.External.Remove("base");
+        var calls = 0;
+
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected a missing base rejection.");
+
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false, "exact")]
+    [Arguments(false, "empty")]
+    [Arguments(false, "wrong-size")]
+    [Arguments(false, "wrong-hash")]
+    [Arguments(false, "changed-bytes")]
+    [Arguments(true, "exact")]
+    [Arguments(true, "empty")]
+    [Arguments(true, "wrong-size")]
+    [Arguments(true, "wrong-hash")]
+    [Arguments(true, "changed-bytes")]
+    public async Task ExternalApiAcquisitionChecksTheCapturedSizeAndSha256(bool useDefault, string change)
+    {
+        var source = ExternalSource();
+        var expected = change == "empty" ? Array.Empty<byte>() : Source.Bytes;
+        source.External["size"] = expected.Length + (change == "wrong-size" ? 1 : 0);
+        source.External["sha256"] = change == "wrong-hash"
+            ? new string('0', 64) : Convert.ToHexString(SHA256.HashData(expected)).ToLowerInvariant();
+        var supplied = (byte[])expected.Clone();
+        if (change == "changed-bytes") { supplied[0] ^= 1; }
+        var calls = 0;
+        ValueTask<FederationDocument?> Resolve(Uri uri, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            calls++;
+            return ValueTask.FromResult<FederationDocument?>(new(supplied, "application/json",
+                documentOrigin: change == "wrong-size" ? null : uri.AbsoluteUri));
+        }
+        ValueTask<ApiAcquiredDocument> Acquire() => useDefault
+            ? ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a", resolveExternal: Resolve)
+            : ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: Resolve);
+
+        if (change is "exact" or "empty")
+        {
+            var result = await Acquire();
+            await Assert.That(result.VersionXid).IsEqualTo(Source.Path);
+            await Assert.That(result.Document.Length).IsEqualTo((long)expected.Length);
+            await Assert.That(result.ContentDigest).IsEqualTo(
+                "sha256:" + Convert.ToHexString(SHA256.HashData(expected)).ToLowerInvariant());
+            await using var stream = result.Document.OpenRead();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            await Assert.That(bytes.ToArray().SequenceEqual(expected)).IsTrue();
+            await Assert.That(source.Reads.Count).IsEqualTo(useDefault ? 5 : 3);
+        }
+        else
+        {
+            var error = await Assert.That(async () => await Acquire()).Throws<FederationException>()
+                ?? throw new InvalidOperationException("Expected external integrity rejection.");
+            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+            await Assert.That(source.Reads.Count).IsEqualTo(useDefault ? 3 : 2);
+        }
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ExternalApiAcquisitionRequiresAnObjectSlotBeforeCallingTheResolver(bool pinned)
+    {
+        var source = ExternalSource();
+        if (pinned)
+        {
+            source.External["size"] = Source.Bytes.Length;
+            source.External["sha256"] = Convert.ToHexString(SHA256.HashData(Source.Bytes)).ToLowerInvariant();
+        }
+        var budget = new FederationReadBudget(new(maxObjects: 2));
+        var calls = 0;
+        var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path,
+            budget, (uri, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json", documentOrigin: uri.AbsoluteUri));
+            })).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(budget.ObjectsRead).IsEqualTo(2L);
+        await Assert.That(budget.Requests).IsEqualTo(2L);
+    }
+
+    [Test]
+    [Arguments("missing-size", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing-hash", FederationErrorCode.InvalidPackage)]
+    [Arguments("negative-size", FederationErrorCode.InvalidPackage)]
+    [Arguments("fractional-size", FederationErrorCode.InvalidPackage)]
+    [Arguments("string-size", FederationErrorCode.InvalidPackage)]
+    [Arguments("oversized", FederationErrorCode.LimitExceeded)]
+    [Arguments("aggregate-budget", FederationErrorCode.LimitExceeded)]
+    [Arguments("short-hash", FederationErrorCode.InvalidPackage)]
+    [Arguments("uppercase-hash", FederationErrorCode.InvalidPackage)]
+    public async Task ExternalApiIntegrityDescriptorsAreValidatedBeforeResolverDispatch(string change, FederationErrorCode code)
+    {
+        var source = ExternalSource();
+        source.External["size"] = Source.Bytes.Length;
+        source.External["sha256"] = Convert.ToHexString(SHA256.HashData(Source.Bytes)).ToLowerInvariant();
+        switch (change)
+        {
+            case "missing-size": source.External.Remove("size"); break;
+            case "missing-hash": source.External.Remove("sha256"); break;
+            case "negative-size": source.External["size"] = -1; break;
+            case "fractional-size": source.External["size"] = 1.5; break;
+            case "string-size": source.External["size"] = "1"; break;
+            case "oversized": source.External["size"] = long.MaxValue; break;
+            case "aggregate-budget": source.External["size"] = 8192; break;
+            case "short-hash": source.External["sha256"] = "1234"; break;
+            case "uppercase-hash": source.External["sha256"] = new string('A', 64); break;
+        }
+        var budget = change == "aggregate-budget" ? new FederationReadBudget(new(maxTotalBytes: 4096)) : null;
+        var calls = 0;
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, budget, resolveExternal: (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<FederationDocument?>(null);
+            })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected integrity descriptor rejection.");
+        await Assert.That(error.Code).IsEqualTo(code);
+        await Assert.That(calls).IsEqualTo(0);
+        await Assert.That(source.Reads.Count).IsEqualTo(2);
     }
 
     [Test]
@@ -120,6 +540,96 @@ public class ApiRegistryDocumentAcquirerTests
     }
 
     [Test]
+    [Arguments("https://effective.example/schema/", true)]
+    [Arguments("./schema/", false)]
+    public async Task ExternalApiAcquisitionUsesOnlyAnAbsoluteExplicitBase(string documentBase, bool valid)
+    {
+        const string origin = "https://effective.example/api.json";
+        ValueTask<ApiAcquiredDocument> Acquire() => ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path,
+            resolveExternal: (_, _) => ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                documentBase: documentBase, documentOrigin: origin)));
+        if (valid)
+        {
+            var acquired = await Acquire();
+            await Assert.That(acquired.Document.Base).IsEqualTo(documentBase);
+            await Assert.That(acquired.Document.Origin).IsEqualTo(origin);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Acquire()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+    }
+
+    [Test]
+    public async Task ExternalApiEffectiveOriginParsingReservesCumulativeWorkBeforeValidation()
+    {
+        const string origin = "https://effective.example/api.json";
+        var baseline = new FederationReadBudget();
+        long beforeOrigin = 0;
+        var acquired = await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, baseline,
+            resolveExternal: (_, _) =>
+            {
+                beforeOrigin = baseline.Work;
+                return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                    documentOrigin: origin));
+            });
+        var originWork = 1L + 6L * origin.Length;
+        await Assert.That(acquired.Document.Origin).IsEqualTo(origin);
+        await Assert.That(acquired.Document.Base).IsEqualTo(origin);
+
+        var insufficient = new FederationReadBudget(new(maxWork: beforeOrigin + originWork - 1));
+        var calls = 0;
+        long beforeRejectedOrigin = 0;
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, insufficient,
+                resolveExternal: (_, _) =>
+                {
+                    calls++;
+                    beforeRejectedOrigin = insufficient.Work;
+                    return ValueTask.FromResult<FederationDocument?>(new(Source.Bytes, "application/json",
+                        documentOrigin: origin));
+                })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected origin budget rejection.");
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(beforeRejectedOrigin).IsEqualTo(beforeOrigin);
+        await Assert.That(insufficient.Work).IsEqualTo(beforeRejectedOrigin);
+
+        var invalidOrigin = "!" + origin[1..];
+        var invalidBudget = new FederationReadBudget(new(maxWork: beforeOrigin + originWork - 1));
+        var invalidError = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, invalidBudget,
+                resolveExternal: (_, _) => ValueTask.FromResult<FederationDocument?>(new(Source.Bytes,
+                    "application/json", documentOrigin: invalidOrigin))))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected origin budget rejection.");
+        await Assert.That(invalidError.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(invalidBudget.Work).IsEqualTo(beforeOrigin);
+
+        var exactOrigin = new FederationReadBudget(new(maxWork: beforeOrigin + originWork));
+        var documentError = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, exactOrigin,
+                resolveExternal: (_, _) => ValueTask.FromResult<FederationDocument?>(new(Source.Bytes,
+                    "application/json", documentOrigin: origin))))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected document budget rejection.");
+        await Assert.That(documentError.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(exactOrigin.Work).IsEqualTo(beforeOrigin + originWork);
+
+        var exact = new FederationReadBudget(new(maxWork: baseline.Work));
+        var exactResult = await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, exact,
+            resolveExternal: (_, _) => ValueTask.FromResult<FederationDocument?>(new(Source.Bytes,
+                "application/json", documentOrigin: origin)));
+        await Assert.That(exactResult.Document.Origin).IsEqualTo(origin);
+        await Assert.That(exact.Work).IsEqualTo(baseline.Work);
+
+        var longerOrigin = origin + new string('a', 64);
+        var longer = new FederationReadBudget();
+        await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, longer,
+            resolveExternal: (_, _) => ValueTask.FromResult<FederationDocument?>(new(Source.Bytes,
+                "application/json", documentOrigin: longerOrigin)));
+        await Assert.That(longer.Work).IsEqualTo(baseline.Work + 6L * 64);
+    }
+
+    [Test]
     public async Task ExternalApiAcquisitionHasInclusiveCumulativeByteObjectAndWorkLimits()
     {
         static ValueTask<FederationDocument?> Resolve(Uri uri, CancellationToken token)
@@ -131,14 +641,15 @@ public class ApiRegistryDocumentAcquirerTests
         var source = ExternalSource();
         var baseline = new FederationReadBudget();
         await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, baseline, Resolve);
-        var exact = new FederationReadBudget(new(maxRequests: 3, maxObjects: 3,
+        var exact = new FederationReadBudget(new(maxRequests: 4, maxObjects: 4,
             maxTotalBytes: baseline.BytesRead, maxWork: baseline.Work, maxResultBytes: Source.Bytes.Length));
         var acquired = await ApiRegistryDocumentAcquirer.AcquireAsync(ExternalSource(), Source.Path, exact, Resolve);
         await Assert.That(acquired.Document.Length).IsEqualTo((long)Source.Bytes.Length);
         await Assert.That(exact.BytesRead).IsEqualTo(baseline.BytesRead);
         foreach (var limits in new[]
         {
-            new FederationReadLimits(maxObjects: 2),
+            new FederationReadLimits(maxRequests: 3),
+            new FederationReadLimits(maxObjects: 3),
             new FederationReadLimits(maxTotalBytes: baseline.BytesRead - 1),
             new FederationReadLimits(maxWork: baseline.Work - 1),
             new FederationReadLimits(maxResultBytes: Source.Bytes.Length - 1)
@@ -192,7 +703,7 @@ public class ApiRegistryDocumentAcquirerTests
                         documentOrigin: "https://effective.example/api.json"));
                 })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected external default race.");
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(source.Reads.Count).IsEqualTo(4);
+        await Assert.That(source.Reads.Count).IsEqualTo(5);
     }
 
     private static Source ExternalSource(bool relative = false)
@@ -222,10 +733,10 @@ public class ApiRegistryDocumentAcquirerTests
         var acquired = await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a", budget);
         await Assert.That(acquired.VersionXid).IsEqualTo(version);
         await Assert.That(acquired.Format).IsEqualTo("openapi/3.1");
-        await Assert.That(budget.Requests).IsEqualTo(4L);
-        await Assert.That(budget.ObjectsRead).IsEqualTo(4L);
+        await Assert.That(budget.Requests).IsEqualTo(5L);
+        await Assert.That(budget.ObjectsRead).IsEqualTo(5L);
         await Assert.That(source.Reads.Select(r => r.Target).SequenceEqual(
-            ["/apigroups/g/apis/a/meta", version, version, "/apigroups/g/apis/a/meta"])).IsTrue();
+            ["/apigroups/g/apis/a/meta", version, version, version, "/apigroups/g/apis/a/meta"])).IsTrue();
     }
 
     [Test]
@@ -236,7 +747,7 @@ public class ApiRegistryDocumentAcquirerTests
             await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a"))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected default race rejection.");
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(source.Reads.Count).IsEqualTo(4);
+        await Assert.That(source.Reads.Count).IsEqualTo(5);
         await Assert.That(source.Reads.Count(r => r.Operation == FederationOperation.Document)).IsEqualTo(1);
         await Assert.That(source.Reads.Any(r => r.Target.EndsWith("/versions/2", StringComparison.Ordinal))).IsFalse();
     }
@@ -245,6 +756,8 @@ public class ApiRegistryDocumentAcquirerTests
     [Arguments("xid", "/apigroups/g/apis/other/meta", FederationErrorCode.InvalidPackage)]
     [Arguments("apiid", "other", FederationErrorCode.InvalidPackage)]
     [Arguments("defaultversionid", "", FederationErrorCode.InvalidPackage)]
+    [Arguments("defaultversionid", "../1", FederationErrorCode.InvalidPackage)]
+    [Arguments("defaultversionid", "1%2F2", FederationErrorCode.InvalidPackage)]
     public async Task ApiDefaultMetadataFailuresPreventVersionReads(string field, string value, FederationErrorCode code)
     {
         var source = new Source();
@@ -261,18 +774,18 @@ public class ApiRegistryDocumentAcquirerTests
     {
         var baseline = new FederationReadBudget();
         await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(new Source(), "/apigroups/g/apis/a", baseline);
-        var exact = new FederationReadBudget(new(maxRequests: 4, maxObjects: 4,
+        var exact = new FederationReadBudget(new(maxRequests: 5, maxObjects: 5,
             maxTotalBytes: baseline.BytesRead, maxWork: baseline.Work));
         var acquired = await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(new Source(), "/apigroups/g/apis/a", exact);
         await Assert.That(acquired.VersionXid).IsEqualTo(Source.Path);
         await Assert.That(exact.BytesRead).IsEqualTo(baseline.BytesRead);
         var source = new Source();
-        var budget = new FederationReadBudget(new(maxRequests: 3));
+        var budget = new FederationReadBudget(new(maxRequests: 4));
         var error = await Assert.That(async () =>
             await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a", budget))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected recheck budget rejection.");
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
-        await Assert.That(source.Reads.Count).IsEqualTo(3);
+        await Assert.That(source.Reads.Count).IsEqualTo(4);
         var second = new Source();
         await Assert.That(async () =>
             await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(second, "/apigroups/g/apis/a", budget))
@@ -288,6 +801,7 @@ public class ApiRegistryDocumentAcquirerTests
         string failure, FederationErrorCode code)
     {
         var source = new Source { Failure = failure };
+        if (failure == "external") { source.Metadata["apiurl"] = source.External["uri"]!.GetValue<string>(); }
         var error = await Assert.That(async () =>
             await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a"))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected selected Version failure.");
@@ -322,9 +836,9 @@ public class ApiRegistryDocumentAcquirerTests
         await Assert.That(acquired.Document.Origin).IsEqualTo(source.DocumentOrigin);
         await Assert.That(source.Reads.Select(r => r.Target).SequenceEqual([
             "/apigroups/g/apis/a/meta", "/apigroups/g/apis/b/meta",
-            "/apigroups/g/apis/b/versions/1", "/apigroups/g/apis/b/versions/1",
+            "/apigroups/g/apis/b/versions/1", "/apigroups/g/apis/b/versions/1", "/apigroups/g/apis/b/versions/1",
             "/apigroups/g/apis/b/meta", "/apigroups/g/apis/a/meta"])).IsTrue();
-        await Assert.That(budget.Requests).IsEqualTo(6L);
+        await Assert.That(budget.Requests).IsEqualTo(7L);
     }
 
     [Test]
@@ -337,8 +851,54 @@ public class ApiRegistryDocumentAcquirerTests
             await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a"))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected alias race rejection.");
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(source.Reads.Count).IsEqualTo(6);
+        await Assert.That(source.Reads.Count).IsEqualTo(7);
         await Assert.That(source.Reads.Any(r => r.Target.Contains("/other/", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false, false, FederationErrorCode.NotFound, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(true, false, FederationErrorCode.Unavailable, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(true, true, FederationErrorCode.NotFound, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(true, true, FederationErrorCode.PolicyDenied, FederationErrorCode.PolicyDenied)]
+    public async Task ApiDefaultRecheckDistinguishesUnavailableMetadataFromPolicyDenial(
+        bool alias, bool referringMeta, FederationErrorCode unavailable, FederationErrorCode expected)
+    {
+        var source = alias ? AliasSource() : new Source();
+        var target = alias && !referringMeta ? "/apigroups/g/apis/b/meta" : "/apigroups/g/apis/a/meta";
+        source.OnDocumentRead = () =>
+        {
+            source.MissingMeta = target;
+            source.MissingMetaCode = unavailable;
+        };
+        var failure = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a"))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(expected);
+        if (expected == FederationErrorCode.InconsistentSnapshot)
+        {
+            await Assert.That((failure.InnerException as FederationException)?.Code).IsEqualTo(unavailable);
+        }
+        await Assert.That(source.Reads[^1].Target).IsEqualTo(target);
+        await Assert.That(source.Reads.Count(request => request.Operation == FederationOperation.Document)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ApiSelectedResourceCannotLoseItsDefaultOrBecomeAnAliasDuringAcquisition(bool becomesAlias)
+    {
+        var source = new Source();
+        source.OnDocumentRead = () =>
+        {
+            if (becomesAlias) { source.Meta["xref"] = "/apigroups/g/apis/b"; }
+            else { source.Meta.Remove("defaultversionid"); }
+        };
+        var failure = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a"))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(source.Reads.Count).IsEqualTo(5);
+        await Assert.That(source.Reads.Any(request => request.Target.Contains("/apis/b", StringComparison.Ordinal))).IsFalse();
     }
 
     [Test]
@@ -354,10 +914,10 @@ public class ApiRegistryDocumentAcquirerTests
         var bounded = AliasSource();
         var limit = await Assert.That(async () =>
             await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(bounded, "/apigroups/g/apis/a",
-                new(new(maxRequests: 5))))
+                new(new(maxRequests: 6))))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected alias recheck exhaustion.");
         await Assert.That(limit.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
-        await Assert.That(bounded.Reads.Count).IsEqualTo(5);
+        await Assert.That(bounded.Reads.Count).IsEqualTo(6);
     }
 
     [Test]
@@ -402,6 +962,67 @@ public class ApiRegistryDocumentAcquirerTests
     }
 
     [Test]
+    [Arguments("application/json; profile=A; PROFILE=B")]
+    [Arguments("application/*+json")]
+    [Arguments("application/json; profile")]
+    [Arguments("not a media type")]
+    public async Task MatchingMalformedMediaTypeDeclarationsDoNotEstablishAgreement(string contentType)
+    {
+        var source = new Source { DocumentContentType = contentType };
+        source.Metadata["contenttype"] = contentType;
+        var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+        await Assert.That(failure.Message).Contains("declares an invalid Document media type");
+        var read = source.Reads.Single();
+        await Assert.That(read.Operation).IsEqualTo(FederationOperation.Entity);
+        await Assert.That(read.Target).IsEqualTo(Source.Path);
+    }
+
+    [Test]
+    [Arguments("Application/JSON; PROFILE=\"MixedCase\"; CHARSET=\"UTF-8\"", true)]
+    [Arguments("application/json;charset=utf-8;profile=mixedcase", false)]
+    [Arguments("application/json;charset=utf-8;profile=\"Mixed\\Case\"", true)]
+    public async Task ApiAcquisitionComparesMediaTypeParametersWithoutFoldingOpaqueValues(string actual, bool valid)
+    {
+        var source = new Source { DocumentContentType = actual };
+        source.Metadata["contenttype"] = "application/json; charset=utf-8; profile=MixedCase";
+        if (valid)
+        {
+            var acquired = await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path);
+            await Assert.That(acquired.Document.ContentType).IsEqualTo(actual);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+        }
+    }
+
+    [Test]
+    [Arguments("application/*+json", false)]
+    [Arguments("application/json; profile=one; PROFILE=two", false)]
+    [Arguments("Application/JSON; charset=\"UTF-8\"", true)]
+    public async Task ApiAcquisitionValidatesSourceMediaTypeWithoutASelectedMetadataDeclaration(string mediaType, bool valid)
+    {
+        var source = new Source { DocumentContentType = mediaType };
+        source.Metadata.Remove("contenttype");
+        if (valid)
+        {
+            var result = await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path);
+            await Assert.That(result.Document.ContentType).IsEqualTo(mediaType);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+            await Assert.That(failure.Message).Contains("invalid media type");
+        }
+    }
+
+    [Test]
     public async Task ApiAcquisitionDoesNotInventFormatValidationOrDocumentBasesForPresentEmptyBytes()
     {
         var source = new Source { InputBytes = [], DocumentBase = null, DocumentOrigin = null };
@@ -414,7 +1035,33 @@ public class ApiRegistryDocumentAcquirerTests
         await Assert.That(acquired.Document.Origin).IsNull();
         await Assert.That(acquired.ContentDigest).IsEqualTo(
             "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        await Assert.That(source.Reads.Count).IsEqualTo(2);
+        await Assert.That(source.Reads.Count).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments("../apis/")]
+    [Arguments("not a URI")]
+    public async Task LocalApiAcquisitionRejectsAnInvalidExplicitBaseInsteadOfUsingTheOrigin(string documentBase)
+    {
+        var source = new Source { DocumentBase = documentBase };
+        var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(source.Reads.Select(read => read.Operation)
+            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("../apis/entry.json")]
+    [Arguments("not a URI")]
+    public async Task LocalApiAcquisitionRejectsAnInvalidOriginEvenWithAnExplicitBase(string origin)
+    {
+        var source = new Source { DocumentOrigin = origin };
+        var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(source.Reads.Select(read => read.Operation)
+            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document])).IsTrue();
     }
 
     [Test]
@@ -431,7 +1078,7 @@ public class ApiRegistryDocumentAcquirerTests
         await Assert.That(result.Document.Base).IsEqualTo("https://authored.example/apis/");
         await Assert.That(result.Document.Origin).IsEqualTo("https://authored.example/apis/entry.json");
         await Assert.That(source.Reads.Select(r => r.Operation)
-            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document])).IsTrue();
+            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document, FederationOperation.Entity])).IsTrue();
         await Assert.That(source.Reads.All(r => r.Target == Source.Path)).IsTrue();
         source.Disposed = true;
         Array.Fill(source.InputBytes, (byte)'!');
@@ -439,6 +1086,66 @@ public class ApiRegistryDocumentAcquirerTests
         using var memory = new MemoryStream();
         await stream.CopyToAsync(memory);
         await Assert.That(memory.ToArray().SequenceEqual(Source.Bytes)).IsTrue();
+    }
+
+    [Test]
+    public async Task AcquiredFormatSpellingSelectsAnOperationOnlyThroughAuthorizedDependencies()
+    {
+        var source = new Source
+        {
+            InputBytes = """{"openapi":"3.1.1","paths":{"/p":{"$ref":"./shared.json#/item"}}}"""u8.ToArray(),
+            DocumentBase = null
+        };
+        source.Metadata["format"] = "oPeNaPi/3.1";
+        var acquired = await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path);
+        await Assert.That(acquired.Format).IsEqualTo("oPeNaPi/3.1");
+        using var stream = acquired.Document.OpenRead();
+        using var memory = new MemoryStream();
+        await stream.CopyToAsync(memory);
+        var reference = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Get");
+        await Assert.That(acquired.Document.Base).IsEqualTo(source.DocumentOrigin);
+        var origin = new Uri(acquired.Document.Base!);
+
+        var unavailable = await ApiOperationDocumentResolver.ResolveAsync(acquired.Format,
+            acquired.Document.ContentType!, memory.ToArray(), reference, origin);
+        await Assert.That(unavailable.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(unavailable.Diagnostic!.Code).IsEqualTo("dependency.unresolved");
+
+        var denied = await ApiOperationDocumentResolver.ResolveAsync(acquired.Format,
+            acquired.Document.ContentType!, memory.ToArray(), reference, origin,
+            (_, _) => throw new UnauthorizedAccessException("not authorized"));
+        await Assert.That(denied.Status).IsEqualTo(ApiOperationResolutionStatus.Denied);
+        await Assert.That(denied.Diagnostic!.Code).IsEqualTo("dependency.denied");
+
+        var calls = new List<string>();
+        var selected = await ApiOperationDocumentResolver.ResolveAsync(acquired.Format,
+            acquired.Document.ContentType!, memory.ToArray(), reference, origin, (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                    """{"item":{"get":{"operationId":"Get","responses":{"200":{"description":"ok"}}}}}"""u8.ToArray());
+            });
+        await Assert.That(calls.SequenceEqual(["https://authored.example/apis/shared.json"])).IsTrue();
+        await Assert.That(selected.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(selected.Operation.GetProperty("operationId").GetString()).IsEqualTo("Get");
+
+        var absent = await ApiOperationDocumentResolver.ResolveAsync(acquired.Format,
+            acquired.Document.ContentType!, memory.ToArray(), reference, origin,
+            (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                """{"item":{"get":{"operationId":"Other","responses":{"200":{"description":"ok"}}}}}"""u8.ToArray()));
+        await Assert.That(absent.Status).IsEqualTo(ApiOperationResolutionStatus.NotFound);
+        await Assert.That(absent.Diagnostic!.Code).IsEqualTo("selection.not_found");
+
+        var ambiguous = await ApiOperationDocumentResolver.ResolveAsync(acquired.Format,
+            acquired.Document.ContentType!, memory.ToArray(), reference, origin,
+            (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>("""
+                {"item":{
+                  "get":{"operationId":"Get","responses":{"200":{"description":"first"}}},
+                  "post":{"operationId":"Get","responses":{"200":{"description":"second"}}}}}
+                """u8.ToArray()));
+        await Assert.That(ambiguous.Status).IsEqualTo(ApiOperationResolutionStatus.Ambiguous);
+        await Assert.That(ambiguous.Diagnostic!.Code).IsEqualTo("selection.ambiguous");
+        await Assert.That(source.Reads.All(read => read.Target == Source.Path)).IsTrue();
     }
 
     [Test]
@@ -450,12 +1157,113 @@ public class ApiRegistryDocumentAcquirerTests
         string failure, FederationErrorCode expected)
     {
         var source = new Source { Failure = failure };
+        if (failure == "external") { source.Metadata["apiurl"] = source.External["uri"]!.GetValue<string>(); }
         var error = await Assert.That(async () =>
             await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected acquisition failure.");
         await Assert.That(error.Code).IsEqualTo(expected);
         await Assert.That(source.Reads.All(r => r.Target == Source.Path)).IsTrue();
         await Assert.That(source.Reads.Count).IsEqualTo(failure == "read" ? 1 : 2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LocalApiAcquisitionRejectsChangedOrMissingMutableVersionMetadata(bool missing)
+    {
+        var source = new Source { Change = missing ? "missing-version" : "version-format" };
+        var failure = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(source.Reads.Select(static request => request.Operation)
+            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document, FederationOperation.Entity])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("unchanged")]
+    [Arguments("changed")]
+    [Arguments("missing")]
+    public async Task ExternalApiAcquisitionRechecksMutableVersionMetadataWithoutRefetchingTheDocument(string outcome)
+    {
+        var source = new Source { Failure = "external" };
+        source.Metadata["apiurl"] = source.External["uri"]!.GetValue<string>();
+        var calls = 0;
+        ValueTask<ApiAcquiredDocument> Acquire() => ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path,
+            resolveExternal: (uri, _) =>
+            {
+                calls++;
+                if (outcome == "changed") { source.Metadata["format"] = "OpenAPI/3.0"; }
+                if (outcome == "missing") { source.MissingMeta = Source.Path; }
+                return ValueTask.FromResult<FederationDocument?>(new("{}"u8, "application/json", documentOrigin: uri.AbsoluteUri));
+            });
+        if (outcome != "unchanged")
+        {
+            var failure = await Assert.That(async () => await Acquire()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            if (outcome == "missing")
+            {
+                await Assert.That((failure.InnerException as FederationException)?.Code)
+                    .IsEqualTo(FederationErrorCode.NotFound);
+            }
+        }
+        else
+        {
+            var acquired = await Acquire();
+            await Assert.That(acquired.Format).IsEqualTo("openapi/3.1");
+        }
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(source.Reads.Select(static request => request.Operation)
+            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document, FederationOperation.Entity])).IsTrue();
+        await Assert.That(source.Reads.All(request => request.Target == Source.Path)).IsTrue();
+    }
+
+    [Test]
+    public async Task CanceledApiAcquisitionStopsWaitingForAnUnresponsiveExternalResolver()
+    {
+        var source = new Source { Failure = "external" };
+        source.Metadata["apiurl"] = source.External["uri"]!.GetValue<string>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = new TaskCompletionSource<FederationDocument?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource();
+        var attempt = ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a",
+            resolveExternal: (_, _) =>
+            {
+                entered.SetResult();
+                return new(pending.Task);
+            }, cancellationToken: cancellation.Token).AsTask();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.That(async () => await attempt.WaitAsync(TimeSpan.FromSeconds(2))).Throws<OperationCanceledException>();
+            await Assert.That(pending.Task.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            pending.TrySetResult(new FederationDocument("{}"u8, "application/json",
+                documentOrigin: "https://must-not-fetch.invalid/api.json"));
+            if (!attempt.IsCompleted) { await Task.WhenAny(attempt, Task.Delay(2000)); }
+        }
+        await Assert.That(source.Reads.Select(static request => request.Target)
+            .SequenceEqual(["/apigroups/g/apis/a/meta", Source.Path, Source.Path])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("local-instead-of-external", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("different-reference", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("size-without-digest", FederationErrorCode.InvalidPackage)]
+    public async Task ApiAcquisitionRejectsContradictoryDocumentFormsEvenWithoutAnExternalResolver(string scenario, FederationErrorCode expected)
+    {
+        var source = new Source { Failure = scenario == "local-instead-of-external" ? null : "external" };
+        source.Metadata["apiurl"] = scenario == "different-reference"
+            ? "https://external.example/selected.json" : source.External["uri"]!.GetValue<string>();
+        if (scenario == "size-without-digest") { source.External["size"] = 20; }
+        var error = await Assert.That(async () => await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(expected);
+        await Assert.That(source.Reads.Select(static request => request.Operation)
+            .SequenceEqual([FederationOperation.Entity, FederationOperation.Document])).IsTrue();
+        await Assert.That(source.Reads.All(request => request.Target == Source.Path)).IsTrue();
     }
 
     [Test]
@@ -509,15 +1317,32 @@ public class ApiRegistryDocumentAcquirerTests
     }
 
     [Test]
+    [Arguments(1, 1)]
+    [Arguments(2, 2)]
+    public async Task ApiAcquisitionStopsBeforeReadingAnObjectThatCannotFit(int maxObjects, int expectedReads)
+    {
+        var source = new Source();
+        var budget = new FederationReadBudget(new(maxObjects: maxObjects));
+        var error = await Assert.That(async () =>
+            await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, budget))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(source.Reads.Count).IsEqualTo(expectedReads);
+        await Assert.That(budget.ObjectsRead).IsEqualTo((long)maxObjects);
+        await Assert.That(budget.BytesRead).IsEqualTo(source.MetadataLength +
+            (maxObjects == 2 ? Source.Bytes.Length : 0));
+    }
+
+    [Test]
     public async Task ApiAcquisitionHasInclusiveCumulativeBudgetsAndCannotResetThemBetweenCalls()
     {
         var source = new Source();
         var baseline = new FederationReadBudget();
         await ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, baseline);
-        await Assert.That(baseline.Requests).IsEqualTo(2L);
-        await Assert.That(baseline.ObjectsRead).IsEqualTo(2L);
-        await Assert.That(baseline.BytesRead).IsEqualTo(source.MetadataLength + Source.Bytes.Length);
-        var exact = new FederationReadBudget(new(maxRequests: 2, maxObjects: 2,
+        await Assert.That(baseline.Requests).IsEqualTo(3L);
+        await Assert.That(baseline.ObjectsRead).IsEqualTo(3L);
+        await Assert.That(baseline.BytesRead).IsEqualTo(2 * source.MetadataLength + Source.Bytes.Length);
+        var exact = new FederationReadBudget(new(maxRequests: 3, maxObjects: 3,
             maxTotalBytes: baseline.BytesRead, maxWork: baseline.Work,
             maxObjectBytes: (int)Math.Max(source.MetadataLength, Source.Bytes.Length),
             maxResultBytes: Source.Bytes.Length));
@@ -568,6 +1393,7 @@ public class ApiRegistryDocumentAcquirerTests
         internal byte[] InputBytes { get; init; } = Bytes;
         internal string? DocumentBase { get; init; } = "https://authored.example/apis/";
         internal string? DocumentOrigin { get; init; } = "https://authored.example/apis/entry.json";
+        internal string DocumentContentType { get; init; } = "application/json";
         internal JsonObject Metadata { get; } = new()
         {
             ["xid"] = Path, ["apiid"] = "a", ["versionid"] = "1",
@@ -584,6 +1410,8 @@ public class ApiRegistryDocumentAcquirerTests
         internal bool ChangeAlias { get; init; }
         internal bool RemoveAlias { get; init; }
         internal string? MissingMeta { get; set; }
+        internal FederationErrorCode MissingMetaCode { get; set; } = FederationErrorCode.NotFound;
+        internal Action? OnDocumentRead { get; set; }
         internal Dictionary<string, JsonObject> ExtraMeta { get; } = new(StringComparer.Ordinal);
         internal JsonObject Meta { get; } = new()
         {
@@ -605,7 +1433,7 @@ public class ApiRegistryDocumentAcquirerTests
             Cancellation?.Cancel();
             if (request.Target == MissingMeta)
             {
-                throw new FederationException(FederationErrorCode.NotFound, "Missing alias target.");
+                throw new FederationException(MissingMetaCode, "The selected metadata cannot be read.");
             }
             if (request.Target == "/apigroups/g/apis/a/meta")
             {
@@ -640,15 +1468,18 @@ public class ApiRegistryDocumentAcquirerTests
                     RegistryJson.Parse(External.ToJsonString()).RootElement));
             }
             if (Change == "context") { Context = new("test", "urn:test:changed"); }
+            if (Change == "version-format") { Metadata["format"] = "OpenAPI/3.0"; }
+            if (Change == "missing-version") { MissingMeta = Path; }
             if (Change == "model") { Model = BuiltInRegistryModels.Compile(RegistryModelKind.Api); }
             if (Change == "owner")
             {
                 Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement;
             }
+            OnDocumentRead?.Invoke();
             return ValueTask.FromResult(FederationReadResult.FromDocument(
                 Change == "resultpath" ? "/apigroups/g/apis/a/versions/2" : SelectedPath,
                 Change == "resultcontext" ? new("test", "urn:test:other") : Context,
-                new FederationDocument(InputBytes, Change == "media" ? "text/plain" : "application/json",
+                new FederationDocument(InputBytes, Change == "media" ? "text/plain" : DocumentContentType,
                     DocumentBase, DocumentOrigin)));
         }
     }

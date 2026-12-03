@@ -1,7 +1,7 @@
 # Copyright (c) 2026 xregistry-dotnet contributors.
 # SPDX-License-Identifier: MIT
 
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'PackAndRun')]
 param(
     [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')]
     [string]$RuntimeIdentifier,
@@ -10,7 +10,14 @@ param(
     [ValidateNotNullOrEmpty()]
     [string]$WorkRoot,
     [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) })]
-    [string]$ArtifactsRoot
+    [string]$ArtifactsRoot,
+    [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) })]
+    [string]$DependencyFeed,
+    [Parameter(Mandatory, ParameterSetName = 'PackOnly')]
+    [switch]$PackOnly,
+    [Parameter(Mandatory, ParameterSetName = 'UseSharedFeed')]
+    [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) })]
+    [string]$PackageSourceRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,12 +49,13 @@ $scratch = Join-Path $run 'scratch'
 $templates = Join-Path $root 'tests\PackageSmoke'
 $evidenceTool = Join-Path $templates 'EmbeddingEvidence.py'
 . (Join-Path $templates 'EmbeddingWorkDirectory.ps1')
+. (Join-Path $templates 'EmbeddingSourceFingerprint.ps1')
 $workSelection = $null
 New-Item -ItemType Directory -Path $feed, $cache, $packCache, $scratch | Out-Null
 $packageIds = @('XRegistry', 'XRegistry.Models', 'XRegistry.Validation', 'XRegistry.Server', 'XRegistry.Client', 'XRegistry.AspNetCore',
     'XRegistry.Storage.File', 'XRegistry.Federation', 'XRegistry.Bindings.Oci', 'XRegistry.Bindings.File', 'XRegistry.Bindings.Git',
     'XRegistry.Publication', 'XRegistry.Publication.Server')
-$nativeAotExcludedPackageIds = @('XRegistry.Bindings.OpcUa')
+$nativeAotExcludedPackageIds = @('XRegistry.Bindings.OpcUa', 'XRegistry.Bindings.OpcUa.Server')
 $caseCount = @(Get-Content -LiteralPath (Join-Path $templates 'EmbeddingCases.json') -Raw | ConvertFrom-Json).Count
 $oldPath = $env:PATH
 $scratchEnvironment = @{
@@ -70,7 +78,7 @@ foreach ($name in (@($scratchEnvironment.Keys) + @($processControls.Keys))) {
     $oldEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 $summary = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     scope = 'development-package-embedding'
     releaseQualified = $false
     runtimeIdentifier = $RuntimeIdentifier
@@ -91,15 +99,17 @@ function Invoke-Recorded {
 
 Push-Location $root
 try {
-    $workSelection = if ($PSBoundParameters.ContainsKey('WorkRoot')) {
-        New-EmbeddingWorkDirectory -RunDirectory $run -WorkRoot $WorkRoot
+    if (!$PackOnly) {
+        $workSelection = if ($PSBoundParameters.ContainsKey('WorkRoot')) {
+            New-EmbeddingWorkDirectory -RunDirectory $run -WorkRoot $WorkRoot
+        }
+        else {
+            New-EmbeddingWorkDirectory -RunDirectory $run
+        }
+        $summary.workRoot = $workSelection.Root
+        $summary.workDirectory = $workSelection.Directory
+        $summary.callerSuppliedWorkRoot = $workSelection.CallerSupplied
     }
-    else {
-        New-EmbeddingWorkDirectory -RunDirectory $run
-    }
-    $summary.workRoot = $workSelection.Root
-    $summary.workDirectory = $workSelection.Directory
-    $summary.callerSuppliedWorkRoot = $workSelection.CallerSupplied
     foreach ($name in $scratchEnvironment.Keys) {
         New-Item -ItemType Directory -Path $scratchEnvironment[$name] -Force | Out-Null
         [Environment]::SetEnvironmentVariable($name, $scratchEnvironment[$name])
@@ -117,25 +127,46 @@ try {
     if (@(Compare-Object ($planned.packages.id | Sort-Object) (($packageIds + $nativeAotExcludedPackageIds) | Sort-Object)).Count -ne 0) {
         throw 'The package and NativeAOT-consumer inventories must explicitly classify every runtime package.'
     }
-    & python $evidenceTool fixtures --root $root --destination (Join-Path $run 'fixtures') --output (Join-Path $run 'fixture-inventory.json')
-    if ($LASTEXITCODE -ne 0) { throw 'Independent fixture staging failed.' }
-    $summary.fixtureInventory = 'fixture-inventory.json'
-    $summary.packageStatuses = @($planned.packages | Select-Object id, status)
-    foreach ($id in $packageIds) {
-        $project = Join-Path $root "src\$id\$id.csproj"
-        Invoke-Recorded -Program dotnet -ArgumentList @(
-            'pack', $project, '-c', 'Release', '--artifacts-path', (Join-Path $run 'pack-build'),
-            "-p:RestorePackagesPath=$packCache", '-p:UseSharedCompilation=false',
-            '--nologo', '-o', $feed, '-v', 'minimal'
-        ) -Log (Join-Path $run ("pack-$id.log"))
+    if (!$PackOnly) {
+        & python $evidenceTool fixtures --root $root --destination (Join-Path $run 'fixtures') --output (Join-Path $run 'fixture-inventory.json')
+        if ($LASTEXITCODE -ne 0) { throw 'Independent fixture staging failed.' }
+        $summary.fixtureInventory = 'fixture-inventory.json'
     }
-    & python $evidenceTool sources --root $root --output (Join-Path $run 'source-after-pack.json')
-    if ($LASTEXITCODE -ne 0) { throw 'Post-pack source fingerprinting failed.' }
+    $summary.packageStatuses = @($planned.packages | Select-Object id, status)
+    $dependencySource = if ($PSBoundParameters.ContainsKey('DependencyFeed')) {
+        [IO.Path]::GetFullPath($DependencyFeed)
+    }
+    else { 'https://api.nuget.org/v3/index.json' }
+    $summary.dependencySource = $dependencySource
+    $config = (Get-Content -LiteralPath (Join-Path $templates 'EmbeddingNuGet.config.template') -Raw).
+        Replace('@@FEED@@', [Security.SecurityElement]::Escape($feed)).
+        Replace('@@DEPENDENCY_FEED@@', [Security.SecurityElement]::Escape($dependencySource))
+    $packRestore = @()
+    if ($PSBoundParameters.ContainsKey('DependencyFeed')) {
+        $packConfig = Join-Path $run 'NuGet.config'
+        [IO.File]::WriteAllText($packConfig, $config)
+        $packRestore = @("-p:RestoreConfigFile=$packConfig")
+    }
+    if ($PackageSourceRun) {
+        & python $evidenceTool stage-feed --producer-run $PackageSourceRun --consumer-run $run
+        if ($LASTEXITCODE -ne 0) { throw 'Shared package feed staging failed.' }
+    }
+    else {
+        foreach ($id in $packageIds) {
+            $project = Join-Path $root "src\$id\$id.csproj"
+            Invoke-Recorded -Program dotnet -ArgumentList @(
+                'pack', $project, '-c', 'Release', '--artifacts-path', (Join-Path $run 'pack-build'),
+                "-p:RestorePackagesPath=$packCache", '-p:UseSharedCompilation=false',
+                '--nologo', '-o', $feed, '-v', 'minimal'
+                $packRestore
+            ) -Log (Join-Path $run ("pack-$id.log"))
+        }
+        & python $evidenceTool sources --root $root --output (Join-Path $run 'source-after-pack.json')
+        if ($LASTEXITCODE -ne 0) { throw 'Post-pack source fingerprinting failed.' }
+    }
     $before = Get-Content -LiteralPath (Join-Path $run 'source-before.json') -Raw | ConvertFrom-Json
     $after = Get-Content -LiteralPath (Join-Path $run 'source-after-pack.json') -Raw | ConvertFrom-Json
-    if ($before.sha256 -ne $after.sha256) {
-        throw 'Source inputs changed while packing; discard the mixed feed and run a fresh gate.'
-    }
+    Assert-EmbeddingSourceFingerprint -Before $before -After $after -Phase 'packing'
     $summary.sourceSha256 = $before.sha256
 
     $versions = [ordered]@{}
@@ -159,6 +190,13 @@ try {
     if ($versions.Count -ne $packageIds.Count) { throw 'The development feed must contain all thirteen selected runtime packages.' }
     $versionsPath = Join-Path $run 'versions.json'
     $versions | ConvertTo-Json | Set-Content -LiteralPath $versionsPath -Encoding utf8
+    if ($PackOnly) {
+        & python $evidenceTool record-feed --run $run
+        if ($LASTEXITCODE -ne 0) { throw 'Could not record the shared package feed.' }
+        $summary.outcome = 'packed'
+        Write-Output "Shared development package feed retained at $run"
+        return
+    }
 
     foreach ($tfm in $Framework) {
         $consumer = Join-Path $run "consumer\$tfm"
@@ -175,23 +213,19 @@ try {
         $projectText = $projectText.Replace('@@FRAMEWORK@@', $tfm)
         foreach ($id in $packageIds) { $projectText = $projectText.Replace("@@$id@@", $versions[$id]) }
         [IO.File]::WriteAllText((Join-Path $consumer 'EmbeddingConsumer.csproj'), $projectText)
-        $config = Get-Content -LiteralPath (Join-Path $templates 'EmbeddingNuGet.config.template') -Raw
-        [IO.File]::WriteAllText((Join-Path $consumer 'NuGet.config'),
-            $config.Replace('@@FEED@@', [Security.SecurityElement]::Escape($feed)))
+        $consumerConfig = Join-Path $consumer 'NuGet.config'
+        [IO.File]::WriteAllText($consumerConfig, $config)
         $publishLog = Join-Path $run "publish-$tfm.log"
         Invoke-Recorded -Program dotnet -ArgumentList @(
             'publish', (Join-Path $consumer 'EmbeddingConsumer.csproj'), '-c', 'Release',
             '-r', $RuntimeIdentifier, '--artifacts-path', $build, "-p:RestorePackagesPath=$cache",
-            '-p:UseSharedCompilation=false',
+            '-p:UseSharedCompilation=false', "-p:RestoreConfigFile=$consumerConfig",
             '-p:PublishAot=true', '-p:TrimmerSingleWarn=false', '-p:IlcTreatWarningsAsErrors=true',
+            '-p:SuppressTrimAnalysisWarnings=false',
             '-o', $output, '--nologo', '-v', 'minimal'
         ) -Log $publishLog
-        if (Select-String -LiteralPath $publishLog -Pattern '\bwarning IL\d+\b' -Quiet) {
-            throw "The $tfm embedding consumer emitted IL warnings."
-        }
-        if (!(Select-String -LiteralPath $publishLog -SimpleMatch 'Generating native code' -Quiet)) {
-            throw "ILC did not execute for $tfm; reused output is not fresh native evidence."
-        }
+        & python $evidenceTool verify-publish --log $publishLog
+        if ($LASTEXITCODE -ne 0) { throw "The $tfm embedding publish log did not verify." }
         $assets = Join-Path $build 'obj\EmbeddingConsumer\project.assets.json'
         $inventory = Join-Path $run "inventory-$tfm.json"
         & python $evidenceTool inventory --assets $assets --versions $versionsPath --feed $feed --cache $cache `
@@ -200,6 +234,11 @@ try {
 
         $fileName = if ($IsWindows) { 'EmbeddingConsumer.exe' } else { 'EmbeddingConsumer' }
         $executable = Join-Path $output $fileName
+        $managed = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -Filter 'EmbeddingConsumer.dll' -Recurse)
+        if ($managed.Count -ne 1) { throw 'The managed negative-control assembly must be unambiguous.' }
+        $managedAssembly = $managed[0].FullName
+        $nativeHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
+        $managedHash = (Get-FileHash -LiteralPath $managedAssembly -Algorithm SHA256).Hash.ToLowerInvariant()
         $nativeReport = Join-Path $run "native-$tfm.json"
         $work = Join-Path $workSelection.Directory $tfm
         New-Item -ItemType Directory -Path $work | Out-Null
@@ -210,43 +249,55 @@ try {
         & python $evidenceTool report --input $nativeReport --framework $tfm --rid $RuntimeIdentifier --mode native --inventory $inventory
         if ($LASTEXITCODE -ne 0) { throw "Native behavioral evidence failed for $tfm." }
 
-        $managed = @(Get-ChildItem -LiteralPath (Join-Path $build 'bin') -Filter 'EmbeddingConsumer.dll' -Recurse)
-        if ($managed.Count -ne 1) { throw 'The managed negative-control assembly must be unambiguous.' }
-        $jitReport = Join-Path $run "jit-$tfm.json"
-        Invoke-Recorded -Program dotnet -ArgumentList @(
-            $managed[0].FullName, '--rid', $RuntimeIdentifier, '--report', $jitReport, '--assemblies', $inventory
-        ) -Log (Join-Path $run "jit-$tfm.log") -ExpectedExit 2
-        & python $evidenceTool report --input $jitReport --framework $tfm --rid $RuntimeIdentifier --mode jit
-        if ($LASTEXITCODE -ne 0) { throw "JIT rejection was not proved for $tfm." }
         $runtimeConfig = Get-Content -LiteralPath (Join-Path $managed[0].DirectoryName 'EmbeddingConsumer.runtimeconfig.json') -Raw |
             ConvertFrom-Json -AsHashtable
         if (!$runtimeConfig.runtimeOptions.ContainsKey('configProperties')) {
             $runtimeConfig.runtimeOptions.configProperties = @{}
         }
-        $runtimeConfig.runtimeOptions.configProperties['System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported'] = $false
-        $runtimeConfig.runtimeOptions.configProperties['System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled'] = $false
-        $maskedConfig = Join-Path $run "masked-$tfm.runtimeconfig.json"
-        $runtimeConfig | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $maskedConfig -Encoding utf8
-        $maskedReport = Join-Path $run "masked-jit-$tfm.json"
-        Invoke-Recorded -Program dotnet -ArgumentList @(
-            'exec', '--runtimeconfig', $maskedConfig, $managed[0].FullName,
-            '--rid', $RuntimeIdentifier, '--report', $maskedReport, '--assemblies', $inventory
-        ) -Log (Join-Path $run "masked-jit-$tfm.log") -ExpectedExit 2
-        & python $evidenceTool report --input $maskedReport --framework $tfm --rid $RuntimeIdentifier --mode masked-jit
-        if ($LASTEXITCODE -ne 0) { throw "Feature-masked JIT rejection was not proved for $tfm." }
+        foreach ($mode in @('jit', 'masked-jit')) {
+            # The managed output from an AOT publish can inherit disabled dynamic-code features.
+            $dynamicCode = $mode -eq 'jit'
+            $runtimeConfig.runtimeOptions.configProperties['System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported'] = $dynamicCode
+            $runtimeConfig.runtimeOptions.configProperties['System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled'] = $dynamicCode
+            $controlConfig = Join-Path $run "$mode-$tfm.runtimeconfig.json"
+            $runtimeConfig | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $controlConfig -Encoding utf8
+            $controlReport = Join-Path $run "$mode-$tfm.json"
+            Invoke-Recorded -Program dotnet -ArgumentList @(
+                'exec', '--runtimeconfig', $controlConfig, $managedAssembly,
+                '--rid', $RuntimeIdentifier, '--report', $controlReport, '--assemblies', $inventory
+            ) -Log (Join-Path $run "$mode-$tfm.log") -ExpectedExit 2
+            & python $evidenceTool report --input $controlReport --framework $tfm --rid $RuntimeIdentifier --mode $mode
+            if ($LASTEXITCODE -ne 0) { throw "JIT rejection in mode '$mode' was not proved for $tfm." }
+        }
+        if ((Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant() -ne $nativeHash -or
+            (Get-FileHash -LiteralPath $managedAssembly -Algorithm SHA256).Hash.ToLowerInvariant() -ne $managedHash) {
+            throw "A package-consumer test binary changed during execution for $tfm."
+        }
 
         $summary.frameworks += [ordered]@{
             framework = $tfm
             nativeCases = $caseCount
             nativeReport = [IO.Path]::GetFileName($nativeReport)
-            jitReport = [IO.Path]::GetFileName($jitReport)
-            maskedJitReport = [IO.Path]::GetFileName($maskedReport)
+            jitReport = "jit-$tfm.json"
+            maskedJitReport = "masked-jit-$tfm.json"
             packageInventory = [IO.Path]::GetFileName($inventory)
-            nativeBinary = $executable
-            nativeSha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
-            managedControlSha256 = (Get-FileHash -LiteralPath $managed[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            nativeBinary = ([IO.Path]::GetRelativePath($run, $executable)).Replace('\', '/')
+            nativeSha256 = $nativeHash
+            managedControlBinary = ([IO.Path]::GetRelativePath($run, $managedAssembly)).Replace('\', '/')
+            managedControlSha256 = $managedHash
         }
     }
+    & python $evidenceTool verify-fixtures --inventory (Join-Path $run 'fixture-inventory.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Retained fixture verification failed.' }
+    if ($PackageSourceRun) {
+        & python $evidenceTool verify-feed --run $run
+        if ($LASTEXITCODE -ne 0) { throw 'The shared package feed changed during consumer execution.' }
+    }
+    & python $evidenceTool sources --root $root --output (Join-Path $run 'source-after-execution.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Post-execution source fingerprinting failed.' }
+    $afterExecution = Get-Content -LiteralPath (Join-Path $run 'source-after-execution.json') -Raw | ConvertFrom-Json
+    Assert-EmbeddingSourceFingerprint -Before $before -After $afterExecution -Phase 'consumer execution'
+    $summary.sourceAfterExecutionManifest = 'source-after-execution.json'
     $summary.outcome = 'passed'
     Write-Output "Development embedding package evidence retained at $run"
     Write-Output 'No release, full conformance, UA migration, durability or unexecuted-platform qualification is claimed.'

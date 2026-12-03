@@ -80,7 +80,7 @@ public static class WotIncrementalVersionAllocator
             BigInteger.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out revision);
     }
 
-    private static bool HasCanonicalDigits(string? value) =>
+    internal static bool HasCanonicalDigits(string? value) =>
         !string.IsNullOrEmpty(value) && value[0] is >= '1' and <= '9' && value.All(char.IsAsciiDigit);
 
     private static RegistryException Error(string code, string message) => new(new(code, "", message));

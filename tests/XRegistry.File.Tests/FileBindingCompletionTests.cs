@@ -104,6 +104,55 @@ public class FileBindingCompletionTests
     }
 
     [Test]
+    [Arguments("file:///C%3Arelative")]
+    [Arguments("file:///z%3Achild/folder")]
+    [Arguments("file:///c%3Arelative%20name")]
+    public async Task DriveRelativeUrisCannotBecomePosixRoots(string endpoint)
+    {
+        var uri = new Uri(endpoint);
+        foreach (var platform in new[] { FileRegistryPlatform.Windows, FileRegistryPlatform.Linux })
+        {
+            var error = await Assert.That(() => FileRegistryLocation.Parse(uri, platform))
+                .Throws<FederationException>()
+                ?? throw new InvalidOperationException("Expected drive-relative path rejection.");
+            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        }
+    }
+
+    [Test]
+    [Arguments("file:///name%7Cpart", "/name|part")]
+    [Arguments("file:///pipe%7Cname/folder", "/pipe|name/folder")]
+    public async Task PosixNamesContainingPipesAreNotWindowsDrivePrefixes(string endpoint, string expected)
+    {
+        await Assert.That(FileRegistryLocation.Parse(new Uri(endpoint), FileRegistryPlatform.Linux)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("file:///C%7C/registry")]
+    [Arguments("file:///z%7Crelative/folder")]
+    public async Task EscapedLegacyDrivePrefixesAreRejectedOnBothPlatforms(string endpoint)
+    {
+        var uri = new Uri(endpoint);
+        foreach (var platform in new[] { FileRegistryPlatform.Windows, FileRegistryPlatform.Linux })
+        {
+            var error = await Assert.That(() => FileRegistryLocation.Parse(uri, platform))
+                .Throws<FederationException>()
+                ?? throw new InvalidOperationException("Expected legacy drive spelling rejection.");
+            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        }
+    }
+
+    [Test]
+    public async Task EscapedAbsoluteDriveRemainsAbsoluteOnlyOnWindows()
+    {
+        var uri = new Uri("file:///D%3A/registry");
+        await Assert.That(FileRegistryLocation.Parse(uri, FileRegistryPlatform.Windows)).IsEqualTo(@"D:\registry");
+        var error = await Assert.That(() => FileRegistryLocation.Parse(uri, FileRegistryPlatform.Linux))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected foreign drive rejection.");
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+    }
+
+    [Test]
     [Arguments("COM0", false)]
     [Arguments("COM1", true)]
     [Arguments("COM9.txt", true)]
@@ -167,6 +216,12 @@ public class FileBindingCompletionTests
             await Assert.That(source.Layout).IsEqualTo(layout);
             await Assert.That(capabilities.Context).IsEqualTo(context);
             await Assert.That(model.Context).IsEqualTo(context);
+            var group = layout == FileRegistryLayout.DocumentTree ? "documents" : "dirs";
+            var singular = layout == FileRegistryLayout.DocumentTree ? "document" : "dir";
+            await Assert.That(model.Metadata.GetProperty("model").GetProperty("groups").GetProperty(group)
+                .GetProperty("singular").GetString()).IsEqualTo(singular);
+            await Assert.That(model.Metadata.GetProperty("modelsource").GetProperty("groups").GetProperty(group)
+                .GetProperty("singular").GetString()).IsEqualTo(singular);
             await Assert.That(source.Model.Groups.Count > 0).IsTrue();
             await Assert.That(context.RootSha256!.Length).IsEqualTo(64);
             await Assert.That(context.IsImmutable).IsEqualTo(layout == FileRegistryLayout.OciLayout);

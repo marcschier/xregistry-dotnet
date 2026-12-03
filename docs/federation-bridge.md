@@ -29,6 +29,11 @@ when an explicit current retained-read authorization policy is configured (as it
 is in the principal sample). Export, discovery and offered capabilities remain
 explicitly unsupported.
 
+On initial aggregate requests, unknown query names are ignored within the
+request budgets and are not forwarded to sources. If retained-read authorization
+is not configured, `limit` is ignored and `cursor` requests remain unavailable.
+An aggregate cursor request cannot add other query parameters.
+
 Source order is configuration, not arrival timing. Ordinary Registry/Group
 metadata comes from the first eligible source; the Registry ID is the configured
 view ID. Group membership and Resource collections are composed from complete
@@ -47,7 +52,9 @@ An already producer-resolved first source supplies the requested view directly;
 other configured sources and catalogs are not retraversed. Native producer
 Resource envelopes project their captured default Version without new source
 reads. Document responses may additionally read the exact selected Version's
-metadata from that same source to provide HTTP metadata headers.
+metadata from that same source to provide HTTP metadata headers. A
+consumer-owned Resource Document response uses the complete Version collection
+to determine the Resource's Version count and check its default Version.
 
 ## One-hop aliases and projection compatibility
 
@@ -62,10 +69,10 @@ navigation. Resolved alias Meta is included only when requested by `inline`;
 its `metaurl` remains available in a shallow response. Serialized alias Meta
 retains the original `xref`. The identity-only dangling/second-hop exception
 below still includes its Meta/xref without an inline request. Default and
-explicit Version/Document reads access only the selected source's target, and
-Content-Location names the alias Version rather than an unrelated aggregate
-target. The alias itself remains one Resource shadowing unit. A missing selected
-Version never causes source fallback.
+explicit Version and Document reads access only the selected source's target.
+An explicit Version Document's Content-Location names the alias Version rather
+than the source-local target. The alias itself remains one Resource shadowing
+unit. A missing selected Version never causes source fallback.
 
 Missing, inaccessible and second-hop targets produce the Core identity-only
 Resource/Meta shape; they do not inherit target attributes. Their API Versions
@@ -100,8 +107,8 @@ with Core's strict decoder and compare the resulting IDs ordinally. For example,
 collection keys are not URI-decoded and must agree with their typed identity
 before any default-Version projection. Malformed escapes, encoded separators,
 controls and double-encoded invalid IDs are rejected, not repaired. Ordinary
-source XID spelling and the original alias `xref` are retained; generated
-navigation escapes decoded IDs once, including Document Content-Location.
+source XID spelling and the original alias `xref` are retained. Generated
+navigation escapes decoded IDs once, including Version Document Content-Location.
 
 The renderer rebases only known Core navigation: entity self links, Meta/default
 Version links and model-defined collection URLs. It derives these from the
@@ -132,15 +139,42 @@ and strips only the top entity's ordinary metadata. `binary` does not imply
 inlining: when a Document is requested inline, it forces exact base64.
 Otherwise the compiled model's typemap selects JSON/string/binary. Empty or
 invalid JSON/UTF-8 content falls back to exact base64, not replacement characters.
-An external inline descriptor remains a URL, never fetched/empty content.
+An existing `<RESOURCE>url` remains in inline metadata without fetching the
+Document. If the selected Version has no modeled URL and the source returns only
+an external descriptor, the aggregate rejects inline and Document-dependent
+query projections instead of inventing a URL or returning empty content.
 
 Document-bearing Resource/Version metadata uses `$details`. Metadata-only types
-do not emit that suffix and return metadata on their ordinary URLs. Document
-responses retain exact bytes, including zero bytes, content type, the exact
-selected Version's Content-Location and representable scalar/map metadata headers.
-An external descriptor is not an empty Document: an explicitly authorized
-HTTP(S) external origin produces 303 with that URI, without fetching it.
-Unlisted external origins are rejected.
+do not emit that suffix and return metadata on their ordinary URLs. A 200
+response retains the exact Document bytes, including an empty Document, and
+returns the content type and representable scalar and map metadata headers.
+Document responses include an attachment `Content-Disposition` with the
+decoded Resource ID as the `filename`, including on a redirect.
+An explicit Version Document response includes Content-Location for that Version.
+A Resource Document response omits this optional header: the Core HTTP text
+equates it with `meta.defaultversionurl`, which identifies the Version metadata
+rather than the Document bytes. The `xRegistry-versionid` header identifies the
+selected default Version.
+Resource Document headers retain the Resource identity and its Meta and Versions
+navigation while using attributes from the selected default Version. A Version
+Document response uses the Version identity without Resource navigation headers.
+The aggregate resolves conditional and wildcard definitions against the captured
+metadata before projecting scalar-item maps. If such a map contains a non-scalar
+member, it rejects the response rather than emitting only part of the map.
+Metadata fields and other Bridge-generated response fields share the configured
+header byte budget. The byte limit also bounds the Bridge's field count. A
+client with a lower field-count limit can still reject the response.
+Conditional-definition lookup and header encoding charge the same read-work
+budget as source materialization. When that budget is exhausted, response
+preparation stops before sending headers or Document bytes.
+An external descriptor is not an empty Document. When the selected Version has
+an accepted `<RESOURCE>url`, a Document request returns 303 instead of any
+captured bytes. The URL must be a well-formed absolute HTTP(S) URL with an
+authorized origin. The Bridge does not fetch it. An external descriptor's URL
+must exactly match the selected Version's metadata URL. The Bridge returns 403
+when the URL or origin is not accepted and 502 when the metadata URL is missing
+or differs from the descriptor. Relative URLs and binding-specific external
+references cannot be redirected by this host.
 
 `X-Bridge-Sources`, `X-Bridge-Binding`, `X-Bridge-Revision`,
 `X-Bridge-Root-Sha256` and `X-Bridge-Consistency` carry available provenance
@@ -173,6 +207,10 @@ host's administrative/read tokens and mount credentials.
 Every admitted request owns a fresh `ProducerRegistryView`. Sources open lazily
 and are disposed after preparation, including failure/cancellation paths. Reads
 inside a session are sequential; native sessions are never shared concurrently.
+When the source and view use different compiled models, their compatibility
+check uses the read work budget before requesting Registry metadata. Authored
+models must fit the source object limit. Generated effective models can
+expand up to the larger of that limit and the Core JSON default (4 MiB).
 Source/result/selection caches are request-local and bounded by object/work/byte
 accounting. Optional retained pages hold only frozen encoded result bytes,
 credential fingerprints and authorization/provenance descriptors, never live
@@ -193,28 +231,48 @@ upstream root. These are authoritative delegation endpoints, **not** part of
 the producer-resolved aggregate and not cross-registry transactions.
 
 The adapter rejects aggregate writes, unknown mounts, unsupported methods,
-unknown/native query selectors, over-budget bodies and unsupported content
-encoding before upstream credential lookup or dispatch. The caller must be
-authenticated for mutations and pass the explicit mount policy. The configured
-mount model determines metadata versus Document bodies; Content-Type is not
-used to guess that distinction.
+over-budget bodies and unsupported content encoding before upstream credential
+lookup or dispatch. The caller must be authenticated for mutations and pass
+the explicit mount policy. The configured mount model determines metadata
+versus Document bodies; Content-Type is not used to guess that distinction.
 
 The bounded mount profile accepts core methods and these query names:
 `binary`, `collections`, `doc`, `epoch`, `filter`, `ignore`, `inline`,
-`setdefaultversionid`, `specversion`, `limit`, `offset`. Their original order,
+`setdefaultversionid`, `sort`, `specversion`, `limit`, `offset`. Their original order,
 repetition, empty values, flag spelling and escaped query bytes are retained.
 Value semantics and Core rejections remain authoritative upstream decisions.
-Arbitrary opaque continuation query names are not accepted as new mount
-requests; this is not a general pagination reverse proxy. Aggregate HTTP source
+An unrecognized query name is rejected before credential lookup or dispatch.
+An opaque upstream continuation may use any name. Dropping it could return a
+different page, while dropping a native selector from a mutation could change
+the operation. Follow upstream continuation URLs at their authoritative origin.
+The mount is not a general pagination reverse proxy. Aggregate HTTP source
 capture, separately, uses the existing complete opaque-pagination reader.
 Model/capability mutations are disabled on fixed-model mounts.
 
 Request bodies are bounded and fully consumed before dispatch. Only deliberate
 protocol headers are forwarded: negotiated/conditional/range headers and valid
-modeled `xRegistry-` metadata headers. Incoming Authorization, Host, cookies,
-proxy credentials and forwarded-identity headers are never forwarded. The
-independent upstream credential callback runs once. Egress uses
-`RegistryHttpConnectionPolicy`, including DNS and actual socket checks.
+modeled `xRegistry-` metadata headers. Conditional and wildcard definitions are
+considered as possible header shapes without guessing the upstream Version's
+retained discriminator. The upstream selects the active definition and validates
+the value. Invalid or duplicate-decoded map member names, a top-level attribute
+combined with its member headers, invalid scalar encoding and multiple scalar
+values return HTTP 400 `header_error` with the request path and header name
+before dispatch. The mount rejects malformed mutation `Content-Type`,
+including wildcards and repeated parameter names, before reading the body.
+It applies the same media type checks to upstream responses before reading
+their bodies. The mount checks
+scalar values and map member names in successful Document responses and 304
+responses before reading any response body. Malformed upstream metadata and
+oversized upstream bodies are upstream failures, not bad client requests.
+If a response check fails after
+a mutation is dispatched, the outcome is unknown. HEAD and 304 responses
+retain an upstream `Content-Length` without inventing a representation length.
+That length is not charged against the response-body budget. Incoming
+Authorization, Host, cookies, proxy credentials and forwarded-identity headers
+are never forwarded. The independent upstream credential callback runs once.
+Egress uses `RegistryHttpConnectionPolicy`, including DNS and actual socket checks.
+Native and `xRegistry-` response fields can contain horizontal tabs. `Location`,
+`Content-Location` and Link URI references still reject unencoded whitespace.
 
 Each operation uses one explicit HTTP/1.1 request, connection close, a fresh
 policy-owned client and single-serialization mutation content. There are no
@@ -292,17 +350,29 @@ grammar/fact code. It does not construct a RegistryEngine or fake persistence.
 
 An initial collection GET/HEAD with `limit` evaluates and projects the complete
 query first. A missing explicit sort uses the shared ID-ascending ordering.
-The host then freezes complete direct Resource units into encoded pages.
-`next`, `prev`, `first` and `last` links contain opaque `cursor` tokens and the
-complete selected record count. Use the returned cursor URL unchanged: adding
-filter, sort, view or size parameters is rejected. Requests without `limit`
-retain the existing complete-response behavior.
+The host freezes complete direct Resource units into encoded pages. Each page
+contains no more records than the smaller of the requested positive UInt64
+limit and the configured per-page bound. A page also stays within the response
+byte limit. The host starts a new page when the next record would exceed that
+limit. It rejects a single record that cannot fit before publishing a cursor.
+Its `self` link identifies the frozen page and carries the complete count, the
+requested limit and, for a nonempty page, the zero-based offset. Multi-page
+responses also provide `next`, `prev`, `first` and `last` as applicable. A
+single-page or empty capture has no other pagination relations. Use each opaque
+cursor URL unchanged: adding filter, sort, view or size parameters is rejected.
+
+Requests without `limit` return the complete response without retaining a
+capture. When paging is configured, their `self` link is an empty URI-reference
+to the original request, with the count and a nonempty page's zero-based offset.
+It omits `limit` because no client limit was supplied. Following this link
+repeats the request and can return different records.
 
 Pages retain no source/Document session. Replay uses exactly the frozen bytes;
 it never reopens sources, refilters a newer HTTP view, merges Version sets or
-falls back to another origin. A live HTTP capture is still best-effort during
-preparation; freezing bytes makes page replay stable, not the upstream Registry
-globally immutable.
+falls back to another origin. An HTTP source can change while the initial
+capture is assembled, so the captured records need not represent a single
+instant of that source. Replay preserves those bytes but does not make the
+upstream Registry immutable.
 
 Each capture is bound to the authenticated principal's identity/claims, original
 escaped collection path, trusted root, model, original query/representation, and source
@@ -313,20 +383,26 @@ credential fingerprint with the fingerprint captured by its lease. Principal,
 path/query/representation or credential mismatches fail; denied authorization
 does not return retained bytes.
 
-`AuthorizeRetainedRead` is explicit: without it paging is not advertised and
-`limit`/`cursor` returns 501 before acquisition. The principal's implementation
-reapplies the shared source/admin/read policy to the captured paths. Deployments
-requiring upstream per-entity revocation checks must supply a policy with that
-knowledge; the page store does not silently perform remote ACL discovery.
-Credentials themselves are neither stored in pages nor exposed as provenance.
+`AuthorizeRetainedRead` is explicit: without it paging is not advertised,
+`limit` is ignored and a collection `cursor` request returns 501 before
+acquisition. The principal's implementation reapplies the shared
+source/admin/read policy to the captured paths. Deployments requiring upstream
+per-entity revocation checks must supply a policy with that knowledge; the page
+store does not silently perform remote ACL discovery. Credentials themselves
+are neither stored in pages nor exposed as provenance.
 
-Default limits are 256 records per requested page, 1,024 records and 4 MiB
+Default limits are 256 records per returned page, 1,024 records and 4 MiB
 charged storage per capture, 16 live captures, 16 MiB total charged storage,
 4,096 tokens, and a two-minute monotonic lifetime. Encoded page bytes,
 headers/dependencies and conservative overhead are accounted for. Captures
 that exceed a bound fail before publication; a full store returns 503 instead
 of evicting live captures. Expiry never refreshes on replay. The `paging`
 configuration section can lower these bounds within the hard sample ceilings.
+The sample's `maxBodyBytes` bounds request and response bodies and sets the
+input-object limit for its source bindings. The larger of `maxBodyBytes` and
+`maxCaptureBytes` bounds the materialized result. Cumulative source bytes retain
+their separate `maxSourceBytes` bound. Custom hosts configure
+`ReadLimits.MaxResultBytes` independently of the page and capture limits.
 
 ## Hosting and execution evidence
 
@@ -352,6 +428,10 @@ page replay/authorization/credential/expiry limits, escaped-XID identity and
 raw-ID rejection, absent collection owners, cancellation and UNKNOWN outcomes. Native execution
 requires `XREGISTRY_BRIDGE_REQUIRE_NATIVE=1` and checks both dynamic-code support
 and actual JIT compilation count; it is not startup-only evidence.
+These execution receipts predate the conditional and wildcard Document-header
+projection, its work-budget accounting, native-header whitespace, grouped
+value, Resource Document projection and external redirect checks. The new
+regressions have not yet run.
 
 The real native principal executable is also exercised by `verify-native.ps1`
 against six HTTP cases, now including a positive document-view check. Before

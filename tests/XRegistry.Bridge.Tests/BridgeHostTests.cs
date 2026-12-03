@@ -51,7 +51,7 @@ public class BridgeHostTests
         using var page = await client.GetAsync("/registry/documents/main/assets?filter=assetid%3Ditem&limit=1");
         await Assert.That(page.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(page)).TryGetProperty("item", out _)).IsTrue();
-        await Assert.That(XRegistry.Client.RegistryHttpLink.Parse(page.Headers.GetValues("Link")).Any(link => link.HasRelation("last"))).IsTrue();
+        await Assert.That(XRegistry.Client.RegistryHttpLink.Parse(page.Headers.GetValues("Link")).Any(link => link.HasRelation("self"))).IsTrue();
         using var invalidCredential = new HttpRequestMessage(HttpMethod.Get, "/registry");
         invalidCredential.Headers.Authorization = new("Bearer", "not-valid-in-explicit-demo");
         using var rejected = await client.SendAsync(invalidCredential);
@@ -86,6 +86,25 @@ public class BridgeHostTests
             temporary.Write(value);
             await Assert.That(async () => await BridgeConfiguration.LoadAsync(temporary.Path)).Throws<ArgumentException>();
         }
+    }
+
+    [Test]
+    [Arguments(1024, 4096)]
+    [Arguments(4096, 1024)]
+    public async Task ConfigurationSeparatesResponseAndMaterializationBudgets(int bodyBytes, int captureBytes)
+    {
+        using var temporary = new TemporaryBridgeConfiguration();
+        var value = TemporaryBridgeConfiguration.Document();
+        value["limits"]!["maxBodyBytes"] = bodyBytes;
+        value["paging"] = new JsonObject { ["maxCaptureBytes"] = captureBytes };
+        temporary.Write(value);
+        var config = await BridgeConfiguration.LoadAsync(temporary.Path);
+        await Assert.That(config.Options.MaxRequestBytes).IsEqualTo(bodyBytes);
+        await Assert.That(config.Options.MaxResponseBytes).IsEqualTo(bodyBytes);
+        await Assert.That(config.Options.ReadLimits.MaxObjectBytes).IsEqualTo(bodyBytes);
+        await Assert.That(config.Options.ReadLimits.MaxResultBytes).IsEqualTo(Math.Max(bodyBytes, captureBytes));
+        await Assert.That(config.Options.ReadLimits.MaxTotalBytes).IsEqualTo(16L * 1024 * 1024);
+        await Assert.That(config.Options.PagingLimits.MaxCaptureBytes).IsEqualTo(captureBytes);
     }
 
     [Test]

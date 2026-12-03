@@ -33,6 +33,28 @@ public class ProducerModelCaptureTests
     }
 
     [Test]
+    public async Task OversizedSourceModelIsRejectedBeforeReadingRegistryMetadata()
+    {
+        var viewModel = RegistryModel.Compile(RegistryJson.Parse(TargetModel));
+        var sourceJson = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("description", new string('x', 2048));
+            writer.WriteEndObject();
+        });
+        var sourceModel = RegistryModel.Compile(sourceJson);
+        var data = new ProducerModelDataSource("selected", sourceModel);
+        var budget = new FederationReadBudget(new(maxObjectBytes: 1024));
+        await using var view = new ProducerRegistryView(viewModel, new("https://view.test/registry"), "view",
+            [data.Registration()], budget);
+
+        var error = await Assert.That(async () => await view.ReadAsync(RegistryPath.Parse("/")))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(data.Reads.Count).IsZero();
+    }
+
+    [Test]
     [Arguments("revision")]
     [Arguments("model")]
     [Arguments("ownership")]

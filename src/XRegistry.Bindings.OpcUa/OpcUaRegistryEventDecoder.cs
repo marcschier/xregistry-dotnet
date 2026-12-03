@@ -27,7 +27,11 @@ public sealed record OpcUaRegistryEvent(
 /// <summary>Decodes event fields selected in the xRegistry OPC UA binding's canonical field order.</summary>
 public sealed class OpcUaRegistryEventDecoder
 {
-    private const int FieldCount = 11;
+    internal static readonly ImmutableArray<string> EventFields =
+    [
+        "EventId", "EventType", "SourceNode", "SourceName", "Time",
+        "SourceUrl", "Subject", "Epoch", "MetaEpoch", "Changed", "CorrelationId",
+    ];
     private readonly ImmutableDictionary<NodeId, EventType> eventTypes;
 
     /// <summary>Creates a decoder using EventType NodeIds resolved from the companion model.</summary>
@@ -47,6 +51,9 @@ public sealed class OpcUaRegistryEventDecoder
         this.eventTypes = parsed.ToImmutableDictionary();
     }
 
+    internal bool RequiresEpoch => eventTypes.Values.Any(static type => type.RequiresEpoch);
+    internal bool RequiresMetaEpoch => eventTypes.Values.Any(static type => type.RequiresMetaEpoch);
+
     /// <summary>
     /// Decodes fields selected in this order: EventId, EventType, SourceNode, SourceName, Time,
     /// SourceUrl, Subject, Epoch, MetaEpoch, Changed, CorrelationId.
@@ -57,11 +64,12 @@ public sealed class OpcUaRegistryEventDecoder
         ArgumentNullException.ThrowIfNull(notification);
         decoded = null;
         var fields = notification.EventFields.ToArray() ?? [];
-        if (fields.Length != FieldCount)
+        if (fields.Length != EventFields.Length)
         {
             throw InvalidEvent("The notification does not contain the eleven selected xRegistry event fields.");
         }
 
+        RequireFieldValue(fields[1], 1);
         if (fields[1].AsBoxedObject() is not NodeId eventTypeNode)
         {
             throw InvalidEvent("The notification EventType field is not a NodeId.");
@@ -69,6 +77,14 @@ public sealed class OpcUaRegistryEventDecoder
         if (!eventTypes.TryGetValue(eventTypeNode, out var type))
         {
             return false;
+        }
+
+        for (var index = 0; index < fields.Length; index++)
+        {
+            if (index != 1)
+            {
+                RequireFieldValue(fields[index], index);
+            }
         }
 
         var eventId = ReadEventId(fields[0]);
@@ -97,22 +113,36 @@ public sealed class OpcUaRegistryEventDecoder
         return true;
     }
 
+    private static void RequireFieldValue(Variant value, int index)
+    {
+        if (value.AsBoxedObject() is not StatusCode status)
+        {
+            return;
+        }
+
+        var failure = index < 2 || StatusCode.IsGood(status)
+            ? new FederationException(FederationErrorCode.InvalidPackage,
+                $"The notification {EventFields[index]} field contains an invalid StatusCode.",
+                diagnostic: status.ToString(), innerException: new ServiceResultException(status))
+            : OpcUaSessionAdapter.StatusFailure(status);
+        failure.Data["OpcUa.EventField"] = EventFields[index];
+        failure.Data["OpcUa.EventFieldIndex"] = index;
+        throw failure;
+    }
+
     private static void ValidateOptionalFields(EventType type, uint? epoch, uint? metaEpoch,
         IReadOnlyList<string>? changed, string? correlationId)
     {
-        var epochRequired = (type.Entity is "registry" or "group" or "resource" or "version") &&
-            (type.Action is "created" or "updated");
-        if (epochRequired != epoch.HasValue)
+        if (type.RequiresEpoch != epoch.HasValue)
         {
-            throw InvalidEvent(epochRequired
+            throw InvalidEvent(type.RequiresEpoch
                 ? "The event requires its final Epoch."
                 : "The event must not contain Epoch.");
         }
 
-        var metaEpochRequired = type.Entity == "resource" && (type.Action is "created" or "updated");
-        if (metaEpochRequired != metaEpoch.HasValue)
+        if (type.RequiresMetaEpoch != metaEpoch.HasValue)
         {
-            throw InvalidEvent(metaEpochRequired
+            throw InvalidEvent(type.RequiresMetaEpoch
                 ? "The Resource event requires its final MetaEpoch."
                 : "The event must not contain MetaEpoch.");
         }
@@ -256,5 +286,9 @@ public sealed class OpcUaRegistryEventDecoder
     private readonly record struct EventType(string Entity, string Action)
     {
         internal string CanonicalName => $"io.xregistry.{Entity}.{Action}";
+        internal bool RequiresEpoch =>
+            (Entity is "registry" or "group" or "resource" or "version") &&
+            (Action is "created" or "updated");
+        internal bool RequiresMetaEpoch => Entity == "resource" && (Action is "created" or "updated");
     }
 }

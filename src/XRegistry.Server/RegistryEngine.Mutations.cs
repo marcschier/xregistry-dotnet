@@ -3,9 +3,9 @@
 
 using System.Globalization;
 using System.Numerics;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using XRegistry.Http;
 
 namespace XRegistry.Server;
 
@@ -14,6 +14,208 @@ public sealed partial class RegistryEngine
     private sealed partial class Request
     {
         private JsonObject? _ownerPostCollections;
+        private RegistryJson? _headerMetadata;
+        private string? _headerGeneratedVersion;
+        private WotVersionAssignment? _headerWotAssignment;
+        private string? _headerWotResourceKey;
+        private JsonObject? _headerWotInput;
+
+        private RegistryJson? SubmittedMetadata => _headerMetadata ?? _operation.Metadata;
+
+        private async ValueTask<RegistryJson> DecodeHeaderMetadataAsync(RegistryPath path, string key, bool documentMode)
+        {
+            if (!documentMode || _operation.Metadata is not null || _operation.Action is not (RegistryAction.Replace or RegistryAction.Post))
+            {
+                throw ServerErrors.Create("bad_request", key, "Metadata headers apply only to Document-form Resource and Version writes.");
+            }
+
+            var definition = ResourceDefinition(path);
+            var headers = _operation.MetadataHeaders!;
+            var retained = default(JsonElement);
+            var server = default(JsonElement);
+            Entity? version = null;
+            string? specified = null;
+            if (path.Kind == RegistryPathKind.Resource)
+            {
+                var versionHeaders = headers.Where(static header =>
+                    header.Key.Equals("xRegistry-versionid", StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (versionHeaders.Length != 0)
+                {
+                    var identifier = DecodeSelectionHeaders(versionHeaders, definition, key);
+                    var identifierBody = ServerJson.Object(identifier);
+                    specified = IsWotResource(definition)
+                        ? WotVersionIdentifier(identifierBody, key)
+                        : Identifier(identifierBody, "versionid", key);
+                }
+            }
+            if (_operation.Action == RegistryAction.Replace)
+            {
+                version = RetainedVersion(path);
+            }
+            else if (specified is not null)
+            {
+                version = Find(ResourceKey(path) + "/versions/" + Uri.EscapeDataString(specified));
+            }
+            if (version is not null)
+            {
+                await _engine.AuthorizeAsync(_context, RegistryPath.Parse(version.Key), RegistryAccess.Update, _ct)
+                    .ConfigureAwait(false);
+            }
+
+            JsonObject? wotServer = null;
+            if (IsWotResource(definition))
+            {
+                var resource = EnsureResource(path);
+                var requested = path.Kind == RegistryPathKind.Version ? path.VersionId!.Value :
+                    _operation.Action == RegistryAction.Post ? specified :
+                    version is not null ? Id(version) : specified ??
+                        (_flags.SetDefault is { } flag && flag is not ("null" or "request") ? flag : null);
+                _wotDocumentInput ??= await BoundedContent.ReadAsync(_operation.Document ?? Stream.Null,
+                    _engine.Limits.MaxDocumentBytes, _ct, requestBody: true).ConfigureAwait(false);
+                var assignmentHeaders = headers.Where(static header =>
+                    header.Key.Equals("xRegistry-versionid", StringComparison.OrdinalIgnoreCase) ||
+                    header.Key.Equals("xRegistry-wotid", StringComparison.OrdinalIgnoreCase) ||
+                    header.Key.Equals("xRegistry-compatibilityline", StringComparison.OrdinalIgnoreCase));
+                var preliminary = DecodeSelectionHeaders(assignmentHeaders, definition, key);
+                var assignmentInput = ServerJson.Object(preliminary);
+                var assignment = AssignWotVersion(resource, definition, assignmentInput, requested)
+                    ?? throw new InvalidOperationException("The WoT Document did not produce a Version assignment.");
+                if (version is null &&
+                    Find(resource.Key + "/versions/" + Uri.EscapeDataString(assignment.VersionId)) is { } selected)
+                {
+                    await _engine.AuthorizeAsync(_context, RegistryPath.Parse(selected.Key), RegistryAccess.Update, _ct)
+                        .ConfigureAwait(false);
+                    version = selected;
+                }
+
+                _headerWotAssignment = assignment;
+                _headerWotResourceKey = resource.Key;
+                _headerWotInput = assignmentInput;
+                wotServer = new JsonObject
+                {
+                    ["versionid"] = assignment.VersionId,
+                    ["versionorigin"] = assignment.Origin,
+                    ["wotid"] = assignment.WotId
+                };
+                if (assignmentInput.TryGetPropertyValue("compatibilityline", out var line))
+                {
+                    wotServer["compatibilityline"] = line?.DeepClone();
+                }
+            }
+
+            JsonObject? orderingInput = null;
+            if (definition.Attributes["isdefault"].IfValues.Count != 0 && definition.VersionMode != "semver")
+            {
+                var orderingHeaders = headers.Where(static header =>
+                    header.Key.Equals("xRegistry-createdat", StringComparison.OrdinalIgnoreCase) ||
+                    header.Key.Equals("xRegistry-modifiedat", StringComparison.OrdinalIgnoreCase) ||
+                    header.Key.Equals("xRegistry-ancestorid", StringComparison.OrdinalIgnoreCase));
+                orderingInput = ServerJson.Object(DecodeSelectionHeaders(orderingHeaders, definition, key));
+            }
+
+            if (version is not null)
+            {
+                retained = ServerJson.Own(VersionConditionalContext(version, retainWritable: true, Id(version), orderingInput),
+                    _engine.Limits.Json).RootElement;
+                if (wotServer is not null)
+                {
+                    server = ServerJson.Own(wotServer, _engine.Limits.Json).RootElement;
+                }
+            }
+
+            var groupPath = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
+            var group = Find(ServerJson.Key(groupPath)) is null
+                ? _model.Groups[path.GroupType!]
+                : GroupForValidation(path);
+            var newTarget = version is null;
+            if (newTarget)
+            {
+                var versionId = _headerWotAssignment?.VersionId ??
+                    (path.Kind == RegistryPathKind.Version ? path.VersionId!.Value : specified);
+                var requested = _flags.SetDefault;
+                if (versionId is null && path.Kind == RegistryPathKind.Resource &&
+                    _operation.Action == RegistryAction.Replace && requested is not null and not ("null" or "request"))
+                {
+                    versionId = requested;
+                }
+
+                var versionDiscriminator = definition.Attributes["versionid"].IfValues.Count != 0;
+                var defaultDiscriminator = definition.Attributes["isdefault"].IfValues.Count != 0;
+                if (versionId is null && path.Kind == RegistryPathKind.Resource && !IsWotResource(definition) &&
+                    (versionDiscriminator || defaultDiscriminator))
+                {
+                    var resource = EnsureResource(path);
+                    versionId = GenerateVersionId(resource, definition);
+                    _headerGeneratedVersion = versionId;
+                }
+
+                var values = wotServer ?? new JsonObject();
+                values["epoch"] = 0;
+                values[definition.Singular + "id"] = path.ResourceId!.Value;
+                if (versionId is not null)
+                {
+                    values["versionid"] = versionId;
+                }
+                if (defaultDiscriminator)
+                {
+                    var resource = Find(ResourceKey(path));
+                    if (CandidateDefaultMembership(resource, definition, versionId, null, orderingInput) is { } isDefault)
+                    {
+                        values["isdefault"] = isDefault;
+                    }
+                }
+                server = ServerJson.Own(values, _engine.Limits.Json).RootElement;
+            }
+
+            var limits = _engine.Limits;
+            return RegistryHeaderMetadata.Decode(
+                headers.Select(static header => new KeyValuePair<string, IEnumerable<string?>>(header.Key, header.Value)),
+                definition, RegistryHeaderMetadataDirection.ClientInput,
+                new()
+                {
+                    MaxHeaderBytes = limits.MaxHeaderBytes,
+                    MaxHeaderCount = limits.MaxHeaderBytes,
+                    Json = limits.Json,
+                    RetainedMetadata = retained,
+                    Group = group,
+                    NewTarget = newTarget,
+                    ServerMetadata = server
+                },
+                key);
+        }
+
+        private RegistryJson DecodeSelectionHeaders(
+            IEnumerable<KeyValuePair<string, IReadOnlyList<string?>>> headers,
+            RegistryResourceDefinition definition, string key)
+        {
+            var limits = _engine.Limits;
+            return RegistryHeaderMetadata.Decode(
+                headers.Select(static header => new KeyValuePair<string, IEnumerable<string?>>(header.Key, header.Value)),
+                definition, RegistryHeaderMetadataDirection.ClientInput,
+                new()
+                {
+                    MaxHeaderBytes = limits.MaxHeaderBytes,
+                    MaxHeaderCount = limits.MaxHeaderBytes,
+                    Json = limits.Json
+                }, key);
+        }
+
+        private Entity? RetainedVersion(RegistryPath path)
+        {
+            if (path.Kind == RegistryPathKind.Version)
+            {
+                return Find(ServerJson.Key(path));
+            }
+
+            var resource = Find(ResourceKey(path));
+            if (resource is null)
+            {
+                return null;
+            }
+
+            var versionId = ServerJson.Text(resource.Attributes, "defaultversionid");
+            return versionId is null ? null : Find(resource.Key + "/versions/" + Uri.EscapeDataString(versionId));
+        }
 
         private async ValueTask ApplyAsync()
         {
@@ -29,7 +231,16 @@ public sealed partial class RegistryEngine
 
             var documentMode = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
                 ResourceDefinition(path).HasDocument && !path.IsDetails;
-            if (!documentMode && _operation.Metadata is null)
+            if (documentMode && !patch)
+            {
+                CheckVersionContentType(_operation.ContentType, key);
+            }
+            if (_operation.MetadataHeaders is not null)
+            {
+                _headerMetadata = await DecodeHeaderMetadataAsync(path, key, documentMode).ConfigureAwait(false);
+            }
+
+            if (!documentMode && SubmittedMetadata is null)
             {
                 throw ServerErrors.Create("missing_body", key, "The metadata body is absent; use an empty object for no attributes.");
             }
@@ -53,7 +264,7 @@ public sealed partial class RegistryEngine
                             ("name", definition.Singular + "url"));
                     }
 
-                    _wotDocumentInput = await BoundedContent.ReadAsync(_operation.Document ?? Stream.Null,
+                    _wotDocumentInput ??= await BoundedContent.ReadAsync(_operation.Document ?? Stream.Null,
                         _engine.Limits.MaxDocumentBytes, _ct, requestBody: true).ConfigureAwait(false);
                 }
             }
@@ -79,7 +290,7 @@ public sealed partial class RegistryEngine
                         var specifiedVersion = IsWotResource(definition)
                             ? WotVersionIdentifier(body, key)
                             : Identifier(body, "versionid", key);
-                        var version = ApplyAssignedVersion(resource, specifiedVersion,
+                        var version = ApplyAssignedVersion(resource, specifiedVersion ?? _headerGeneratedVersion,
                             VersionInput(body, definition), documentMode, documentMode,
                             generated: specifiedVersion is null);
                         _responsePath = RegistryPath.Parse(version.Key + (path.IsDetails ? "$details" : ""));
@@ -309,11 +520,13 @@ public sealed partial class RegistryEngine
 
             if (versions is not null)
             {
+                var batchDefault = SemverBatchDefault(resource, definition, body, versions);
                 foreach (var version in versions.OrderBy(static item => item.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     _ = ParseId(version.Key);
                     ApplyAssignedVersion(resource, version.Key,
-                        VersionInput(Map(version.Value, resource.Key), definition), patch, false, generated: false);
+                        VersionInput(Map(version.Value, resource.Key), definition), patch, false, generated: false,
+                        defaultMembership: batchDefault is null ? null : version.Key == batchDefault);
                 }
             }
 
@@ -342,7 +555,8 @@ public sealed partial class RegistryEngine
                 }
 
                 var generated = chosen is null;
-                ApplyAssignedVersion(resource, chosen, versionInput, patch || documentMode, documentMode, generated);
+                ApplyAssignedVersion(resource, chosen ?? _headerGeneratedVersion,
+                    versionInput, patch || documentMode, documentMode, generated);
             }
 
             if (metaInput is not null)
@@ -373,7 +587,8 @@ public sealed partial class RegistryEngine
             _resources.Add(resource.Key);
         }
 
-        private Entity ApplyVersion(Entity resource, string versionId, JsonObject input, bool patch, bool documentMode, bool generated = false)
+        private Entity ApplyVersion(Entity resource, string versionId, JsonObject input, bool patch, bool documentMode,
+            bool generated = false, bool? defaultMembership = null)
         {
             _ = ParseId(versionId);
             if (versionId is "null" or "request")
@@ -427,7 +642,7 @@ public sealed partial class RegistryEngine
 
             try
             {
-                Merge(entity, attributes, definition.Attributes, patch, "versionid", versionId);
+                Merge(entity, attributes, definition.Attributes, patch, "versionid", versionId, defaultMembership);
             }
             catch (RegistryException exception) when (!definition.HasDocument &&
                 exception.Diagnostic.Code == "unknown_attribute" &&
@@ -459,6 +674,7 @@ public sealed partial class RegistryEngine
             {
                 throw ServerErrors.With("hasdocument_violation", key, "A separate Document cannot be supplied for this type.", ("plural", definition.Plural));
             }
+            CheckVersionContentType(ServerJson.Text(entity.Attributes, "contenttype"), key);
 
             if (isNew)
             {
@@ -474,6 +690,15 @@ public sealed partial class RegistryEngine
 
             _resources.Add(resource.Key);
             return entity;
+        }
+
+        private static void CheckVersionContentType(string? contentType, string key)
+        {
+            if (contentType is not null && !RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out _))
+            {
+                throw ServerErrors.With("invalid_attribute", key, "The contenttype attribute must name a concrete media type.",
+                    ("name", "contenttype"));
+            }
         }
 
         private void ApplyDocument(Entity entity, Entity resource, RegistryResourceDefinition definition, JsonObject input,
@@ -503,6 +728,10 @@ public sealed partial class RegistryEngine
             entity.Attributes.Remove(name + "url");
             if (documentMode)
             {
+                if (_operation.ContentType is null && DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) is { } defaultContentType)
+                {
+                    entity.Attributes["contenttype"] = defaultContentType;
+                }
                 var stream = _operation.Document ?? Stream.Null;
                 entity.DocumentInput = ct => _wotDocumentInput is { } wotDocument
                     ? ValueTask.FromResult(wotDocument)
@@ -523,34 +752,34 @@ public sealed partial class RegistryEngine
                         throw ServerErrors.With("invalid_attribute", entity.Key, "The base64 Document must be a string.", ("name", name + "base64"));
                     }
 
-                    entity.DocumentInput = ct =>
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        try
-                        {
-                            var bytes = Convert.FromBase64String(text);
-                            CheckDocumentSize(bytes.Length, entity.Key);
-                            return ValueTask.FromResult(bytes);
-                        }
-                        catch (FormatException exception)
-                        {
-                            throw ServerErrors.Wrap(new RegistryException(new("invalid_attribute", entity.Key, "The Document is not valid base64."), exception),
-                                "invalid_attribute", entity.Key, ("name", name + "base64"));
-                        }
-                    };
+                    entity.DocumentInput = ct => ValueTask.FromResult(DecodeBase64Document(text, entity.Key, submitted[0], ct));
                 }
                 else
                 {
                     entity.DocumentInput = ct =>
                     {
                         ct.ThrowIfCancellationRequested();
-                        var format = definition.ResolveDocumentFormat(ServerJson.Text(entity.Attributes, "contenttype") ??
-                            _operation.ContentType ?? "application/json");
+                        var contentType = ServerJson.Text(entity.Attributes, "contenttype") ??
+                            _operation.ContentType ?? "application/json";
+                        var format = definition.ResolveDocumentFormat(contentType);
                         byte[] bytes;
                         try
                         {
-                            bytes = format == RegistryDocumentFormat.String && value is JsonValue scalar && scalar.TryGetValue<string>(out var text)
-                                ? Encoding.UTF8.GetBytes(text) : ServerJson.Encode(value, _engine.Limits.MaxDocumentBytes);
+                            if (format == RegistryDocumentFormat.String && value is JsonValue scalar &&
+                                scalar.TryGetValue<string>(out var text))
+                            {
+                                if (!RegistryDocumentTextEncoding.TryResolve(contentType, out var encoding, out _) ||
+                                    !encoding.TryEncode(text, out var encoded))
+                                {
+                                    throw ServerErrors.With("invalid_attribute", entity.Key,
+                                        "The inline Document cannot be encoded using its declared character encoding.", ("name", name));
+                                }
+                                bytes = encoded;
+                            }
+                            else
+                            {
+                                bytes = ServerJson.Encode(value, _engine.Limits.MaxDocumentBytes);
+                            }
                         }
                         catch (RegistryException exception) when (exception.Diagnostic.Code == "too_large")
                         {
@@ -563,7 +792,9 @@ public sealed partial class RegistryEngine
 
                 if (!input.ContainsKey("contenttype") && (submitted[0] == name && !patch || entity.Attributes["contenttype"] is null))
                 {
-                    entity.Attributes["contenttype"] = _operation.ContentType ?? "application/json";
+                    entity.Attributes["contenttype"] = IsWotResource(definition)
+                        ? name == "thingdescription" ? "application/td+json" : "application/tm+json"
+                        : DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) ?? _operation.ContentType ?? "application/json";
                 }
             }
             else if (entity.IsNew || previousUrl is not null && !patch)
@@ -577,6 +808,25 @@ public sealed partial class RegistryEngine
             }
 
             _resources.Add(resource.Key);
+        }
+
+        private byte[] DecodeBase64Document(string text, string path, string name, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!System.Buffers.Text.Base64.IsValid(text, out var length))
+            {
+                throw ServerErrors.With("invalid_attribute", path, "The Document is not valid base64.", ("name", name));
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            CheckDocumentSize(length, path);
+            var bytes = new byte[length];
+            if (!Convert.TryFromBase64String(text, bytes, out var written) || written != length)
+            {
+                throw ServerErrors.With("invalid_attribute", path, "The Document is not valid base64.", ("name", name));
+            }
+
+            return bytes;
         }
 
         private void CheckDocumentSize(int count, string path)

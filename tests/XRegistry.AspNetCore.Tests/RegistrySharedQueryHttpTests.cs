@@ -26,10 +26,30 @@ public class RegistrySharedQueryHttpTests
         await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.Created);
         using var second = await host.Client.PostAsync("/registry/workspaces/g%3Aone/schemas/r$details",
             Json("""{"versionid":"2","rank":0,"contenttype":"text/plain","schema":"y"}"""));
-        await Assert.That(second.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(second.StatusCode).IsEqualTo(HttpStatusCode.OK);
         using var sticky = await host.Client.PatchAsync("/registry/workspaces/g%3Aone/schemas/r/meta",
             Json("""{"defaultversionid":"1"}"""));
         await Assert.That(sticky.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var defaultVersionUrl = RegistryJson.Parse(await sticky.Content.ReadAsByteArrayAsync()).RootElement
+            .GetProperty("defaultversionurl").GetString();
+        await Assert.That(defaultVersionUrl)
+            .IsEqualTo("https://public.example/registry/workspaces/g%3Aone/schemas/r/versions/1$details");
+
+        using var resourceDocument = await host.Client.GetAsync("/registry/workspaces/g%3Aone/schemas/r");
+        await Assert.That(resourceDocument.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(resourceDocument.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("1");
+        await Assert.That(resourceDocument.Headers.GetValues("xRegistry-isdefault").Single()).IsEqualTo("true");
+        await Assert.That(Encoding.UTF8.GetString(await resourceDocument.Content.ReadAsByteArrayAsync())).IsEqualTo("x");
+        if (resourceDocument.Content.Headers.ContentLocation is { } location)
+        {
+            await Assert.That(location.AbsoluteUri).IsEqualTo(defaultVersionUrl);
+        }
+
+        using var versionDocument = await host.Client.GetAsync("/registry/workspaces/g%3Aone/schemas/r/versions/2");
+        await Assert.That(versionDocument.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(versionDocument.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("2");
+        await Assert.That(versionDocument.Headers.GetValues("xRegistry-isdefault").Single()).IsEqualTo("false");
+        await Assert.That(Encoding.UTF8.GetString(await versionDocument.Content.ReadAsByteArrayAsync())).IsEqualTo("y");
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             "/registry/workspaces/g%3aone/schemas?filter=rank%3E9007199254740992%2Cmeta.defaultversionid%3D1" +

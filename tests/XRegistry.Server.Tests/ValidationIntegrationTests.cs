@@ -98,7 +98,7 @@ public class ValidationIntegrationTests
         foreach (var version in new[] { "v1", "v2" })
         {
             var result = await Send(engine, RegistryAction.Read, "/teams/g/files/f/versions/" + version + "$details");
-            foreach (var field in new[] { "formatvalidated", "formatvalidatedreason", "compatibilityvalidated", "compatibilityvalidatedreason" })
+            foreach (var field in new[] { "format", "formatvalidated", "formatvalidatedreason", "compatibilityvalidated", "compatibilityvalidatedreason" })
             {
                 await Assert.That(result.Metadata!.RootElement.TryGetProperty(field, out _)).IsFalse();
             }
@@ -133,9 +133,10 @@ public class ValidationIntegrationTests
             ResourceValidator = validator
         }, new InMemoryRegistryPersistence(), new PermitPolicy());
         var valid = await Send(engine, RegistryAction.Replace, "/teams/g/files/f$details", """
-            {"versionid":"v1","format":"test/v1","filebase64":"/wA="}
+            {"versionid":"v1","format":"test/v1","filebase64":"/wA=","formatvalidatedreason":"not supplied by the validator"}
             """);
         await Assert.That(valid.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+        await Assert.That(valid.Metadata.RootElement.TryGetProperty("formatvalidatedreason", out _)).IsFalse();
         await Assert.That(validator.Calls).IsEqualTo(1);
         var cleared = await Send(engine, RegistryAction.Patch, "/teams/g/files/f/versions/v1$details", """
             {"format":null,"filebase64":"AA=="}
@@ -205,15 +206,25 @@ public class ValidationIntegrationTests
     }
 
     [Test]
-    public async Task UnconfiguredFormatValidationIsExplicitlyUnknownNeverSuccessful()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnconfiguredFormatValidationIsExplicitlyUnknownNeverSuccessful(bool compatibility)
     {
         var engine = Create(ValidatingModel);
-        var result = await Send(engine, RegistryAction.Replace, "/teams/g/files/f$details", """
-            {"format":"unregistered/v1","filebase64":"AA==","meta":{"compatibility":"backward"}}
-            """);
-        await Assert.That(result.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsFalse();
-        await Assert.That(result.Metadata.RootElement.GetProperty("formatvalidatedreason").GetString()).IsNotNullOrEmpty();
-        await Assert.That(result.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
+        const string resource = "/teams/g/files/f";
+        const string payload = """{"format":"unregistered/v1","filebase64":"AA=="}""";
+        var result = await Send(engine, RegistryAction.Replace, resource + "$details",
+            compatibility ? """{"format":"unregistered/v1","filebase64":"AA==","meta":{"compatibility":"backward"}}""" : payload);
+        var versionId = result.Metadata!.RootElement.GetProperty("versionid").GetString();
+        var version = (await Send(engine, RegistryAction.Read, resource + "/versions/" + versionId + "$details"))
+            .Metadata!.RootElement;
+        foreach (var metadata in new[] { result.Metadata.RootElement, version })
+        {
+            await Assert.That(metadata.GetProperty("formatvalidated").GetBoolean()).IsFalse();
+            await Assert.That(metadata.GetProperty("formatvalidatedreason").GetString()!).Contains("format.unsupported");
+            await Assert.That(metadata.TryGetProperty("compatibilityvalidated", out var flag)).IsEqualTo(compatibility);
+            if (compatibility) { await Assert.That(flag.GetBoolean()).IsFalse(); }
+        }
         var strict = Create(ValidatingModel.Replace("\"validateformat\":true", "\"validateformat\":true,\"strictvalidation\":true", StringComparison.Ordinal));
         await ExpectCode(() => Send(strict, RegistryAction.Replace, "/teams/g/files/f$details", """{"format":"unregistered/v1"}"""), "format_unknown");
         await Assert.That((await Send(strict, RegistryAction.Read, "/")).Metadata!.RootElement.GetProperty("teamscount").GetInt32()).IsEqualTo(0);
@@ -314,8 +325,11 @@ public class ValidationIntegrationTests
             foreach (var aspect in new[] { "format", "compatibility" })
             {
                 await Assert.That(details.Metadata.RootElement.GetProperty(aspect + "validated").GetBoolean()).IsFalse();
-                await Assert.That(details.Metadata.RootElement.GetProperty(aspect + "validatedreason").GetString()).IsNotNullOrEmpty();
             }
+            await Assert.That(details.Metadata.RootElement.GetProperty("formatvalidatedreason").GetString()!)
+                .Contains("externally stored Document has not been fetched");
+            await Assert.That(details.Metadata.RootElement.GetProperty("compatibilityvalidatedreason").GetString()!)
+                .Contains("format has not been validated");
             var redirect = await Send(engine, RegistryAction.Read, path);
             await Assert.That(redirect.Kind).IsEqualTo(RegistryResultKind.SeeOther);
             await Assert.That(redirect.Location!.AbsoluteUri).IsEqualTo("https://documents.example/schema");

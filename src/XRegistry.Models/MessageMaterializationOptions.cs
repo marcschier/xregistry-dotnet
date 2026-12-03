@@ -14,7 +14,13 @@ public sealed record MessageMaterializationOptions
     public int MaxWork { get; init; } = 1_000_000;
     /// <summary>The per-definition and output JSON budgets, including exact-number limits.</summary>
     public RegistryJsonLimits JsonLimits { get; init; } = new();
-    /// <summary>Optional pure schema-format to payload media-type mapping for formats without a defined built-in inference.</summary>
-    /// <remarks>This is not a schema acquisition callback. Null means inference remains an explicit obligation.</remarks>
+    /// <summary>Optional pure mapping from a <c>dataschemaformat</c> value to a CloudEvents <c>datacontenttype</c>.</summary>
+    /// <remarks>
+    /// For a <c>CloudEvents/1.0</c> envelope whose <c>datacontenttype</c> declaration has no value, the materializer calls
+    /// this mapping with a string <c>dataschemaformat</c> before the built-in <c>JSONSchema/</c> to
+    /// <c>application/json</c> mapping. A null result, or no resolver, falls back to that mapping. A format that neither
+    /// covers records a <c>message_payload_content_type</c> obligation. A returned value is validated like an authored
+    /// value. This is not a schema acquisition callback.
+    /// </remarks>
     public Func<string, string?>? PayloadContentTypeResolver { get; init; }
 }

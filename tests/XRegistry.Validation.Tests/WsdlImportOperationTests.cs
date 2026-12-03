@@ -23,6 +23,13 @@ public class WsdlImportOperationTests
         var api = Document("urn:api", """
             <import namespace="urn:messages" location="messages.wsdl" xml:base="../../shared/"/>
             <portType name="Port"><operation name="Read"><input message="m:Message" xmlns:m="urn:messages"/></operation></portType>
+            <binding name="Concrete" type="t:Port" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">
+              <soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+              <operation name="Read"><soap:operation soapAction="https://service.example.test/actions/read"/></operation>
+            </binding>
+            <service name="Service"><port name="Primary" binding="t:Concrete">
+              <soap:address location="https://service.example.test/invoke" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"/>
+            </port></service>
             """);
         var calls = new List<string>();
         var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/1.1", "application/xml", root, Reference("urn:api"),
@@ -33,7 +40,7 @@ public class WsdlImportOperationTests
                 {
                     "https://example.test/relocated/nested/api.wsdl" => api,
                     "https://example.test/shared/messages.wsdl" => Document("urn:messages", Message),
-                    _ => null
+                    _ => throw new UnauthorizedAccessException("Unexpected WSDL acquisition: " + uri)
                 });
             });
         await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
@@ -43,6 +50,89 @@ public class WsdlImportOperationTests
         await Assert.That(result.WsdlOperation!.InterfaceName).IsEqualTo("{urn:api}Port");
         await Assert.That(result.WsdlOperation.InputMessage).IsEqualTo("{urn:messages}Message");
         await Assert.That(result.WsdlOperation.MessageExchangePattern).IsEqualTo(WsdlMessageExchangePattern.OneWay);
+    }
+
+    [Test]
+    [Arguments("redirect", ApiOperationResolutionStatus.Selected)]
+    [Arguments("cycle", ApiOperationResolutionStatus.Indeterminate)]
+    [Arguments("wrong-media", ApiOperationResolutionStatus.Unsupported)]
+    public async Task ContentAwareWsdlImportsUseFinalUrisAndCheckImportMedia(string scenario, ApiOperationResolutionStatus status)
+    {
+        const string requested = "https://example.test/relocated/api.wsdl";
+        const string relocated = "https://cdn.example/contracts/api.wsdl";
+        const string messages = "https://cdn.example/contracts/messages.wsdl";
+        var root = Document("urn:entry", """<import namespace="urn:api" location="api.wsdl"/>""");
+        var api = Document("urn:api", """
+            <import namespace="urn:messages" location="messages.wsdl"/>
+            <portType name="Port"><operation name="Read"><input message="m:Message" xmlns:m="urn:messages"/></operation></portType>
+            """);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/1.1", "application/xml",
+            root, Reference("urn:api"), new Uri(RootUri), (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
+                {
+                    requested => new(api, scenario == "wrong-media" ? "application/json" : "application/xml")
+                    {
+                        EffectiveUri = scenario == "cycle" ? RootUri : relocated
+                    },
+                    messages => new(Document("urn:messages", Message), "text/xml"),
+                    _ => throw new InvalidOperationException(uri)
+                });
+            });
+        await Assert.That(result.Status).IsEqualTo(status);
+        if (status == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.DocumentUri!.AbsoluteUri).IsEqualTo(relocated);
+            await Assert.That(requests.SequenceEqual([requested, messages])).IsTrue();
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(scenario == "cycle" ? "dependency.cycle" : "contenttype.unsupported");
+            await Assert.That(requests.Single()).IsEqualTo(requested);
+        }
+    }
+
+    [Test]
+    [Arguments("allow", ApiOperationResolutionStatus.Selected)]
+    [Arguments("deny", ApiOperationResolutionStatus.Denied)]
+    [Arguments("different", ApiOperationResolutionStatus.Invalid)]
+    public async Task Wsdl11DirectImportOfAnEarlierRedirectTargetStillRequiresAuthorization(
+        string scenario, ApiOperationResolutionStatus expected)
+    {
+        const string alias = "https://example.test/relocated/alias.wsdl";
+        const string final = "https://cdn.example/part.wsdl";
+        var root = Document("urn:entry", $"""
+            <import namespace="urn:api" location="{alias}"/>
+            <import namespace="urn:api" location="{final}"/>
+            """);
+        var part = Document("urn:api", Message + Operation);
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/1.1", "application/xml",
+            root, Reference("urn:api"), new Uri(RootUri), (uri, _) =>
+            {
+                calls.Add(uri);
+                return uri switch
+                {
+                    alias => ValueTask.FromResult<ApiOperationDependencyDocument?>(new(part, "application/xml") { EffectiveUri = final }),
+                    final when scenario == "deny" => throw new UnauthorizedAccessException(),
+                    final => ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
+                        scenario == "different" ? Document("urn:api", Message) : part, "application/xml")),
+                    _ => throw new InvalidOperationException(uri)
+                };
+            });
+
+        await Assert.That(calls.SequenceEqual([alias, final])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.DocumentUri!.AbsoluteUri).IsEqualTo(final);
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(scenario == "deny" ? "dependency.denied" : "dependency.inconsistent");
+        }
     }
 
     [Test]
@@ -75,6 +165,39 @@ public class WsdlImportOperationTests
         await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
         await Assert.That(result.WsdlOperation).IsNull();
         await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("ebcdic", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("utf16-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("ucs4-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("utf8-bom-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("utf16-bom-unknown", ApiOperationResolutionStatus.Unsupported, "wsdl.encoding")]
+    [Arguments("utf8-bom-unknown-invalid", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("utf8-bom-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("utf16-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("ucs4-bad-name", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    [Arguments("invalid", ApiOperationResolutionStatus.Invalid, "wsdl.xml")]
+    public async Task WsdlImportClassifiesByteOnlyDependencyEncodingFailures(
+        string kind, ApiOperationResolutionStatus status, string code)
+    {
+        var root = Document("urn:api", Message + Operation + "<import namespace=\"urn:other\" location=\"other.wsdl\"/>");
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/1.1",
+            "text/xml; charset=iso-8859-1", root, Reference("urn:api"), new Uri(RootUri),
+            (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(XmlEncodingFixture.FailingXmlBytes(kind));
+            });
+
+        await Assert.That(result.Status).IsEqualTo(status);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.WsdlOperation).IsNull();
+        await Assert.That(calls.SequenceEqual(["https://example.test/relocated/other.wsdl"])).IsTrue();
     }
 
     [Test]
@@ -123,6 +246,67 @@ public class WsdlImportOperationTests
             Reference("urn:api"));
         await Assert.That(unresolved.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
         await Assert.That(unresolved.Diagnostic!.Code).IsEqualTo("reference.unresolved");
+    }
+
+    [Test]
+    public async Task WsdlImportsKeepScopedIpv6IdentitiesDistinct()
+    {
+        const string firstUri = "https://[fe80::1%25eth0]/shared.wsdl";
+        const string secondUri = "https://[fe80::1%25eth1]/shared.wsdl";
+        var calls = new List<string>();
+        var root = Document("urn:entry", Message + Operation + """
+            <import namespace="urn:first" xml:base="https://[fe80::1%25eth0]/" location="shared.wsdl"/>
+            <import namespace="urn:second" xml:base="https://[fe80::1%25eth1]/" location="shared.wsdl"/>
+            """);
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/1.1", "application/xml", root,
+            Reference("urn:entry"), new Uri(RootUri), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri switch
+                {
+                    firstUri => Document("urn:first", Message),
+                    secondUri => Document("urn:second", Message),
+                    _ => null
+                });
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(calls.SequenceEqual([firstUri, secondUri])).IsTrue();
+        await Assert.That(result.WsdlOperation!.InterfaceName).IsEqualTo("{urn:entry}Port");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WsdlImportCyclesDistinguishScopedIpv6DocumentIdentities(bool reenterFirst)
+    {
+        const string firstUri = "https://[fe80::1%25eth0]/shared.wsdl";
+        const string secondUri = "https://[fe80::1%25eth1]/shared.wsdl";
+        var root = Document("urn:entry", "<import namespace=\"urn:api\" location=\"" + secondUri + "\"/>");
+        var imported = Document("urn:api", Message + Operation + (reenterFirst
+            ? "<import namespace=\"urn:entry\" location=\"" + firstUri + "\"/>" : ""));
+        var calls = new List<string>();
+
+        var result = await ApiOperationDocumentResolver.ResolveAsync("WSDL/1.1", "application/xml", root,
+            Reference("urn:api"), new Uri(firstUri), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == secondUri ? imported : null);
+            });
+
+        await Assert.That(calls.SequenceEqual([secondUri])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(reenterFirst
+            ? ApiOperationResolutionStatus.Indeterminate : ApiOperationResolutionStatus.Selected);
+        if (reenterFirst)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.cycle");
+            await Assert.That(result.WsdlOperation).IsNull();
+        }
+        else
+        {
+            await Assert.That(result.WsdlOperation!.InterfaceName).IsEqualTo("{urn:api}Port");
+        }
     }
 
     [Test]
@@ -275,6 +459,48 @@ public class WsdlImportOperationTests
                 return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
             }, cancellation.Token)).Throws<OperationCanceledException>();
         await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WsdlCancellationStopsWaitingForAnUnfinishedImport(bool contentAware)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var root = Document("urn:entry", """
+            <import namespace="urn:api" location="api.wsdl"/>
+            <import namespace="urn:later" location="later.wsdl"/>
+            """);
+        var calls = 0;
+        async ValueTask<ReadOnlyMemory<byte>?> Read(string _, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Interlocked.Increment(ref calls);
+            entered.TrySetResult();
+            await release.Task.ConfigureAwait(false);
+            return Document("urn:api", Message + Operation);
+        }
+        async ValueTask<ApiOperationDependencyDocument?> ReadContent(string uri, CancellationToken token) =>
+            await Read(uri, token).ConfigureAwait(false) is { } bytes ? new(bytes, "application/xml") : null;
+        var pending = contentAware
+            ? ApiOperationDocumentResolver.ResolveWithContentTypesAsync("WSDL/1.1", "application/xml", root,
+                Reference("urn:api"), new Uri(RootUri), ReadContent, cancellation.Token)
+            : ApiOperationDocumentResolver.ResolveAsync("WSDL/1.1", "application/xml", root,
+                Reference("urn:api"), new Uri(RootUri), Read, cancellation.Token);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cancellation.Cancel();
+            await Assert.That(async () => await pending.AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+                .Throws<OperationCanceledException>();
+            await Assert.That(Volatile.Read(ref calls)).IsEqualTo(1);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
     }
 
     private static ApiOperationReference Reference(string ns) => ApiOperationReference.Parse(

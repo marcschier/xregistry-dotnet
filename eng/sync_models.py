@@ -39,34 +39,74 @@ HTTP_SELECTOR_MODELS = {
     "http-media-message-source": "workingdrafts/models/media-endpoints/sources/message-model.source.json",
 }
 HTTP_SELECTOR_SOURCE = "pr571-a1da400e"
+MESSAGE_HTTP_QUERY_SOURCE = "upstream-4165ba00"
+
+
+def message_http_options(model: dict) -> dict:
+    return model["groups"]["messagegroups"]["resources"]["messages"]["attributes"]["protocol"][
+        "ifvalues"]["HTTP"]["siblingattributes"]["protocoloptions"]["attributes"]
+
+
+def compose_message_model(base: bytes, merged: bytes) -> bytes:
+    model = source_tool.parse_json_bytes(base)
+    upstream = source_tool.parse_json_bytes(merged)
+    try:
+        target = message_http_options(model)
+        query = message_http_options(upstream)["query"]
+        if target["query"]["type"] != "map" or query["type"] != "array":
+            raise source_tool.SpecificationError("Unexpected Message HTTP query source shapes.")
+        target["query"] = query
+    except (KeyError, TypeError) as error:
+        raise source_tool.SpecificationError("Invalid Message HTTP query source models.") from error
+    return source_tool.encoded(model)
 
 
 def synchronize(root: Path, check: bool) -> int:
     lock = source_tool.verify_corpus(root)
     records = source_tool.source_records(lock)
+    corrections, correction_hash = source_tool.correction_snapshot(root, records)
     directory = root / "src" / "XRegistry.Models" / "Resources"
     expected: dict[str, bytes] = {}
     successors = source_tool.successor_sources(root, lock)
+    if "LICENSE" in MODELS:
+        raise source_tool.SpecificationError("Pinned model resource name conflicts: LICENSE")
     for name, path in {**MODELS, "LICENSE": "LICENSE"}.items():
         if path not in records:
             raise source_tool.SpecificationError(f"The pinned model is missing: {path}")
         filename = name if name == "LICENSE" else name + ".json"
-        expected[filename], _ = source_tool.active_source(root, path, records)
+        expected[filename], _ = source_tool.active_source(root, path, records, corrections=corrections)
         if name in SUCCESSOR_MODELS:
             source_id = SUCCESSOR_MODELS[name]
             selected = next((entry for entry in successors
                 if entry["sourceId"] == source_id and entry["path"] == path and entry["kind"] == "artifact"), None)
             if selected is None:
                 raise source_tool.SpecificationError(f"The selected successor model is missing: {source_id}/{path}")
-            expected[filename] = source_tool.contained(root, selected["file"]).read_bytes()
+            expected[filename] = source_tool.verify_source(root, selected["file"], selected)
+        if name == "message":
+            query_source = next((entry for entry in successors
+                if entry["sourceId"] == MESSAGE_HTTP_QUERY_SOURCE and entry["path"] == path
+                and entry["kind"] == "artifact"), None)
+            if query_source is None:
+                raise source_tool.SpecificationError("The selected Message HTTP query source is missing.")
+            expected[filename] = compose_message_model(expected[filename],
+                source_tool.verify_source(root, query_source["file"], query_source))
+    occupied = {filename.casefold() for filename in expected}
+    if len(occupied) != len(expected):
+        raise source_tool.SpecificationError("Pinned model resource names conflict case-insensitively.")
     for name, path in HTTP_SELECTOR_MODELS.items():
+        filename = name + ".json"
+        if filename.casefold() in occupied:
+            raise source_tool.SpecificationError(f"Selected model resource name conflicts: {filename}")
         selected = next((entry for entry in successors
             if entry["sourceId"] == HTTP_SELECTOR_SOURCE and entry["path"] == path and entry["kind"] == "artifact"), None)
         if selected is None:
             raise source_tool.SpecificationError(
                 f"The selected HTTP selector model is missing: {HTTP_SELECTOR_SOURCE}/{path}")
-        expected[name + ".json"] = source_tool.contained(root, selected["file"]).read_bytes()
-    draft_manifest = source_tool.read_json(source_tool.contained(root, DRAFT_MODELS))
+        expected[filename] = source_tool.verify_source(root, selected["file"], selected)
+        occupied.add(filename.casefold())
+    draft_manifest_path = source_tool.contained(root, DRAFT_MODELS)
+    draft_manifest_bytes = source_tool.read_json_bytes(draft_manifest_path)
+    draft_manifest = source_tool.parse_json_bytes(draft_manifest_bytes)
     if (
         not isinstance(draft_manifest, dict)
         or set(draft_manifest) != {"schemaVersion", "models"}
@@ -79,7 +119,6 @@ def synchronize(root: Path, check: bool) -> int:
         if (
             not isinstance(name, str)
             or not re.fullmatch(r"[a-z][a-z0-9-]*", name)
-            or name in MODELS
             or not isinstance(entry, dict)
             or set(entry) != {"sourceRepository", "sourceCommit", "sourcePath", "file", "sha256"}
             or not isinstance(entry["sourceRepository"], str)
@@ -96,18 +135,33 @@ def synchronize(root: Path, check: bool) -> int:
             or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])
         ):
             raise source_tool.SpecificationError(f"Invalid working-draft model provenance: {name}")
+        filename = name + ".json"
+        if filename.casefold() in occupied:
+            raise source_tool.SpecificationError(f"Working-draft model resource name conflicts: {filename}")
         source_tool.contained(root, entry["sourcePath"])
         source_path = source_tool.contained(root, entry["file"])
         if not source_path.is_file():
             raise source_tool.SpecificationError(f"Working-draft model source is missing: {entry['file']}")
-        data = source_path.read_bytes()
+        data = source_tool.read_json_bytes(source_path)
         if source_tool.sha256(data) != entry["sha256"]:
             raise source_tool.SpecificationError(f"Working-draft model source hash mismatch: {entry['file']}")
-        expected[name + ".json"] = data
+        expected[filename] = data
+        occupied.add(filename.casefold())
+    source_tool.verify_correction_manifest(root, correction_hash)
     if directory.exists():
         actual = {path.name for path in directory.iterdir()}
         if actual - expected.keys():
             raise source_tool.SpecificationError("The model resource directory contains unclassified files.")
+    try:
+        current_manifest = source_tool.read_json_bytes(source_tool.contained(root, DRAFT_MODELS))
+    except FileNotFoundError as error:
+        raise source_tool.SpecificationError(
+            "The working-draft model manifest changed during synchronization."
+        ) from error
+    if current_manifest != draft_manifest_bytes:
+        raise source_tool.SpecificationError(
+            "The working-draft model manifest changed during synchronization."
+        )
     for filename, data in expected.items():
         path = source_tool.contained(directory, filename)
         source_tool.write_output(path, data, check)

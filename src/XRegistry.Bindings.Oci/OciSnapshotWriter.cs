@@ -43,20 +43,32 @@ public static class OciSnapshotWriter
             if (!values.TryAdd(xid, data)) { throw OciJson.Invalid("Duplicate producer record XID."); }
         }
         if (!values.TryGetValue("/", out var root)) { throw OciJson.Invalid("Producer input requires one Registry record."); }
-        var model = OciSnapshot.Bootstrap(root, budget);
+        var model = OciSnapshot.Bootstrap(root, budget, cancellationToken);
         var records = new Dictionary<string, OciRecord>(StringComparer.Ordinal);
+        var instanceGroups = new Dictionary<string, RegistryGroupDefinition>(StringComparer.Ordinal);
         long normalizedRecordBytes = 0;
         foreach (var value in values.Where(value => OciJson.Text(value.Value, "kind") != "version")
             .Concat(values.Where(value => OciJson.Text(value.Value, "kind") == "version")))
         {
             var kind = OciJson.Text(value.Value, "kind");
             JsonElement group = default;
+            RegistryGroupDefinition? instanceGroup = null;
             if (kind == "version")
             {
                 var parts = OciFormat.Xid(value.Key);
-                if (records.TryGetValue(OciFormat.FromParts(parts.Take(2)), out var owner)) { group = owner.SemanticEntity; }
+                var groupXid = OciFormat.FromParts(parts.Take(2));
+                if (!records.TryGetValue(groupXid, out var owner) || !instanceGroups.TryGetValue(groupXid, out instanceGroup))
+                {
+                    throw OciJson.Invalid("A producer Version is missing its owning Group record.");
+                }
+                group = owner.SemanticEntity;
             }
-            var record = OciRecords.Validate(value.Value, kind, value.Key, model, budget, cancellationToken, group);
+            var record = OciRecords.Validate(value.Value, kind, value.Key, model, budget, cancellationToken, group, instanceGroup);
+            if (kind == "group")
+            {
+                instanceGroups.Add(value.Key, OciRecords.InstanceGroup(
+                    model, OciFormat.Xid(value.Key), record.SemanticEntity, budget, cancellationToken));
+            }
             OciRecords.RetainNormalized(record, ref normalizedRecordBytes, budget);
             records.Add(value.Key, record);
         }

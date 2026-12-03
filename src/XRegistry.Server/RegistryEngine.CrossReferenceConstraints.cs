@@ -56,8 +56,22 @@ public sealed partial class RegistryEngine
                         ServerJson.Text(group.Attributes, "envelope") is not null;
                     var domainContract = domainSelectors && groupType.Resources.Values.Any(resource =>
                         RegistryDomainRules.HasMessageGroupContract(groupType, resource));
+                    var apiContract = false;
+                    if (groupType.Singular == "apigroup")
+                    {
+                        foreach (var resource in groupType.Resources.Values)
+                        {
+                            Work();
+                            if ((_modelChanged || affectedTypes.Contains(resource)) &&
+                                RegistryMetadataValidator.IsApiResource(groupType, resource))
+                            {
+                                apiContract = true;
+                                break;
+                            }
+                        }
+                    }
                     if (groupType.Constraints.Count == 0 && group.Attributes["constraints"] is not JsonObject { Count: > 0 } &&
-                        !domainContract)
+                        !domainContract && !apiContract)
                     {
                         continue;
                     }
@@ -80,6 +94,18 @@ public sealed partial class RegistryEngine
                             Work();
                             if ((_modelChanged || affectedTypes.Contains(resource)) &&
                                 RegistryDomainRules.HasMessageGroupContract(groupType, resource))
+                            {
+                                constrainedTypes.Add(resource.Plural);
+                            }
+                        }
+                    }
+                    if (apiContract)
+                    {
+                        foreach (var resource in groupType.Resources.Values)
+                        {
+                            Work();
+                            if ((_modelChanged || affectedTypes.Contains(resource)) &&
+                                RegistryMetadataValidator.IsApiResource(groupType, resource))
                             {
                                 constrainedTypes.Add(resource.Plural);
                             }
@@ -134,6 +160,9 @@ public sealed partial class RegistryEngine
                                 groupBytes = Encoding.UTF8.GetByteCount(groupMetadata.RootElement.GetRawText());
                             }
                             var defaultId = ServerJson.Text(target.Attributes, "defaultversionid");
+                            var apiResource = RegistryMetadataValidator.IsApiResource(groupDefinition, definition);
+                            JsonNode? firstApiFormat = null;
+                            var firstApiVersion = true;
                             foreach (var version in versions)
                             {
                                 Work();
@@ -150,9 +179,30 @@ public sealed partial class RegistryEngine
                                     var projectedMetadata = ServerJson.Own(projected, _engine.Limits.Json);
                                     RegistryMetadataValidator.ValidateGroupConstraints(
                                         projectedMetadata, groupDefinition, definition,
-                                        groupMetadata.RootElement, _engine.Limits.Json, _ct);
+                                        groupMetadata.RootElement, _engine.Limits.Json, cancellationToken: _ct);
                                     RegistryDomainRules.ValidateMessageGroupConstraints(projectedMetadata.RootElement,
                                         groupDefinition, definition, groupMetadata.RootElement, _ct);
+                                    if (apiResource)
+                                    {
+                                        RegistryDomainRules.ValidateApiVersionMetadata(
+                                            projectedMetadata.RootElement, groupMetadata.RootElement, _ct);
+                                        if (!firstApiVersion && !RegistryMetadataValidator.ApiVersionFormatsEqual(
+                                            firstApiFormat, projected["format"]))
+                                        {
+                                            if (_modelChanged)
+                                            {
+                                                throw ServerErrors.Create("model_compliance_error", "/model",
+                                                    "An existing API cross-reference has mismatched Version formats.");
+                                            }
+
+                                            throw ServerErrors.With("mismatched_version_attribute",
+                                                forward ? alias.Key : targetKey,
+                                                "API Versions must use the same format identifier, compared case-insensitively.",
+                                                ("name", "format"));
+                                        }
+                                        firstApiFormat = projected["format"];
+                                        firstApiVersion = false;
+                                    }
                                 }
                                 catch (RegistryException exception) when (exception.Diagnostic.Code is "constraint_failure" or "invalid_attribute")
                                 {

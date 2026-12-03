@@ -37,5 +37,8 @@ public enum RegistryModelKind
     Wot,
 
     /// <summary>The opt-in Media Endpoints working-draft model.</summary>
-    Media
+    Media,
+
+    /// <summary>The metadata-only Descriptor Registry working-draft model.</summary>
+    Descriptor
 }

@@ -17,6 +17,10 @@ pwsh -NoProfile -File eng\test-storage-native.ps1 -RuntimeIdentifier win-x64 -Fr
 pwsh -NoProfile -File eng\test-git-interop.ps1 -RuntimeIdentifier win-x64 -Framework net10.0
 ```
 
+For an offline model probe, pass `-DependencyFeed` with an absolute path to
+a feed containing the runtime and Native AOT toolchain packs. The freshly
+built xRegistry packages still come only from the probe's own feed.
+
 On Windows, the scripts prepend the Visual Studio Installer directory so the
 compiler can find `vswhere`. Do not inherit a `vcvars64` Platform setting for
 ordinary managed builds. Linux compilation needs clang and zlib development
@@ -83,36 +87,291 @@ python -m pip install --require-hashes --only-binary=:all: -c eng\requirements-o
 ```
 
 Missing tools or oracle dependencies fail the gate; they do not turn cases
-into skips.
+into skips. Before publishing a suite, the driver checks for its required peer
+settings and reports missing or wrong-kind paths without printing their
+values. Models requires FFmpeg, MediaMTX, and GStreamer; ASP.NET Core requires
+aiortc and a loopback TURN fixture; Federation requires the peers below.
+Run `python eng\run_native_suites.py verify-fixtures` to check the settings
+without building or requiring a clean checkout. Use `--project` to narrow the
+check. The suite runner reports missing settings for all selected projects
+before publishing any of them. Python paths must point to package roots
+containing `aiortc` and `aiohttp`, or `paho.mqtt`, as appropriate. These checks do not import the
+packages or determine whether the peers respond.
+On Linux, suites that use writable file storage also check the scratch
+filesystem before publishing, so an overlay-backed temporary directory
+does not fail halfway through a suite.
+
+Install the independent WebRTC peer into a dedicated fixture directory:
+
+```shell
+python3 -m pip install --require-hashes --only-binary=:all: \
+  --target "$peer_directory" -r eng/requirements-webrtc-peer.lock
+export XREGISTRY_TEST_AIORTC="$peer_directory"
+```
+
+The lock covers Linux x64 and Arm64 with CPython 3.12 or 3.13, and Windows
+x64 with CPython 3.13. The pinned versions do not have a complete Windows
+Arm64 wheel set. Resolving wheels for a target is not an interoperability run.
+
+On an isolated Linux test host with `turnserver` on `PATH` and
+`XREGISTRY_TEST_AIORTC` set, run the ASP.NET Core cohort through
+`eng/test-webrtc-turn.py`. The wrapper waits for coturn to answer on loopback,
+passes temporary credentials only to the fixture and test command, and
+stops coturn when the command exits. Do not run two fixtures in the same
+network namespace: the relay range is fixed at UDP ports 49200-49263.
+The Linux native suite jobs provision this peer and use the same wrapper
+for their native and managed runs. They also provision GStreamer 1.24.2
+from Ubuntu 24.04 and verify the FFmpeg and MediaMTX archive hashes before
+extracting the executables. The pinned FFmpeg listener answers RTSP/1.0
+SETUP with `mode=record`; Ubuntu's FFmpeg 6.1 answers with `mode=receive`
+and cannot serve as that fixture. Linux x64 and Arm64 install Paho by
+wheel hash and verify the architecture of the digest-pinned Mosquitto
+image. Linux x64 also installs the pinned OpenUSD wheel. Windows x64 jobs
+verify and install FFmpeg, MediaMTX, and the locked Python peers. They extract the
+verified Windows MQTT broker without running its installer and build the
+loopback-only Pion TURN peer from `eng/turn-peer`. Windows
+GStreamer, the Arm64 OpenUSD peer, and
+Windows Arm64 MediaMTX also need separate provisioning.
+
+```shell
+python3 eng/test-webrtc-turn.py -- dotnet test \
+  --project tests/XRegistry.AspNetCore.Tests/XRegistry.AspNetCore.Tests.csproj \
+  -c Release --treenode-filter '/*/*/MediaSignalingHttpTests/*'
+```
+
+The package-consumer artifact verifier checks three distinct source
+fingerprints: before packing, after packing, and after execution. Each
+checkpoint must agree with the summary's source digest. It also distinguishes
+the ordinary JIT control (both dynamic-code flags enabled) from the
+feature-masked JIT control (both disabled); each must reject execution.
+All three reports record the OS and .NET major version measured inside the
+process, not just the requested RID and the compile-time target framework.
+The native report must record real GET dispatches for both origin-wide and
+mounted Registry discovery, not just a passing case name.
+The runner records the native executable and managed control assembly hashes
+before execution and rejects a run if either binary changes.
+The downloaded-artifact verifier also compares first-party runtime assets
+with their entries in the retained NuGet archives and requires each selected
+package assembly to target the reported framework. Each archive's nuspec must
+match the inventoried package ID and version. When the checkout is verified,
+the nuspec repository and commit must also match it. Third-party archives are
+not retained; their asset-to-archive checks run during restore.
+The verifier checks each JSON document against the inventory using the same
+bytes it parses, rather than relying only on the earlier file inventory scan.
+Use `EmbeddingEvidence.py verify-matrix` with one `--cell FRAMEWORK RID SUMMARY`
+per downloaded cell to check all eight artifacts together. This requires the
+same source fingerprint and exact NuGet package bytes across the matrix. It
+does not attest that the source was a clean release commit.
+
+Run `eng\test-embedding-packages.ps1 -PackOnly` once to produce a shared
+development feed. Pass that run directory as `-PackageSourceRun` to each
+consumer. Each consumer requires the producer's before/after pack fingerprints
+to match its own source, copies the exact archives into its isolated feed, and
+rechecks their hashes after testing. Feed verification checks that each
+archive's NuGet ID and version match its filename and the recorded versions.
+The native CI workflow uses one producer
+artifact for all consumer jobs and verifies their eight downloaded results
+together against the original producer archive hashes and source fingerprint
+using `verify-matrix --producer-run`. CI also requires each shared package's
+NuGet repository and commit to match the workflow's selected source.
+Before and after packing or consumer execution, CI verifies that the entire
+tracked checkout has the expected commit and exact committed bytes. The
+matrix job checks the retained commit and tracked-source digest from each
+producer and consumer against its own verified checkout. It retains the
+`--output` report with the checked source identity, exact package hashes,
+and the summary and artifact-inventory hashes from each verified cell.
+The report records development evidence, not release qualification.
+
+The complete Federation suite needs an authenticated loopback MQTT broker,
+Paho, and OpenUSD. Set `XREGISTRY_TEST_MQTT_PAHO` to the Paho package directory
+and `XREGISTRY_TEST_OPENUSD_PYTHON` to the executable with `pxr` installed.
+Install Paho from `eng/requirements-mqtt-peer.lock` into a fixture directory
+and OpenUSD from `eng/requirements-openusd-peer.lock` into the Python
+environment used by the fixture. Use `pip install --require-hashes
+--only-binary=:all:` for both locks. The OpenUSD lock covers CPython 3.12
+and 3.13 on Linux and Windows x64; the pinned release has no Arm64 wheels
+for those platforms.
+The fixture can start an isolated broker around the normal native suite driver:
+
+```powershell
+.\eng\test-mqtt-deployment.ps1 -PodmanWslLoopback -ScratchRoot D:\temp -Framework net10.0 -RuntimeIdentifier win-x64 -ArtifactsRoot D:\temp
+```
+
+Use `-FixtureCommand` and `-FixtureArguments` to run a different executable
+in the same broker scope. Before running it, the wrapper completes a
+loopback TLS handshake using the generated certificate and the `localhost`
+name. The wrapper removes its broker and restores the
+caller's MQTT settings when the executable exits. It uses Podman unless
+`-ContainerRuntime docker` is selected; either runtime requires the broker
+image to be present locally. On Windows, `-BrokerDirectory` instead uses
+portable Mosquitto and `mosquitto_passwd` executables from the given directory.
+
+`-PodmanWslLoopback` is for Windows with a Podman WSL machine. The fixture
+requires the broker image to be cached and removes its broker and credentials
+after the driver exits. With no framework or RID, the script still runs only
+the scoped MQTT tests.
+
 Both roots must already exist and be absolute paths. The artifact root gets a
 fresh run directory; the work root supplies `TEMP`, `TMP` and `TMPDIR` for the
 test processes. Use local NTFS/ext4 for storage tests. The selected RID must
 match the actual host, and each process's proof must report that OS and process
 architecture. Cross-compilation and emulated processes cannot qualify a cell.
 
-The driver requires a clean committed checkout, records hashes of all tracked
-files and rechecks them after every suite. Every publication uses a new build
+The FileServer, client, and FederationBridge CI sample jobs retain a
+`committed-source.json` alongside their runtime reports only after verifying
+the same committed checkout before and after the sample run. The source record
+includes hashes of the sample report and retained run log. The jobs require
+output showing ILC execution with no IL or linker
+diagnostics. The sample scripts use fresh build directories and take the
+managed controls from those same builds, so a rerun does not reuse a prior
+native compilation. Sample verifiers record the native executable and managed
+assembly hashes and check that neither changes during execution. This does
+not qualify the sample matrix or package feed.
+
+To check the retained sample matrix, run `python eng\verify_native_samples.py`
+with `--cell SAMPLE RID ARTIFACT` for each of `client`, `file-server`, and
+`bridge` on each of the four RIDs, and `--output REPORT`. Run it from the
+matching clean checkout. It checks all twelve source records, report and log
+hashes, compile diagnostics, exact fixture check names and counts, and
+reported native and managed runtime identities. It hashes the retained native
+executable and managed assembly and compares them with the runtime report.
+It also checks the executable's PE or ELF header for the expected platform
+and architecture without running the downloaded binary. Windows executables
+must not have a CLR header, Linux executables must have an entry point, and
+managed controls must have a CLR header on both platforms.
+The `native-sample-matrix` CI job runs this check on the downloaded artifacts
+and retains the summary. It does not rerun the samples or qualify a release.
+
+The driver requires a clean committed checkout. It computes the Git blob ID
+and evidence SHA-256 from the same raw read of each tracked file and repeats
+the inventory after every suite. A checkout with line-ending conversions that change
+the committed bytes does not qualify. Ignored files outside known build,
+test-result, and Python cache directories also block source verification.
+For example, remove an ignored project-local `packages.lock.json` rather
+than letting it influence restore without appearing in the source inventory.
+Every publication uses a new build
 directory, must execute ILC and must emit no IL warning or error. Native and
-managed runs must pass every case and produce identical multisets of class,
-method and parameterized-case display names. Missing, changed or duplicated
-cases therefore fail the gate even when every observed native case passes.
-The native proof requires zero JIT compilations; the managed baseline must
-report non-native status with a positive JIT count and be rejected by the
-receipt converter without creating a receipt.
+managed runs must pass every applicable case and produce identical
+multisets of class, method and parameterized-case display names. The runner
+accepts only the exact, checked-in Storage and Publication cases marked for
+the other OS as exclusions. They remain in discovery and TRX but never count
+as passing coverage. The TRX must also give the expected OS restriction as
+the reason for each skip. On their owning OS, those same cases must appear
+exactly once and pass. Missing, changed, duplicated, or unexpected skipped
+cases fail the gate.
+The same-process proofs must report the selected .NET major version and OS,
+with matching process and OS architectures. The native proof requires zero
+JIT compilations. The managed baseline must report non-native status with a
+positive JIT count, and the converter must reject it without creating a receipt.
 
 Each run retains source inventories and a summary; each suite retains publish
 and execution logs, the actual native executable, both TRX files, process
-proofs and a native receipt. CI also retains the matching managed test assembly
-so its recorded hash can be checked after the runner is gone. The summary binds
-the source commit to executable, managed-assembly, TRX, proof and receipt hashes.
+proofs and a native receipt. The driver hashes the native executable and its
+matching managed test assembly before execution and checks both hashes again
+before writing the suite's evidence. CI retains both files for later comparison.
+The development summary records the source commit and the executable,
+managed-assembly, TRX, proof and receipt hashes; it is not a release attestation.
+Use `python eng\run_native_suites.py verify-observed-run --run PATH --framework TFM
+--rid RID` to verify retained evidence against a clean checkout. The verifier
+rebuilds the observed test-ID report from the retained evidence and compares
+its exact digest. It checks ILC execution and IL diagnostics in the exact
+publish logs hashed during the original run, rejects linker diagnostics,
+and re-derives each receipt from the original TRX and proof. Complete matrix
+verification requires unique, matching execution IDs on the test definitions
+and results, exactly one passing same-process proof test, and summary counters
+that agree with the passing cases and verified OS exclusions. The
+verifier also reruns the receipt converter on
+each retained managed proof and requires the specific non-native rejection,
+without writing into the evidence directory. Add `--require-complete` to require all generic suites and
+discovery records. Each native suite CI cell downloads its own retained
+artifact and runs this full verification before reporting success.
+Use `verify-observed-matrix` with one `--cell FRAMEWORK RID RUN` per cell
+to verify an entire retained suite matrix against one clean checkout. The
+verifier checks tracked test project paths at any depth under `tests` before
+opening the retained cells, so a nested project cannot silently fall outside
+the matrix. Generated and untracked files are not part of this inventory. For
+each framework, every project's checked discovery identities must agree
+across Windows and Linux on both architectures. The matrix report also lists
+mapped test IDs that lack a passing, unambiguous signature in any cell or
+resolve to different signatures across frameworks. It lists selected
+non-informative requirements with no test IDs or with unresolved test IDs
+separately. A separate count identifies test IDs that passed in every
+applicable cell on both frameworks and resolved to the same signature in
+the verified OS exclusions. For requirements whose only test-ID gaps are
+these exclusions, the report also identifies cells where none of the mapped
+tests passed. Add `--require-requirement-coverage` to reject a matrix with
+unmapped requirements, unresolved test identities or outcomes, or any
+requirement without at least one passing mapped test in every cell.
+Complementary OS-specific tests may together cover a requirement; a skip
+never counts as a pass. This option does not qualify a release. CI runs
+the ordinary matrix check after
+all eight suite jobs succeed and retains a development matrix report with
+the checked source commit, checkout hash, discovery identities, and the
+verified summary and observed-report hashes for each cell. When the suite,
+packaged-consumer, and sample matrices pass, CI compares their tracked
+checkout hashes and records all three verified report hashes in
+`native-candidate-report`.
+The consumer report identifies the exact producer package hashes. This
+candidate report does not qualify a stable release.
+The packaged-consumer verifier also rechecks each inventoried publish log
+for fresh ILC execution and rejects IL or linker diagnostics.
+The CI embedding matrix independently recomputes the producer input
+fingerprint from the verified checkout before accepting the feed and
+consumer artifacts.
+For local verification of all three matrices together, run
+`python eng\run_native_suites.py verify-candidate` with eight
+`--suite-cell FRAMEWORK RID RUN` entries, eight
+`--embedding-cell FRAMEWORK RID SUMMARY` entries, twelve
+`--sample-cell SAMPLE RID ARTIFACT` entries, the original `--producer-run`
+directory, and a new `--output` path. The command checks all three matrices
+against one clean checkout and the packaged consumers against the original
+feed. It recomputes the embedding input manifest from tracked
+checkout files and requires it to match the producer's manifest. The embedding
+matrix rechecks the producer archives and checkout proof after verifying the
+consumer cells.
+Add `--require-requirement-coverage` to reject native suite
+coverage gaps before emitting the combined development report.
+The native suite CI matrix passes `--check-discovery` and
+`--report-observed-test-ids`. Local invocations can pass the same flags.
+`--check-discovery` requires every listed case to belong to the selected test
+assembly and compares TUnit's native and managed
+discovery records by case UID and signature and checks that every listed case
+has an unambiguous TRX result. It rejects discovery files that changed after
+listing. A separate identity digest hashes the reconciled records in UID
+order so host comparisons are independent of listing order and formatting. The observed ledger report rechecks both test binary hashes and
+revalidates the native and managed process proofs. It checks that both
+retained TRX files pass, agree on executed
+cases, include the same-process proof test, and support the reported method
+groups, even without discovery records.
+When discovery is enabled, it also checks those records
+against the TRX cases and reports distinct signature counts. It maps test IDs only from
+the same selected sources as the stable release gate, verifies the ledger,
+scope and lock against the captured source hashes, and counts the superseded
+historical requirements it excluded. Per-requirement diagnostics identify
+missing test IDs, ambiguous groups or signatures, and groups whose signatures
+were not checked. Platform-excluded cases count toward group and signature
+ambiguity, but not toward passing case counts. A group with no passing cases
+is listed separately as a discovery-only match. A checked group with one signature records a SHA-256
+digest of its project, assembly, class, method, arity, parameter types, and
+return type. A ledger test ID of `signature:<lowercase SHA-256>` selects
+that exact signature, even when the corresponding short method ID is
+ambiguous. The digest covers the sorted-key, ASCII-escaped UTF-8 evidence
+JSON (two-space indentation and a trailing newline) of `project`, `className`, `methodName`,
+`assemblyFullName`, `methodArity`, `parameterTypeFullNames`, and
+`returnTypeFullName`. A selector with no passing cases remains unmatched
+for execution evidence. Discovery cannot detect a test omitted from both
+lists, and matching a selector does not qualify a release.
 A failed suite remains failed while later suites run; a source change aborts
 the remaining suites. Neither a partial run nor a receipt inside a failed
 summary qualifies that cell.
 
 The `native-module-suites` job in `aot.yml` schedules all eight framework/RID
 cells and uploads evidence after failure as well as success. Linux jobs
-provision a separate ext4 test-data volume. OPC UA, sample-hosting and bridge
-tests are explicitly classified outside this generic-library gate; their
+provision a separate ext4 test-data volume. The retired WoT JSON-LD oracle runs
+in the managed gate only; the Federation suite exercises the production
+processor on both runtimes without loading the oracle dependencies.
+OPC UA, sample-hosting and bridge tests are also outside this generic-library
+gate. Their
 omission is not evidence that they passed. Scheduling these cells does not
 establish that they pass, review requirement mappings or promote a package's
 qualification status.
@@ -263,9 +522,10 @@ executables, TRX files, proofs and receipts, including complete managed/native
 case inventories and rejection of managed proofs. This run did not retain the
 managed assemblies themselves; their recorded hashes cannot be independently
 rechecked. The corrected run above demonstrates the replacement upload rule.
-These results belong to `1bdfa6f`, before the W25 source reconciliation was
-retained locally. They do not establish native qualification against that
-later source inventory or complete requirement mappings.
+These results belong to `1bdfa6f`, before the WoT closure contract source
+reconciliation at `514f6eac` was retained locally. They do not establish
+native qualification against that later source inventory or complete
+requirement mappings.
 
 The earlier [native matrix at `c7ff014`](https://github.com/marcschier/xregistry-dotnet/actions/runs/41044488180)
 passed all 28 jobs on Windows/Linux x64 and ARM64: eight generic package-consumer
@@ -459,8 +719,9 @@ passes 26 cases and 56 exchanges on each Windows x64 TFM.
 
 The historical source oracle passed 976 explicit cases with 38 OPC-UA
 exclusions through SPEC-020. The combined ledger now retains 1,835 historical
-blocks and 2,398 successor blocks; most successor obligations still require
-review and evidence mapping. Their count does not establish conformance.
+blocks and 2,424 successor blocks. Of the successor blocks, 580 still require
+review, 1,705 have no mapped test, and none has native evidence. Their count
+does not establish conformance.
 The strict tooling retains rejected receipts for a concurrently changed
 protected ledger and for pytest subtest/XML accounting disagreement.
 

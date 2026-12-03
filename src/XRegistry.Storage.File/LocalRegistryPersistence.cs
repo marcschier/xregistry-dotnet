@@ -122,23 +122,48 @@ public sealed class LocalRegistryPersistence : IRegistryPersistence, IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            long generation;
             try
             {
-                var generation = _store.Commit(candidate, cancellationToken);
-                _cached?.Release();
-                _cached = null;
-                return generation;
+                generation = _store.Commit(candidate, cancellationToken);
+            }
+            catch (StorageException exception) when (exception.Failure == StorageFailure.CommitCleanupFailed)
+            {
+                var committedFailure = new RegistryCommittedCleanupException(exception);
+                try
+                {
+                    InvalidateCache();
+                }
+                catch (Exception cleanupFailure)
+                {
+                    committedFailure.Data["Registry.CacheDisposeFailure"] = cleanupFailure;
+                }
+                throw committedFailure;
             }
             catch (StorageException exception)
             {
                 throw Translate(exception);
             }
-            catch (IOException exception)
+
+            try
             {
-                throw new RegistryCommitOutcomeUnknownException(
-                    "The persistence adapter could not establish commit acknowledgement; inspect after reopening.", exception);
+                InvalidateCache();
             }
+            catch (Exception cleanupFailure)
+            {
+                var committedFailure = new RegistryCommittedCleanupException(cleanupFailure);
+                committedFailure.Data["Registry.CacheDisposeFailure"] = cleanupFailure;
+                throw committedFailure;
+            }
+            return generation;
         }
+    }
+
+    private void InvalidateCache()
+    {
+        var cached = _cached;
+        _cached = null;
+        cached?.Release();
     }
 
     private void Release(Image image)
@@ -152,13 +177,25 @@ public sealed class LocalRegistryPersistence : IRegistryPersistence, IDisposable
 
     private static Exception Translate(StorageException exception) => exception.Failure switch
     {
-        StorageFailure.GenerationMismatch => new RegistryConcurrencyException(),
+        StorageFailure.GenerationMismatch => TranslateConflict(exception),
         StorageFailure.Busy => new RegistryException(new("server_busy", "", exception.Message), exception),
         StorageFailure.LimitExceeded => new RegistryException(new("too_large", "", exception.Message), exception),
         StorageFailure.CommitOutcomeUnknown or StorageFailure.UnusableStore =>
             new RegistryCommitOutcomeUnknownException(exception.Message, exception),
         _ => exception
     };
+
+    private static RegistryConcurrencyException TranslateConflict(StorageException exception)
+    {
+        var conflict = new RegistryConcurrencyException(exception);
+        if (exception.Data.Contains("Storage.CandidateCleanupFailure")
+            || exception.Data.Contains("Storage.TransactionDisposeFailure")
+            || exception.Data.Contains("Storage.OperationDisposeFailure"))
+        {
+            conflict.Data[RegistryConcurrencyException.PersistenceCleanupFailureDataKey] = exception;
+        }
+        return conflict;
+    }
 
     /// <summary>Releases the adapter's cache and optionally its store; previously returned snapshots/streams retain their leases.</summary>
     public void Dispose()

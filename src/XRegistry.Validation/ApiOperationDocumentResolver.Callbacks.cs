@@ -8,10 +8,15 @@ namespace XRegistry.Validation;
 
 public static partial class ApiOperationDocumentResolver
 {
-    private static ApiOperationResolutionResult? ValidateOpenApiPathItemMetadata(
-        JsonElement pathItem, string pointer, string format, CancellationToken cancellationToken)
+    private static ApiOperationResolutionResult? ValidateHttpPathItemMetadata(
+        JsonElement pathItem, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
-        if (format == "Swagger/2.0") { return null; }
+        if (format == "Swagger/2.0")
+        {
+            return ValidateHttpMetadataMembers(pathItem, pointer,
+                ["$ref", "get", "put", "post", "delete", "options", "head", "patch", "parameters"],
+                budget, "document.path_item");
+        }
         foreach (var field in new[] { "summary", "description", "$ref" })
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -28,7 +33,9 @@ public static partial class ApiOperationDocumentResolver
                     "A Path Item $ref requires a URI reference.", pointer + "/$ref");
             }
         }
-        return null;
+        return ValidateHttpMetadataMembers(pathItem, pointer,
+            ["$ref", "summary", "description", "servers", "parameters", "get", "put", "post", "delete", "options", "head", "patch", "trace"],
+            budget, "document.path_item");
     }
 
     private static async ValueTask<ApiOperationResolutionResult?> CollectOperationMatchesAsync(
@@ -38,7 +45,7 @@ public static partial class ApiOperationDocumentResolver
         CancellationToken cancellationToken, bool followLinks = true)
     {
         budget.Work(path: location.Pointer);
-        if (depth > Capabilities.MaxReferenceDepth)
+        if (depth > Math.Min(Capabilities.MaxReferenceDepth, budget.Options.MaxDepth))
         {
             return Failure(ApiOperationResolutionStatus.Indeterminate, "limit.callback_depth",
                 "The callback operation traversal depth limit was exceeded.", location.Pointer);
@@ -50,8 +57,12 @@ public static partial class ApiOperationDocumentResolver
                 "A callback operation cycle prevents operationId selection.", location.Pointer);
         }
         var metadataFailure = ValidateHttpOperationMetadata(location.Operation, location.Pointer, references.Format,
-            location.HttpMethod, cancellationToken);
+            location.HttpMethod, budget, cancellationToken);
         if (metadataFailure is not null) { return metadataFailure; }
+        if (references.RequireOperationResponses && !location.Operation.TryGetProperty("responses", out _))
+        {
+            return InvalidHttpResponse("An operation requires a Responses Object.", location.Pointer + "/responses");
+        }
         var responseFailure = await ValidateEffectiveHttpDeclarationsAsync(location.Operation, location.Source,
             location.Pointer, location.HttpMethod, references, cancellationToken, followLinks).ConfigureAwait(false);
         if (responseFailure is not null) { return responseFailure; }
@@ -62,7 +73,7 @@ public static partial class ApiOperationDocumentResolver
                 references, cancellationToken).ConfigureAwait(false);
             if (pathFailure is not null) { return pathFailure; }
         }
-        var serverFailure = ValidateOpenApiServers(location.Operation, location.Pointer, references.Format, cancellationToken);
+        var serverFailure = ValidateOpenApiServers(location.Operation, location.Pointer, references.Format, budget, cancellationToken);
         if (serverFailure is not null) { return serverFailure; }
         var nameFailure = ValidateHttpSecurityNames(location.Operation, location.Pointer,
             references.Root.Root, !includeCallbacks, cancellationToken);
@@ -106,7 +117,7 @@ public static partial class ApiOperationDocumentResolver
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiServers(
-        JsonElement value, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement value, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (format == "Swagger/2.0" || !value.TryGetProperty("servers", out var servers)) { return null; }
         var path = pointer + "/servers";
@@ -119,14 +130,14 @@ public static partial class ApiOperationDocumentResolver
         {
             cancellationToken.ThrowIfCancellationRequested();
             var serverPath = path + "/" + (index++).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var failure = ValidateOpenApiServer(server, serverPath, format, cancellationToken);
+            var failure = ValidateOpenApiServer(server, serverPath, format, budget, cancellationToken);
             if (failure is not null) { return failure; }
         }
         return null;
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiServer(
-        JsonElement server, string serverPath, string format, CancellationToken cancellationToken)
+        JsonElement server, string serverPath, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (server.ValueKind != JsonValueKind.Object)
         {
@@ -140,6 +151,9 @@ public static partial class ApiOperationDocumentResolver
         {
             return InvalidOpenApiServer("A server description must be a string.", serverPath + "/description");
         }
+        var unexpected = ValidateHttpMetadataMembers(server, serverPath, ["url", "description", "variables"],
+            budget, "document.servers");
+        if (unexpected is not null) { return unexpected; }
         if (!server.TryGetProperty("variables", out var variables))
         {
             return ValidateOpenApiServerUrl(url.GetString()!, variables, serverPath + "/url", cancellationToken);
@@ -165,6 +179,9 @@ public static partial class ApiOperationDocumentResolver
             {
                 return InvalidOpenApiServer("A server variable description must be a string.", variablePath + "/description");
             }
+            unexpected = ValidateHttpMetadataMembers(variable.Value, variablePath, ["default", "description", "enum"],
+                budget, "document.servers");
+            if (unexpected is not null) { return unexpected; }
             if (!variable.Value.TryGetProperty("enum", out var enumeration)) { continue; }
             if (enumeration.ValueKind != JsonValueKind.Array ||
                 format == "OpenAPI/3.1" && enumeration.GetArrayLength() == 0)
@@ -242,7 +259,7 @@ public static partial class ApiOperationDocumentResolver
         Failure(ApiOperationResolutionStatus.Invalid, "document.servers", message, pointer);
 
     private static ApiOperationResolutionResult? ValidateHttpInfoDeclaration(
-        JsonElement root, string format, CancellationToken cancellationToken)
+        JsonElement root, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (!root.TryGetProperty("info", out var info)) { return null; }
         if (info.ValueKind != JsonValueKind.Object)
@@ -304,21 +321,46 @@ public static partial class ApiOperationDocumentResolver
                 {
                     return InvalidInfo("A Contact or License Object url must be a valid URI reference.", path + "/url");
                 }
+                if (field == "email")
+                {
+                    var text = value.GetString()!;
+                    var emailPath = path + "/email";
+                    budget.Work(text.Length, emailPath);
+                    var valid = IsContactMailbox(text);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!valid) { return InvalidInfo("A Contact Object email must be a valid email address.", emailPath); }
+                }
+                if (field == "identifier")
+                {
+                    var text = value.GetString()!;
+                    var identifierPath = path + "/identifier";
+                    budget.Work(text.Length, identifierPath);
+                    if (!SpdxLicenseExpression.IsWellFormed(text, cancellationToken))
+                    {
+                        return InvalidInfo("An OpenAPI 3.1 license identifier must have SPDX expression syntax.", identifierPath);
+                    }
+                }
             }
             if (name == "license" && format == "OpenAPI/3.1" &&
                 declaration.TryGetProperty("identifier", out _) && declaration.TryGetProperty("url", out _))
             {
                 return InvalidInfo("OpenAPI 3.1 license identifier and url are mutually exclusive.", path + "/identifier");
             }
+            var unexpected = ValidateHttpMetadataMembers(declaration, path, name == "contact" ? ["name", "url", "email"] :
+                format == "OpenAPI/3.1" ? ["name", "url", "identifier"] : ["name", "url"], budget, "document.info");
+            if (unexpected is not null) { return unexpected; }
         }
-        return null;
+        return ValidateHttpMetadataMembers(info, "$/info", format == "OpenAPI/3.1"
+            ? ["title", "version", "description", "termsOfService", "summary", "contact", "license"]
+            : ["title", "version", "description", "termsOfService", "contact", "license"], budget, "document.info");
 
         static ApiOperationResolutionResult InvalidInfo(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.info", message, path);
     }
 
     private static ApiOperationResolutionResult? ValidateHttpOperationMetadata(
-        JsonElement operation, string pointer, string format, string? httpMethod, CancellationToken cancellationToken)
+        JsonElement operation, string pointer, string format, string? httpMethod, ValidationContext budget,
+        CancellationToken cancellationToken)
     {
         if (format != "Swagger/2.0" && operation.TryGetProperty("callbacks", out var callbacks) &&
             callbacks.ValueKind != JsonValueKind.Object)
@@ -356,21 +398,27 @@ public static partial class ApiOperationDocumentResolver
                 index++;
             }
         }
+        var unexpected = ValidateHttpMetadataMembers(operation, pointer, format == "Swagger/2.0"
+            ? ["tags", "summary", "description", "externalDocs", "operationId", "produces", "consumes",
+               "parameters", "responses", "schemes", "deprecated", "security"]
+            : ["tags", "summary", "description", "externalDocs", "operationId", "parameters", "requestBody",
+               "responses", "callbacks", "deprecated", "security", "servers"], budget, "document.operation_metadata");
+        if (unexpected is not null) { return unexpected; }
         if (SupportsOpenApiRequestBody(format, httpMethod) && operation.TryGetProperty("requestBody", out var body))
         {
-            var failure = ValidateOpenApiRequestBodyDeclaration(body, pointer + "/requestBody", format, cancellationToken);
+            var failure = ValidateOpenApiRequestBodyDeclaration(body, pointer + "/requestBody", format, budget, cancellationToken);
             if (failure is not null) { return failure; }
         }
-        var parameterFailure = ValidateOpenApiParameters(operation, pointer, format, cancellationToken);
+        var parameterFailure = ValidateOpenApiParameters(operation, pointer, format, budget, cancellationToken);
         if (parameterFailure is not null) { return parameterFailure; }
-        var responseFailure = ValidateHttpResponses(operation, pointer, format, cancellationToken);
+        var responseFailure = ValidateHttpResponses(operation, pointer, format, budget, cancellationToken);
         if (responseFailure is not null) { return responseFailure; }
         var securityFailure = ValidateHttpSecurityShapes(operation, pointer, cancellationToken);
-        return securityFailure ?? ValidateHttpDocumentationShapes(operation, pointer);
+        return securityFailure ?? ValidateHttpDocumentationShapes(operation, pointer, budget);
     }
 
     private static ApiOperationResolutionResult? ValidateHttpResponses(
-        JsonElement operation, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement operation, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (!operation.TryGetProperty("responses", out var responses)) { return null; }
         var path = pointer + "/responses";
@@ -394,14 +442,15 @@ public static partial class ApiOperationDocumentResolver
             }
             hasResponse = true;
             var failure = ValidateHttpResponseDeclaration(response.Value, responsePath, format,
-                allowReference: true, cancellationToken);
+                allowReference: true, budget, cancellationToken);
             if (failure is not null) { return failure; }
         }
         return hasResponse ? null : InvalidHttpResponse("A Responses Object must contain at least one response.", path);
     }
 
     private static ApiOperationResolutionResult? ValidateHttpResponseDeclaration(
-        JsonElement response, string pointer, string format, bool allowReference, CancellationToken cancellationToken)
+        JsonElement response, string pointer, string format, bool allowReference, ValidationContext budget,
+        CancellationToken cancellationToken)
     {
         if (response.ValueKind != JsonValueKind.Object)
         {
@@ -428,6 +477,10 @@ public static partial class ApiOperationDocumentResolver
         {
             return InvalidHttpResponse("A Response Object requires a string description.", pointer + "/description");
         }
+        var unexpected = ValidateHttpMetadataMembers(response, pointer, format == "Swagger/2.0"
+            ? ["description", "headers", "schema", "examples"] : ["description", "headers", "content", "links"],
+            budget, "document.responses");
+        if (unexpected is not null) { return unexpected; }
         foreach (var field in format == "Swagger/2.0"
             ? new[] { "headers", "schema", "examples" } : new[] { "headers", "content", "links" })
         {
@@ -436,6 +489,11 @@ public static partial class ApiOperationDocumentResolver
             {
                 return InvalidHttpResponse("A Response Object structured field must be an object.", pointer + "/" + field);
             }
+        }
+        if (format == "Swagger/2.0" && response.TryGetProperty("schema", out var responseSchema))
+        {
+            var failure = ValidateSchemaDialectDeclaration(responseSchema, pointer + "/schema", format);
+            if (failure is not null) { return failure; }
         }
         if (response.TryGetProperty("headers", out var headers))
         {
@@ -449,8 +507,8 @@ public static partial class ApiOperationDocumentResolver
                     return InvalidHttpHeaderName(headerPath);
                 }
                 var failure = format == "Swagger/2.0"
-                    ? ValidateSwaggerScalarDeclaration(header.Value, headerPath, "Header", false, false, cancellationToken)
-                    : ValidateOpenApiHeaderDeclaration(header.Value, headerPath, format, cancellationToken);
+                    ? ValidateSwaggerScalarDeclaration(header.Value, headerPath, "Header", false, false, budget, cancellationToken)
+                    : ValidateOpenApiHeaderDeclaration(header.Value, headerPath, format, budget, cancellationToken);
                 if (failure is not null) { return failure; }
             }
         }
@@ -478,22 +536,24 @@ public static partial class ApiOperationDocumentResolver
                     return Failure(ApiOperationResolutionStatus.Invalid, "document.link",
                         "A response link name must contain only ASCII letters, digits, dots, hyphens or underscores.", path);
                 }
-                var failure = ValidateOpenApiLinkDeclaration(link.Value, path, format, cancellationToken);
+                var failure = ValidateOpenApiLinkDeclaration(link.Value, path, format, budget, cancellationToken);
                 if (failure is not null) { return failure; }
             }
         }
         if (format != "Swagger/2.0" && response.TryGetProperty("content", out var content))
         {
-            return ValidateOpenApiMediaDeclarations(content, pointer + "/content", format, cancellationToken);
+            return ValidateOpenApiMediaDeclarations(content, pointer + "/content", format, budget, cancellationToken);
         }
         return null;
     }
 
     private static ApiOperationResolutionResult? ValidateSwaggerScalarDeclaration(
-        JsonElement header, string pointer, string kind, bool allowFile, bool allowMulti, CancellationToken cancellationToken)
+        JsonElement header, string pointer, string kind, bool allowFile, bool allowMulti, ValidationContext budget,
+        CancellationToken cancellationToken)
     {
         var declaration = header;
         var path = pointer;
+        var code = kind == "Header" ? "document.header" : "document.parameter";
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -511,6 +571,18 @@ public static partial class ApiOperationDocumentResolver
                 description.ValueKind != JsonValueKind.String)
             {
                 return InvalidScalar("A Swagger scalar description must be a string.", path + "/description");
+            }
+            if (path != pointer || kind == "Header")
+            {
+                var invalidMember = ValidateHttpMetadataMembers(declaration, path,
+                    ["type", "format", "items", "collectionFormat", "default", "maximum", "exclusiveMaximum",
+                     "minimum", "exclusiveMinimum", "maxLength", "minLength", "pattern", "maxItems", "minItems",
+                     "uniqueItems", "enum", "multipleOf", "description"], budget, code);
+                if (invalidMember is not null) { return invalidMember; }
+                if (path != pointer && declaration.TryGetProperty("description", out _))
+                {
+                    return InvalidScalar("A Swagger Items Object does not declare a description field.", path + "/description");
+                }
             }
             if (declaration.TryGetProperty("format", out var format) && format.ValueKind != JsonValueKind.String)
             {
@@ -574,7 +646,7 @@ public static partial class ApiOperationDocumentResolver
         }
 
         ApiOperationResolutionResult InvalidScalar(string message, string path) =>
-            Failure(ApiOperationResolutionStatus.Invalid, kind == "Header" ? "document.header" : "document.parameter", message, path);
+            Failure(ApiOperationResolutionStatus.Invalid, code, message, path);
     }
 
     private static ApiOperationResolutionResult? ValidateSwaggerScalarDefaults(
@@ -673,8 +745,854 @@ public static partial class ApiOperationDocumentResolver
         }
     }
 
+    private static ApiOperationResolutionResult? ValidateSchemaDialectDeclaration(JsonElement schema, string pointer, string format)
+    {
+        if (schema.ValueKind != JsonValueKind.Object) { return null; }
+        if (format != "OpenAPI/3.1" && schema.TryGetProperty("$ref", out var reference))
+        {
+            const string code = "document.schema_reference";
+            var path = pointer + "/$ref";
+            if (reference.ValueKind != JsonValueKind.String || !IsHttpMetadataUriReference(reference.GetString()!))
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, code,
+                    "A Schema Reference Object requires a string URI reference.", path);
+            }
+            var text = reference.GetString()!;
+            var fragment = text.IndexOf('#');
+            if (fragment < 0 || fragment == text.Length - 1) { return null; }
+            try
+            {
+                var decoded = SchemaJson.DecodeFragment(text[(fragment + 1)..], path, code);
+                return decoded.StartsWith('/') && SchemaJson.HasValidPointerEscapes(decoded) ? null :
+                    Failure(ApiOperationResolutionStatus.Invalid, code,
+                        "A legacy Schema Reference Object fragment must be a valid JSON Pointer.", path);
+            }
+            catch (ValidationFailure failure)
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, code, failure.Diagnostic.Detail, path);
+            }
+        }
+        if (!schema.TryGetProperty("$schema", out var dialect)) { return null; }
+        if (format != "OpenAPI/3.1")
+        {
+            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_dialect",
+                $"A {format} Schema Object cannot declare a JSON Schema dialect.", pointer + "/$schema");
+        }
+        return IsAbsoluteSchemaDialect(dialect) ? null :
+            Failure(ApiOperationResolutionStatus.Invalid, "document.schema_dialect",
+                "A Schema Object's $schema must be a string absolute URI.", pointer + "/$schema");
+    }
+
+    private static bool IsAbsoluteSchemaDialect(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String && ApiUriSyntax.IsReference(value.GetString()!, out var absolute) && absolute;
+
+    private enum OpenApi31SchemaDialect { Unknown, OasBase, JsonSchema202012 }
+
+    private sealed class OpenApi31SchemaIndex(bool acquireExternal, JsonElement entryRoot)
+    {
+        internal bool AcquireExternal { get; } = acquireExternal;
+        internal JsonElement EntryRoot { get; } = entryRoot;
+        internal OpenApi31SchemaPositions EntryPositions { get; } = new();
+        internal Dictionary<string, (OpenApi31SchemaScope Scope, string Document, string Path)> Resources { get; } =
+            new(StringComparer.Ordinal);
+        internal Dictionary<string, (string Uri, List<(string Fragment, string Path)> References)> PendingReferences { get; } =
+            new(StringComparer.Ordinal);
+        internal Dictionary<string, (JsonElement Root, OpenApi31SchemaPositions Positions)> ApiDocuments { get; } =
+            new(StringComparer.Ordinal);
+    }
+
+    private sealed class OpenApi31SchemaPositions
+    {
+        internal HashSet<string> Declared { get; } = new(StringComparer.Ordinal);
+        internal HashSet<string> Opaque { get; } = new(StringComparer.Ordinal);
+    }
+
+    private sealed class OpenApi31SchemaScope(JsonElement root = default, string? baseId = null,
+        string? rootPath = null, OpenApi31SchemaPositions? positions = null, bool opaque = false)
+    {
+        internal JsonElement Root { get; } = root;
+        internal string? BaseId { get; } = baseId;
+        internal string? RootPath { get; } = rootPath;
+        internal OpenApi31SchemaPositions? Positions { get; } = positions;
+        internal bool Opaque { get; } = opaque;
+        internal HashSet<string> Anchors { get; } = new(StringComparer.Ordinal);
+        internal List<(string Name, string Path)> LocalAnchors { get; } = [];
+    }
+
+    private static ApiOperationResolutionResult? ValidateOpenApi31Schema(JsonElement schema,
+        string pointer, JsonElement documentRoot, Uri? documentUri, ValidationContext budget,
+        OpenApi31SchemaIndex? index, bool followComponentPointers) =>
+        ValidateOpenApi31Schemas([(schema, pointer)], pointer, documentRoot, documentUri, budget, index, followComponentPointers,
+            attachedSchemaPath: pointer);
+
+    private static ApiOperationResolutionResult? ValidateOpenApi31Schemas(
+        IReadOnlyList<(JsonElement Schema, string Path)> roots, string pointer, JsonElement documentRoot,
+        Uri? documentUri, ValidationContext budget, OpenApi31SchemaIndex? index, bool followComponentPointers = false,
+        string? standaloneKey = null, OpenApi31SchemaPositions? componentPositions = null, string? attachedSchemaPath = null)
+    {
+        const string componentPrefix = "/components/schemas/";
+        JsonElement documentDialect = default;
+        var versionedDocument = IsOpenApi31Document(documentRoot);
+        if (versionedDocument) { documentRoot.TryGetProperty("jsonSchemaDialect", out documentDialect); }
+        var defaultDialect = documentDialect.ValueKind == JsonValueKind.Undefined
+            ? OpenApi31SchemaDialect.OasBase : ReadDialect(documentDialect);
+        Queue<(JsonElement Schema, string Path)>? pendingComponents = followComponentPointers ? new() : null;
+        HashSet<string>? seenComponents = followComponentPointers ? new(StringComparer.Ordinal) : null;
+        List<(string Id, string Fragment, string Path)>? resourceReferences = null;
+        List<(OpenApi31SchemaScope Scope, string Fragment, string Path)>? localPointers = null;
+        List<(string Fragment, string Path)>? localDocumentPointers = null;
+        var entryPositions = index is not null && documentRoot.Equals(index.EntryRoot) ? index.EntryPositions : null;
+        var positions = componentPositions ?? entryPositions ?? new OpenApi31SchemaPositions();
+        var allowOpaqueComponentTarget = componentPositions is null && index?.AcquireExternal != true;
+        List<string>? newlyIndexed = null;
+        string? retrievalId = null;
+        if (documentUri is { IsAbsoluteUri: true })
+        {
+            budget.Work(1L + documentUri.OriginalString.Length, pointer);
+            var authored = documentUri.OriginalString;
+            if (JsonSchemaSyntax.HasEscapedDotSegment(authored))
+            {
+                var fragmentAt = authored.IndexOf('#');
+                retrievalId = fragmentAt < 0 ? authored : authored[..fragmentAt];
+            }
+            else
+            {
+                retrievalId = DocumentUriReference.SerializeDocumentPreservingAuthoredHost(documentUri);
+            }
+        }
+        var documentIdentity = retrievalId ?? "$entry";
+        foreach (var (schema, path) in roots)
+        {
+            seenComponents?.Add(path);
+            var failure = Visit(schema, path, defaultDialect, new(baseId: retrievalId), attachedRoot: true,
+                requireSupportedDialect: attachedSchemaPath is not null && index?.AcquireExternal == true);
+            if (failure is not null) { return failure; }
+        }
+        string? retrievalKey = null;
+        var inspectedReferences = 0;
+        while (pendingComponents is not null)
+        {
+            while (pendingComponents.TryDequeue(out var component))
+            {
+                var failure = Visit(component.Schema, component.Path, defaultDialect, new(baseId: retrievalId), attachedRoot: true);
+                if (failure is not null) { return failure; }
+            }
+            if (!versionedDocument || retrievalId is null || entryPositions is not null || resourceReferences is null ||
+                inspectedReferences == resourceReferences.Count)
+            {
+                break;
+            }
+            retrievalKey ??= JsonSchemaSyntax.ResourceKey(retrievalId, pointer, budget);
+            for (; inspectedReferences < resourceReferences.Count; inspectedReferences++)
+            {
+                var (id, fragment, path) = resourceReferences[inspectedReferences];
+                budget.Work(1L + fragment.Length, path);
+                if (!fragment.StartsWith(componentPrefix, StringComparison.Ordinal)) { continue; }
+                var key = JsonSchemaSyntax.ResourceKey(id, path, budget);
+                if (StringComparer.Ordinal.Equals(key, retrievalKey) && index?.Resources.ContainsKey(key) != true)
+                {
+                    QueueLocalComponent(pendingComponents, fragment, path);
+                }
+            }
+        }
+        if (localPointers is not null)
+        {
+            foreach (var (scope, fragment, path) in localPointers)
+            {
+                if (ValidateResourceFragment(scope, fragment, path) is { } failure) { return failure; }
+            }
+        }
+        if (localDocumentPointers is not null)
+        {
+            foreach (var (fragment, path) in localDocumentPointers)
+            {
+                var failure = ValidateDocumentSchemaPointer(fragment, path);
+                if (failure is not null) { return failure; }
+            }
+        }
+        if (index is not null && newlyIndexed is not null)
+        {
+            foreach (var key in newlyIndexed)
+            {
+                budget.Work(1L + key.Length, pointer);
+                if (!index.PendingReferences.Remove(key, out var pending)) { continue; }
+                foreach (var (fragment, path) in pending.References)
+                {
+                    if (ValidateResourceFragment(index.Resources[key].Scope, fragment, path) is { } failure)
+                    {
+                        return failure;
+                    }
+                }
+            }
+        }
+        if (resourceReferences is not null)
+        {
+            if (retrievalId is not null)
+            {
+                retrievalKey ??= JsonSchemaSyntax.ResourceKey(retrievalId, pointer, budget);
+            }
+            foreach (var (id, fragment, path) in resourceReferences)
+            {
+                budget.Work(1L + id.Length + fragment.Length, path);
+                var key = JsonSchemaSyntax.ResourceKey(id, path, budget);
+                ApiOperationResolutionResult? failure = null;
+                if (index is not null && index.Resources.TryGetValue(key, out var target))
+                {
+                    failure = ValidateResourceFragment(target.Scope, fragment, path);
+                }
+                else if (fragment.StartsWith('/') && StringComparer.Ordinal.Equals(key, retrievalKey))
+                {
+                    failure = ValidateDocumentSchemaPointer(fragment, path);
+                }
+                else if (index is not null && index.ApiDocuments.TryGetValue(key, out var retainedApi))
+                {
+                    failure = ValidateApiSchemaComponentPointer(retainedApi.Root, retainedApi.Positions, fragment, path, budget);
+                }
+                else if (index is not null)
+                {
+                    if (!index.PendingReferences.TryGetValue(key, out var pending))
+                    {
+                        pending = (id, []);
+                        index.PendingReferences.Add(key, pending);
+                    }
+                    pending.References.Add((fragment, path));
+                }
+                if (failure is not null) { return failure; }
+            }
+        }
+        return null;
+
+        ApiOperationResolutionResult? ValidateDocumentSchemaPointer(string fragment, string path) =>
+            componentPositions is not null ||
+            versionedDocument && pendingComponents is not null && fragment.StartsWith(componentPrefix, StringComparison.Ordinal)
+                ? ValidateApiSchemaComponentPointer(documentRoot, positions, fragment, path, budget,
+                    allowOpaqueTarget: allowOpaqueComponentTarget)
+                : ValidateLocalPointer(documentRoot, fragment, path, documentPointer: false,
+                    attachedPositions: TargetsAttachedSchema(fragment) ? positions : null);
+
+        bool TargetsAttachedSchema(string fragment) => attachedSchemaPath is not null &&
+            fragment.AsSpan().StartsWith(attachedSchemaPath.AsSpan(1), StringComparison.Ordinal) &&
+            (fragment.Length == attachedSchemaPath.Length - 1 || fragment[attachedSchemaPath.Length - 1] == '/');
+
+        static OpenApi31SchemaDialect ReadDialect(JsonElement dialect) =>
+            (dialect.ValueKind == JsonValueKind.String ? dialect.GetString() : null) switch
+            {
+                "https://spec.openapis.org/oas/3.1/dialect/base" or "https://spec.openapis.org/oas/3.1/dialect/base#" =>
+                    OpenApi31SchemaDialect.OasBase,
+                "https://json-schema.org/draft/2020-12/schema" or "https://json-schema.org/draft/2020-12/schema#" =>
+                    OpenApi31SchemaDialect.JsonSchema202012,
+                _ => OpenApi31SchemaDialect.Unknown
+            };
+
+        void QueueLocalComponent(Queue<(JsonElement Schema, string Path)> pending, string fragment, string path)
+        {
+            budget.Work(documentRoot.EnumerateObject().Count(), path);
+            if (!documentRoot.TryGetProperty("components", out var components) || components.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            budget.Work(components.EnumerateObject().Count(), path);
+            if (!components.TryGetProperty("schemas", out var schemas) || schemas.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            var end = fragment.IndexOf('/', componentPrefix.Length);
+            var token = end < 0 ? fragment[componentPrefix.Length..] : fragment[componentPrefix.Length..end];
+            budget.Work(1L + token.Length, path);
+            var name = token.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
+            var componentPath = "$" + componentPrefix + Escape(name);
+            if (seenComponents?.Add(componentPath) != true) { return; }
+            budget.Work(schemas.EnumerateObject().Count(), path);
+            if (schemas.TryGetProperty(name, out var component))
+            {
+                pending.Enqueue((component, componentPath));
+            }
+        }
+
+        ApiOperationResolutionResult? Visit(JsonElement current, string currentPath,
+            OpenApi31SchemaDialect schemaDialect, OpenApi31SchemaScope scope, bool attachedRoot = false,
+            bool requireSupportedDialect = false)
+        {
+            budget.Work(path: currentPath);
+            budget.Work(currentPath.Length, currentPath);
+            positions.Declared.Add(currentPath);
+            var standalone = attachedRoot ? standaloneKey : null;
+            if (current.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                if (schemaDialect == OpenApi31SchemaDialect.Unknown)
+                {
+                    if (requireSupportedDialect) { return UnsupportedDialect(currentPath); }
+                    positions.Opaque.Add(currentPath);
+                }
+                return standalone is not null ? RegisterStandalone(standalone,
+                    new(current, retrievalId, currentPath, positions), currentPath) : null;
+            }
+            if (current.ValueKind != JsonValueKind.Object)
+            {
+                return InvalidPosition(currentPath, "a Schema Object or boolean");
+            }
+            var hasId = current.TryGetProperty("$id", out var id);
+            var resourceRoot = hasId && id.ValueKind == JsonValueKind.String && !id.ValueEquals("") && !id.ValueEquals("#");
+            if (current.TryGetProperty("$schema", out var dialect))
+            {
+                var invalid = ValidateSchemaDialectDeclaration(current, currentPath, "OpenAPI/3.1");
+                if (invalid is not null) { return invalid; }
+                if (!attachedRoot)
+                {
+                    if (!resourceRoot && (!hasId || id.ValueKind == JsonValueKind.String))
+                    {
+                        return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_dialect",
+                            "A nested OpenAPI 3.1 Schema Object can declare $schema only at a schema resource root.",
+                            currentPath + "/$schema");
+                    }
+                    invalid = ValidateIdentifier(id, currentPath + "/$id");
+                    if (invalid is not null) { return invalid; }
+                }
+                schemaDialect = ReadDialect(dialect);
+            }
+            if (schemaDialect == OpenApi31SchemaDialect.Unknown)
+            {
+                positions.Opaque.Add(currentPath);
+                if (standalone is not null || requireSupportedDialect)
+                {
+                    return UnsupportedDialect(dialect.ValueKind == JsonValueKind.Undefined ? currentPath : currentPath + "/$schema");
+                }
+                if (index?.AcquireExternal == true && resourceRoot &&
+                    ValidateIdentifier(id, currentPath + "/$id") is null)
+                {
+                    // Retain the identity without interpreting the resource's keywords or reacquiring it.
+                    var identifier = id.GetString()!.TrimEnd('#');
+                    var idPath = currentPath + "/$id";
+                    if (ResolveResourceId(scope, identifier, idPath) is { } resourceId)
+                    {
+                        var key = JsonSchemaSyntax.ResourceKey(resourceId, idPath, budget);
+                        return Register(key, new(current, resourceId, currentPath, positions, opaque: true), currentPath);
+                    }
+                }
+                return null;
+            }
+            if (hasId && (attachedRoot || dialect.ValueKind == JsonValueKind.Undefined) &&
+                ValidateIdentifier(id, currentPath + "/$id") is { } identifierFailure)
+            {
+                return identifierFailure;
+            }
+            if (resourceRoot)
+            {
+                var identifier = id.GetString()!;
+                if (identifier.EndsWith('#')) { identifier = identifier[..^1]; }
+                var resourceId = ResolveResourceId(scope, identifier, currentPath + "/$id");
+                scope = new(current, resourceId, currentPath, positions);
+                if (resourceId is not null)
+                {
+                    var key = JsonSchemaSyntax.ResourceKey(resourceId, currentPath + "/$id", budget);
+                    var duplicate = Register(key, scope, currentPath);
+                    if (duplicate is not null) { return duplicate; }
+                }
+            }
+            if (standalone is not null)
+            {
+                if (!resourceRoot) { scope = new(current, retrievalId, currentPath, positions); }
+                var invalid = RegisterStandalone(standalone, scope, currentPath);
+                if (invalid is not null) { return invalid; }
+            }
+            foreach (var member in current.EnumerateObject())
+            {
+                budget.Work(1L + member.Name.Length, currentPath);
+                var path = currentPath + "/" + Escape(member.Name);
+                var value = member.Value;
+                switch (member.Name)
+                {
+                    case "$ref" or "$dynamicRef" or "$recursiveRef":
+                        var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                        if (text is not null) { budget.Work(1L + text.Length, path); }
+                        var fragment = text?.IndexOf('#') ?? -1;
+                        if (text is null || !IsHttpMetadataUriReference(text))
+                        {
+                            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                                "An OpenAPI 3.1 Schema Object's reference must be a string URI reference.", path);
+                        }
+                        if (fragment >= 0 && fragment < text.Length - 1)
+                        {
+                            const string code = "document.schema_reference";
+                            string decoded;
+                            try
+                            {
+                                decoded = SchemaJson.DecodeFragment(text[(fragment + 1)..], path, code, budget);
+                            }
+                            catch (ValidationFailure invalidFragment) when (invalidFragment.Diagnostic.Code == code)
+                            {
+                                return Failure(ApiOperationResolutionStatus.Invalid, code, invalidFragment.Diagnostic.Detail, path);
+                            }
+                            if (decoded.StartsWith('/') && !SchemaJson.HasValidPointerEscapes(decoded))
+                            {
+                                return Failure(ApiOperationResolutionStatus.Invalid, code,
+                                    "An OpenAPI 3.1 Schema Object's reference contains an invalid JSON Pointer escape.", path);
+                            }
+                            if (fragment == 0 && member.Name is ("$ref" or "$dynamicRef"))
+                            {
+                                if (decoded.StartsWith('/'))
+                                {
+                                    var root = scope.Root;
+                                    var documentPointer = root.ValueKind == JsonValueKind.Undefined;
+                                    if (documentPointer)
+                                    {
+                                        root = documentRoot;
+                                    }
+                                    if (scope.Positions is not null)
+                                    {
+                                        (localPointers ??= []).Add((scope, decoded, path));
+                                    }
+                                    else if (documentPointer && (componentPositions is not null ||
+                                        versionedDocument && pendingComponents is not null &&
+                                        decoded.StartsWith(componentPrefix, StringComparison.Ordinal)))
+                                    {
+                                        if (componentPositions is null &&
+                                            ValidateLocalPointer(root, decoded, path, documentPointer) is { } invalidComponentPointer)
+                                        {
+                                            return invalidComponentPointer;
+                                        }
+                                        (localDocumentPointers ??= []).Add((decoded, path));
+                                    }
+                                    else if (documentPointer && TargetsAttachedSchema(decoded))
+                                    {
+                                        (localDocumentPointers ??= []).Add((decoded, path));
+                                    }
+                                    else if (root.ValueKind != JsonValueKind.Undefined &&
+                                        ValidateLocalPointer(root, decoded, path, documentPointer && versionedDocument) is { } invalidPointer)
+                                    {
+                                        return invalidPointer;
+                                    }
+                                }
+                                else if (scope.Root.ValueKind != JsonValueKind.Undefined)
+                                {
+                                    scope.LocalAnchors.Add((decoded, path));
+                                }
+                            }
+                            else if (fragment > 0 && member.Name is ("$ref" or "$dynamicRef") &&
+                                QueueResourceReference(scope, text[..fragment], decoded, path) is { } invalidReference)
+                            {
+                                return invalidReference;
+                            }
+                        }
+                        else if (index?.AcquireExternal == true && member.Name is ("$ref" or "$dynamicRef") &&
+                            text.Length != 0 && fragment != 0 &&
+                            QueueResourceReference(scope, fragment < 0 ? text : text[..fragment], "", path) is { } invalidRootReference)
+                        {
+                            return invalidRootReference;
+                        }
+                        break;
+                    case "$anchor" or "$dynamicAnchor" or "$recursiveAnchor":
+                        if (value.ValueKind != JsonValueKind.String)
+                        {
+                            return InvalidAnchor(path);
+                        }
+                        var anchor = value.GetString()!;
+                        budget.Work(1L + anchor.Length, path);
+                        if (!JsonSchemaSyntax.IsAnchorName(anchor, draft2020: true))
+                        {
+                            return InvalidAnchor(path);
+                        }
+                        if (!member.NameEquals("$recursiveAnchor") && !scope.Anchors.Add(anchor))
+                        {
+                            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                                "A schema anchor must be unique within its OpenAPI 3.1 schema resource.", path);
+                        }
+                        break;
+                    case "$vocabulary":
+                        if (!attachedRoot)
+                        {
+                            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_keyword",
+                                "A JSON Schema vocabulary declaration cannot appear in a subschema.", path);
+                        }
+                        if (value.ValueKind != JsonValueKind.Object)
+                        {
+                            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_keyword",
+                                "A JSON Schema vocabulary declaration must be an object.", path);
+                        }
+                        foreach (var vocabulary in value.EnumerateObject())
+                        {
+                            budget.Work(1L + vocabulary.Name.Length, path);
+                            if (!ApiUriSyntax.IsReference(vocabulary.Name, out var absolute) || !absolute ||
+                                vocabulary.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                            {
+                                return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_keyword",
+                                    "A JSON Schema vocabulary entry requires an absolute URI and boolean value.",
+                                    SchemaJson.Path(path, vocabulary.Name));
+                            }
+                        }
+                        break;
+                    case "$defs" or "definitions" or "dependentSchemas" or "dependencies" or "properties" or "patternProperties":
+                        if (value.ValueKind != JsonValueKind.Object) { return InvalidPosition(path, "a map of schemas"); }
+                        foreach (var child in value.EnumerateObject())
+                        {
+                            budget.Work(1L + child.Name.Length, path);
+                            var childPath = path + "/" + Escape(child.Name);
+                            var invalid = member.NameEquals("dependencies") && child.Value.ValueKind == JsonValueKind.Array
+                                ? ValidateKeywordDeclaration("dependencies", child.Value, childPath)
+                                : Visit(child.Value, childPath, schemaDialect, scope);
+                            if (invalid is not null) { return invalid; }
+                        }
+                        break;
+                    case "allOf" or "anyOf" or "oneOf" or "prefixItems":
+                        if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0)
+                        {
+                            return InvalidPosition(path, "a nonempty array of schemas");
+                        }
+                        var childIndex = 0;
+                        foreach (var child in value.EnumerateArray())
+                        {
+                            var invalid = Visit(child, path + "/" +
+                                childIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), schemaDialect, scope);
+                            if (invalid is not null) { return invalid; }
+                            childIndex++;
+                        }
+                        break;
+                    case "additionalProperties" or "contains" or "contentSchema" or "else" or "if" or "items" or
+                        "not" or "propertyNames" or "then" or "unevaluatedItems" or "unevaluatedProperties":
+                        var failure = Visit(value, path, schemaDialect, scope);
+                        if (failure is not null) { return failure; }
+                        break;
+                    case "discriminator" or "xml" or "externalDocs" when schemaDialect == OpenApi31SchemaDialect.OasBase:
+                        if (value.ValueKind != JsonValueKind.Object)
+                        {
+                            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_keyword",
+                                "An OpenAPI Schema Object annotation must be an object.", path);
+                        }
+                        var annotationFailure = member.Name switch
+                        {
+                            "discriminator" => ValidateOpenApiDiscriminator(value, path, budget),
+                            "xml" => ValidateSchemaXml(value, path, swagger: false, budget),
+                            _ => ValidateSchemaExternalDocs(value, path, swagger: false, budget)
+                        };
+                        if (annotationFailure is not null) { return annotationFailure; }
+                        break;
+                    default:
+                        var keywordFailure = ValidateKeywordDeclaration(member.Name, value, path);
+                        if (keywordFailure is not null) { return keywordFailure; }
+                        break;
+                }
+            }
+            if (resourceRoot || standalone is not null)
+            {
+                foreach (var (name, path) in scope.LocalAnchors)
+                {
+                    budget.Work(1L + name.Length, path);
+                    if (ValidateLocalAnchor(scope, name, path) is { } invalidAnchor) { return invalidAnchor; }
+                }
+
+            }
+            return null;
+        }
+
+        ApiOperationResolutionResult? RegisterStandalone(string key, OpenApi31SchemaScope scope, string path)
+        {
+            var effectiveKey = retrievalId is null ? key : JsonSchemaSyntax.ResourceKey(retrievalId, path, budget);
+            return Register(key, scope, path) ??
+                (StringComparer.Ordinal.Equals(key, effectiveKey) ? null : Register(effectiveKey, scope, path));
+        }
+
+        ApiOperationResolutionResult? Register(string key, OpenApi31SchemaScope scope, string path)
+        {
+            index ??= new(false, default);
+            if (index.Resources.TryAdd(key, (scope, documentIdentity, path)))
+            {
+                (newlyIndexed ??= []).Add(key);
+                return null;
+            }
+            var previous = index.Resources[key];
+            budget.Work(1L + previous.Document.Length + documentIdentity.Length + previous.Path.Length + path.Length, path);
+            return StringComparer.Ordinal.Equals(previous.Document, documentIdentity) &&
+                StringComparer.Ordinal.Equals(previous.Path, path) ? null :
+                Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                    "An OpenAPI 3.1 schema identifier is declared by more than one reached resource.", path + "/$id");
+        }
+
+        ApiOperationResolutionResult? QueueResourceReference(OpenApi31SchemaScope scope, string location, string fragment, string path)
+        {
+            if (ResolveResourceId(scope, location, path) is { } targetId)
+            {
+                (resourceReferences ??= []).Add((targetId, fragment, path));
+                return null;
+            }
+            return index?.AcquireExternal == true
+                ? Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.base_uri",
+                    "The schema reference cannot be resolved against a representable resource base URI.", path)
+                : null;
+        }
+
+        static ApiOperationResolutionResult InvalidPosition(string path, string expected) =>
+            Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                "This OpenAPI 3.1 schema position requires " + expected + ".", path);
+
+        static ApiOperationResolutionResult InvalidAnchor(string path) =>
+            Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                "An OpenAPI 3.1 Schema Object's anchor must be a valid JSON Schema 2020-12 plain name.", path);
+
+        static ApiOperationResolutionResult? ValidateLocalAnchor(OpenApi31SchemaScope scope, string name, string path) =>
+            scope.Anchors.Contains(name) ? null :
+                Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                    "An OpenAPI 3.1 Schema Object's reference names no anchor in its target schema resource.", path);
+
+        ApiOperationResolutionResult? ValidateResourceFragment(OpenApi31SchemaScope scope, string fragment, string path)
+        {
+            budget.Work(1L + fragment.Length, path);
+            if (scope.Opaque) { return UnsupportedDialect(path); }
+            if (fragment.Length == 0) { return null; }
+            return fragment.StartsWith('/')
+                ? ValidateLocalPointer(scope.Root, fragment, path, documentPointer: false, scope)
+                : ValidateLocalAnchor(scope, fragment, path);
+        }
+
+        string? ResolveResourceId(OpenApi31SchemaScope scope, string location, string path)
+        {
+            budget.Work(1L + location.Length, path);
+            if (ApiUriSyntax.IsReference(location, out var absolute) && absolute) { return location; }
+            if (scope.BaseId is not { } baseId) { return null; }
+            budget.Work(1L + baseId.Length + location.Length, path);
+            var replacesAuthority = location.StartsWith("//", StringComparison.Ordinal);
+            if (!Uri.TryCreate(baseId, UriKind.Absolute, out var baseUri) || baseUri.Scheme is not ("http" or "https") ||
+                DocumentUriReference.HasIpv6Scope(baseUri) || DocumentUriReference.ReinterpretsIpv4Host(baseId, baseUri) ||
+                JsonSchemaSyntax.HasEscapedDotSegment(baseId) || JsonSchemaSyntax.HasEscapedDotSegment(location) ||
+                replacesAuthority && !ApiUriSyntax.HasAuthorityWithHost(location) ||
+                !DocumentUriReference.TryResolve(baseUri, location, out var resolved) ||
+                !StringComparer.Ordinal.Equals(baseUri.Scheme, resolved.Scheme) ||
+                DocumentUriReference.ReinterpretsIpv4Host(location, resolved))
+            {
+                return null;
+            }
+            var identity = DocumentUriReference.SerializeDocument(resolved);
+            budget.Work(1L + identity.Length, path);
+            return identity;
+        }
+
+        ApiOperationResolutionResult? ValidateLocalPointer(JsonElement root, string pointer, string path, bool documentPointer,
+            OpenApi31SchemaScope? scope = null, OpenApi31SchemaPositions? attachedPositions = null)
+        {
+            const string code = "document.schema_reference";
+            try
+            {
+                var (target, targetPath) = SchemaJson.DecodedPointer(root, pointer, path, budget);
+                if (target.ValueKind is not (JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False))
+                {
+                    return Failure(ApiOperationResolutionStatus.Invalid, code,
+                        "An OpenAPI 3.1 Schema Object's local pointer must target an object or boolean.", path);
+                }
+                if (scope?.Positions is { } positions && scope.RootPath is { } scopePath)
+                {
+                    var invalid = ValidateDeclaredSchemaPosition(positions, scopePath + targetPath[1..], path, budget);
+                    if (invalid is not null)
+                    {
+                        return invalid;
+                    }
+                }
+                if (attachedPositions is not null &&
+                    ValidateDeclaredSchemaPosition(attachedPositions, targetPath, path, budget,
+                        allowOpaqueTarget: allowOpaqueComponentTarget) is { } invalidAttached)
+                {
+                    return invalidAttached;
+                }
+                if (documentPointer && pendingComponents is not null && pointer.StartsWith(componentPrefix, StringComparison.Ordinal))
+                {
+                    var nestedAt = targetPath.IndexOf('/', 1 + componentPrefix.Length);
+                    var componentPath = nestedAt < 0 ? targetPath : targetPath[..nestedAt];
+                    if (seenComponents?.Add(componentPath) == true)
+                    {
+                        // Keep the component's dialect and resource scopes when a pointer enters a subschema.
+                        var component = nestedAt < 0 ? target :
+                            SchemaJson.DecodedPointer(root, componentPath[1..], path, budget).Value;
+                        pendingComponents.Enqueue((component, componentPath));
+                    }
+                }
+                return null;
+            }
+            catch (ValidationFailure pointerFailure)
+            {
+                return ParseFailure(pointerFailure, code, path);
+            }
+        }
+
+        ApiOperationResolutionResult? ValidateIdentifier(JsonElement value, string path)
+        {
+            var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (text is not null)
+            {
+                budget.Work(1L + text.Length, path);
+                var fragment = text.IndexOf('#');
+                if ((fragment < 0 || fragment == text.Length - 1) && IsHttpMetadataUriReference(text))
+                {
+                    return null;
+                }
+            }
+            return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                "An OpenAPI 3.1 Schema Object's $id must be a URI reference without a nonempty fragment.", path);
+        }
+
+        ApiOperationResolutionResult? ValidateKeywordDeclaration(string name, JsonElement value, string path)
+        {
+            try
+            {
+                switch (name)
+                {
+                    case "type":
+                        JsonSchemaSyntax.CheckTypeDeclaration(value, path, budget);
+                        break;
+                    case "required" or "dependencies":
+                        _ = SchemaJson.Strings(value, path, context: budget);
+                        break;
+                    case "dependentRequired":
+                        SchemaJson.Object(value, path);
+                        foreach (var dependency in value.EnumerateObject())
+                        {
+                            budget.Work(1L + dependency.Name.Length, path);
+                            _ = SchemaJson.Strings(dependency.Value, SchemaJson.Path(path, dependency.Name), context: budget);
+                        }
+                        break;
+                    case "minimum" or "maximum" or "exclusiveMinimum" or "exclusiveMaximum":
+                        JsonSchemaSyntax.CheckNumericBound(value, path);
+                        break;
+                    case "multipleOf":
+                        JsonSchemaSyntax.CheckPositiveNumber(value, path, budget);
+                        break;
+                    case "minItems" or "maxItems" or "minLength" or "maxLength" or "minProperties" or "maxProperties" or
+                        "minContains" or "maxContains":
+                        JsonSchemaSyntax.CheckCount(value, path, budget);
+                        break;
+                    case "readOnly" or "writeOnly" or "deprecated" or "uniqueItems":
+                        SchemaJson.Boolean(value, path);
+                        break;
+                    case "title" or "description" or "$comment" or "format" or "pattern" or "contentMediaType" or "contentEncoding":
+                        _ = SchemaJson.String(value, path);
+                        break;
+                    case "examples" or "enum":
+                        SchemaJson.Array(value, path);
+                        break;
+                }
+                return null;
+            }
+            catch (ValidationFailure failure)
+            {
+                return ParseFailure(failure, "document.schema_keyword", failure.Diagnostic.Path);
+            }
+        }
+    }
+
+    private static async ValueTask<ApiOperationResolutionResult?> ValidateOpenApi31DependenciesAsync(
+        ReferenceContext references, CancellationToken cancellationToken)
+    {
+        var index = references.OpenApi31Schemas ?? throw new InvalidOperationException("The schema index is missing.");
+        while (index.PendingReferences.Count != 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (key, pending) = index.PendingReferences.First();
+            var path = pending.References[0].Path;
+            references.Budget.Work(1L + pending.Uri.Length, path);
+            if (DocumentUriReference.HasAuthoredUserInfo(pending.Uri))
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, "dependency.uri",
+                    "A schema dependency URI must not include credentials.", path);
+            }
+            if (JsonSchemaSyntax.HasEscapedDotSegment(pending.Uri))
+            {
+                return Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.unresolved",
+                    "The schema dependency URI cannot be dispatched without rewriting escaped dot segments.", path);
+            }
+            var target = await references.ResolveAsync(references.Root, pending.Uri, path, cancellationToken, schemaDocument: true)
+                .ConfigureAwait(false);
+            if (target.Failure is not null) { return target.Failure; }
+            var document = target.Target!.Document;
+            if (IsOpenApi31Document(document.Root))
+            {
+                var effectiveKey = JsonSchemaSyntax.ResourceKey(document.Identity, path, references.Budget);
+                var positions = new OpenApi31SchemaPositions();
+                var invalidApi = ValidateApiReusableShapes("OpenAPI/3.1", document.Root, document.Uri,
+                    references.Budget, index, cancellationToken, componentPositions: positions);
+                if (invalidApi is not null) { return invalidApi; }
+                index.ApiDocuments.Add(key, (document.Root, positions));
+                if (!StringComparer.Ordinal.Equals(key, effectiveKey))
+                {
+                    index.ApiDocuments.TryAdd(effectiveKey, (document.Root, positions));
+                }
+                if (CheckPending(key) is { } invalidAlias) { return invalidAlias; }
+                if (CheckPending(effectiveKey) is { } invalidEffective) { return invalidEffective; }
+                continue;
+
+                ApiOperationResolutionResult? CheckPending(string targetKey)
+                {
+                    if (!index.PendingReferences.Remove(targetKey, out var outstanding)) { return null; }
+                    foreach (var (fragment, sourcePath) in outstanding.References)
+                    {
+                        var failure = ValidateApiSchemaComponentPointer(document.Root, positions, fragment, sourcePath, references.Budget);
+                        if (failure is not null) { return failure; }
+                    }
+                    return null;
+                }
+            }
+            var invalid = ValidateOpenApi31Schemas([(document.Root, "$")], "$", document.Root, document.Uri,
+                references.Budget, index, standaloneKey: key);
+            if (invalid is not null) { return invalid; }
+        }
+        return null;
+    }
+
+    private static ApiOperationResolutionResult? ValidateApiSchemaComponentPointer(JsonElement document, OpenApi31SchemaPositions positions,
+        string fragment, string path, ValidationContext budget, bool allowOpaqueTarget = false)
+    {
+        const string code = "document.schema_reference";
+        if (!fragment.StartsWith("/components/schemas/", StringComparison.Ordinal))
+        {
+            return Failure(ApiOperationResolutionStatus.Unsupported, code,
+                "A reference to an acquired OpenAPI description must identify a schema component or its subschema.", path);
+        }
+        try
+        {
+            var (target, targetPath) = SchemaJson.DecodedPointer(document, fragment, path, budget);
+            return target.ValueKind is JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False
+                ? ValidateDeclaredSchemaPosition(positions, targetPath, path, budget, allowOpaqueTarget) : Failure(ApiOperationResolutionStatus.Invalid, code,
+                    "The OpenAPI schema pointer must target an object or boolean.", path);
+        }
+        catch (ValidationFailure failure)
+        {
+            return ParseFailure(failure, code, path);
+        }
+    }
+
+    private static ApiOperationResolutionResult? ValidateDeclaredSchemaPosition(OpenApi31SchemaPositions positions,
+        string targetPath, string path, ValidationContext budget, bool allowOpaqueTarget = false)
+    {
+        budget.Work(1L + targetPath.Length, path);
+        if (!allowOpaqueTarget && positions.Opaque.Contains(targetPath)) { return UnsupportedDialect(path); }
+        if (positions.Declared.Contains(targetPath)) { return null; }
+        for (var end = targetPath.LastIndexOf('/'); end > 0; end = targetPath.LastIndexOf('/', end - 1))
+        {
+            budget.Work(1L + end, path);
+            if (positions.Opaque.Contains(targetPath[..end]))
+            {
+                return Failure(ApiOperationResolutionStatus.Unsupported, "document.schema_dialect",
+                    "The schema pointer crosses a resource with an unsupported dialect.", path);
+            }
+        }
+        return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+            "The schema pointer does not target a declared schema position.", path);
+    }
+
+    private static ApiOperationResolutionResult UnsupportedDialect(string path) =>
+        Failure(ApiOperationResolutionStatus.Unsupported, "document.schema_dialect",
+            "The referenced schema declares a dialect not supported by this selector.", path);
+
+    private static ApiOperationResolutionResult? ValidateOpenApi31DocumentDialect(JsonElement root, string format) =>
+        format == "OpenAPI/3.1" && root.TryGetProperty("jsonSchemaDialect", out var dialect) && !IsAbsoluteSchemaDialect(dialect)
+            ? Failure(ApiOperationResolutionStatus.Invalid, "document.schema_dialect",
+                "OpenAPI jsonSchemaDialect must be a string absolute URI.", "$/jsonSchemaDialect")
+            : null;
+
+    private static bool IsOpenApi31Document(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object &&
+        root.TryGetProperty("openapi", out var version) && version.ValueKind == JsonValueKind.String &&
+        version.GetString() is { } declared && declared.StartsWith("3.1.", StringComparison.Ordinal) &&
+        OpenApiVersion().IsMatch(declared);
+
     private static ApiOperationResolutionResult? ValidateOpenApiMediaDeclarations(
-        JsonElement content, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement content, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         foreach (var media in content.EnumerateObject())
         {
@@ -689,11 +1607,18 @@ public static partial class ApiOperationDocumentResolver
             {
                 return InvalidMedia("Content entries must be Media Type Objects.", path);
             }
-            if (declaration.TryGetProperty("schema", out var schema) &&
-                schema.ValueKind != JsonValueKind.Object &&
-                !(format == "OpenAPI/3.1" && schema.ValueKind is JsonValueKind.True or JsonValueKind.False))
+            var unexpected = ValidateHttpMetadataMembers(declaration, path, ["schema", "example", "examples", "encoding"],
+                budget, "document.response_media");
+            if (unexpected is not null) { return unexpected; }
+            if (declaration.TryGetProperty("schema", out var schema))
             {
-                return InvalidMedia("A media schema must be a Schema Object or, in OpenAPI 3.1, a boolean.", path + "/schema");
+                if (schema.ValueKind != JsonValueKind.Object &&
+                    !(format == "OpenAPI/3.1" && schema.ValueKind is JsonValueKind.True or JsonValueKind.False))
+                {
+                    return InvalidMedia("A media schema must be a Schema Object or, in OpenAPI 3.1, a boolean.", path + "/schema");
+                }
+                var failure = ValidateSchemaDialectDeclaration(schema, path + "/schema", format);
+                if (failure is not null) { return failure; }
             }
             foreach (var field in new[] { "examples", "encoding" })
             {
@@ -713,7 +1638,7 @@ public static partial class ApiOperationDocumentResolver
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var failure = ValidateOpenApiExampleDeclaration(example.Value,
-                        path + "/examples/" + Escape(example.Name), format, cancellationToken);
+                        path + "/examples/" + Escape(example.Name), format, budget, cancellationToken);
                     if (failure is not null) { return failure; }
                 }
             }
@@ -731,7 +1656,7 @@ public static partial class ApiOperationDocumentResolver
         format == "OpenAPI/3.1" || (format == "OpenAPI/3.0" && httpMethod is "post" or "put" or "patch");
 
     private static ApiOperationResolutionResult? ValidateOpenApiRequestBodyDeclaration(
-        JsonElement body, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement body, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (body.ValueKind != JsonValueKind.Object)
         {
@@ -766,8 +1691,11 @@ public static partial class ApiOperationDocumentResolver
         {
             return InvalidBody("A Request Body Object requires a content map.", pointer + "/content");
         }
-        var mediaFailure = ValidateOpenApiMediaDeclarations(content, pointer + "/content", format, cancellationToken);
-        return mediaFailure ?? ValidateOpenApiRequestEncodings(content, pointer + "/content", format, cancellationToken);
+        var unexpected = ValidateHttpMetadataMembers(body, pointer, ["description", "content", "required"],
+            budget, "document.request_body");
+        if (unexpected is not null) { return unexpected; }
+        var mediaFailure = ValidateOpenApiMediaDeclarations(content, pointer + "/content", format, budget, cancellationToken);
+        return mediaFailure ?? ValidateOpenApiRequestEncodings(content, pointer + "/content", format, budget, cancellationToken);
 
         static ApiOperationResolutionResult InvalidBody(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.request_body", message, path);
@@ -786,7 +1714,7 @@ public static partial class ApiOperationDocumentResolver
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiRequestEncodings(
-        JsonElement content, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement content, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         foreach (var media in content.EnumerateObject())
         {
@@ -801,6 +1729,9 @@ public static partial class ApiOperationDocumentResolver
                 {
                     return InvalidEncoding("An encoding declaration must be an Encoding Object.", path);
                 }
+                var unexpected = ValidateHttpMetadataMembers(value, path,
+                    ["contentType", "headers", "style", "explode", "allowReserved"], budget, "document.encoding");
+                if (unexpected is not null) { return unexpected; }
                 var hasSerialization = false;
                 if (applicability.Serialization)
                 {
@@ -838,7 +1769,7 @@ public static partial class ApiOperationDocumentResolver
                             return InvalidHttpHeaderName(path + "/headers/" + Escape(header.Name));
                         }
                         var failure = ValidateOpenApiHeaderDeclaration(header.Value,
-                            path + "/headers/" + Escape(header.Name), format, cancellationToken);
+                            path + "/headers/" + Escape(header.Name), format, budget, cancellationToken);
                         if (failure is not null) { return failure; }
                     }
                 }
@@ -870,7 +1801,7 @@ public static partial class ApiOperationDocumentResolver
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiHeaderDeclaration(
-        JsonElement header, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement header, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (header.ValueKind != JsonValueKind.Object)
         {
@@ -913,14 +1844,18 @@ public static partial class ApiOperationDocumentResolver
             };
             if (!valid) { return InvalidHeader("Header metadata must have its declared type and header serialization style.", pointer + "/" + field); }
         }
-        return ValidateOpenApiParameterSerialization(header, pointer, format, "Header", cancellationToken);
+        return ValidateHttpMetadataMembers(header, pointer,
+            ["description", "required", "deprecated", "explode", "style", "schema", "content", "example", "examples"],
+            budget, "document.header") ??
+            ValidateOpenApiParameterSerialization(header, pointer, format, "Header", budget, cancellationToken);
 
         static ApiOperationResolutionResult InvalidHeader(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.header", message, path);
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiParameterSerialization(
-        JsonElement declaration, string pointer, string format, string kind, CancellationToken cancellationToken)
+        JsonElement declaration, string pointer, string format, string kind, ValidationContext budget,
+        CancellationToken cancellationToken)
     {
         var hasSchema = declaration.TryGetProperty("schema", out var schema);
         var hasContent = declaration.TryGetProperty("content", out var content);
@@ -941,13 +1876,18 @@ public static partial class ApiOperationDocumentResolver
                     return InvalidSerialization($"A {kind} content key must be a concrete media type.", pointer + "/content/" + Escape(media.Name));
                 }
             }
-            var failure = ValidateOpenApiMediaDeclarations(content, pointer + "/content", format, cancellationToken);
+            var failure = ValidateOpenApiMediaDeclarations(content, pointer + "/content", format, budget, cancellationToken);
             if (failure is not null) { return failure; }
         }
         else if (schema.ValueKind != JsonValueKind.Object &&
             !(format == "OpenAPI/3.1" && schema.ValueKind is JsonValueKind.True or JsonValueKind.False))
         {
             return InvalidSerialization($"A {kind} schema must be a Schema Object or, in OpenAPI 3.1, a boolean.", pointer + "/schema");
+        }
+        else
+        {
+            var failure = ValidateSchemaDialectDeclaration(schema, pointer + "/schema", format);
+            if (failure is not null) { return failure; }
         }
         if (declaration.TryGetProperty("examples", out var examples))
         {
@@ -959,7 +1899,7 @@ public static partial class ApiOperationDocumentResolver
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var failure = ValidateOpenApiExampleDeclaration(example.Value,
-                    pointer + "/examples/" + Escape(example.Name), format, cancellationToken);
+                    pointer + "/examples/" + Escape(example.Name), format, budget, cancellationToken);
                 if (failure is not null) { return failure; }
             }
         }
@@ -978,7 +1918,7 @@ public static partial class ApiOperationDocumentResolver
          string.Equals(name.GetString(), "Authorization", StringComparison.OrdinalIgnoreCase));
 
     private static ApiOperationResolutionResult? ValidateOpenApiParameterDeclaration(
-        JsonElement parameter, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement parameter, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (parameter.ValueKind != JsonValueKind.Object)
         {
@@ -1003,7 +1943,7 @@ public static partial class ApiOperationDocumentResolver
         }
         if (format == "Swagger/2.0")
         {
-            return ValidateSwaggerParameterDeclaration(parameter, pointer, cancellationToken);
+            return ValidateSwaggerParameterDeclaration(parameter, pointer, budget, cancellationToken);
         }
         if (!parameter.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
         {
@@ -1046,14 +1986,17 @@ public static partial class ApiOperationDocumentResolver
         {
             return InvalidParameter("A path parameter requires required to be true.", pointer + "/required");
         }
-        return ValidateOpenApiParameterSerialization(parameter, pointer, format, "Parameter", cancellationToken);
+        return ValidateHttpMetadataMembers(parameter, pointer,
+            ["name", "in", "description", "required", "deprecated", "explode", "allowEmptyValue", "allowReserved",
+             "style", "schema", "content", "example", "examples"], budget, "document.parameter") ??
+            ValidateOpenApiParameterSerialization(parameter, pointer, format, "Parameter", budget, cancellationToken);
 
         static ApiOperationResolutionResult InvalidParameter(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.parameter", message, path);
     }
 
     private static ApiOperationResolutionResult? ValidateSwaggerParameterDeclaration(
-        JsonElement parameter, string pointer, CancellationToken cancellationToken)
+        JsonElement parameter, string pointer, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (!parameter.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
         {
@@ -1086,22 +2029,29 @@ public static partial class ApiOperationDocumentResolver
         if (nativeLocation == "body")
         {
             return !parameter.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Object
-                ? InvalidParameter("A Swagger body parameter requires a Schema Object.", pointer + "/schema") : null;
+                ? InvalidParameter("A Swagger body parameter requires a Schema Object.", pointer + "/schema")
+                : ValidateHttpMetadataMembers(parameter, pointer, ["name", "in", "description", "required", "schema"],
+                    budget, "document.parameter") ??
+                    ValidateSchemaDialectDeclaration(schema, pointer + "/schema", "Swagger/2.0");
         }
         if (parameter.TryGetProperty("allowEmptyValue", out var allowEmpty) &&
             (nativeLocation is not ("query" or "formData") || allowEmpty.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
         {
             return InvalidParameter("Swagger allowEmptyValue requires a boolean on a query or formData parameter.", pointer + "/allowEmptyValue");
         }
-        return ValidateSwaggerScalarDeclaration(parameter, pointer, "Parameter", nativeLocation == "formData",
-            nativeLocation is "query" or "formData", cancellationToken);
+        return ValidateHttpMetadataMembers(parameter, pointer,
+            ["name", "in", "description", "required", "allowEmptyValue", "type", "format", "items", "collectionFormat",
+             "default", "maximum", "exclusiveMaximum", "minimum", "exclusiveMinimum", "maxLength", "minLength",
+             "pattern", "maxItems", "minItems", "uniqueItems", "enum", "multipleOf"], budget, "document.parameter") ??
+            ValidateSwaggerScalarDeclaration(parameter, pointer, "Parameter", nativeLocation == "formData",
+                nativeLocation is "query" or "formData", budget, cancellationToken);
 
         static ApiOperationResolutionResult InvalidParameter(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.parameter", message, path);
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiParameters(
-        JsonElement owner, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement owner, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (!owner.TryGetProperty("parameters", out var parameters)) { return null; }
         if (parameters.ValueKind != JsonValueKind.Array)
@@ -1115,7 +2065,7 @@ public static partial class ApiOperationDocumentResolver
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = pointer + "/parameters/" + index;
-            var failure = ValidateOpenApiParameterDeclaration(parameter, path, format, cancellationToken);
+            var failure = ValidateOpenApiParameterDeclaration(parameter, path, format, budget, cancellationToken);
             if (failure is not null) { return failure; }
             if (!parameter.TryGetProperty("$ref", out _) && (format == "Swagger/2.0" || !IsIgnoredOpenApiHeaderParameter(parameter)) &&
                 !names.Add((parameter.GetProperty("in").GetString()!, parameter.GetProperty("name").GetString()!)))
@@ -1245,6 +2195,11 @@ public static partial class ApiOperationDocumentResolver
             var target = resolution.Target!;
             if (references.Format == "Swagger/2.0" || !IsIgnoredOpenApiHeaderParameter(target.Value))
             {
+                if (references.Format != "Swagger/2.0" || target.Value.GetProperty("in").GetString() == "body")
+                {
+                    var schemaFailure = await ValidateHttpSchemaAsync(target, references, cancellationToken).ConfigureAwait(false);
+                    if (schemaFailure is not null) { return schemaFailure; }
+                }
                 if (!names.Add((target.Value.GetProperty("in").GetString()!, target.Value.GetProperty("name").GetString()!)))
                 {
                     return DuplicateParameter(path);
@@ -1275,7 +2230,7 @@ public static partial class ApiOperationDocumentResolver
     }
 
     private static ApiOperationResolutionResult? ValidateOpenApiLinkDeclaration(
-        JsonElement link, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement link, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (link.ValueKind != JsonValueKind.Object)
         {
@@ -1300,7 +2255,7 @@ public static partial class ApiOperationDocumentResolver
         }
         var hasId = link.TryGetProperty("operationId", out var operationId);
         var hasRef = link.TryGetProperty("operationRef", out var operationRef);
-        if (!hasId && !hasRef)
+        if (format == "OpenAPI/3.1" && !hasId && !hasRef)
         {
             return InvalidLink("A Link Object requires operationId or operationRef.", pointer + "/operationId");
         }
@@ -1322,8 +2277,11 @@ public static partial class ApiOperationDocumentResolver
                 return InvalidLink("Link metadata must have its declared native JSON type.", pointer + "/" + field);
             }
         }
+        var unexpected = ValidateHttpMetadataMembers(link, pointer,
+            ["operationId", "operationRef", "description", "parameters", "requestBody", "server"], budget, "document.link");
+        if (unexpected is not null) { return unexpected; }
         return link.TryGetProperty("server", out var server)
-            ? ValidateOpenApiServer(server, pointer + "/server", format, cancellationToken) : null;
+            ? ValidateOpenApiServer(server, pointer + "/server", format, budget, cancellationToken) : null;
 
         static ApiOperationResolutionResult InvalidLink(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.link", message, path);
@@ -1351,7 +2309,7 @@ public static partial class ApiOperationDocumentResolver
     private static partial Regex ResponseMediaRangeSyntax();
 
     private static ApiOperationResolutionResult? ValidateOpenApiExampleDeclaration(
-        JsonElement example, string pointer, string format, CancellationToken cancellationToken)
+        JsonElement example, string pointer, string format, ValidationContext budget, CancellationToken cancellationToken)
     {
         if (example.ValueKind != JsonValueKind.Object)
         {
@@ -1386,7 +2344,8 @@ public static partial class ApiOperationDocumentResolver
                 return InvalidExample("Example value and externalValue are mutually exclusive.", pointer + "/externalValue");
             }
         }
-        return null;
+        return ValidateHttpMetadataMembers(example, pointer, ["summary", "description", "value", "externalValue"],
+            budget, "document.example");
 
         static ApiOperationResolutionResult InvalidExample(string message, string path) =>
             Failure(ApiOperationResolutionStatus.Invalid, "document.example", message, path);
@@ -1416,12 +2375,16 @@ public static partial class ApiOperationDocumentResolver
             if (entry.Name.StartsWith("x-", StringComparison.Ordinal)) { continue; }
             var resolution = await ResolveHttpDeclarationAsync(
                 new ReferenceTarget(source, entry.Value, pointer + "/responses/" + Escape(entry.Name)),
-                references, static (value, path, format, token) =>
-                    ValidateHttpResponseDeclaration(value, path, format, allowReference: true, token),
+                references, static (value, path, format, budget, token) =>
+                    ValidateHttpResponseDeclaration(value, path, format, allowReference: true, budget, token),
                 "response", cancellationToken).ConfigureAwait(false);
             if (resolution.Failure is not null) { return resolution.Failure; }
             if (references.Format == "Swagger/2.0")
             {
+                var schemaFailure = await ValidateHttpSchemaAsync(resolution.Target!, references, cancellationToken,
+                    swaggerResponse: true)
+                    .ConfigureAwait(false);
+                if (schemaFailure is not null) { return schemaFailure; }
                 var enumFailure = ValidateSwaggerResponseEnums(resolution.Target!.Value, resolution.Target.Pointer, references.Budget);
                 if (enumFailure is not null) { return enumFailure; }
                 var exampleFailure = ValidateSwaggerResponseExampleProduces(resolution.Target, operation, pointer, references,
@@ -1432,29 +2395,40 @@ public static partial class ApiOperationDocumentResolver
             var response = resolution.Target!;
             var headerFailure = await ValidateEffectiveOpenApiHeadersAsync(response, references, cancellationToken).ConfigureAwait(false);
             if (headerFailure is not null) { return headerFailure; }
-            if (followLinks && response.Value.TryGetProperty("links", out var links))
+            if (followLinks || references.ValidateStandaloneHttpApi)
             {
-                foreach (var link in links.EnumerateObject())
-                {
-                    var target = await ResolveHttpDeclarationAsync(
-                        new ReferenceTarget(response.Document, link.Value, response.Pointer + "/links/" + Escape(link.Name)),
-                        references, ValidateOpenApiLinkDeclaration, "link", cancellationToken).ConfigureAwait(false);
-                    if (target.Failure is not null) { return target.Failure; }
-                    if (target.Target!.Value.TryGetProperty("operationId", out _))
-                    {
-                        references.Work(target.Target.Pointer);
-                        references.OperationIdLinks.Add(target.Target);
-                    }
-                    else
-                    {
-                        var linkFailure = await ValidateOpenApiLinkOperationRefAsync(target.Target, references,
-                            cancellationToken).ConfigureAwait(false);
-                        if (linkFailure is not null) { return linkFailure; }
-                    }
-                }
+                var linkFailure = await ValidateEffectiveOpenApiResponseLinksAsync(response, references,
+                    followOperations: followLinks, cancellationToken).ConfigureAwait(false);
+                if (linkFailure is not null) { return linkFailure; }
             }
             var failure = await ValidateEffectiveOpenApiContentAsync(response, references, cancellationToken).ConfigureAwait(false);
             if (failure is not null) { return failure; }
+        }
+        return null;
+    }
+
+    private static async ValueTask<ApiOperationResolutionResult?> ValidateEffectiveOpenApiResponseLinksAsync(
+        ReferenceTarget response, ReferenceContext references, bool followOperations, CancellationToken cancellationToken)
+    {
+        if (!response.Value.TryGetProperty("links", out var links)) { return null; }
+        foreach (var link in links.EnumerateObject())
+        {
+            var resolution = await ResolveHttpDeclarationAsync(
+                new ReferenceTarget(response.Document, link.Value, response.Pointer + "/links/" + Escape(link.Name)),
+                references, ValidateOpenApiLinkDeclaration, "link", cancellationToken).ConfigureAwait(false);
+            if (resolution.Failure is not null) { return resolution.Failure; }
+            if (!followOperations) { continue; }
+            var target = resolution.Target!;
+            if (target.Value.TryGetProperty("operationId", out _))
+            {
+                references.Work(target.Pointer);
+                references.OperationIdLinks.Add(target);
+            }
+            else if (target.Value.TryGetProperty("operationRef", out _))
+            {
+                var failure = await ValidateOpenApiLinkOperationRefAsync(target, references, cancellationToken).ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+            }
         }
         return null;
     }
@@ -1505,9 +2479,9 @@ public static partial class ApiOperationDocumentResolver
             httpMethod = tokens[^1];
         }
         var metadataFailure = ValidateHttpOperationMetadata(target.Value, target.Pointer, references.Format, httpMethod,
-            cancellationToken);
+            references.Budget, cancellationToken);
         if (metadataFailure is not null) { return metadataFailure; }
-        var serverFailure = ValidateOpenApiServers(target.Value, target.Pointer, references.Format, cancellationToken);
+        var serverFailure = ValidateOpenApiServers(target.Value, target.Pointer, references.Format, references.Budget, cancellationToken);
         if (serverFailure is not null) { return serverFailure; }
         var securityNameFailure = ValidateHttpSecurityNames(target.Value, target.Pointer, references.Root.Root, false,
             cancellationToken);
@@ -1647,11 +2621,247 @@ public static partial class ApiOperationDocumentResolver
                 new ReferenceTarget(location.Document, header.Value, location.Pointer + "/headers/" + Escape(header.Name)),
                 references, ValidateOpenApiHeaderDeclaration, "header", cancellationToken).ConfigureAwait(false);
             if (target.Failure is not null) { return target.Failure; }
-            var resolved = target.Target!;
-            var exampleFailure = await ValidateEffectiveOpenApiExamplesAsync(resolved, references, cancellationToken).ConfigureAwait(false);
-            if (exampleFailure is not null) { return exampleFailure; }
-            var contentFailure = await ValidateEffectiveOpenApiContentAsync(resolved, references, cancellationToken).ConfigureAwait(false);
-            if (contentFailure is not null) { return contentFailure; }
+            var failure = await ValidateEffectiveOpenApiValueAsync(target.Target!, references, cancellationToken).ConfigureAwait(false);
+            if (failure is not null) { return failure; }
+        }
+        return null;
+    }
+
+    private static async ValueTask<ApiOperationResolutionResult?> ValidateEffectiveOpenApiValueAsync(
+        ReferenceTarget value, ReferenceContext references, CancellationToken cancellationToken)
+    {
+        var failure = await ValidateHttpSchemaAsync(value, references, cancellationToken).ConfigureAwait(false);
+        if (failure is not null) { return failure; }
+        failure = await ValidateEffectiveOpenApiExamplesAsync(value, references, cancellationToken).ConfigureAwait(false);
+        return failure ?? await ValidateEffectiveOpenApiContentAsync(value, references, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<ApiOperationResolutionResult?> ValidateReusableHttpMessageDeclarationsAsync(
+        JsonElement root, ReferenceContext references, CancellationToken cancellationToken)
+    {
+        if (references.Format == "Swagger/2.0")
+        {
+            foreach (var collection in new[] { "parameters", "responses" })
+            {
+                if (!root.TryGetProperty(collection, out var declarations)) { continue; }
+                foreach (var entry in declarations.EnumerateObject())
+                {
+                    var path = "$/" + collection + "/" + Escape(entry.Name);
+                    references.Work(path);
+                    var failure = await ValidateHttpSchemaAsync(new ReferenceTarget(references.Root, entry.Value, path),
+                        references, cancellationToken, swaggerResponse: collection == "responses").ConfigureAwait(false);
+                    if (failure is not null) { return failure; }
+                }
+            }
+            return null;
+        }
+        if (!root.TryGetProperty("components", out var components)) { return null; }
+        var activeAliases = new HashSet<(string Document, string Path, bool IsCallback)>();
+        foreach (var collection in new[] { "parameters", "headers", "requestBodies", "responses", "examples", "links", "securitySchemes" })
+        {
+            if (!components.TryGetProperty(collection, out var declarations)) { continue; }
+            foreach (var entry in declarations.EnumerateObject())
+            {
+                var path = "$/components/" + collection + "/" + Escape(entry.Name);
+                references.Work(path);
+                var initial = new ReferenceTarget(references.Root, entry.Value, path);
+                var resolution = collection switch
+                {
+                    "parameters" => await ResolveHttpDeclarationAsync(initial, references,
+                        ValidateOpenApiParameterDeclaration, "parameter", cancellationToken).ConfigureAwait(false),
+                    "headers" => await ResolveHttpDeclarationAsync(initial, references,
+                        ValidateOpenApiHeaderDeclaration, "header", cancellationToken).ConfigureAwait(false),
+                    "responses" => await ResolveHttpDeclarationAsync(initial, references, static (value, pointer, format, budget, token) =>
+                            ValidateHttpResponseDeclaration(value, pointer, format, allowReference: true, budget, token),
+                        "response", cancellationToken).ConfigureAwait(false),
+                    "examples" => await ResolveHttpDeclarationAsync(initial, references,
+                        ValidateOpenApiExampleDeclaration, "example", cancellationToken).ConfigureAwait(false),
+                    "links" => await ResolveHttpDeclarationAsync(initial, references,
+                        ValidateOpenApiLinkDeclaration, "link", cancellationToken).ConfigureAwait(false),
+                    "securitySchemes" => await ResolveHttpDeclarationAsync(initial, references,
+                        ValidateHttpSecurityScheme, "security scheme", cancellationToken).ConfigureAwait(false),
+                    _ => await ResolveHttpDeclarationAsync(initial, references,
+                        ValidateOpenApiRequestBodyDeclaration, "request body", cancellationToken).ConfigureAwait(false)
+                };
+                if (resolution.Failure is not null) { return resolution.Failure; }
+                if (collection is "examples" or "links" or "securitySchemes") { continue; }
+                var target = resolution.Target!;
+                var failure = await ValidateEffectiveOpenApiValueAsync(target, references, cancellationToken).ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+                if (collection == "requestBodies")
+                {
+                    failure = await ValidateEffectiveOpenApiRequestEncodingsAsync(target, references, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (failure is not null) { return failure; }
+                }
+                else if (collection == "responses")
+                {
+                    failure = await ValidateEffectiveOpenApiHeadersAsync(target, references, cancellationToken).ConfigureAwait(false);
+                    if (failure is not null) { return failure; }
+                    failure = await ValidateEffectiveOpenApiResponseLinksAsync(target, references, followOperations: false,
+                        cancellationToken).ConfigureAwait(false);
+                    if (failure is not null) { return failure; }
+                }
+            }
+        }
+        if (components.TryGetProperty("pathItems", out var pathItems))
+        {
+            foreach (var item in pathItems.EnumerateObject())
+            {
+                var failure = await CheckPathAsync(item.Value, references.Root, "$/components/pathItems/" + Escape(item.Name), 0)
+                    .ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+            }
+        }
+        if (components.TryGetProperty("callbacks", out var callbacks))
+        {
+            foreach (var callback in callbacks.EnumerateObject())
+            {
+                var path = "$/components/callbacks/" + Escape(callback.Name);
+                var failure = await CheckCallbackAsync(callback.Value, references.Root, path, 0).ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+            }
+        }
+        return null;
+
+        async ValueTask<ApiOperationResolutionResult?> CheckCallbackAsync(JsonElement callback, ReferencedDocument source,
+            string path, int depth)
+        {
+            references.Work(path);
+            if (depth > Math.Min(Capabilities.MaxReferenceDepth, references.Budget.Options.MaxDepth))
+            {
+                return Failure(ApiOperationResolutionStatus.Indeterminate, "limit.reference_depth",
+                    "The inline callback nesting limit was exceeded.", path);
+            }
+            if (callback.ValueKind != JsonValueKind.Object)
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, "document.callback",
+                    "An OpenAPI callback must be a Callback or Reference Object.", path);
+            }
+            if (depth > 0 && ValidateReusableCallback(callback, path, references.Format, references.Budget,
+                validateOperations: true, cancellationToken) is { } invalidCallback)
+            {
+                return invalidCallback;
+            }
+            if (callback.TryGetProperty("$ref", out var reference))
+            {
+                return await CheckAliasAsync(reference, source, path, depth, isCallback: true).ConfigureAwait(false);
+            }
+            foreach (var item in callback.EnumerateObject())
+            {
+                if (item.Name.StartsWith("x-", StringComparison.Ordinal)) { continue; }
+                var failure = await CheckPathAsync(item.Value, source, path + "/" + Escape(item.Name), depth).ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+            }
+            return null;
+        }
+
+        async ValueTask<ApiOperationResolutionResult?> CheckPathAsync(JsonElement item, ReferencedDocument source,
+            string path, int depth, HashSet<string>? aliasFields = null)
+        {
+            references.Work(path);
+            var hasReference = item.TryGetProperty("$ref", out var reference);
+            if (hasReference || aliasFields is not null)
+            {
+                aliasFields ??= new(StringComparer.Ordinal);
+                var conflict = CheckAliasedPathItemFields(item, path, aliasFields, references);
+                if (conflict is not null) { return conflict; }
+            }
+            var failure = ValidateOpenApiServers(item, path, references.Format, references.Budget, cancellationToken) ??
+                ValidateOpenApiParameters(item, path, references.Format, references.Budget, cancellationToken);
+            if (failure is not null) { return failure; }
+            failure = await ValidateEffectiveOpenApiParametersAsync(item, source, path, references, cancellationToken)
+                .ConfigureAwait(false);
+            if (failure is not null) { return failure; }
+            if (hasReference)
+            {
+                failure = await CheckAliasAsync(reference, source, path, depth, isCallback: false, aliasFields)
+                    .ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+            }
+            foreach (var method in s_methods)
+            {
+                if (!item.TryGetProperty(method, out var operation)) { continue; }
+                var operationPath = path + "/" + method;
+                references.Work(operationPath);
+                failure = ValidateHttpSecurityNames(operation, operationPath, root, swagger: false, cancellationToken);
+                if (failure is not null) { return failure; }
+                failure = await ValidateEffectiveHttpSecurityAsync(operation, operationPath, references, cancellationToken)
+                    .ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+                failure = await ValidateEffectiveHttpDeclarationsAsync(operation, source, operationPath, method,
+                    references, cancellationToken, followLinks: false).ConfigureAwait(false);
+                if (failure is not null) { return failure; }
+                if (!operation.TryGetProperty("callbacks", out var nested)) { continue; }
+                foreach (var callback in nested.EnumerateObject())
+                {
+                    if (callback.Name.StartsWith("x-", StringComparison.Ordinal)) { continue; }
+                    failure = await CheckCallbackAsync(callback.Value, source,
+                        operationPath + "/callbacks/" + Escape(callback.Name), depth + 1)
+                        .ConfigureAwait(false);
+                    if (failure is not null) { return failure; }
+                }
+            }
+            return null;
+        }
+
+        async ValueTask<ApiOperationResolutionResult?> CheckAliasAsync(JsonElement reference, ReferencedDocument source,
+            string path, int depth, bool isCallback, HashSet<string>? aliasFields = null)
+        {
+            var text = reference.GetString()!;
+            var referencePath = path + "/$ref";
+            if (depth >= Math.Min(Capabilities.MaxReferenceDepth, references.Budget.Options.MaxDepth))
+            {
+                return Failure(ApiOperationResolutionStatus.Indeterminate, "limit.reference_depth",
+                    "The reusable OpenAPI alias depth limit was exceeded.", referencePath);
+            }
+            var identity = (source.Identity, path, isCallback);
+            if (!activeAliases.Add(identity))
+            {
+                return Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.cycle",
+                    "A reusable OpenAPI alias contains a cycle.", referencePath);
+            }
+            try
+            {
+                var resolution = await references.ResolveAsync(source, text, referencePath, cancellationToken)
+                    .ConfigureAwait(false);
+                if (resolution.Failure is not null) { return resolution.Failure; }
+                var target = resolution.Target!;
+                if (isCallback)
+                {
+                    return await CheckCallbackAsync(target.Value, target.Document, target.Pointer, depth + 1).ConfigureAwait(false);
+                }
+                if (target.Value.ValueKind != JsonValueKind.Object)
+                {
+                    return Failure(ApiOperationResolutionStatus.Invalid, "document.path_item",
+                        "A Path Item reference target must be an object.", target.Pointer);
+                }
+                var failure = ValidateHttpPathItemMetadata(target.Value, target.Pointer, references.Format,
+                    references.Budget, cancellationToken) ?? ValidateReusablePathOperations(target.Value, target.Pointer,
+                    references.Format, references.Budget, cancellationToken);
+                return failure ?? await CheckPathAsync(target.Value, target.Document, target.Pointer, depth + 1, aliasFields)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                activeAliases.Remove(identity);
+            }
+        }
+    }
+
+    private static ApiOperationResolutionResult? CheckAliasedPathItemFields(JsonElement item, string path,
+        HashSet<string> fields, ReferenceContext references)
+    {
+        foreach (var member in item.EnumerateObject())
+        {
+            if (member.NameEquals("$ref") || member.Name.StartsWith("x-", StringComparison.Ordinal)) { continue; }
+            references.Work(path);
+            if (!fields.Add(member.Name))
+            {
+                return Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.path_item_conflict",
+                    "A containing and referenced Path Item both declare this field; their combination is undefined.",
+                    path + "/" + Escape(member.Name));
+            }
         }
         return null;
     }
@@ -1664,11 +2874,166 @@ public static partial class ApiOperationDocumentResolver
         {
             var pointer = location.Pointer + "/content/" + Escape(media.Name);
             references.Work(pointer);
-            var failure = await ValidateEffectiveOpenApiExamplesAsync(
-                new ReferenceTarget(location.Document, media.Value, pointer), references, cancellationToken).ConfigureAwait(false);
+            var target = new ReferenceTarget(location.Document, media.Value, pointer);
+            var schemaFailure = await ValidateHttpSchemaAsync(target, references, cancellationToken).ConfigureAwait(false);
+            if (schemaFailure is not null) { return schemaFailure; }
+            var failure = await ValidateEffectiveOpenApiExamplesAsync(target, references, cancellationToken).ConfigureAwait(false);
             if (failure is not null) { return failure; }
         }
         return null;
+    }
+
+    private static ValueTask<ApiOperationResolutionResult?> ValidateHttpSchemaAsync(
+        ReferenceTarget owner, ReferenceContext references, CancellationToken cancellationToken, bool swaggerResponse = false)
+    {
+        if (!owner.Value.TryGetProperty("schema", out var schema))
+        {
+            return ValueTask.FromResult<ApiOperationResolutionResult?>(null);
+        }
+        if (references.Format == "OpenAPI/3.1")
+        {
+            return ValueTask.FromResult(ValidateOpenApi31Schema(schema, owner.Pointer + "/schema", owner.Document.Root,
+                owner.Document.Uri, references.Budget, references.OpenApi31Schemas, followComponentPointers: true));
+        }
+
+        return ValidateLegacyHttpSchemaAsync(schema, owner.Document, owner.Pointer + "/schema", references,
+            cancellationToken, swaggerResponse);
+    }
+
+    private static async ValueTask<ApiOperationResolutionResult?> ValidateLegacyHttpSchemaAsync(JsonElement schema,
+        ReferencedDocument source, string pointer, ReferenceContext references, CancellationToken cancellationToken,
+        bool swaggerResponse = false)
+    {
+        var swagger = references.Format == "Swagger/2.0";
+        var checkedSchemas = new HashSet<(string Document, string Pointer, bool AllowSwaggerFile)>();
+        var pending = new Stack<LegacySchemaNode>();
+        List<LegacySchemaNode>? discriminators = null;
+        pending.Push(new(source, schema, pointer, 1));
+        while (pending.TryPop(out var node))
+        {
+            var document = node.Document;
+            var value = node.Value;
+            var path = node.Pointer;
+            var allowSwaggerFile = swaggerResponse && node.Depth == 1;
+            HashSet<(string Document, string Pointer)>? aliases = null;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                references.Work(path);
+                var location = (document.Identity, path);
+                var schemaLocation = (document.Identity, path, allowSwaggerFile);
+                if (checkedSchemas.Contains(schemaLocation)) { break; }
+                if (value.ValueKind != JsonValueKind.Object || path == "$" &&
+                    (document.IsRoot || value.TryGetProperty("openapi", out _) || value.TryGetProperty("swagger", out _)))
+                {
+                    return Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                        "A legacy schema position must contain a Schema or Reference Object.", path);
+                }
+                var invalid = ValidateSchemaDialectDeclaration(value, path, references.Format);
+                if (invalid is not null) { return invalid; }
+                if (!value.TryGetProperty("$ref", out var reference))
+                {
+                    references.Budget.Node(node.Depth, path);
+                    checkedSchemas.Add(schemaLocation);
+                    var concrete = new LegacySchemaNode(document, value, path, node.Depth);
+                    invalid = EnqueueLegacySchemaChildren(concrete, swagger, references, pending,
+                        allowSwaggerFile);
+                    if (invalid is not null) { return invalid; }
+                    if (swagger && references.ResolveLegacySchemas && value.TryGetProperty("discriminator", out _))
+                    {
+                        (discriminators ??= []).Add(concrete);
+                    }
+                    break;
+                }
+                var link = reference.GetString()!;
+                if (!link.StartsWith('#') && !references.ResolveLegacySchemas) { break; }
+                aliases ??= [];
+                if (!aliases.Add(location))
+                {
+                    return Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.cycle",
+                        "A Schema reference chain loops without reaching a Schema Object.", path + "/$ref");
+                }
+                if (aliases.Count > Math.Min(Capabilities.MaxReferenceDepth, references.Budget.Options.MaxDepth))
+                {
+                    return Failure(ApiOperationResolutionStatus.Indeterminate, "limit.reference_depth",
+                        "The Schema reference-chain depth limit was exceeded.", path + "/$ref");
+                }
+                var resolution = await references.ResolveAsync(document, link, path + "/$ref", cancellationToken)
+                    .ConfigureAwait(false);
+                if (resolution.Failure is not null) { return resolution.Failure; }
+                var target = resolution.Target!;
+                document = target.Document;
+                value = target.Value;
+                path = target.Pointer;
+            }
+        }
+        if (discriminators is not null)
+        {
+            foreach (var discriminator in discriminators)
+            {
+                var invalid = await ValidateSwaggerDiscriminatorAsync(discriminator, references, cancellationToken)
+                    .ConfigureAwait(false);
+                if (invalid is not null) { return invalid; }
+            }
+        }
+        return null;
+    }
+
+    private readonly record struct LegacySchemaNode(ReferencedDocument Document, JsonElement Value, string Pointer, int Depth);
+
+    private static ApiOperationResolutionResult? EnqueueLegacySchemaChildren(LegacySchemaNode schema, bool swagger,
+        ReferenceContext references, Stack<LegacySchemaNode> pending, bool allowSwaggerFile)
+    {
+        foreach (var member in schema.Value.EnumerateObject())
+        {
+            references.Work(schema.Pointer);
+            var path = schema.Pointer + "/" + Escape(member.Name);
+            var value = member.Value;
+            if (references.ResolveLegacySchemas)
+            {
+                var failure = ValidateLegacySchemaKeyword(member, path, swagger, allowSwaggerFile, references.Budget);
+                if (failure is not null) { return failure; }
+            }
+            switch (member.Name)
+            {
+                case "properties":
+                    if (value.ValueKind != JsonValueKind.Object) { return InvalidChild(path, "an object of schemas"); }
+                    foreach (var property in value.EnumerateObject())
+                    {
+                        references.Work(path);
+                        pending.Push(new(schema.Document, property.Value, path + "/" + Escape(property.Name), schema.Depth + 1));
+                    }
+                    break;
+                case "additionalProperties" when value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                    break;
+                case "additionalProperties":
+                case "items" when !swagger || value.ValueKind != JsonValueKind.Array:
+                case "not" when !swagger:
+                    pending.Push(new(schema.Document, value, path, schema.Depth + 1));
+                    break;
+                case "items":
+                case "allOf":
+                case "anyOf" or "oneOf" when !swagger:
+                    if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() == 0)
+                    {
+                        return InvalidChild(path, "a nonempty array of schemas");
+                    }
+                    for (var index = value.GetArrayLength() - 1; index >= 0; index--)
+                    {
+                        references.Work(path);
+                        pending.Push(new(schema.Document, value[index],
+                            path + "/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture), schema.Depth + 1));
+                    }
+                    break;
+            }
+        }
+        return references.ResolveLegacySchemas
+            ? ValidateLegacySchemaKeywordRelationships(schema.Value, schema.Pointer, swagger, references.Budget)
+            : null;
+
+        static ApiOperationResolutionResult InvalidChild(string path, string expected) =>
+            Failure(ApiOperationResolutionStatus.Invalid, "document.schema_reference",
+                "The legacy schema keyword requires " + expected + ".", path);
     }
 
     private static async ValueTask<ApiOperationResolutionResult?> ValidateEffectiveOpenApiExamplesAsync(
@@ -1687,14 +3052,14 @@ public static partial class ApiOperationDocumentResolver
 
     private static async ValueTask<ReferenceTargetResolution> ResolveHttpDeclarationAsync(
         ReferenceTarget location, ReferenceContext references,
-        Func<JsonElement, string, string, CancellationToken, ApiOperationResolutionResult?> validate,
+        Func<JsonElement, string, string, ValidationContext, CancellationToken, ApiOperationResolutionResult?> validate,
         string kind, CancellationToken cancellationToken)
     {
         var active = new HashSet<string>(StringComparer.Ordinal);
         while (true)
         {
             references.Work(location.Pointer);
-            var failure = validate(location.Value, location.Pointer, references.Format, cancellationToken);
+            var failure = validate(location.Value, location.Pointer, references.Format, references.Budget, cancellationToken);
             if (failure is not null) { return ReferenceTargetResolution.Failed(failure); }
             if (!location.Value.TryGetProperty("$ref", out var reference))
             {
@@ -1705,7 +3070,7 @@ public static partial class ApiOperationDocumentResolver
                 return ReferenceTargetResolution.Failed(Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.cycle",
                     $"A {kind} reference cycle prevents operation selection.", location.Pointer + "/$ref"));
             }
-            if (active.Count > Capabilities.MaxReferenceDepth)
+            if (active.Count > Math.Min(Capabilities.MaxReferenceDepth, references.Budget.Options.MaxDepth))
             {
                 return ReferenceTargetResolution.Failed(Failure(ApiOperationResolutionStatus.Indeterminate, "limit.reference_depth",
                     $"The {kind} reference-chain depth limit was exceeded.", location.Pointer + "/$ref"));
@@ -1717,7 +3082,8 @@ public static partial class ApiOperationDocumentResolver
         }
     }
 
-    private static ApiOperationResolutionResult? ValidateHttpDocumentationShapes(JsonElement value, string pointer)
+    private static ApiOperationResolutionResult? ValidateHttpDocumentationShapes(JsonElement value, string pointer,
+        ValidationContext budget)
     {
         if (!value.TryGetProperty("externalDocs", out var documentation)) { return null; }
         var path = pointer + "/externalDocs";
@@ -1741,6 +3107,23 @@ public static partial class ApiOperationDocumentResolver
         {
             return Failure(ApiOperationResolutionStatus.Invalid, "document.external_docs_description",
                 "An External Documentation Object description must be a string.", path + "/description");
+        }
+        return ValidateHttpMetadataMembers(documentation, path, ["url", "description"], budget);
+    }
+
+    private static ApiOperationResolutionResult? ValidateHttpMetadataMembers(JsonElement value, string path,
+        ReadOnlySpan<string> allowed, ValidationContext budget, string code = "document.unknown_member")
+    {
+        foreach (var member in value.EnumerateObject())
+        {
+            var name = member.Name;
+            budget.Work(1L + name.Length, path);
+            if (!name.StartsWith("x-", StringComparison.Ordinal) && !allowed.Contains(name))
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, code,
+                    "This metadata object accepts only declared fields and x- specification extensions.",
+                    path + "/" + Escape(name));
+            }
         }
         return null;
     }
@@ -1829,7 +3212,8 @@ public static partial class ApiOperationDocumentResolver
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SwaggerBasePath();
 
-    private static ApiOperationResolutionResult? ValidateHttpRootTags(JsonElement root, CancellationToken cancellationToken)
+    private static ApiOperationResolutionResult? ValidateHttpRootTags(JsonElement root, ValidationContext budget,
+        CancellationToken cancellationToken)
     {
         if (!root.TryGetProperty("tags", out var tags)) { return null; }
         if (tags.ValueKind != JsonValueKind.Array)
@@ -1858,8 +3242,10 @@ public static partial class ApiOperationDocumentResolver
                 return Failure(ApiOperationResolutionStatus.Invalid, "document.tag_description",
                     "A Tag Object description must be a string.", path + "/description");
             }
-            var documentationFailure = ValidateHttpDocumentationShapes(tag, path);
+            var documentationFailure = ValidateHttpDocumentationShapes(tag, path, budget);
             if (documentationFailure is not null) { return documentationFailure; }
+            var unknownMember = ValidateHttpMetadataMembers(tag, path, ["name", "description", "externalDocs"], budget);
+            if (unknownMember is not null) { return unknownMember; }
             if (!names.Add(name.GetString()!))
             {
                 return Failure(ApiOperationResolutionStatus.Invalid, "document.tag_duplicate",
@@ -1916,8 +3302,12 @@ public static partial class ApiOperationDocumentResolver
     }
 
     private static ApiOperationResolutionResult? ValidateHttpSecurityScheme(JsonElement scheme, string pointer,
-        string format, CancellationToken cancellationToken)
+        string format, ValidationContext budget, CancellationToken cancellationToken)
     {
+        if (scheme.ValueKind != JsonValueKind.Object)
+        {
+            return InvalidSecurityScheme("A referenced security scheme must be an object.", pointer);
+        }
         var swagger = format == "Swagger/2.0";
         if (!swagger && scheme.TryGetProperty("$ref", out _))
         {
@@ -1948,7 +3338,8 @@ public static partial class ApiOperationDocumentResolver
                     return InvalidHttpHeaderName(pointer + "/name");
                 }
                 return location is "query" or "header" || !swagger && location == "cookie"
-                    ? null : InvalidSecurityScheme("The API key location is not declared by the selected API format.", pointer + "/in");
+                    ? ValidateMembers(["type", "description", "name", "in"])
+                    : InvalidSecurityScheme("The API key location is not declared by the selected API format.", pointer + "/in");
             case "http":
                 failure = ValidateSecurityString(scheme, "scheme", pointer, required: true);
                 if (failure is not null) { return failure; }
@@ -1958,10 +3349,13 @@ public static partial class ApiOperationDocumentResolver
                         pointer + "/scheme");
                 }
                 return string.Equals(scheme.GetProperty("scheme").GetString(), "bearer", StringComparison.OrdinalIgnoreCase)
-                    ? ValidateSecurityString(scheme, "bearerFormat", pointer, required: false) : null;
+                    ? ValidateSecurityString(scheme, "bearerFormat", pointer, required: false) ??
+                        ValidateMembers(["type", "description", "scheme", "bearerFormat"])
+                    : ValidateMembers(["type", "description", "scheme"]);
             case "openIdConnect":
                 return ValidateSecurityString(scheme, "openIdConnectUrl", pointer, required: true) ??
-                    ValidateSecurityUri(scheme, "openIdConnectUrl", pointer);
+                    ValidateSecurityUri(scheme, "openIdConnectUrl", pointer) ??
+                    ValidateMembers(["type", "description", "openIdConnectUrl"]);
             case "oauth2":
                 if (swagger)
                 {
@@ -1972,32 +3366,44 @@ public static partial class ApiOperationDocumentResolver
                     {
                         return InvalidSecurityScheme("The Swagger OAuth flow is not a declared flow name.", pointer + "/flow");
                     }
-                    return ValidateHttpOAuthFlow(scheme, pointer, flow, swagger, cancellationToken);
+                    return ValidateHttpOAuthFlow(scheme, pointer, flow, swagger, budget, cancellationToken) ??
+                        ValidateMembers(flow switch
+                        {
+                            "implicit" => ["type", "description", "flow", "scopes", "authorizationUrl"],
+                            "accessCode" => ["type", "description", "flow", "scopes", "authorizationUrl", "tokenUrl"],
+                            _ => ["type", "description", "flow", "scopes", "tokenUrl"]
+                        });
                 }
                 if (!scheme.TryGetProperty("flows", out var flows) || flows.ValueKind != JsonValueKind.Object)
                 {
                     return InvalidSecurityScheme("An OAuth security scheme requires a flows object.", pointer + "/flows");
                 }
+                failure = ValidateHttpMetadataMembers(flows, pointer + "/flows",
+                    ["implicit", "password", "clientCredentials", "authorizationCode"], budget, "document.security_scheme");
+                if (failure is not null) { return failure; }
                 foreach (var flow in flows.EnumerateObject())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (flow.Name is not ("implicit" or "password" or "clientCredentials" or "authorizationCode")) { continue; }
+                    if (flow.Name.StartsWith("x-", StringComparison.Ordinal)) { continue; }
                     var flowPointer = pointer + "/flows/" + Escape(flow.Name);
                     if (flow.Value.ValueKind != JsonValueKind.Object)
                     {
                         return InvalidSecurityScheme("An OAuth flow declaration must be an object.", flowPointer);
                     }
-                    failure = ValidateHttpOAuthFlow(flow.Value, flowPointer, flow.Name, swagger, cancellationToken);
+                    failure = ValidateHttpOAuthFlow(flow.Value, flowPointer, flow.Name, swagger, budget, cancellationToken);
                     if (failure is not null) { return failure; }
                 }
-                return null;
+                return ValidateMembers(["type", "description", "flows"]);
             default:
-                return null;
+                return ValidateMembers(["type", "description"]);
         }
+
+        ApiOperationResolutionResult? ValidateMembers(ReadOnlySpan<string> allowed) =>
+            ValidateHttpMetadataMembers(scheme, pointer, allowed, budget, "document.security_scheme");
     }
 
     private static ApiOperationResolutionResult? ValidateHttpOAuthFlow(JsonElement value, string pointer,
-        string flow, bool swagger, CancellationToken cancellationToken)
+        string flow, bool swagger, ValidationContext budget, CancellationToken cancellationToken)
     {
         var failure = ValidateSecurityString(value, "authorizationUrl", pointer,
             required: flow is "implicit" or "accessCode" or "authorizationCode") ??
@@ -2005,6 +3411,13 @@ public static partial class ApiOperationDocumentResolver
         if (failure is not null) { return failure; }
         if (!swagger)
         {
+            failure = ValidateHttpMetadataMembers(value, pointer, flow switch
+            {
+                "implicit" => ["authorizationUrl", "refreshUrl", "scopes"],
+                "authorizationCode" => ["authorizationUrl", "tokenUrl", "refreshUrl", "scopes"],
+                _ => ["tokenUrl", "refreshUrl", "scopes"]
+            }, budget, "document.security_scheme");
+            if (failure is not null) { return failure; }
             failure = ValidateSecurityString(value, "refreshUrl", pointer, required: false);
             if (failure is not null) { return failure; }
             foreach (var field in new[] { "authorizationUrl", "tokenUrl", "refreshUrl" })
@@ -2099,39 +3512,11 @@ public static partial class ApiOperationDocumentResolver
             {
                 references.Work(pointer);
                 var scheme = schemes.GetProperty(name.Name);
-                var source = references.Root;
                 var schemePointer = (swagger ? "$/securityDefinitions/" : "$/components/securitySchemes/") + Escape(name.Name);
-                var active = new HashSet<string>(StringComparer.Ordinal);
-                while (true)
-                {
-                    references.Work(schemePointer);
-                    if (scheme.ValueKind != JsonValueKind.Object)
-                    {
-                        return InvalidSecurityScheme("A referenced security scheme must be an object.", schemePointer);
-                    }
-                    if (swagger || !scheme.TryGetProperty("$ref", out var reference)) { break; }
-                    var referenceFailure = ValidateHttpSecurityScheme(scheme, schemePointer, references.Format, cancellationToken);
-                    if (referenceFailure is not null) { return referenceFailure; }
-                    if (!active.Add(source.Identity + "#" + schemePointer))
-                    {
-                        return Failure(ApiOperationResolutionStatus.Indeterminate, "dependency.cycle",
-                            "A security scheme reference cycle prevents operation selection.", schemePointer + "/$ref");
-                    }
-                    if (active.Count > Capabilities.MaxReferenceDepth)
-                    {
-                        return Failure(ApiOperationResolutionStatus.Indeterminate, "limit.reference_depth",
-                            "The security scheme reference-chain depth limit was exceeded.", schemePointer + "/$ref");
-                    }
-                    var target = await references.ResolveAsync(source, reference.GetString()!, schemePointer + "/$ref",
-                        cancellationToken).ConfigureAwait(false);
-                    if (target.Failure is not null) { return target.Failure; }
-                    var resolved = target.Target!;
-                    scheme = resolved.Value;
-                    source = resolved.Document;
-                    schemePointer = resolved.Pointer;
-                }
-                var failure = ValidateHttpSecurityScheme(scheme, schemePointer, references.Format, cancellationToken);
-                if (failure is not null) { return failure; }
+                var resolution = await ResolveHttpDeclarationAsync(new ReferenceTarget(references.Root, scheme, schemePointer),
+                    references, ValidateHttpSecurityScheme, "security scheme", cancellationToken).ConfigureAwait(false);
+                if (resolution.Failure is not null) { return resolution.Failure; }
+                scheme = resolution.Target!.Value;
                 var type = scheme.GetProperty("type").GetString();
                 if (references.Format != "OpenAPI/3.1" && type is not ("oauth2" or "openIdConnect") &&
                     name.Value.GetArrayLength() != 0)
@@ -2163,12 +3548,9 @@ public static partial class ApiOperationDocumentResolver
                     "A Callback Object or reference target must be an object.", pointer);
             }
             if (!callback.TryGetProperty("$ref", out var reference)) { break; }
-            if (reference.ValueKind != JsonValueKind.String)
-            {
-                return Failure(ApiOperationResolutionStatus.Invalid, "dependency.callback",
-                    "A Callback reference must be a string.", pointer + "/$ref");
-            }
-            if (referencePath.Count >= Capabilities.MaxReferenceDepth)
+            var referenceFailure = ValidateCallbackReferenceMetadata(callback, reference, pointer, references.Format);
+            if (referenceFailure is not null) { return referenceFailure; }
+            if (referencePath.Count >= Math.Min(Capabilities.MaxReferenceDepth, references.Budget.Options.MaxDepth))
             {
                 return Failure(ApiOperationResolutionStatus.Indeterminate, "limit.reference_depth",
                     "The Callback reference-chain depth limit was exceeded.", pointer + "/$ref");
@@ -2202,6 +3584,88 @@ public static partial class ApiOperationDocumentResolver
                 var failure = await CollectOperationMatchesAsync(operation, operationId, true, matches, operationCounts,
                     references, budget, active, depth, cancellationToken, followLinks).ConfigureAwait(false);
                 if (failure is not null) { return failure; }
+            }
+        }
+        return null;
+    }
+
+    private static ApiOperationResolutionResult? ValidateReusablePathOperations(JsonElement pathItem, string pointer,
+        string format, ValidationContext budget, CancellationToken cancellationToken)
+    {
+        foreach (var method in s_methods)
+        {
+            if (!pathItem.TryGetProperty(method, out var operation)) { continue; }
+            var path = pointer + "/" + method;
+            budget.Work(path: path);
+            if (operation.ValueKind != JsonValueKind.Object)
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, "document.operation",
+                    "An HTTP method entry must be an Operation Object.", path);
+            }
+            var failure = ValidateHttpOperationMetadata(operation, path, format, method, budget, cancellationToken) ??
+                ValidateOpenApiServers(operation, path, format, budget, cancellationToken);
+            if (failure is not null) { return failure; }
+            if (format == "OpenAPI/3.0" && !operation.TryGetProperty("responses", out _))
+            {
+                return InvalidHttpResponse("An operation requires a Responses Object.", path + "/responses");
+            }
+        }
+        return null;
+    }
+
+    private static ApiOperationResolutionResult? ValidateReusableCallback(JsonElement callback, string pointer,
+        string format, ValidationContext budget, bool validateOperations, CancellationToken cancellationToken)
+    {
+        if (callback.TryGetProperty("$ref", out var reference))
+        {
+            var failure = ValidateCallbackReferenceMetadata(callback, reference, pointer, format);
+            if (failure is not null) { return failure; }
+            var text = reference.GetString()!;
+            var referencePath = pointer + "/$ref";
+            budget.Work(text.Length, referencePath);
+            return IsHttpMetadataUriReference(text) ? null : Failure(ApiOperationResolutionStatus.Invalid,
+                "dependency.callback", "A Callback reference must be a valid URI reference.", referencePath);
+        }
+        foreach (var member in callback.EnumerateObject())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (member.Name.StartsWith("x-", StringComparison.Ordinal)) { continue; }
+            var path = pointer + "/" + Escape(member.Name);
+            budget.Work(1L + member.Name.Length, path);
+            if (!IsCallbackExpression(member.Name)) { return InvalidCallbackExpression(path); }
+            if (member.Value.ValueKind != JsonValueKind.Object)
+            {
+                return Failure(ApiOperationResolutionStatus.Invalid, "document.path_item",
+                    "A Callback expression must map to a Path Item Object.", path);
+            }
+            var failure = ValidateHttpPathItemMetadata(member.Value, path, format, budget, cancellationToken);
+            if (failure is not null) { return failure; }
+            if (validateOperations &&
+                ValidateReusablePathOperations(member.Value, path, format, budget, cancellationToken) is { } invalidOperation)
+            {
+                return invalidOperation;
+            }
+        }
+        return null;
+    }
+
+    private static ApiOperationResolutionResult? ValidateCallbackReferenceMetadata(JsonElement callback,
+        JsonElement reference, string pointer, string format)
+    {
+        if (reference.ValueKind != JsonValueKind.String)
+        {
+            return Failure(ApiOperationResolutionStatus.Invalid, "dependency.callback",
+                "A Callback reference must be a string.", pointer + "/$ref");
+        }
+        if (format == "OpenAPI/3.1")
+        {
+            foreach (var field in new[] { "summary", "description" })
+            {
+                if (callback.TryGetProperty(field, out var metadata) && metadata.ValueKind != JsonValueKind.String)
+                {
+                    return Failure(ApiOperationResolutionStatus.Invalid, "dependency.callback",
+                        "OpenAPI 3.1 Callback Reference Object metadata must be strings.", pointer + "/" + field);
+                }
             }
         }
         return null;

@@ -99,7 +99,8 @@ public static partial class RegistryDomainRules
 
     private static MediaTypeHeaderValue ParseContentType(string value, string path)
     {
-        if (!MediaTypeHeaderValue.TryParse(value, out var parsed) || parsed.MediaType is null ||
+        if (!MediaTypeHeaderValue.TryParse(value, out var parsed) ||
+            parsed.MediaType is not { } mediaType || mediaType.Contains('*') ||
             parsed.Parameters.Any(static parameter => parameter.Value is null))
         {
             throw Invalid("The Message content type must be a valid media type with valid parameters.", path);
@@ -107,7 +108,7 @@ public static partial class RegistryDomainRules
         return parsed;
     }
 
-    private static bool SameContentType(MediaTypeHeaderValue left, MediaTypeHeaderValue right)
+    internal static bool SameContentType(MediaTypeHeaderValue left, MediaTypeHeaderValue right)
     {
         if (!string.Equals(left.MediaType, right.MediaType, StringComparison.OrdinalIgnoreCase) ||
             left.Parameters.Count != right.Parameters.Count)
@@ -125,7 +126,7 @@ public static partial class RegistryDomainRules
         contentType.Parameters.Select(static parameter =>
             new KeyValuePair<string, string>(parameter.Name,
                 string.Equals(parameter.Name, "charset", StringComparison.OrdinalIgnoreCase)
-                    ? ParameterValue(parameter.Value!).ToUpperInvariant()
+                    ? AsciiCase.ToUpper(ParameterValue(parameter.Value!))
                     : ParameterValue(parameter.Value!)))
             .OrderBy(static parameter => parameter.Key, StringComparer.OrdinalIgnoreCase)
             .ThenBy(static parameter => parameter.Value, StringComparer.Ordinal);

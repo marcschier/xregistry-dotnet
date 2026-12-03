@@ -11,6 +11,18 @@ public static partial class RegistryDomainRules
     /// <summary>The model-compatible-with identity of the Web of Things Registry draft.</summary>
     public const string WotModelUri = "https://xregistry.io/xreg/domains/wot/specs/model.json";
 
+    internal static bool HasWotTd11Context(JsonElement document)
+    {
+        const string required = "https://www.w3.org/2022/wot/td/v1.1";
+        if (document.ValueKind != JsonValueKind.Object || !document.TryGetProperty("@context", out var context))
+        {
+            return false;
+        }
+        return context.ValueKind == JsonValueKind.String ? context.ValueEquals(required) :
+            context.ValueKind == JsonValueKind.Array &&
+            context.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.ValueEquals(required));
+    }
+
     /// <summary>Checks the common selectors of completed Message Group metadata.</summary>
     public static void ValidateMessageGroupMetadata(JsonElement group, CancellationToken cancellationToken = default)
     {
@@ -114,6 +126,13 @@ public static partial class RegistryDomainRules
             {
                 Scalar("uri", member.Value, At("/deprecated", member.Name), cancellationToken);
             }
+        }
+
+        if (deprecated.TryGetProperty("effective", out var effective) && effective.ValueKind == JsonValueKind.String &&
+            deprecated.TryGetProperty("removal", out var removal) && removal.ValueKind == JsonValueKind.String)
+        {
+            RegistryMetadataValidator.ValidateSystemDeprecationRange(
+                effective.GetString()!, removal.GetString()!, cancellationToken: cancellationToken);
         }
     }
 
@@ -260,11 +279,7 @@ public static partial class RegistryDomainRules
         {
             return false;
         }
-        var selected = value.GetString();
-        return string.Equals(name, "protocol", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(expected, "HTTP", StringComparison.OrdinalIgnoreCase)
-            ? HttpProtocolSemantics.IsHttp(selected)
-            : string.Equals(selected, expected, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool TryObject(JsonElement metadata, string name, out JsonElement value) =>

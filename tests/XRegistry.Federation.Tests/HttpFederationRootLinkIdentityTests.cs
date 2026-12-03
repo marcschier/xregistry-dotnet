@@ -1,0 +1,289 @@
+// Copyright (c) 2026 xregistry-dotnet contributors.
+// SPDX-License-Identifier: MIT
+
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using TUnit.Assertions;
+using TUnit.Core;
+using static XRegistry.Federation.Tests.HttpFederationReadSourceTests;
+
+namespace XRegistry.Federation.Tests;
+
+public class HttpFederationRootLinkIdentityTests
+{
+    [Test]
+    [Arguments("127.1", false)]
+    [Arguments("127.1", true)]
+    [Arguments("2130706433", false)]
+    [Arguments("2130706433", true)]
+    [Arguments("0x7f000001", false)]
+    [Arguments("0x7f000001", true)]
+    [Arguments("0177.0.0.1", false)]
+    [Arguments("0177.0.0.1", true)]
+    public async Task ReinterpretedNumericRootLinkCannotCompleteBootstrap(string host, bool networkPath)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            AddNumericRootLink(app, "/mount/", host, networkPath);
+            Bootstrap(app, paths);
+        });
+
+        FederationException? failure = null;
+        try
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(
+                new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        }
+        catch (FederationException exception)
+        {
+            failure = exception;
+        }
+
+        await Assert.That(failure).IsNotNull();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(paths.Count).IsEqualTo(1);
+        await Assert.That(paths[0]).IsEqualTo("/mount/");
+    }
+
+    [Test]
+    [Arguments("127.1", false)]
+    [Arguments("127.1", true)]
+    [Arguments("2130706433", false)]
+    [Arguments("2130706433", true)]
+    [Arguments("0x7f000001", false)]
+    [Arguments("0x7f000001", true)]
+    [Arguments("0177.0.0.1", false)]
+    [Arguments("0177.0.0.1", true)]
+    public async Task ReinterpretedNumericRootLinkCannotCompleteAnEntityRead(string host, bool networkPath)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            AddNumericRootLink(app, "/mount/documents/g/assets/a$details", host, networkPath);
+            Bootstrap(app, paths);
+            app.MapGet("/mount/documents/g/assets/a$details", (HttpContext context) =>
+            {
+                paths.Add(context.Request.Path);
+                return Json("""{"xid":"/documents/g/assets/a","assetid":"a"}""");
+            });
+        });
+
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        var priorRequests = paths.Count;
+        var failure = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity,
+            "/documents/g/assets/a", representation: FederationRepresentation.ApiView)));
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(paths.Count).IsEqualTo(priorRequests + 1);
+        await Assert.That(paths[^1]).IsEqualTo("/mount/documents/g/assets/a$details");
+        await Assert.That(source.Observations.All(observation => observation.RequestUri.Host == "127.0.0.1")).IsTrue();
+    }
+
+    [Test]
+    [Arguments("127.1", false)]
+    [Arguments("127.1", true)]
+    [Arguments("0x7f000001", false)]
+    [Arguments("0x7f000001", true)]
+    public async Task ReinterpretedNumericRootLinkCannotCompleteALaterCollectionPage(string host, bool networkPath)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == "/mount/documents/g/assets" && context.Request.QueryString.HasValue)
+                {
+                    var prefix = networkPath ? "//" : "http://";
+                    context.Response.Headers.Link = $"<{prefix}{host}:{context.Connection.LocalPort}/mount/>;rel=xregistry-root";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+            app.MapGet("/mount/documents/g/assets", (HttpContext context) =>
+            {
+                paths.Add(context.Request.Path + context.Request.QueryString);
+                if (!context.Request.QueryString.HasValue)
+                {
+                    context.Response.Headers.Link = "<?cursor=two>;rel=next;count=2";
+                    return Json("""{"one":{"xid":"/documents/g/assets/one","assetid":"one"}}""");
+                }
+                return Json("""{"two":{"xid":"/documents/g/assets/two","assetid":"two"}}""");
+            });
+        });
+
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        var priorRequests = paths.Count;
+        var failure = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Collection,
+            "/documents/g/assets", representation: FederationRepresentation.ApiView)));
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(paths.Count).IsEqualTo(priorRequests + 2);
+        await Assert.That(paths[^1]).IsEqualTo("/mount/documents/g/assets?cursor=two");
+        await Assert.That(source.Observations.All(observation => observation.RequestUri.Host == "127.0.0.1")).IsTrue();
+    }
+
+    [Test]
+    [Arguments("relative")]
+    [Arguments("rooted")]
+    [Arguments("absolute")]
+    [Arguments("network")]
+    [Arguments("unrelated")]
+    public async Task MatchingRootLinksAndUnrelatedRelationsRemainUsable(string referenceKind)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == "/mount/")
+                {
+                    var port = context.Connection.LocalPort;
+                    var reference = referenceKind switch
+                    {
+                        "relative" => "./",
+                        "rooted" => "/mount/",
+                        "absolute" => $"http://127.0.0.1:{port}/mount/",
+                        "network" => $"//127.0.0.1:{port}/mount/",
+                        _ => $"http://127.1:{port}/mount/"
+                    };
+                    var relation = referenceKind == "unrelated" ? "alternate" : "xregistry-root";
+                    context.Response.Headers.Link = $"<{reference}>;rel={relation}";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+        });
+
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        await Assert.That(source.SpecVersion).IsEqualTo("1.0-rc4");
+        await Assert.That(paths.Count > 1).IsTrue();
+    }
+
+    [Test]
+    [Arguments("origin", FederationErrorCode.PolicyDenied)]
+    [Arguments("empty-userinfo-absolute", FederationErrorCode.PolicyDenied)]
+    [Arguments("empty-userinfo-network", FederationErrorCode.PolicyDenied)]
+    [Arguments("relocation", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("query", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("fragment", FederationErrorCode.UnsupportedOperation)]
+    public async Task ExistingRootLinkTrustBoundariesRemainEnforced(string referenceKind, FederationErrorCode expected)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == "/mount/")
+                {
+                    var reference = referenceKind switch
+                    {
+                        "origin" => $"http://127.0.0.2:{context.Connection.LocalPort}/mount/",
+                        "empty-userinfo-absolute" => $"http://@127.0.0.1:{context.Connection.LocalPort}/mount/",
+                        "empty-userinfo-network" => $"//@127.0.0.1:{context.Connection.LocalPort}/mount/",
+                        "relocation" => "/elsewhere/",
+                        "query" => "/mount/?changed=1",
+                        _ => "/mount/#changed"
+                    };
+                    context.Response.Headers.Link = $"<{reference}>;rel=xregistry-root";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+        });
+
+        FederationException? failure = null;
+        try
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(
+                new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        }
+        catch (FederationException exception)
+        {
+            failure = exception;
+        }
+
+        await Assert.That(failure).IsNotNull();
+        await Assert.That(failure!.Code).IsEqualTo(expected);
+        if (expected == FederationErrorCode.PolicyDenied) { await Assert.That(failure.HttpStatusCode).IsEqualTo(200); }
+        await Assert.That(paths.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("/different-resource")]
+    [Arguments("#part")]
+    [Arguments("https://unrelated.example/resource")]
+    [Arguments("")]
+    public async Task AnchoredRootLinksAreIgnoredRatherThanAppliedToTheResponse(string anchor)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == "/mount/")
+                {
+                    context.Response.Headers.Link =
+                        $"<http://127.0.0.2:{context.Connection.LocalPort}/other/>;rel=xregistry-root;anchor=\"{anchor}\"";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+        });
+
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        await Assert.That(source.SpecVersion).IsEqualTo("1.0-rc4");
+        await Assert.That(paths.Count > 1).IsTrue();
+    }
+
+    [Test]
+    public async Task IgnoringAnAnchoredRootLinkDoesNotHideAnUnanchoredInvalidLink()
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == "/mount/")
+                {
+                    context.Response.Headers.Link =
+                        "</elsewhere/>;rel=xregistry-root;anchor=\"/other\", </elsewhere/>;rel=xregistry-root";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+        });
+
+        FederationException? failure = null;
+        try
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(
+                new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        }
+        catch (FederationException exception)
+        {
+            failure = exception;
+        }
+
+        await Assert.That(failure).IsNotNull();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(paths.Count).IsEqualTo(1);
+    }
+
+    private static void AddNumericRootLink(WebApplication app, string target, string host, bool networkPath)
+    {
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path == target)
+            {
+                var prefix = networkPath ? "//" : "http://";
+                context.Response.Headers.Link = $"<{prefix}{host}:{context.Connection.LocalPort}/mount/>;rel=xregistry-root";
+            }
+            await next(context);
+        });
+    }
+}

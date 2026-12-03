@@ -5,7 +5,6 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using XRegistry.Models;
 
 namespace XRegistry.Federation;
@@ -13,10 +12,11 @@ namespace XRegistry.Federation;
 /// <summary>One selected WoT Version and the exact bytes used to compute its digest.</summary>
 public sealed class WotResolvedDocument
 {
-    internal WotResolvedDocument(string resourceXid, WotReferenceTargetKind kind, WotResolvedVersion version,
-        NativeRegistryContext context, FederationDocument document)
+    internal WotResolvedDocument(string resourceXid, string documentResourceXid, WotReferenceTargetKind kind,
+        WotResolvedVersion version, NativeRegistryContext context, FederationDocument document)
     {
         ResourceXid = resourceXid;
+        DocumentResourceXid = documentResourceXid;
         Kind = kind;
         Version = version;
         Context = context;
@@ -33,6 +33,8 @@ public sealed class WotResolvedDocument
     public NativeRegistryContext Context { get; }
     /// <summary>Gets independently owned document bytes; no URL is dereferenced.</summary>
     public FederationDocument Document { get; }
+    internal string DocumentResourceXid { get; }
+    internal CapturedRegistryReadSource? RetainedPolicySource { get; init; }
 }
 
 /// <summary>A selected JSON value and the acquired document whose bytes establish its provenance.</summary>
@@ -49,6 +51,11 @@ public sealed class WotResolvedFragment
     /// <summary>Gets an independently owned JSON value, including explicit null.</summary>
     public JsonElement Value { get; }
 }
+
+/// <summary>CloudEvents addressing attributes for the WoT source-query profile.</summary>
+/// <param name="Source">The source URI-reference with an exact publication Version.</param>
+/// <param name="Subject">The RFC 6901 URI-fragment pointer into that Version's published view.</param>
+public sealed record WotCloudEventAddress(string Source, string Subject);
 
 /// <summary>Resolves parsed profile-aware WoT references through a selected native source or retained revision.</summary>
 public static partial class WotRegistryResolver
@@ -72,11 +79,12 @@ public static partial class WotRegistryResolver
             throw FederationJson.Invalid("The captured projection source has a different WoT kind from its manifest.");
         }
         var readBudget = budget ?? new();
+        readBudget.ChargeWork(targetPointer.Length);
         var pointerBytes = Encoding.UTF8.GetByteCount(targetPointer);
         readBudget.CheckObjectBytes(pointerBytes);
         readBudget.ChargeBytes(pointerBytes);
         readBudget.ChargeObject();
-        readBudget.CheckDepth(targetPointer.Count(character => character == '/'));
+        readBudget.CheckDepth(FederationJson.CountPointerDepth(targetPointer, cancellationToken));
         var parts = targetPointer.Split('/');
         if (parts.Length != 3 || parts[0].Length != 0 ||
             parts[1] is not ("properties" or "actions" or "events"))
@@ -84,8 +92,18 @@ public static partial class WotRegistryResolver
             throw InvalidFragment("A projection target must identify one member of a root affordance map.");
         }
         var name = DecodePointerToken(parts[2], readBudget, cancellationToken);
+        var retainedVersionXid = RetainedPublicationVersionXid(document);
+        if (retainedVersionXid is not null)
+        {
+            WotPublicationClosure.RecheckGraphDocumentPolicy(document, retainedVersionXid, readBudget, cancellationToken);
+        }
         var root = await ParseAcquiredDocumentAsync(document, readBudget, cancellationToken).ConfigureAwait(false);
-        return new(document, SelectProjectionMapAffordance(root, parts[1], name, readBudget, cancellationToken));
+        var affordance = SelectProjectionMapAffordance(root, parts[1], name, readBudget, cancellationToken);
+        if (retainedVersionXid is not null)
+        {
+            WotPublicationClosure.RecheckGraphDocumentPolicy(document, retainedVersionXid, readBudget, cancellationToken);
+        }
+        return new(document, affordance);
     }
 
     private static JsonElement SelectProjectionMapAffordance(JsonElement root, string category, string name,
@@ -116,29 +134,57 @@ public static partial class WotRegistryResolver
         string fragment, FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
+        budget ??= new();
+        var tokens = ParseFragmentTokens(fragment, budget, cancellationToken);
+        return await SelectFragmentTokensAsync(document, tokens, budget, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string[] ParseFragmentTokens(string fragment, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(fragment);
         cancellationToken.ThrowIfCancellationRequested();
-        budget ??= new();
         budget.CheckObjectBytes(fragment.Length);
         budget.ChargeBytes(fragment.Length);
         budget.ChargeObject();
         var pointer = DecodeFragment(fragment, budget, cancellationToken);
-        var depth = pointer.Count(character => character == '/');
+        budget.ChargeWork(pointer.Length);
+        var depth = FederationJson.CountPointerDepth(pointer, cancellationToken);
         budget.CheckDepth(depth);
         var tokens = pointer.Length == 0 ? [] : pointer[1..].Split('/');
         for (var index = 0; index < tokens.Length; index++)
         {
             tokens[index] = DecodePointerToken(tokens[index], budget, cancellationToken);
         }
+        return tokens;
+    }
 
+    private static async ValueTask<WotResolvedFragment> SelectFragmentTokensAsync(WotResolvedDocument document,
+        string[] tokens, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        var retainedVersionXid = RetainedPublicationVersionXid(document);
+        if (retainedVersionXid is not null)
+        {
+            WotPublicationClosure.RecheckGraphDocumentPolicy(document, retainedVersionXid, budget, cancellationToken);
+        }
         var value = await ParseAcquiredDocumentAsync(document, budget, cancellationToken).ConfigureAwait(false);
         foreach (var token in tokens)
         {
             cancellationToken.ThrowIfCancellationRequested();
             budget.ChargeWork();
-            if (value.ValueKind == JsonValueKind.Object && value.TryGetProperty(token, out var property))
+            var next = default(JsonElement);
+            if (value.ValueKind == JsonValueKind.Object)
             {
-                value = property;
+                var name = Encoding.UTF8.GetBytes(token);
+                foreach (var property in value.EnumerateObject())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    budget.ChargeWork();
+                    if (property.NameEquals(name))
+                    {
+                        next = property.Value;
+                        break;
+                    }
+                }
             }
             else if (value.ValueKind == JsonValueKind.Array && token.Length > 0 &&
                 (token == "0" || token[0] is >= '1' and <= '9') &&
@@ -146,17 +192,28 @@ public static partial class WotRegistryResolver
                 int.TryParse(token, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
                 index < value.GetArrayLength())
             {
-                value = value[index];
+                budget.ChargeWork(index + 1L);
+                next = value[index];
             }
-            else
+            if (next.ValueKind == JsonValueKind.Undefined)
             {
                 throw new RegistryException(new("not-found", "", "The fragment does not identify a stored JSON value."));
             }
+            value = next;
         }
         budget.CheckResultBytes(Encoding.UTF8.GetByteCount(value.GetRawText()));
         cancellationToken.ThrowIfCancellationRequested();
+        if (retainedVersionXid is not null)
+        {
+            WotPublicationClosure.RecheckGraphDocumentPolicy(document, retainedVersionXid, budget, cancellationToken);
+        }
         return new(document, value);
     }
+
+    private static string? RetainedPublicationVersionXid(WotResolvedDocument document) =>
+        document.RetainedPolicySource is not null
+            ? document.DocumentResourceXid + "/versions/" + Uri.EscapeDataString(document.Version.VersionId)
+            : null;
 
     /// <summary>Resolves a parsed document-local reference against an already acquired containing revision.</summary>
     /// <remarks>
@@ -197,6 +254,11 @@ public static partial class WotRegistryResolver
         }
 
         budget ??= new();
+        var retainedVersionXid = RetainedPublicationVersionXid(containingRevision);
+        if (retainedVersionXid is not null)
+        {
+            WotPublicationClosure.RecheckGraphDocumentPolicy(containingRevision, retainedVersionXid, budget, cancellationToken);
+        }
         var root = await ParseAcquiredDocumentAsync(containingRevision, budget, cancellationToken).ConfigureAwait(false);
 
         if (captured.Profile == WotVersionProfile.SemVer && request.MinimumVersion is not null &&
@@ -217,6 +279,10 @@ public static partial class WotRegistryResolver
         WotVersionResolver.Resolve(null, request with { ContainingRevision = revision });
         budget.CheckResultBytes(containingRevision.Document.Length);
         cancellationToken.ThrowIfCancellationRequested();
+        if (retainedVersionXid is not null)
+        {
+            WotPublicationClosure.RecheckGraphDocumentPolicy(containingRevision, retainedVersionXid, budget, cancellationToken);
+        }
         return containingRevision;
     }
 
@@ -255,8 +321,8 @@ public static partial class WotRegistryResolver
         ArgumentNullException.ThrowIfNull(capturedContexts);
         cancellationToken.ThrowIfCancellationRequested();
         var readBudget = budget ?? new();
-        var request = await WotJsonLdBaseResolver.ReadLocalReferenceRequirementsAsync(containingRevision, reference,
-            documentUri, capturedContexts, readBudget, cancellationToken).ConfigureAwait(false);
+        var request = WotJsonLdBaseResolver.ReadLocalReferenceRequirements(containingRevision, reference,
+            documentUri, capturedContexts, readBudget, cancellationToken);
         return await ResolveLocalTargetAsync(containingRevision, reference.Href, reference.Target, request,
             readBudget, cancellationToken).ConfigureAwait(false);
     }
@@ -307,12 +373,22 @@ public static partial class WotRegistryResolver
         }
         var root = parsed.RootElement;
         FederationJson.CountWork(root, budget, cancellationToken);
-        FederationJson.RequireObject(root);
-        if (root.TryGetProperty("id", out _) && FederationJson.String(root, "id") != document.Version.WotId)
-        {
-            throw FederationJson.Invalid("The document's id differs from its acquired WoT identity.");
-        }
+        ValidateAcquiredDocumentIdentity(root, document.Version.WotId, budget);
         return root;
+    }
+
+    internal static void ValidateAcquiredDocumentIdentity(JsonElement root, string wotId, FederationReadBudget budget)
+    {
+        FederationJson.RequireObject(root);
+        if (root.TryGetProperty("id", out _))
+        {
+            var id = FederationJson.String(root, "id");
+            budget.ChargeWork(1L + id.Length + wotId.Length);
+            if (!string.Equals(id, wotId, StringComparison.Ordinal))
+            {
+                throw FederationJson.Invalid("The document's id differs from its acquired WoT identity.");
+            }
+        }
     }
 
     internal static string DecodeFragment(string fragment, FederationReadBudget budget, CancellationToken token,
@@ -322,12 +398,12 @@ public static partial class WotRegistryResolver
         {
             throw InvalidFragment("A URI fragment must begin with '#'.");
         }
-        var bytes = new byte[fragment.Length - 1];
-        var count = 0;
+        token.ThrowIfCancellationRequested();
+        budget.ChargeWork(fragment.Length - 1);
+        var byteCount = fragment.Length - 1;
         for (var index = 1; index < fragment.Length; index++)
         {
             token.ThrowIfCancellationRequested();
-            budget.ChargeWork();
             var character = fragment[index];
             if (character == '%')
             {
@@ -336,21 +412,41 @@ public static partial class WotRegistryResolver
                 {
                     throw InvalidFragment("The fragment contains an invalid percent escape.");
                 }
-                bytes[count++] = byte.Parse(fragment.AsSpan(index + 1, 2),
-                    NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                byteCount -= 2;
                 index += 2;
             }
-            else if (char.IsAsciiLetterOrDigit(character) || "-._~!$&'()*+,;=:@/?".Contains(character))
-            {
-                bytes[count++] = (byte)character;
-            }
-            else
+            else if (!char.IsAsciiLetterOrDigit(character) && !"-._~!$&'()*+,;=:@/?".Contains(character))
             {
                 throw InvalidFragment("The fragment contains a character that must be percent-encoded.");
             }
         }
+        token.ThrowIfCancellationRequested();
+        if (byteCount == fragment.Length - 1)
+        {
+            if (requirePointer && byteCount > 0 && fragment[1] != '/')
+            {
+                throw InvalidFragment("A nonempty JSON Pointer must begin with '/'.");
+            }
+            return fragment[1..];
+        }
+
+        var bytes = new byte[byteCount];
+        var count = 0;
+        for (var index = 1; index < fragment.Length; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (fragment[index] == '%')
+            {
+                bytes[count++] = byte.Parse(fragment.AsSpan(index + 1, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                index += 2;
+            }
+            else
+            {
+                bytes[count++] = (byte)fragment[index];
+            }
+        }
         string pointer;
-        try { pointer = new UTF8Encoding(false, true).GetString(bytes, 0, count); }
+        try { pointer = new UTF8Encoding(false, true).GetString(bytes); }
         catch (DecoderFallbackException exception)
         {
             throw new RegistryException(new("invalid-fragment", "", "The fragment is not valid UTF-8."), exception);
@@ -364,11 +460,12 @@ public static partial class WotRegistryResolver
 
     private static string DecodePointerToken(string value, FederationReadBudget budget, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        budget.ChargeWork(value.Length);
         var decoded = new StringBuilder(value.Length);
         for (var index = 0; index < value.Length; index++)
         {
             token.ThrowIfCancellationRequested();
-            budget.ChargeWork();
             if (value[index] != '~') { decoded.Append(value[index]); }
             else
             {
@@ -389,8 +486,9 @@ public static partial class WotRegistryResolver
     /// The caller owns source authorization and URI/base/context processing. The source must expose
     /// its captured WoT model and fixed profile. Lookup uses exact wotid equality, rejects competing Resources,
     /// follows at most one same-source, same-Resource-type xref, and never follows successors, document URLs
-    /// or another source. Digest pins are compared with hashes of acquired bytes, not advisory metadata.
-    /// All reads share the supplied finite budget.
+    /// or another source. Unresolvable aliases are skipped during collection lookup; source failures other
+    /// than a missing alias target remain errors. Digest pins are compared with hashes of acquired bytes,
+    /// not advisory metadata. All reads share the supplied finite budget.
     /// </remarks>
     public static ValueTask<WotResolvedDocument> ResolveAsync(IFederationReadSource source,
         string resourceCollection, WotVersionResolutionRequest request,
@@ -405,6 +503,33 @@ public static partial class WotRegistryResolver
         }
 
         return new Resolution(source, collection, request, budget ?? new(), cancellationToken).RunAsync();
+    }
+
+    /// <summary>Selects a preferred Thing Model from an explicitly trusted Group Resource collection.</summary>
+    /// <remarks>
+    /// Supply an independent writer trust decision for each Resource XID in the captured source context.
+    /// Both an alias and its target must be trusted. Supply stable policies for the duration of the request.
+    /// Authored maturity and standards body are advisory; an independently trusted canonical URL can only
+    /// break a maturity tie. Equal preferences remain ambiguous. No canonical URL is fetched, and only
+    /// the selected Resource's Version rules are applied.
+    /// </remarks>
+    public static ValueTask<WotResolvedDocument> ResolvePreferredThingModelAsync(IFederationReadSource source,
+        string resourceCollection, WotVersionResolutionRequest request,
+        Func<NativeRegistryContext, string, bool> isTrustedWriter, Func<string, bool>? isTrustedCanonicalUrl = null,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(isTrustedWriter);
+        var collection = new FederationReadRequest(FederationOperation.Collection, resourceCollection);
+        if (collection.Parts.Length != 3 || request.IsDocumentLocal ||
+            request.TargetKind != WotReferenceTargetKind.ThingModel)
+        {
+            throw new ArgumentException("An explicit Group Resource collection and a nonlocal Thing Model reference are required.");
+        }
+
+        return new Resolution(source, collection, request, budget ?? new(), cancellationToken,
+            isTrustedWriter: isTrustedWriter, isTrustedCanonicalUrl: isTrustedCanonicalUrl).RunAsync();
     }
 
     /// <summary>Resolves a WoT URI-reference with its captured JSON-LD context, selects its Version, and applies its fragment.</summary>
@@ -478,7 +603,7 @@ public static partial class WotRegistryResolver
 
     /// <summary>Selects a projection source from retained bytes and verifies its authored requirements and digest.</summary>
     /// <remarks>
-    /// A source digest selects raw source bytes, not a resolved view. Pins cannot waive an authored
+    /// A source digest verifies the selected raw source bytes, not a resolved view. Pins cannot waive an authored
     /// source floor or incremental line; a mismatch does not trigger a different Version selection.
     /// This does not resolve nested plans, detect graph cycles or compose the projected view.
     /// </remarks>
@@ -495,30 +620,27 @@ public static partial class WotRegistryResolver
         var requirement = await WotJsonLdBaseResolver.ReadProjectionSourceRequirementsAsync(containingRevision.Document,
             documentUri, containingRevision.Kind, source, capturedContexts, capturedIdentities, readBudget,
             cancellationToken).ConfigureAwait(false);
-        requirement = requirement with { AllowPrerelease = allowPrerelease };
         var identity = capturedIdentities.ClassifyProjectionSource(source, readBudget, cancellationToken) ??
             throw FederationJson.Invalid("A projection source cannot identify its containing plan.");
-        var request = identity.VersionId is { } exactVersion
-            ? requirement with { VersionIdPin = exactVersion, DigestPin = null } : requirement;
+        return await ResolveProjectionSourceAsync(source, identity, requirement with { AllowPrerelease = allowPrerelease },
+            capturedIdentities, readBudget, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<WotResolvedDocument> ResolveProjectionSourceAsync(
+        WotProjectionSourceOccurrence source, WotCapturedResourceIdentity identity, WotVersionResolutionRequest requirement,
+        WotCapturedUriIdentityIndex capturedIdentities, FederationReadBudget readBudget, CancellationToken cancellationToken)
+    {
+        var request = requirement with { VersionIdPin = identity.VersionId, DigestPin = null };
         WotResolvedDocument selected;
         try
         {
             selected = await new Resolution(identity.Source,
                 new(FederationOperation.Collection, identity.ResourceCollection), request, readBudget, cancellationToken,
                 resourceXidPin: identity.ResourceXid, exactVersionId: identity.VersionId).RunAsync().ConfigureAwait(false);
-            if ((identity.VersionId is not null || requirement.DigestPin is not null) &&
-                (selected.Version.Profile == WotVersionProfile.Incremental ||
-                 requirement.MinimumVersion is not null || requirement.CompatibilityLine is not null))
+            if (identity.VersionId is not null)
             {
                 readBudget.ChargeWork();
-                var candidate = new WotVersionCandidate(selected.Version.VersionId,
-                    selected.Version.ContentDigest, selected.Version.Origin)
-                {
-                    Profile = selected.Version.Profile, CompatibilityLine = selected.Version.CompatibilityLine
-                };
-                _ = WotVersionResolver.SelectVersionId(new(selected.Version.WotId, selected.Kind,
-                    selected.Version.VersionId, false, [candidate]) { Profile = selected.Version.Profile },
-                    requirement with { VersionIdPin = null, DigestPin = null });
+                ValidateFixedRequirements(selected, requirement);
             }
         }
         catch (RegistryException exception)
@@ -529,13 +651,136 @@ public static partial class WotRegistryResolver
                 Message = $"Projection source '{source.SourceName}': {exception.Diagnostic.Message}"
             }, exception);
         }
+        ValidateProjectionDigest(selected, requirement, source);
+        capturedIdentities.CheckSource(identity.Source, cancellationToken);
+        return selected;
+    }
+
+    internal static ValueTask<WotResolvedDocument> ResolvePublicationEntryAsync(WotCapturedResourceIdentity identity,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        var (kind, operation) = identity.ResourceKind switch
+        {
+            "thingmodel" => (WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel),
+            "thingdescription" => (WotReferenceTargetKind.ThingDescription, WotReferenceOperator.ThingDescription),
+            _ => throw FederationJson.Invalid("A WoT closure entry must identify a Thing Model or Thing Description.")
+        };
+        var version = identity.VersionId ?? throw FederationJson.Invalid("A WoT closure entry must identify an exact Version.");
+        return new Resolution(identity.Source, new(FederationOperation.Collection, identity.ResourceCollection),
+            new(identity.WotId!, kind, operation, VersionIdPin: version), budget, cancellationToken,
+            resourceXidPin: identity.ResourceXid, exactVersionId: version,
+            expectedDocumentResourceXid: identity.ResourceXid).RunAsync();
+    }
+
+    private static async ValueTask<WotResolvedDocument> ResolveGraphExactDependencyAsync(
+        WotCapturedDependencyOccurrence dependency, Func<ValueTask<WotVersionResolutionRequest>> readRequirements,
+        WotCapturedUriIdentityIndex identities,
+        bool allowPrerelease, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        var identity = dependency.Target;
+        try
+        {
+            var requirement = await readRequirements().ConfigureAwait(false);
+            var selected = await new Resolution(identity.Source, new(FederationOperation.Collection, identity.ResourceCollection),
+                requirement with { VersionIdPin = identity.VersionId, DigestPin = null }, budget, cancellationToken,
+                resourceXidPin: identity.ResourceXid, exactVersionId: identity.VersionId).RunAsync().ConfigureAwait(false);
+            budget.ChargeWork();
+            ValidateFixedRequirements(selected, requirement with { AllowPrerelease = allowPrerelease });
+            _ = await SelectFragmentAsync(selected, dependency.Reference.Target.Fragment ?? "#", budget, cancellationToken)
+                .ConfigureAwait(false);
+            identities.CheckSource(identity.Source, cancellationToken);
+            return selected;
+        }
+        catch (RegistryException exception)
+        {
+            throw new RegistryException(exception.Diagnostic with { Path = dependency.Reference.SourcePointer }, exception);
+        }
+    }
+
+    internal static async ValueTask<WotResolvedDocument> ResolveBoundCapturedDependencyAsync(
+        WotCapturedDependencyNode source, WotCapturedDependencyOccurrence dependency,
+        WotProjectionSourceOccurrence? projectionSource, string targetXid,
+        WotCapturedUriIdentityIndex capturedIdentities, bool allowPrerelease,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        var target = FederationSyntax.Xid(targetXid);
+        if (target.Length != 6)
+        {
+            throw FederationJson.Invalid("A closure target must identify an exact Version.");
+        }
+        var versionId = target[5];
+        var documentResourceXid = DocumentTreeFormat.XidPath(target[..4]);
+        var identity = dependency.Target;
+        if (identity.VersionId is { } exact && !StringComparer.Ordinal.Equals(exact, versionId))
+        {
+            throw FederationJson.Invalid("A closure target conflicts with the captured exact-Version URI.");
+        }
+        var requirement = await WotJsonLdBaseResolver.ReadExpandedInventoriedRequirementsAsync(source, dependency,
+            projectionSource, capturedIdentities, readExactVersionRequirements: true,
+            budget, cancellationToken).ConfigureAwait(false);
+        var request = requirement with
+        {
+            VersionIdPin = versionId, DigestPin = null
+        };
+        WotResolvedDocument selected;
+        try
+        {
+            selected = await new Resolution(identity.Source,
+                new(FederationOperation.Collection, identity.ResourceCollection), request, budget, cancellationToken,
+                resourceXidPin: identity.ResourceXid, exactVersionId: versionId,
+                expectedDocumentResourceXid: documentResourceXid).RunAsync().ConfigureAwait(false);
+            budget.ChargeWork();
+            ValidateFixedRequirements(selected, requirement with { AllowPrerelease = allowPrerelease });
+            if (projectionSource is null)
+            {
+                _ = await SelectFragmentAsync(selected, dependency.Reference.Target.Fragment ?? "#", budget,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (RegistryException exception)
+        {
+            var message = projectionSource is null ? exception.Diagnostic.Message :
+                $"Projection source '{projectionSource.SourceName}': {exception.Diagnostic.Message}";
+            throw new RegistryException(exception.Diagnostic with
+            {
+                Path = dependency.Reference.SourcePointer, Message = message
+            }, exception);
+        }
+        if (projectionSource is not null) { ValidateProjectionDigest(selected, requirement, projectionSource); }
+        capturedIdentities.CheckSource(identity.Source, cancellationToken);
+        return selected;
+    }
+
+    private static void ValidateProjectionDigest(WotResolvedDocument selected,
+        WotVersionResolutionRequest requirement, WotProjectionSourceOccurrence source)
+    {
         if (requirement.DigestPin is { } digest &&
             !StringComparer.Ordinal.Equals(digest, selected.Version.ContentDigest))
         {
-            throw FederationJson.Invalid($"Projection source '{source.SourceName}' does not match its exact-byte digest.");
+            throw new RegistryException(new("pin-mismatch", source.Reference.SourcePointer,
+                $"Projection source '{source.SourceName}' does not match its exact-byte digest."));
         }
-        capturedIdentities.CheckSource(identity.Source, cancellationToken);
-        return selected;
+    }
+
+    internal static void ValidateFixedRequirements(WotResolvedDocument selected, WotVersionResolutionRequest requirement)
+    {
+        var version = selected.Version;
+        var candidate = new WotVersionCandidate(version.VersionId, version.ContentDigest, version.Origin)
+        {
+            Profile = version.Profile, CompatibilityLine = version.CompatibilityLine
+        };
+        var resource = new WotVersionResource(version.WotId, selected.Kind, version.VersionId, false, [candidate])
+        {
+            Profile = version.Profile
+        };
+        if (version.Profile == WotVersionProfile.Incremental && requirement.CompatibilityLine is null)
+        {
+            _ = WotVersionResolver.SelectVersionId(resource,
+                requirement with { VersionIdPin = version.VersionId, DigestPin = null });
+        }
+        // The fixed candidate must pass compatibility and any requested prerelease checks.
+        _ = WotVersionResolver.SelectVersionId(resource,
+            requirement with { VersionIdPin = null, DigestPin = null });
     }
 
     private static async ValueTask<WotResolvedFragment> ResolveCapturedDependencyCoreAsync(
@@ -626,7 +871,7 @@ public static partial class WotRegistryResolver
 
         var resolvedRequest = request with
         {
-            TargetWotId = target.DocumentUri.AbsoluteUri,
+            TargetWotId = DocumentUriReference.SerializeDocument(target.DocumentUri),
             IsDocumentLocal = false,
             ContainingRevision = null
         };
@@ -689,8 +934,10 @@ public static partial class WotRegistryResolver
     /// The caller validates the complete source URI-reference and authorizes one Group Resource
     /// collection. An explicit wotversion selects exactly that Version; otherwise selection uses
     /// the captured Core default, including a sticky or prerelease default. Missing selections
-    /// report not-found, without ordinary WoT floor selection or fallback. The result contains
-    /// authored source bytes, not a composed resolved TD view suitable for CloudEvents subject.
+    /// report not-found, without ordinary WoT floor selection or fallback. A same-type local alias
+    /// can select its target's Version; unresolvable aliases do not match. The result contains the
+    /// selected Version's bytes without composition. The caller must select a published resolved view
+    /// when applying a CloudEvents subject.
     /// </remarks>
     public static ValueTask<WotResolvedDocument> AcquireCloudEventSourceAsync(IFederationReadSource source,
         string resourceCollection, WotCloudEventSourceQuery query,
@@ -728,6 +975,156 @@ public static partial class WotRegistryResolver
         return await SelectFragmentAsync(document, subject, readBudget, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Selects a WoT subject from the published TD Version identified by a CloudEvents 1.0 JSON envelope.</summary>
+    /// <remarks>The caller supplies the authorized source and collection; the event's source URI
+    /// is decoded but never dereferenced. This validates the routing attributes, not the payload
+    /// or its contract. The selected Version must contain the published resolved TD view.</remarks>
+    public static async ValueTask<WotResolvedFragment> AcquireStructuredCloudEventSubjectAsync(
+        IFederationReadSource source, string resourceCollection, RegistryJson cloudEvent,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(cloudEvent);
+        cancellationToken.ThrowIfCancellationRequested();
+        var readBudget = budget ?? new();
+        var root = cloudEvent.RootElement;
+        var length = Encoding.UTF8.GetByteCount(root.GetRawText());
+        readBudget.CheckObjectBytes(length);
+        readBudget.ChargeBytes(length);
+        readBudget.ChargeWork(1L + length);
+
+        if (FederationJson.String(root, "specversion") != "1.0" ||
+            !IsCloudEventId(FederationJson.String(root, "id")) ||
+            !RegistryDomainRules.IsDescriptorWotEventType(FederationJson.String(root, "type")))
+        {
+            throw FederationJson.Invalid("The CloudEvent requires version 1.0, a valid ID and a revisioned WoT type.");
+        }
+        var query = WotCloudEventSourceQuery.ParseSource(FederationJson.String(root, "source"));
+        var subject = FederationJson.String(root, "subject");
+        if (subject[0] != '#')
+        {
+            throw FederationJson.Invalid("The WoT CloudEvent subject must be a URI-fragment JSON Pointer.");
+        }
+        var tokens = ParseFragmentTokens(subject, readBudget, cancellationToken);
+        var document = await AcquireCloudEventSourceAsync(source, resourceCollection, query, readBudget, cancellationToken)
+            .ConfigureAwait(false);
+        return await SelectFragmentTokensAsync(document, tokens, readBudget, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Prepares CloudEvents addressing attributes from an exact published Thing Description view.</summary>
+    /// <remarks>
+    /// The caller must supply a Version that already contains the resolved view, not its authored
+    /// source. This method checks the subject against those bytes and uses the selected Version
+    /// rather than the current default. It neither publishes the view nor determines the payload type.
+    /// </remarks>
+    public static async ValueTask<WotCloudEventAddress> PrepareCloudEventAddressAsync(
+        WotResolvedDocument publishedView, string sourceUri, string subject,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(publishedView);
+        ArgumentNullException.ThrowIfNull(sourceUri);
+        ArgumentNullException.ThrowIfNull(subject);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (publishedView.Kind != WotReferenceTargetKind.ThingDescription)
+        {
+            throw new ArgumentException("CloudEvents addressing requires a published Thing Description view.", nameof(publishedView));
+        }
+
+        var source = WotCloudEventSourceQuery.EncodeSource(sourceUri, publishedView.Version.WotId,
+            publishedView.Version.VersionId);
+        var readBudget = budget ?? new();
+        readBudget.CheckObjectBytes(source.Length);
+        readBudget.ChargeBytes(source.Length);
+        _ = await SelectFragmentAsync(publishedView, subject, readBudget, cancellationToken).ConfigureAwait(false);
+        return new(source, subject);
+    }
+
+    /// <summary>Prepares a CloudEvents 1.0 structured JSON envelope for an exact published WoT view.</summary>
+    /// <remarks>
+    /// The caller assigns a unique ID and supplies the payload contract's versioned type. The optional
+    /// JSON data is omitted when null; use a JSON null document to emit explicit null data. An optional
+    /// data schema must be an absolute URI and is not fetched or used to assign the type. Send the
+    /// result as <c>application/cloudevents+json</c>. This method does not publish to a transport or
+    /// assign or track contract revisions.
+    /// </remarks>
+    public static async ValueTask<RegistryJson> PrepareStructuredCloudEventAsync(
+        WotResolvedDocument publishedView, string sourceUri, string subject, string id, string type,
+        RegistryJson? data = null, string? dataSchema = null, FederationReadBudget? budget = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(type);
+        cancellationToken.ThrowIfCancellationRequested();
+        var readBudget = budget ?? new();
+        var attributeLength = (long)id.Length + type.Length + (dataSchema?.Length ?? 0);
+        readBudget.CheckObjectBytes(attributeLength);
+        readBudget.ChargeWork(attributeLength);
+        if (id.Length == 0 || !IsCloudEventId(id))
+        {
+            throw new RegistryException(new("invalid-event-id", "/id", "The CloudEvent ID must be a nonempty CloudEvents string."));
+        }
+        if (!RegistryDomainRules.IsDescriptorWotEventType(type))
+        {
+            throw new RegistryException(new("invalid-event-type", "/type", "The WoT event type must identify a payload contract revision."));
+        }
+        if (dataSchema is not null && (!UriSyntax.IsReference(dataSchema, out var absolute) || !absolute))
+        {
+            throw new RegistryException(new("invalid-event-schema", "/dataschema", "The CloudEvent data schema must be an absolute URI."));
+        }
+
+        var address = await PrepareCloudEventAddressAsync(publishedView, sourceUri, subject, readBudget, cancellationToken)
+            .ConfigureAwait(false);
+        if (data is not null)
+        {
+            FederationJson.CountWork(data.RootElement, readBudget, cancellationToken);
+        }
+        try
+        {
+            var envelope = RegistryJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteString("specversion", "1.0");
+                writer.WriteString("id", id);
+                writer.WriteString("type", type);
+                writer.WriteString("source", address.Source);
+                writer.WriteString("subject", address.Subject);
+                if (dataSchema is not null) { writer.WriteString("dataschema", dataSchema); }
+                if (data is not null)
+                {
+                    writer.WriteString("datacontenttype", "application/json");
+                    writer.WritePropertyName("data");
+                    data.RootElement.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }, new()
+            {
+                MaxBytes = readBudget.Limits.MaxResultBytes,
+                MaxDepth = readBudget.Limits.MaxJsonDepth,
+            });
+            cancellationToken.ThrowIfCancellationRequested();
+            return envelope;
+        }
+        catch (RegistryException exception)
+        {
+            throw FederationJson.FromCore(exception);
+        }
+    }
+
+    private static bool IsCloudEventId(string value)
+    {
+        for (var index = 0; index < value.Length;)
+        {
+            if (!Rune.TryGetRuneAt(value, index, out var rune) ||
+                rune.Value is <= 0x1F or >= 0x7F and <= 0x9F or >= 0xFDD0 and <= 0xFDEF ||
+                (rune.Value & 0xFFFF) >= 0xFFFE)
+            {
+                return false;
+            }
+            index += rune.Utf16SequenceLength;
+        }
+        return true;
+    }
+
     private sealed class Resolution
     {
         private readonly FederationReadRequest _collection;
@@ -737,14 +1134,22 @@ public static partial class WotRegistryResolver
         private readonly NativeRegistryContext _context;
         private readonly RegistryModel _model;
         private readonly WotVersionProfile _profile;
+        private readonly string _documentUrlAttribute;
         private readonly CapturedFederationReadScope _reads;
+        private readonly CapturedRegistryReadSource? _retainedPolicySource;
         private readonly bool _useCoreDefaultSelection;
         private readonly string? _resourceXidPin;
         private readonly string? _exactVersionId;
+        private readonly string? _expectedDocumentResourceXid;
+        private readonly Func<NativeRegistryContext, string, bool>? _isTrustedWriter;
+        private readonly Func<string, bool>? _isTrustedCanonicalUrl;
 
         internal Resolution(IFederationReadSource source, FederationReadRequest collection,
             WotVersionResolutionRequest request, FederationReadBudget budget, CancellationToken token,
-            bool useCoreDefaultSelection = false, string? resourceXidPin = null, string? exactVersionId = null)
+            bool useCoreDefaultSelection = false, string? resourceXidPin = null, string? exactVersionId = null,
+            string? expectedDocumentResourceXid = null,
+            Func<NativeRegistryContext, string, bool>? isTrustedWriter = null,
+            Func<string, bool>? isTrustedCanonicalUrl = null)
         {
             token.ThrowIfCancellationRequested();
             _collection = collection;
@@ -754,7 +1159,12 @@ public static partial class WotRegistryResolver
             _useCoreDefaultSelection = useCoreDefaultSelection;
             _resourceXidPin = resourceXidPin;
             _exactVersionId = exactVersionId;
+            _expectedDocumentResourceXid = expectedDocumentResourceXid;
+            _isTrustedWriter = isTrustedWriter;
+            _isTrustedCanonicalUrl = isTrustedCanonicalUrl;
             _reads = new(source, budget, token);
+            _retainedPolicySource = source is CapturedRegistryReadSource { HasRetainedPublicationPolicy: true } captured
+                ? captured : null;
             _context = _reads.Context;
             _model = _reads.Model;
             if (resourceXidPin is not null)
@@ -788,6 +1198,7 @@ public static partial class WotRegistryResolver
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "The selected collection is not a captured WoT Resource type with matching profile controls.");
             }
+            _documentUrlAttribute = singular + "url";
         }
 
         internal async ValueTask<WotResolvedDocument> RunAsync()
@@ -799,12 +1210,16 @@ public static partial class WotRegistryResolver
             JsonElement aliasMetaSnapshot = default;
             JsonElement aliasTargetMetaSnapshot = default;
             JsonElement meta = default;
-            List<WotVersionCandidate>? matchedCandidates = null;
+            VersionInventory? matchedVersions = null;
+            string? matchedExternalDefaultId = null;
+            var bestMaturity = -1;
+            var ambiguous = false;
             foreach (var member in resources)
             {
                 _token.ThrowIfCancellationRequested();
                 var xid = _collection.Target + "/" + Uri.EscapeDataString(member.Name);
-                if (_resourceXidPin is not null && !FederationSyntax.SameXid(xid, _resourceXidPin))
+                if ((_resourceXidPin is not null && !FederationSyntax.SameXid(xid, _resourceXidPin)) ||
+                    _isTrustedWriter?.Invoke(_context, xid) == false)
                 {
                     continue;
                 }
@@ -815,11 +1230,6 @@ public static partial class WotRegistryResolver
                 var selectionXid = xid;
                 if (resourceMeta.TryGetProperty("xref", out _))
                 {
-                    if (_useCoreDefaultSelection)
-                    {
-                        throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                            "A CloudEvents source cannot be selected through a WoT Resource alias.");
-                    }
                     var target = FederationJson.String(resourceMeta, "xref");
                     var targetParts = FederationSyntax.Xid(target);
                     var resourceParts = FederationSyntax.Xid(xid);
@@ -829,27 +1239,39 @@ public static partial class WotRegistryResolver
                     {
                         throw FederationJson.Invalid("A WoT Resource alias must target the same Resource model type.");
                     }
+                    if (_isTrustedWriter?.Invoke(_context, target) == false) { continue; }
 
                     var targetMetaPath = target + "/meta";
-                    selectionMeta = Entity(await MetadataAsync(new(FederationOperation.Entity, targetMetaPath))
-                        .ConfigureAwait(false), targetMetaPath);
+                    try
+                    {
+                        selectionMeta = Entity(await MetadataAsync(new(FederationOperation.Entity, targetMetaPath))
+                            .ConfigureAwait(false), targetMetaPath);
+                    }
+                    catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound &&
+                        _resourceXidPin is null)
+                    {
+                        _reads.Check();
+                        continue;
+                    }
                     if (selectionMeta.TryGetProperty("xref", out _))
                     {
+                        if (_resourceXidPin is null) { continue; }
                         throw new FederationException(FederationErrorCode.UnsupportedOperation,
                             "A WoT Resource alias target cannot itself be an alias.");
                     }
                     selectionXid = target;
                 }
-                List<WotVersionCandidate>? resourceCandidates = null;
+                VersionInventory? resourceVersions = null;
+                string? externalDefaultId = null;
                 string? wotId;
                 if (_exactVersionId is not null)
                 {
-                    (wotId, resourceCandidates) = await ReadVersionsAsync(selectionXid,
+                    (wotId, resourceVersions) = await ReadVersionsAsync(selectionXid,
                         _request.TargetWotId).ConfigureAwait(false);
                 }
                 else if (_useCoreDefaultSelection)
                 {
-                    (wotId, resourceCandidates) = await ReadVersionsAsync(selectionXid).ConfigureAwait(false);
+                    (wotId, resourceVersions) = await ReadVersionsAsync(selectionXid).ConfigureAwait(false);
                 }
                 else
                 {
@@ -863,17 +1285,40 @@ public static partial class WotRegistryResolver
                         throw FederationJson.Invalid("A WoT default Version has a different Version identity.");
                     }
                     wotId = FederationJson.String(defaultVersion, "wotid");
+                    if (defaultVersion.TryGetProperty(_documentUrlAttribute, out _))
+                    {
+                        externalDefaultId = defaultVersionId;
+                    }
                 }
                 if (wotId != _request.TargetWotId) { continue; }
-                if (resourceXid is not null)
+                if (_isTrustedWriter is null)
                 {
-                    throw new FederationException(FederationErrorCode.Ambiguous,
-                        "Several Resources in the selected Group have the requested WoT identity.");
+                    if (resourceXid is not null)
+                    {
+                        throw new FederationException(FederationErrorCode.Ambiguous,
+                            "Several Resources in the selected Group have the requested WoT identity.");
+                    }
                 }
+                else
+                {
+                    var maturity = MaturityPreference(selectionMeta);
+                    if (maturity < bestMaturity) { continue; }
+                    if (maturity == bestMaturity)
+                    {
+                        var preference = HasTrustedCanonicalUrl(selectionMeta).CompareTo(HasTrustedCanonicalUrl(meta));
+                        if (preference == 0) { ambiguous = true; }
+                        if (preference <= 0) { continue; }
+                    }
+                    bestMaturity = maturity;
+                    ambiguous = false;
+                }
+
                 resourceXid = xid;
                 selectedResourceXid = selectionXid;
                 meta = selectionMeta;
-                matchedCandidates = resourceCandidates;
+                matchedVersions = resourceVersions;
+                matchedExternalDefaultId = externalDefaultId;
+                aliasTargetXid = null;
                 if (selectionXid != xid)
                 {
                     aliasTargetXid = selectionXid;
@@ -881,13 +1326,25 @@ public static partial class WotRegistryResolver
                     aliasTargetMetaSnapshot = selectionMeta;
                 }
             }
+            if (_isTrustedWriter is not null) { _reads.Check(); }
+            if (ambiguous)
+            {
+                throw new FederationException(FederationErrorCode.Ambiguous,
+                    "Several trusted Resources with the requested WoT identity have equal preference.");
+            }
             if (resourceXid is null)
             {
                 throw new RegistryException(new("not-found", "", "No WoT Resource matches in the selected Group."));
             }
+
             var resolvedResourceXid = selectedResourceXid ??
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                     "The matched WoT Resource has no selected source identity.");
+            if (_expectedDocumentResourceXid is not null &&
+                !FederationSyntax.SameXid(resolvedResourceXid, _expectedDocumentResourceXid))
+            {
+                throw FederationJson.Invalid("The closure target does not belong to the independently identified Resource.");
+            }
 
             if (aliasTargetXid is not null)
             {
@@ -895,7 +1352,28 @@ public static partial class WotRegistryResolver
                     aliasTargetMetaSnapshot).ConfigureAwait(false);
             }
 
-            var sticky = false;
+            async ValueTask<WotResolvedDocument> CompleteSelectionAsync(WotVersionCandidate candidate,
+                FederationDocument document, string digest)
+            {
+                if (aliasTargetXid is not null && !_context.IsImmutable)
+                {
+                    await ValidateAliasSnapshotAsync(resourceXid, aliasTargetXid, aliasMetaSnapshot,
+                        aliasTargetMetaSnapshot).ConfigureAwait(false);
+                }
+                else if (_useCoreDefaultSelection && _request.VersionIdPin is null && !_context.IsImmutable)
+                {
+                    var current = await RecheckMetaAsync(resolvedResourceXid).ConfigureAwait(false);
+                    if (current.TryGetProperty("xref", out _) || !current.TryGetProperty("defaultversionid", out _) ||
+                        FederationJson.String(current, "defaultversionid") != candidate.VersionId)
+                    {
+                        throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                            "The WoT Resource Core default changed during CloudEvents acquisition.");
+                    }
+                }
+                return Complete(resourceXid, resolvedResourceXid, candidate, document, digest);
+            }
+
+            bool? sticky = null;
             if (meta.TryGetProperty("defaultversionsticky", out var stickyValue))
             {
                 if (stickyValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
@@ -906,8 +1384,11 @@ public static partial class WotRegistryResolver
             }
 
             var versionsPath = resolvedResourceXid + "/versions";
-            var candidates = matchedCandidates ??
-                (await ReadVersionsAsync(resolvedResourceXid, _request.TargetWotId).ConfigureAwait(false)).Candidates;
+            var inventory = matchedVersions ??
+                (await ReadVersionsAsync(resolvedResourceXid, _request.TargetWotId).ConfigureAwait(false)).Versions;
+            var candidates = inventory.Candidates;
+            ValueTask<(FederationDocument Document, string Digest)> AcquireVersionAsync(string id) =>
+                AcquireAsync(versionsPath, id, id == matchedExternalDefaultId || inventory.ExternalIds.Contains(id));
             if (_exactVersionId is { } exactVersionId)
             {
                 var exactCandidate = candidates.Find(candidate => candidate.VersionId == exactVersionId);
@@ -916,8 +1397,8 @@ public static partial class WotRegistryResolver
                     throw new RegistryException(new("not-found", "",
                         "The captured URI identifies a Version that is not present in the selected Resource."));
                 }
-                var acquired = await AcquireAsync(versionsPath, exactVersionId).ConfigureAwait(false);
-                return Complete(resourceXid, exactCandidate, acquired.Document, acquired.Digest);
+                var acquired = await AcquireVersionAsync(exactVersionId).ConfigureAwait(false);
+                return await CompleteSelectionAsync(exactCandidate, acquired.Document, acquired.Digest).ConfigureAwait(false);
             }
             if (_useCoreDefaultSelection)
             {
@@ -929,8 +1410,8 @@ public static partial class WotRegistryResolver
                     throw new RegistryException(new("not-found", "",
                         "The CloudEvents TD Version or Core default is not available in the selected Resource."));
                 }
-                var acquired = await AcquireAsync(versionsPath, selectedCandidate.VersionId).ConfigureAwait(false);
-                return Complete(resourceXid, selectedCandidate, acquired.Document, acquired.Digest);
+                var acquired = await AcquireVersionAsync(selectedCandidate.VersionId).ConfigureAwait(false);
+                return await CompleteSelectionAsync(selectedCandidate, acquired.Document, acquired.Digest).ConfigureAwait(false);
             }
 
             var defaultId = FederationJson.String(meta, "defaultversionid");
@@ -942,7 +1423,7 @@ public static partial class WotRegistryResolver
                 for (var index = 0; index < candidates.Count; index++)
                 {
                     var candidate = candidates[index];
-                    var acquired = await AcquireAsync(versionsPath, candidate.VersionId).ConfigureAwait(false);
+                    var acquired = await AcquireVersionAsync(candidate.VersionId).ConfigureAwait(false);
                     candidates[index] = candidate with { ContentDigest = acquired.Digest };
                     if (acquired.Digest == _request.DigestPin)
                     {
@@ -951,7 +1432,17 @@ public static partial class WotRegistryResolver
                 }
             }
 
-            var selected = WotVersionResolver.SelectVersionId(captured, _request);
+            string selected;
+            try
+            {
+                selected = WotVersionResolver.SelectVersionId(captured, _request);
+            }
+            catch (RegistryException exception) when (sticky is null && exception.Diagnostic.Code == "unavailable")
+            {
+                throw new FederationException(FederationErrorCode.Unavailable,
+                    "The captured WoT Resource Meta omits defaultversionsticky.",
+                    "defaultversionsticky", exception);
+            }
             FederationDocument document;
             string digest;
             if (_request.DigestPin is not null)
@@ -961,51 +1452,82 @@ public static partial class WotRegistryResolver
             }
             else
             {
-                (document, digest) = await AcquireAsync(versionsPath, selected).ConfigureAwait(false);
+                (document, digest) = await AcquireVersionAsync(selected).ConfigureAwait(false);
             }
-            return Complete(resourceXid, candidates.First(candidate => candidate.VersionId == selected), document, digest);
+            return await CompleteSelectionAsync(candidates.First(candidate => candidate.VersionId == selected),
+                document, digest).ConfigureAwait(false);
         }
+
+        private static int MaturityPreference(JsonElement meta) =>
+            OptionalAdvisoryString(meta, "maturity") switch
+            {
+                "Standard" when !string.IsNullOrWhiteSpace(OptionalAdvisoryString(meta, "standardsbody")) => 4,
+                "Standard" or "Vendor" => 3,
+                "Community" => 2,
+                null => 0,
+                _ => 1,
+            };
+
+        private bool HasTrustedCanonicalUrl(JsonElement meta) =>
+            _isTrustedCanonicalUrl is not null &&
+            OptionalAdvisoryString(meta, "canonicalurl") is { } url && _isTrustedCanonicalUrl(url);
+
+        private static string? OptionalAdvisoryString(JsonElement meta, string name) =>
+            meta.TryGetProperty(name, out _) ? FederationJson.String(meta, name) : null;
 
         private async ValueTask ValidateAliasSnapshotAsync(string aliasXid, string targetXid,
             JsonElement aliasMeta, JsonElement targetMeta)
         {
-            var aliasPath = aliasXid + "/meta";
-            var aliasAfter = Entity(await MetadataAsync(new(FederationOperation.Entity, aliasPath))
-                .ConfigureAwait(false), aliasPath);
-            var targetPath = targetXid + "/meta";
-            var targetAfter = Entity(await MetadataAsync(new(FederationOperation.Entity, targetPath))
-                .ConfigureAwait(false), targetPath);
-            if (!SameMetadata(aliasMeta, aliasAfter) || !SameMetadata(targetMeta, targetAfter))
+            var aliasAfter = await RecheckMetaAsync(aliasXid).ConfigureAwait(false);
+            var targetAfter = await RecheckMetaAsync(targetXid).ConfigureAwait(false);
+            if (!FederationJson.EqualBounded(aliasMeta, aliasAfter, _budget, _token) ||
+                !FederationJson.EqualBounded(targetMeta, targetAfter, _budget, _token))
             {
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot,
-                    "The WoT Resource alias or its target changed during Version selection.");
+                    "The WoT Resource alias or its target changed during Version acquisition.");
             }
         }
 
-        private static bool SameMetadata(JsonElement left, JsonElement right) =>
-            JsonNode.DeepEquals(JsonNode.Parse(left.GetRawText()), JsonNode.Parse(right.GetRawText()));
+        private async ValueTask<JsonElement> RecheckMetaAsync(string xid)
+        {
+            var path = xid + "/meta";
+            try
+            {
+                return Entity(await MetadataAsync(new(FederationOperation.Entity, path))
+                    .ConfigureAwait(false), path);
+            }
+            catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Unavailable)
+            {
+                _token.ThrowIfCancellationRequested();
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "Previously observed WoT Resource Meta could not be rechecked.", exception.Diagnostic, exception);
+            }
+        }
 
-        private WotResolvedDocument Complete(string resourceXid, WotVersionCandidate selected,
-            FederationDocument document, string digest)
+        private WotResolvedDocument Complete(string resourceXid, string documentResourceXid,
+            WotVersionCandidate selected, FederationDocument document, string digest)
         {
             _budget.CheckResultBytes(document.Length);
             CheckContext();
             _token.ThrowIfCancellationRequested();
-            return new(resourceXid, _request.TargetKind,
+            return new(resourceXid, documentResourceXid, _request.TargetKind,
                 new(_request.TargetWotId, selected.VersionId, digest, _context.Source)
                 {
                     Profile = _profile,
                     CompatibilityLine = selected.CompatibilityLine
-                }, _context, document);
+                }, _context, document) { RetainedPolicySource = _retainedPolicySource };
         }
 
-        private async ValueTask<(string? WotId, List<WotVersionCandidate> Candidates)> ReadVersionsAsync(
+        private sealed record VersionInventory(List<WotVersionCandidate> Candidates, HashSet<string> ExternalIds);
+
+        private async ValueTask<(string? WotId, VersionInventory Versions)> ReadVersionsAsync(
             string resourceXid, string? expectedIdentity = null)
         {
             var versionsPath = resourceXid + "/versions";
             var versions = Members(await MetadataAsync(new(FederationOperation.Collection, versionsPath))
                 .ConfigureAwait(false), versionsPath);
             var candidates = new List<WotVersionCandidate>();
+            var externalIds = new HashSet<string>(StringComparer.Ordinal);
             var identity = expectedIdentity;
             foreach (var member in versions)
             {
@@ -1017,6 +1539,10 @@ public static partial class WotRegistryResolver
                     throw FederationJson.Invalid("A WoT Version has a different identity from its selected Resource.");
                 }
                 identity = wotId;
+                if (member.Value.TryGetProperty(_documentUrlAttribute, out _))
+                {
+                    externalIds.Add(id);
+                }
                 candidates.Add(new(id, "", _context.Source)
                 {
                     Profile = _profile,
@@ -1024,18 +1550,30 @@ public static partial class WotRegistryResolver
                         ? FederationJson.String(member.Value, "compatibilityline") : null
                 });
             }
-            return (identity, candidates);
+            return (identity, new(candidates, externalIds));
         }
 
-        private async ValueTask<(FederationDocument Document, string Digest)> AcquireAsync(string versionsPath, string id)
+        private async ValueTask<(FederationDocument Document, string Digest)> AcquireAsync(string versionsPath, string id,
+            bool declaresExternalDocument)
         {
             var path = versionsPath + "/" + Uri.EscapeDataString(id);
-            var read = await ReadAsync(new(FederationOperation.Document, path)).ConfigureAwait(false);
+            _reads.Check();
+            _budget.CheckRemainingObjects(1);
+            var read = await _reads.ReadAsync(new(FederationOperation.Document, path)).ConfigureAwait(false);
             var document = read.Document ?? throw new FederationException(FederationErrorCode.Unavailable,
                 "The selected WoT Version has no acquired document bytes; external URLs are not followed.");
+            if (declaresExternalDocument)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The WoT source returned local bytes for a Version that declares an external document URL.");
+            }
             _budget.CheckObjectBytes(document.Length);
-            _budget.ChargeBytes(document.Length);
-            _budget.ChargeObject();
+            if (_request.DigestPin is null)
+            {
+                _budget.CheckResultBytes(document.Length);
+            }
+            _budget.ReserveObject(document.Length);
+            _budget.ChargeWork(document.Length);
             using var stream = document.OpenRead();
             var hash = await SHA256.HashDataAsync(stream, _token).ConfigureAwait(false);
             _token.ThrowIfCancellationRequested();
@@ -1043,8 +1581,6 @@ public static partial class WotRegistryResolver
         }
 
         private ValueTask<JsonElement> MetadataAsync(FederationReadRequest request) => _reads.MetadataAsync(request);
-
-        private ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request) => _reads.ReadAsync(request);
 
         private void CheckContext() => _reads.Check();
 

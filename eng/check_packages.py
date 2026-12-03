@@ -68,6 +68,21 @@ def invalid_constant(value: str) -> None:
     raise InventoryError(f"Non-JSON numeric constant: {value}")
 
 
+def parse_json_bytes(raw: bytes) -> Any:
+    try:
+        return json.loads(
+            raw.decode("utf-8"),
+            object_pairs_hook=unique_object,
+            parse_constant=invalid_constant,
+        )
+    except (InventoryError, UnicodeError, json.JSONDecodeError):
+        raise
+    except RecursionError as error:
+        raise InventoryError("JSON nesting exceeds the parser limit.") from error
+    except ValueError as error:
+        raise InventoryError(f"JSON number exceeds the parser limit: {error}") from error
+
+
 def require_keys(value: Any, expected: set[str], label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise InventoryError(f"{label} must be an object.")
@@ -127,11 +142,7 @@ def load_inventory(path: Path, root: Path = ROOT) -> tuple[Project, ...]:
         raw = stream.read(MAX_MANIFEST_BYTES + 1)
     if len(raw) > MAX_MANIFEST_BYTES:
         raise InventoryError("Package manifest exceeds the byte limit.")
-    document = json.loads(
-        raw.decode("utf-8"),
-        object_pairs_hook=unique_object,
-        parse_constant=invalid_constant,
-    )
+    document = parse_json_bytes(raw)
     require_keys(
         document,
         {
@@ -204,9 +215,7 @@ def source_version_is_alpha(path: Path) -> bool:
             raw = stream.read(MAX_MANIFEST_BYTES + 1)
         if len(raw) > MAX_MANIFEST_BYTES:
             return False
-        document = json.loads(
-            raw.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=invalid_constant
-        )
+        document = parse_json_bytes(raw)
     except (OSError, UnicodeError, json.JSONDecodeError, InventoryError):
         return False
     value = document.get("version") if isinstance(document, dict) else None
@@ -314,12 +323,22 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Require qualified statuses and project evaluation; not runtime certification.",
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="With --release, require qualified statuses even for an alpha version.",
+    )
     args = parser.parse_args(argv)
     try:
+        if args.strict and not args.release:
+            raise InventoryError("--strict requires --release.")
         projects = load_inventory(args.manifest)
         if args.release:
-            alpha = source_version_is_alpha(args.version_file)
-            unfinished = [project.name for project in projects if project.status != "qualified"]
+            alpha = not args.strict and source_version_is_alpha(args.version_file)
+            unfinished = [
+                f"{'sample' if project.sample else 'package'} {project.name} ({project.status})"
+                for project in projects if project.status != "qualified"
+            ]
             if unfinished:
                 if alpha:
                     print(

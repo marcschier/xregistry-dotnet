@@ -28,6 +28,28 @@ public class ProducerModelCompletionTests
         """;
 
     [Test]
+    [Arguments("/gs/g")]
+    [Arguments("/gs/g/rs/item/meta")]
+    public async Task ProducerRejectsInvalidDeprecationRangesWithoutReadingDocuments(string xid)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model);
+        source.AddGroup("g");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal) { ["v1"] = "{}" });
+        source.Entities[xid]["deprecated"] = JsonNode.Parse(
+            """{"effective":"2030-01-01T00:00:00Z","removal":"2029-12-31T23:59:59Z"}""");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view",
+            [source.Registration()]);
+
+        var failure = await Assert.That(async () => await view.ReadAsync(RegistryPath.Parse(xid)))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected an invalid deprecation range.");
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(source.Reads.Any(static read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
     public async Task StaticNestedMatchVersionsUsesExactNumbersAndTimestampInstantsFromOneSelectedResource()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse(MatchingModel));
@@ -123,6 +145,397 @@ public class ProducerModelCompletionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InstanceOnlyConstraintsApplyDefaultsAndRejectInvalidSelectedVersions(bool invalid)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{"color":"string"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model);
+        source.AddGroup("g", """{"constraints":{"rs.color":{"default":"red","enum":["red"]}}}""");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = invalid ? """{"color":"blue"}""" : "{}",
+        });
+        var before = source.Entities["/gs/g/rs/item/versions/v1"].ToJsonString();
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        if (invalid)
+        {
+            var error = await Assert.That(async () =>
+            {
+                await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+            }).Throws<FederationException>();
+            await Assert.That(error!.Diagnostic).IsEqualTo("constraint_failure");
+        }
+        else
+        {
+            var result = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+            await Assert.That(result.Metadata.GetProperty("color").GetString()).IsEqualTo("red");
+        }
+        await Assert.That(source.Entities["/gs/g/rs/item/versions/v1"].ToJsonString()).IsEqualTo(before);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GroupContextAcceptsOmittedCollectionCountsWithoutReadingSiblingResources(bool producerOwned)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{"color":"string"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model)
+        {
+            ProducerOwned = producerOwned,
+            Representation = FederationRepresentation.DocumentView,
+        };
+        source.AddGroup("g", """{"constraints":{"rs.color":{"enum":["red"]}}}""");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"color":"red"}""",
+        });
+        source.Entities["/gs/g"].Remove("rscount");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var result = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+
+        await Assert.That(result.Metadata.GetProperty("color").GetString()).IsEqualTo("red");
+        await Assert.That(source.Reads.Any(read =>
+            read.Operation == FederationOperation.Collection && read.Target == "/gs/g/rs")).IsFalse();
+    }
+
+    [Test]
+    [Arguments(2, true)]
+    [Arguments(1, false)]
+    public async Task GroupCountEqualsUsesTheVisibleMergedCollection(int actual, bool accepted)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.observed":{"equals":"rscount"}},
+              "resources":{"rs":{"singular":"r","attributes":{"observed":"uinteger"}}}}}}
+            """));
+        var first = new ProducerModelDataSource("first", model);
+        first.AddGroup("g");
+        first.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = "{\"observed\":" + actual + "}",
+        });
+        var later = new ProducerModelDataSource("later", model);
+        later.AddGroup("g");
+        later.AddResource("g", "other", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":2}""",
+        });
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view",
+            [first.Registration(), later.Registration()]);
+
+        if (!accepted)
+        {
+            var failure = await Assert.That(async () =>
+                    await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details")))
+                .Throws<FederationException>() ?? throw new InvalidOperationException("Expected a visible Group count mismatch.");
+            await Assert.That(failure.Diagnostic).IsEqualTo("constraint_failure");
+        }
+        else
+        {
+            var result = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+            await Assert.That(result.Metadata.GetProperty("observed").GetInt32()).IsEqualTo(2);
+        }
+        await Assert.That(later.Reads.Any(read =>
+            read.Operation == FederationOperation.Collection && read.Target == "/gs/g/rs")).IsTrue();
+    }
+
+    [Test]
+    public async Task ProducerOwnedGroupCountDoesNotIncludeLaterSources()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.observed":{"equals":"rscount"}},
+              "resources":{"rs":{"singular":"r","attributes":{"observed":"uinteger"}}}}}}
+            """));
+        var first = new ProducerModelDataSource("first", model) { ProducerOwned = true };
+        first.AddGroup("g");
+        first.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":1}""",
+        });
+        first.Entities["/gs/g"].Remove("rscount");
+        var later = new ProducerModelDataSource("later", model);
+        later.AddGroup("g");
+        later.AddResource("g", "other", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":1}""",
+        });
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view",
+            [first.Registration(), later.Registration()]);
+
+        var result = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+
+        await Assert.That(result.Metadata.GetProperty("observed").GetInt32()).IsEqualTo(1);
+        await Assert.That(later.Opens).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task DeniedGroupCountRejectsDocumentsBeforeAcquiringBytes()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.observed":{"equals":"rscount"}},
+              "resources":{"rs":{"singular":"r","attributes":{"observed":"uinteger"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model);
+        source.AddGroup("g");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":1}""",
+        });
+        source.Denied.Add("/gs/g/rs");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var failure = await Assert.That(async () => await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item")))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected a denied Group collection.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
+    public async Task GroupCountConstraintsDoNotReadUnrelatedResourceCollections()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{"ss.observed":{"equals":"sscount"}},
+              "resources":{
+                "rs":{"singular":"r","attributes":{"color":"string"}},
+                "ss":{"singular":"s","attributes":{"observed":"uinteger"}}
+              }}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model);
+        source.AddGroup("g");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"color":"red"}""",
+        });
+        source.Denied.Add("/gs/g/ss");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var result = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+
+        await Assert.That(result.Metadata.GetProperty("color").GetString()).IsEqualTo("red");
+        await Assert.That(source.Reads.Any(read => read.Target == "/gs/g/ss")).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InlinedResourceTypesUseTheirOwnCountConstraintContexts(bool producerOwned)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{
+                "rs.observed":{"equals":"sscount"},
+                "ss.observed":{"equals":"rscount"}
+              },"resources":{
+                "rs":{"singular":"r","attributes":{"observed":"uinteger"}},
+                "ss":{"singular":"s","attributes":{"observed":"uinteger"}}
+              }}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model) { ProducerOwned = producerOwned };
+        source.AddGroup("g");
+        source.AddResource("g", "first", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":1}""",
+        });
+        source.AddResource("g", "second", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":1}""",
+        });
+        source.AddResource("g", "other", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":2}""",
+        }, resourceType: "ss");
+        source.Entities["/gs/g"].Remove("rscount");
+        source.Entities["/gs/g"].Remove("sscount");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var result = await view.ReadAsync(RegistryPath.Parse("/gs/g"), new ProducerViewOptions { Inline = ["rs", "ss"] });
+
+        await Assert.That(result.Metadata.GetProperty("rs").GetProperty("first").GetProperty("observed").GetInt32()).IsEqualTo(1);
+        await Assert.That(result.Metadata.GetProperty("ss").GetProperty("other").GetProperty("observed").GetInt32()).IsEqualTo(2);
+        await Assert.That(source.Reads.Any(read =>
+            read.Operation == FederationOperation.Collection && read.Target == "/gs/g/rs")).IsTrue();
+        await Assert.That(source.Reads.Any(read =>
+            read.Operation == FederationOperation.Collection && read.Target == "/gs/g/ss")).IsTrue();
+    }
+
+    [Test]
+    [Arguments("/", false)]
+    [Arguments("/", true)]
+    [Arguments("/gs", false)]
+    [Arguments("/gs", true)]
+    [Arguments("/gs/g", false)]
+    [Arguments("/gs/g", true)]
+    public async Task ProducerOwnedMetadataCanOmitOptionalCountsWithoutOpeningCollections(string path, bool documentView)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model)
+        {
+            ProducerOwned = true,
+            Representation = FederationRepresentation.DocumentView,
+            OmitRegistryCount = true,
+        };
+        source.AddGroup("g");
+        source.Entities["/gs/g"].Remove("rscount");
+        source.Denied.Add(path == "/" ? "/gs" : "/gs/g/rs");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var result = await view.ReadAsync(RegistryPath.Parse(path), new ProducerViewOptions { DocumentView = documentView });
+        var metadata = path == "/gs" ? result.Metadata.GetProperty("g") : result.Metadata;
+
+        await Assert.That(metadata.TryGetProperty(path == "/" ? "gscount" : "rscount", out _)).IsFalse();
+        await Assert.That(source.Reads.Any(read =>
+            read.Operation == FederationOperation.Collection && source.Denied.Contains(read.Target))).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task IncompleteRequiredGroupCollectionRejectsDocumentsBeforeAcquiringBytes(bool producerOwned)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.observed":{"equals":"rscount"}},
+              "resources":{"rs":{"singular":"r","attributes":{"observed":"uinteger"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model) { ProducerOwned = producerOwned, Complete = false };
+        source.AddGroup("g");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"observed":1}""",
+        });
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var failure = await Assert.That(async () => await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item")))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected an incomplete Group collection.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    public async Task GroupCountConstraintSharesAnInclusiveWorkBudget(int delta)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.observed":{"equals":"rscount"}},
+              "resources":{"rs":{"singular":"r","attributes":{"observed":"uinteger"}}}}}}
+            """));
+        ProducerModelDataSource Source()
+        {
+            var source = new ProducerModelDataSource("selected", model);
+            source.AddGroup("g");
+            source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["v1"] = """{"observed":1}""",
+            });
+            source.Entities["/gs/g"].Remove("rscount");
+            return source;
+        }
+
+        var baseline = new FederationReadBudget();
+        var first = Source();
+        await using (var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view",
+            [first.Registration()], baseline))
+        {
+            await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+        }
+        var budget = new FederationReadBudget(new(maxWork: baseline.Work + delta));
+        var second = Source();
+        await using var limited = new ProducerRegistryView(model, new("https://view.test/registry"), "view",
+            [second.Registration()], budget);
+        if (delta < 0)
+        {
+            var failure = await Assert.That(async () =>
+                    await limited.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details")))
+                .Throws<FederationException>() ?? throw new InvalidOperationException("Expected the Group constraint work limit.");
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+            return;
+        }
+        var result = await limited.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
+        await Assert.That(result.Metadata.GetProperty("observed").GetInt32()).IsEqualTo(1);
+        await Assert.That(budget.Work).IsEqualTo(baseline.Work);
+    }
+
+    [Test]
+    [Arguments("/gs/g/rs/item/versions/v1$details")]
+    [Arguments("/gs/g/rs/item")]
+    [Arguments("/gs/g/rs/item/versions/v1")]
+    public async Task InstanceOnlyConstraintChecksRespectDeniedGroupMetadata(string path)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{"color":"string"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model);
+        source.AddGroup("g", """{"constraints":{"rs.color":{"enum":["red"]}}}""");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal) { ["v1"] = """{"color":"red"}""" });
+        source.Denied.Add("/gs/g");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var error = await Assert.That(async () =>
+        {
+            await view.ReadAsync(RegistryPath.Parse(path));
+        }).Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false, "/gs/g/rs/item")]
+    [Arguments(false, "/gs/g/rs/item/versions/v1")]
+    [Arguments(true, "/gs/g/rs/item")]
+    [Arguments(true, "/gs/g/rs/item/versions/v1")]
+    public async Task InvalidInstanceConstraintsRejectDocumentsBeforeAcquiringBytes(bool producerOwned, string path)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{"color":"string"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model) { ProducerOwned = producerOwned };
+        source.AddGroup("g", """{"constraints":{"rs.color":{"enum":["red"]}}}""");
+        source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["v1"] = """{"color":"blue"}""",
+        });
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var error = await Assert.That(async () => await view.ReadAsync(RegistryPath.Parse(path)))
+            .Throws<FederationException>();
+        await Assert.That(error!.Diagnostic).IsEqualTo("constraint_failure");
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("/gs/ref/rs/alias$details")]
+    [Arguments("/gs/ref/rs/alias")]
+    [Arguments("/gs/ref/rs/alias/versions/v1")]
+    public async Task AliasTargetsMustSatisfyInstanceOnlyConstraintsInTheReferringGroup(string path)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{"color":"string"}}}}}}
+            """));
+        var source = new ProducerModelDataSource("selected", model);
+        source.AddGroup("target");
+        source.AddGroup("ref", """{"constraints":{"rs.color":{"enum":["red"]}}}""");
+        source.AddResource("target", "real", new Dictionary<string, string>(StringComparer.Ordinal) { ["v1"] = """{"color":"blue"}""" });
+        source.AddAlias("ref", "alias", "/gs/target/rs/real");
+        await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view", [source.Registration()]);
+
+        var error = await Assert.That(async () =>
+        {
+            await view.ReadAsync(RegistryPath.Parse(path));
+        }).Throws<FederationException>();
+        await Assert.That(error!.Diagnostic).IsEqualTo("constraint_failure");
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
     [Arguments("/gs/g")]
     [Arguments("/gs/g/rs/item/versions")]
     public async Task PrivateMetadataNeededForModelChecksFailsClosed(string denied)
@@ -212,7 +625,7 @@ public class ProducerModelCompletionTests
     }
 
     [Test]
-    public async Task ProducerOwnedCompleteCaptureChecksVersionsWithoutOpeningOrRetraversingOtherSources()
+    public async Task ProducerOwnedCompleteCaptureChecksVersionsAndItsAuthorizedGroupWithoutRetraversingOtherSources()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse(MatchingModel));
         var source = new ProducerModelDataSource("producer", model)
@@ -234,8 +647,11 @@ public class ProducerModelCompletionTests
         var result = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item$details"));
 
         await Assert.That(result.Metadata.GetProperty("versionid").GetString()).IsEqualTo("v1");
-        await Assert.That(source.Reads.Count).IsEqualTo(1);
+        await Assert.That(source.Reads.Count).IsEqualTo(2);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Entity && read.Target == "/gs/g")).IsEqualTo(1);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Entity && read.Target == "/gs/g/rs/item")).IsEqualTo(1);
         await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(result.Dependencies.Any(d => d.Path.EscapedPath == "/gs/g")).IsTrue();
         await Assert.That(result.Dependencies.Any(d => d.Path.EscapedPath == "/gs/g/rs/item/versions/v2")).IsTrue();
     }
 
@@ -334,6 +750,7 @@ public class ProducerModelCompletionTests
         string firstFormat, string secondFormat)
     {
         var model = RegistryModel.Compile(RegistryJson.Parse(ApiModel));
+        model = GenuineApiModel();
         var source = new ApiProducerModelDataSource("selected", model);
         source.AddGroup();
         source.AddResource(firstFormat, secondFormat);
@@ -357,6 +774,7 @@ public class ProducerModelCompletionTests
     public async Task DistinctApiVersionFormatsAreRejectedInCompleteSet(string firstFormat, string secondFormat)
     {
         var model = RegistryModel.Compile(RegistryJson.Parse(ApiModel));
+        model = GenuineApiModel();
         var source = new ApiProducerModelDataSource("selected", model);
         source.AddGroup();
         source.AddResource(firstFormat, secondFormat);
@@ -382,6 +800,7 @@ public class ProducerModelCompletionTests
     public async Task SingleApiVersionFormatIsAcceptedInCompleteSet()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse(ApiModel));
+        model = GenuineApiModel();
         var source = new ApiProducerModelDataSource("selected", model);
         source.AddGroup();
         source.AddResource("OpenAPI/3.1", singleton: true);
@@ -402,6 +821,9 @@ public class ProducerModelCompletionTests
           "format":{"type":"string","required":true}
         }}}}}}
         """;
+
+    private static RegistryModel GenuineApiModel() => RegistryModel.Compile(RegistryJson.Parse(
+        ApiModel.Replace("\"singular\":\"group\"", "\"singular\":\"apigroup\"", StringComparison.Ordinal)));
 }
 
 internal sealed class ProducerModelTestSource(RegistryModel model) : IFederationReadSource
@@ -467,6 +889,11 @@ internal sealed class ApiProducerModelDataSource(string name, RegistryModel mode
 
         var path = "/gs/g";
         var group = Common(path, "groupid", "g");
+        if (Model.Groups["gs"].Singular == "apigroup")
+        {
+            group["apigroupid"] = group["groupid"]!.DeepClone();
+            group.Remove("groupid");
+        }
         group["apisurl"] = Context.Source + path + "/apis";
         group["apiscount"] = 0;
         entities.Add(path, group);

@@ -32,6 +32,61 @@ public class LifecycleTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OwnerPostResponseBudgetOnlyCountsProcessedCollections(bool group)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var writer = Create(persistence: store);
+        var text = new string('x', 3500);
+        var target = group ? "/teams/g" : "/";
+        await Send(writer, RegistryAction.Patch, target, "{\"name\":\"" + text + "\",\"description\":\"" + text + "\"}");
+        var bounded = Create(persistence: store, limits: new() { MaxResponseBytes = 4096 });
+        await ExpectCode(() => Send(bounded, RegistryAction.Read, target), "too_large");
+
+        var result = await Send(bounded, RegistryAction.Post, target,
+            group ? """{"notes":{"new":{}}}""" : """{"teams":{"new":{}}}""");
+        var response = result.Metadata!.RootElement;
+        var collection = group ? "notes" : "teams";
+        var id = group ? "noteid" : "teamid";
+        await Assert.That(response.EnumerateObject().Single().Name).IsEqualTo(collection);
+        await Assert.That(response.GetProperty(collection).GetProperty("new").GetProperty(id).GetString()).IsEqualTo("new");
+        var stored = await Send(bounded, RegistryAction.Read, group ? "/teams/g/notes/new" : "/teams/new");
+        await Assert.That(stored.Metadata!.RootElement.GetProperty(id).GetString()).IsEqualTo("new");
+    }
+
+    [Test]
+    public async Task ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure()
+    {
+        var engine = Create();
+        const string collection = "/teams/g/notes";
+        await Send(engine, RegistryAction.Replace, collection + "/a", "{}");
+        await Send(engine, RegistryAction.Replace, collection + "/b", "{}");
+        var before = (await Send(engine, RegistryAction.Read, "/export")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        foreach (var (body, code) in new[]
+        {
+            ("""{"a":{"meta":{"epoch":0}},"b":{"epoch":0}}""", "misplaced_epoch"),
+            ("""{"a":{"meta":{"epoch":0}},"b":{"epoch":0,"meta":{"epoch":99}}}""", "mismatched_epoch"),
+            ("""{"a":{"meta":{"epoch":0}},"b":{"noteid":"other"}}""", "mismatched_id")
+        })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Delete, collection, body), code);
+            await Assert.That((await Send(engine, RegistryAction.Read, "/export")).Metadata!.RootElement.GetRawText())
+                .IsEqualTo(before);
+            await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        }
+
+        await Send(engine, RegistryAction.Delete, collection, """
+            {"a":{"noteid":"a","epoch":[],"meta":{"epoch":0},"name":[]},"absent":{}}
+            """);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, collection + "/a"), "not_found");
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, collection + "/a"), "not_found");
+        var survivor = await Send(engine, RegistryAction.Read, collection + "/b/versions/1");
+        await Assert.That(survivor.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("1");
+    }
+
+    [Test]
     [Arguments("/teams/g")]
     [Arguments("/teams/g/notes/n")]
     [Arguments("/teams/g/notes/n/versions/v1")]
@@ -65,12 +120,20 @@ public class LifecycleTests
     }
 
     [Test]
-    public async Task EpochFlagRejectsNullInsteadOfDeletingWithoutAGuard()
+    public Task EpochFlagRejectsNullInsteadOfDeletingWithoutAGuard() => RejectInvalidEpoch("null");
+
+    [Test]
+    public Task EpochFlagRejectsDeepArraysInsteadOfDeletingWithoutAGuard() =>
+        RejectInvalidEpoch(new string('[', 70) + "0" + new string(']', 70));
+
+    private static async Task RejectInvalidEpoch(string invalid)
     {
-        var engine = Create();
+        var engine = Create(limits: new() { Json = new() { MaxDepth = 96 } });
         await Send(engine, RegistryAction.Replace, "/teams/g", "{}");
 
-        await ExpectCode(() => Send(engine, RegistryAction.Delete, "/teams/g", null, new KeyValuePair<string, string?>("epoch", "null")), "bad_flag");
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, "/teams/g", null, new KeyValuePair<string, string?>("epoch", invalid)), "bad_flag");
+        await Assert.That((await Send(engine, RegistryAction.Read, "/teams/g")).Metadata!.RootElement
+            .GetProperty("epoch").GetUInt64()).IsEqualTo(0UL);
         await Send(engine, RegistryAction.Delete, "/teams/g", null, new KeyValuePair<string, string?>("epoch", "0"));
     }
 
@@ -81,9 +144,13 @@ public class LifecycleTests
         await Send(engine, RegistryAction.Replace, "/teams/a", """{"name":"original"}""");
         await Send(engine, RegistryAction.Replace, "/teams/a/notes/n", """{"name":"original child"}""");
 
-        await Send(engine, RegistryAction.Patch, "/teams/a", """
-            {"name":"patched","notes":{"n":{"description":"nested update"}}}
+        var patched = await Send(engine, RegistryAction.Patch, "/teams/a", """
+            {"name":"patched","notes":{"n":{"description":"nested update"}},
+             "notescount":999,"notesurl":"https://ignored.example/notes"}
             """);
+        await Assert.That(patched.Metadata!.RootElement.GetProperty("notescount").GetInt32()).IsEqualTo(1);
+        await Assert.That(patched.Metadata.RootElement.GetProperty("notesurl").GetString())
+            .IsEqualTo("https://registry.example/catalog/teams/a/notes");
         var child = await Send(engine, RegistryAction.Read, "/teams/a/notes/n");
         await Assert.That(child.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("original child");
         await Assert.That(child.Metadata.RootElement.GetProperty("description").GetString()).IsEqualTo("nested update");
@@ -102,6 +169,20 @@ public class LifecycleTests
         await Assert.That(afterFailure.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("empty preserves");
         await Assert.That(afterFailure.Metadata.RootElement.GetProperty("notescount").GetInt32()).IsEqualTo(1);
         await Assert.That(afterFailure.Metadata.RootElement.GetProperty("epoch").GetInt32()).IsEqualTo(beforeEpoch);
+
+        await Send(engine, RegistryAction.Replace, "/teams/a", """{"notes":{"other":{"name":"new child"}}}""");
+        var merged = (await Send(engine, RegistryAction.Read, "/teams/a/notes")).Metadata!.RootElement;
+        await Assert.That(merged.EnumerateObject().Select(static member => member.Name))
+            .IsEquivalentTo(["n", "other"], StringComparer.Ordinal);
+        await Assert.That(merged.GetProperty("n").GetProperty("description").GetString()).IsEqualTo("nested update");
+        await Assert.That(merged.GetProperty("other").GetProperty("name").GetString()).IsEqualTo("new child");
+
+        await Send(engine, RegistryAction.Delete, "/teams/a/notes", """{"n":{}}""");
+        var afterDelete = (await Send(engine, RegistryAction.Read, "/teams/a/notes")).Metadata!.RootElement;
+        await Assert.That(afterDelete.EnumerateObject().Single().Name).IsEqualTo("other");
+        await Send(engine, RegistryAction.Delete, "/teams/a/notes");
+        await Assert.That((await Send(engine, RegistryAction.Read, "/teams/a/notes")).Metadata!.RootElement.EnumerateObject())
+            .IsEmpty();
     }
 
     [Test]
@@ -109,6 +190,7 @@ public class LifecycleTests
     {
         var engine = Create();
         await Send(engine, RegistryAction.Replace, "/teams/g/notes/n", """{"versionid":"v1"}""");
+        await AssertOnlyVersionIsDefault("v1");
         await Send(engine, RegistryAction.Post, "/teams/g/notes/n", """{"versionid":"v2"}""");
         var before = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n/versions")).Metadata!.RootElement;
         await Send(engine, RegistryAction.Patch, "/teams/g/notes/n/meta", """{"defaultversionid":"v1"}""");
@@ -119,9 +201,21 @@ public class LifecycleTests
             await Assert.That(after.GetProperty(version).GetProperty("modifiedat").GetString()).IsEqualTo(before.GetProperty(version).GetProperty("modifiedat").GetString());
         }
 
+        await Send(engine, RegistryAction.Delete, "/teams/g/notes/n/versions/v1");
+        await AssertOnlyVersionIsDefault("v2");
         await Send(engine, RegistryAction.Delete, "/teams/g/notes/n/versions");
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/teams/g/notes/n"), "not_found");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta"), "not_found");
         await Assert.That((await Send(engine, RegistryAction.Read, "/teams/g")).Metadata!.RootElement.GetProperty("notescount").GetInt32()).IsEqualTo(0);
+
+        async Task AssertOnlyVersionIsDefault(string versionId)
+        {
+            var meta = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta")).Metadata!.RootElement;
+            var versions = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n/versions")).Metadata!.RootElement;
+            await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo(versionId);
+            await Assert.That(versions.EnumerateObject().Single().Name).IsEqualTo(versionId);
+            await Assert.That(versions.GetProperty(versionId).GetProperty("isdefault").GetBoolean()).IsTrue();
+        }
     }
 
     [Test]
@@ -155,6 +249,25 @@ public class LifecycleTests
         var absent = await Send(engine, RegistryAction.Patch, "/", "{}");
         await Assert.That(absent.Metadata!.RootElement.GetProperty("epoch").GetInt32()).IsEqualTo(3);
         await Assert.That(absent.Metadata.RootElement.GetProperty("name").GetString()).IsEqualTo("first");
+    }
+
+    [Test]
+    public async Task SiblingGroupsWithTheSameNameRemainIndependentlyAddressableById()
+    {
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/teams/first", """{"name":"shared","description":"first group"}""");
+        await Send(engine, RegistryAction.Replace, "/teams/second", """{"name":"shared","description":"second group"}""");
+
+        var siblings = (await Send(engine, RegistryAction.Read, "/teams")).Metadata!.RootElement;
+        await Assert.That(siblings.GetProperty("first").GetProperty("name").GetString()).IsEqualTo("shared");
+        await Assert.That(siblings.GetProperty("second").GetProperty("name").GetString()).IsEqualTo("shared");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/teams/shared"), "not_found");
+
+        await Send(engine, RegistryAction.Patch, "/teams/second", """{"description":"updated group"}""");
+        var unchanged = (await Send(engine, RegistryAction.Read, "/teams/first")).Metadata!.RootElement;
+        var changed = (await Send(engine, RegistryAction.Read, "/teams/second")).Metadata!.RootElement;
+        await Assert.That(unchanged.GetProperty("description").GetString()).IsEqualTo("first group");
+        await Assert.That(changed.GetProperty("description").GetString()).IsEqualTo("updated group");
     }
 
     [Test]
@@ -301,6 +414,30 @@ public class LifecycleTests
     }
 
     [Test]
+    public async Task SameResourceIdInDifferentGroupsKeepsSeparateDocumentsAndVersionHistory()
+    {
+        var engine = Create();
+        const string first = "/teams/first/files/data";
+        const string second = "/teams/second/files/data";
+        await Send(engine, RegistryAction.Replace, first + "/versions/v1$details", """{"filebase64":"/w=="}""");
+        await Send(engine, RegistryAction.Replace, second + "/versions/v1$details", """{"filebase64":"AAE="}""");
+        await Send(engine, RegistryAction.Replace, first + "/versions/v2$details", """{"filebase64":"gA=="}""");
+
+        var firstVersions = (await Send(engine, RegistryAction.Read, first + "/versions")).Metadata!.RootElement;
+        var secondVersions = (await Send(engine, RegistryAction.Read, second + "/versions")).Metadata!.RootElement;
+        await Assert.That(firstVersions.EnumerateObject().Select(static item => item.Name).ToArray())
+            .IsEquivalentTo(["v1", "v2"], StringComparer.Ordinal);
+        await Assert.That(secondVersions.EnumerateObject().Single().Name).IsEqualTo("v1");
+        using var firstContent = (await Send(engine, RegistryAction.Read, first + "/versions/v1")).Document!.OpenRead();
+        using var secondContent = (await Send(engine, RegistryAction.Read, second + "/versions/v1")).Document!.OpenRead();
+        await Assert.That(firstContent.ReadByte()).IsEqualTo(255);
+        await Assert.That(firstContent.ReadByte()).IsEqualTo(-1);
+        await Assert.That(secondContent.ReadByte()).IsEqualTo(0);
+        await Assert.That(secondContent.ReadByte()).IsEqualTo(1);
+        await Assert.That(secondContent.ReadByte()).IsEqualTo(-1);
+    }
+
+    [Test]
     public async Task ImplicitParentsDefaultVersionAndRetentionAreAtomic()
     {
         var engine = Create();
@@ -363,13 +500,15 @@ public class LifecycleTests
         await Send(engine, RegistryAction.Replace, "/teams/g/notes/n", """{"versionid":"v1"}""");
         await Send(engine, RegistryAction.Post, "/teams/g/notes/n", """{"versionid":"v2"}""");
         await Send(engine, RegistryAction.Patch, "/teams/g/notes/n/meta", """{"defaultversionid":"v1"}""");
+        await Send(engine, RegistryAction.Post, "/teams/g/notes/n", """{"versionid":"v3"}""");
         var sticky = await Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta");
         await Assert.That(sticky.Metadata!.RootElement.GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
+        await Assert.That(sticky.Metadata.RootElement.GetProperty("defaultversionid").GetString()).IsEqualTo("v1");
         var before = await Send(engine, RegistryAction.Read, "/teams/g/notes/n/versions/v2");
         await Send(engine, RegistryAction.Delete, "/teams/g/notes/n/versions/v1");
         var meta = await Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta");
         await Assert.That(meta.Metadata!.RootElement.GetProperty("defaultversionsticky").GetBoolean()).IsFalse();
-        await Assert.That(meta.Metadata.RootElement.GetProperty("defaultversionid").GetString()).IsEqualTo("v2");
+        await Assert.That(meta.Metadata.RootElement.GetProperty("defaultversionid").GetString()).IsEqualTo("v3");
         var after = await Send(engine, RegistryAction.Read, "/teams/g/notes/n/versions/v2");
         await Assert.That(after.Metadata!.RootElement.GetProperty("ancestorid").GetString()).IsEqualTo("v2");
         await Assert.That(RegistryNumber.Parse(after.Metadata.RootElement.GetProperty("epoch").GetRawText()).ToBigInteger())

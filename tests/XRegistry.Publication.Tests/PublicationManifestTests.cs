@@ -72,6 +72,165 @@ public class PublicationManifestTests
         """u8.ToArray();
 
     [Test]
+    [Arguments("demo:release%2fV1", true)]
+    [Arguments("a:Release", true)]
+    [Arguments(" urn:example:release ", false)]
+    [Arguments("urn:example:%zz", false)]
+    [Arguments("/relative/release", false)]
+    public async Task ScopeRequiresAnAuthoredAbsoluteUriWithoutNormalizingIt(string scope, bool valid)
+    {
+        var json = JsonNode.Parse(ValidManifest)!.AsObject();
+        json["scope"] = scope;
+        var bytes = Encoding.UTF8.GetBytes(json.ToJsonString());
+        if (valid)
+        {
+            await Assert.That(PublicationManifest.Parse(bytes).Scope).IsEqualTo(scope);
+        }
+        else
+        {
+            var failure = await Assert.That(() => PublicationManifest.Parse(bytes)).Throws<PublicationException>();
+            await Assert.That(failure!.Code).IsEqualTo("invalid_uri");
+            await Assert.That(failure.Path).IsEqualTo("/scope");
+        }
+    }
+
+    [Test]
+    public async Task CreateWritesAndValidatesDescriptorsAssociationsAndExtensions()
+    {
+        var source = PublicationManifest.Parse(ValidManifest);
+        var created = PublicationManifest.Create(source.Scope, "assembled", source.Completeness,
+            source.Registry, source.Documents, source.Registry, source.Extensions, source.RequiredExtensions);
+        var repeated = PublicationManifest.Create(source.Scope, "assembled", source.Completeness,
+            source.Registry, source.Documents, source.Registry, source.Extensions, source.RequiredExtensions);
+
+        await Assert.That(created.Scope).IsEqualTo(source.Scope);
+        await Assert.That(PublicationReferenceComparer.DescriptorsEqual(created.Registry, source.Registry)).IsTrue();
+        await Assert.That(PublicationReferenceComparer.DescriptorsEqual(created.Parent!, source.Registry)).IsTrue();
+        await Assert.That(created.Documents.Single().ViewVersion).IsEqualTo(source.Documents.Single().ViewVersion);
+        await Assert.That(created.Documents.Single().OriginRegistry).IsEqualTo(source.Documents.Single().OriginRegistry);
+        await Assert.That(created.Documents.Single().OriginVersion).IsEqualTo(source.Documents.Single().OriginVersion);
+        await Assert.That(created.Documents.Single().Base).IsEqualTo(source.Documents.Single().Base);
+        await Assert.That(PublicationReferenceComparer.DescriptorsEqual(
+            created.Documents.Single().Content, source.Documents.Single().Content)).IsTrue();
+        await Assert.That(created.Extensions.Count).IsEqualTo(source.Extensions.Count);
+        foreach (var (uri, descriptor) in source.Extensions)
+        {
+            await Assert.That(PublicationReferenceComparer.DescriptorsEqual(created.Extensions[uri], descriptor)).IsTrue();
+        }
+        await Assert.That(created.RequiredExtensions).IsEquivalentTo(source.RequiredExtensions, StringComparer.Ordinal);
+        await Assert.That(created.GetExactBytes().SequenceEqual(repeated.GetExactBytes())).IsTrue();
+        await Assert.That(created.SnapshotId).IsEqualTo(Convert.ToHexString(
+            SHA256.HashData(created.GetExactBytes())).ToLowerInvariant());
+    }
+
+    [Test]
+    public async Task CreateRejectsInvalidAssociationsAndMissingRequiredExtensions()
+    {
+        var source = PublicationManifest.Parse(ValidManifest);
+        var duplicate = await Assert.That(() => PublicationManifest.Create(source.Scope, source.Capture,
+            source.Completeness, source.Registry, [source.Documents[0], source.Documents[0]]))
+            .Throws<PublicationException>();
+        await Assert.That(duplicate!.Code).IsEqualTo("duplicate_view_version");
+
+        var missing = await Assert.That(() => PublicationManifest.Create(source.Scope, source.Capture,
+            source.Completeness, source.Registry, source.Documents,
+            requiredExtensions: ["urn:example:missing"])).Throws<PublicationException>();
+        await Assert.That(missing!.Code).IsEqualTo("missing_required_extension");
+    }
+
+    [Test]
+    [Arguments("version", "invalid_version_xid")]
+    [Arguments("digest", "invalid_digest")]
+    [Arguments("negative-size", "invalid_size")]
+    [Arguments("unpinned-git", "unpinned_reference")]
+    public async Task CreateRejectsMalformedDescriptors(string change, string expected)
+    {
+        var source = PublicationManifest.Parse(ValidManifest);
+        var descriptor = source.Registry;
+        descriptor = change switch
+        {
+            "version" => descriptor with
+            {
+                Reference = descriptor.Reference with { Version = "/publications/team/objects/item" }
+            },
+            "digest" => descriptor with { Digest = "sha256:INVALID" },
+            "negative-size" => descriptor with { Size = -1 },
+            _ => descriptor with
+            {
+                Reference = descriptor.Reference with
+                {
+                    Registry = new("git", "https://publisher.example.test/repository.git",
+                        new Dictionary<string, string>(StringComparer.Ordinal))
+                }
+            }
+        };
+        var failure = await Assert.That(() => PublicationManifest.Create(
+            source.Scope, source.Capture, source.Completeness, descriptor, source.Documents))
+            .Throws<PublicationException>();
+        await Assert.That(failure!.Code).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task CreateOwnsItsInputsAndOrdersDescriptorMapsDeterministically()
+    {
+        var source = PublicationManifest.Parse(ValidManifest);
+        var parameters = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["revision"] = new string('a', 40), ["path"] = "xregistry"
+        };
+        var access = new PublicationRegistryAccess("git", "https://publisher.example.test/repository.git", parameters);
+        var registry = source.Registry with { Reference = source.Registry.Reference with { Registry = access } };
+        var documents = source.Documents.ToList();
+        var extensions = new Dictionary<string, PublicationByteDescriptor>(StringComparer.Ordinal)
+        {
+            ["urn:example:z"] = source.Registry, ["urn:example:a"] = source.Documents[0].Content
+        };
+        var ordered = new Dictionary<string, PublicationByteDescriptor>(StringComparer.Ordinal)
+        {
+            ["urn:example:a"] = source.Documents[0].Content, ["urn:example:z"] = source.Registry
+        };
+        var created = PublicationManifest.Create(source.Scope, source.Capture, source.Completeness,
+            registry, documents, extensions: extensions, requiredExtensions: ["urn:example:a"]);
+        var same = PublicationManifest.Create(source.Scope, source.Capture, source.Completeness,
+            registry, documents, extensions: ordered, requiredExtensions: ["urn:example:a"]);
+        var bytes = created.GetExactBytes();
+
+        await Assert.That(bytes.SequenceEqual(same.GetExactBytes())).IsTrue();
+        parameters["revision"] = new string('b', 40);
+        documents.Clear();
+        extensions.Clear();
+        bytes[0] = 0;
+        await Assert.That(created.Registry.Reference.Registry.Parameters["revision"]).IsEqualTo(new string('a', 40));
+        await Assert.That(created.Documents.Count).IsEqualTo(1);
+        await Assert.That(created.Extensions.Count).IsEqualTo(2);
+        await Assert.That(created.GetExactBytes()[0]).IsEqualTo((byte)'{');
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task CreateEnforcesTheInclusiveEncodedManifestLimit(int difference)
+    {
+        var source = PublicationManifest.Parse(ValidManifest);
+        var baseline = PublicationManifest.Create(source.Scope, source.Capture, source.Completeness,
+            source.Registry, source.Documents);
+        var limits = new RegistryJsonLimits { MaxBytes = baseline.GetExactBytes().Length + difference };
+        if (difference < 0)
+        {
+            var failure = await Assert.That(() => PublicationManifest.Create(source.Scope, source.Capture,
+                source.Completeness, source.Registry, source.Documents, limits: limits)).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("byte_limit");
+        }
+        else
+        {
+            var created = PublicationManifest.Create(source.Scope, source.Capture, source.Completeness,
+                source.Registry, source.Documents, limits: limits);
+            await Assert.That(created.GetExactBytes().SequenceEqual(baseline.GetExactBytes())).IsTrue();
+        }
+    }
+
+    [Test]
     [Arguments("790.0", "790")]
     [Arguments("79e1", "790")]
     [Arguments("7900e-1", "790")]
@@ -145,6 +304,54 @@ public class PublicationManifestTests
     }
 
     [Test]
+    [Arguments("registry")]
+    [Arguments("document")]
+    [Arguments("extension")]
+    public async Task ChangingACapturedGraphDescriptorChangesTheSnapshotId(string descriptor)
+    {
+        var json = JsonNode.Parse(ValidManifest)!.AsObject();
+        var original = PublicationManifest.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
+        var changed = descriptor switch
+        {
+            "registry" => json["registry"]!,
+            "document" => json["documents"]![0]!["content"]!,
+            "extension" => json["extensions"]!["urn:example:manifest-extension"]!,
+            _ => throw new ArgumentOutOfRangeException(nameof(descriptor))
+        };
+        changed["digest"] = "sha256:" + new string('f', 64);
+        var next = PublicationManifest.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
+        await Assert.That(next.SnapshotId).IsNotEqualTo(original.SnapshotId);
+    }
+
+    [Test]
+    public async Task RebindingAnExactDocumentChangesSnapshotIdentityWithoutChangingItsContentPin()
+    {
+        var original = PublicationManifest.Parse(ValidManifest);
+        var association = original.Documents.Single();
+        var selected = association.Content.Reference;
+        var ua = new PublicationRegistryAccess("opcua", "opc.tcp://ua.example.test:4840",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["registryroot"] = "nsu=urn:example:publication;s=Registry"
+            });
+        var rebound = association with { Content = association.Content with { Reference = selected with { Registry = ua } } };
+        var http = PublicationManifest.Create(original.Scope, original.Capture, original.Completeness,
+            original.Registry, [association], original.Parent, original.Extensions, original.RequiredExtensions);
+        var opcUa = PublicationManifest.Create(original.Scope, original.Capture, original.Completeness,
+            original.Registry, [rebound], original.Parent, original.Extensions, original.RequiredExtensions);
+
+        var alternate = opcUa.Documents.Single();
+        await Assert.That(alternate.ViewVersion).IsEqualTo(association.ViewVersion);
+        await Assert.That(alternate.Content.Digest).IsEqualTo(association.Content.Digest);
+        await Assert.That(alternate.Content.Size).IsEqualTo(association.Content.Size);
+        await Assert.That(alternate.Content.Reference.Version).IsEqualTo(selected.Version);
+        await Assert.That(PublicationReferenceComparer.ReferencesEqual(alternate.Content.Reference, selected)).IsFalse();
+        await Assert.That(http.SnapshotId).IsNotEqualTo(opcUa.SnapshotId);
+        await Assert.That(http.Documents.Single().Content.Reference.Registry.Binding).IsEqualTo("http");
+        await Assert.That(alternate.Content.Reference.Registry.Binding).IsEqualTo("opcua");
+    }
+
+    [Test]
     public async Task ManifestRetainsParentReferenceToAnotherRegistry()
     {
         var json = JsonNode.Parse(ValidManifest)!.AsObject();
@@ -169,6 +376,8 @@ public class PublicationManifestTests
         await Assert.That(manifest.Parent!.Reference.Registry.Endpoint).IsEqualTo("https://origin.example.test");
         await Assert.That(manifest.Parent.Reference.Version)
             .IsEqualTo("/publications/team/snapshots/parent/versions/manifest");
+        await Assert.That(manifest.Parent.Digest).IsEqualTo("sha256:" + new string('b', 64));
+        await Assert.That(manifest.Parent.Size).IsEqualTo(37);
         await Assert.That(manifest.GetExactBytes().SequenceEqual(bytes)).IsTrue();
     }
 
@@ -197,6 +406,24 @@ public class PublicationManifestTests
 
         await Assert.That(error.Code).IsEqualTo("missing_property");
         await Assert.That(error.Path).IsEqualTo(path);
+    }
+
+    [Test]
+    [Arguments("""{"binding":"http","endpoint":"https://publisher.example.test","priority":0}""",
+        "unknown_property", "/reference/registry/priority")]
+    [Arguments("""[{"binding":"http","endpoint":"https://publisher.example.test"}]""",
+        "expected_object", "/reference/registry")]
+    public async Task DescriptorRegistryRequiresOneSelectedAccessWithoutAdvertisementPriority(
+        string registry, string code, string path)
+    {
+        var descriptor = JsonNode.Parse(ValidManifest)!["registry"]!.DeepClone();
+        descriptor["reference"]!["registry"] = JsonNode.Parse(registry);
+        using var document = JsonDocument.Parse(descriptor.ToJsonString());
+
+        var failure = await Assert.That(() => PublicationByteDescriptor.Parse(document.RootElement))
+            .Throws<PublicationException>();
+        await Assert.That(failure!.Code).IsEqualTo(code);
+        await Assert.That(failure.Path).IsEqualTo(path);
     }
 
     [Test]
@@ -401,6 +628,21 @@ public class PublicationManifestTests
     }
 
     [Test]
+    public async Task ParsedMqttReferenceRetainsBrokerAndConcreteRequestTopic()
+    {
+        var json = CaptureDescriptor("http", null);
+        var access = json["reference"]!["registry"]!;
+        access["binding"] = "mqtt";
+        access["endpoint"] = "mqtts://broker.example.test:8883";
+        access["parameters"] = new JsonObject { ["requesttopic"] = "publications/Team/read" };
+        using var document = JsonDocument.Parse(json.ToJsonString());
+
+        var reference = PublicationByteDescriptor.Parse(document.RootElement).Reference;
+        await Assert.That(reference.Registry.Endpoint).IsEqualTo("mqtts://broker.example.test:8883");
+        await Assert.That(reference.Registry.Parameters["requesttopic"]).IsEqualTo("publications/Team/read");
+    }
+
+    [Test]
     public async Task ParsedOpcUaReferenceRequiresRegistryRoot()
     {
         var json = CaptureDescriptor("git", new string('a', 40));
@@ -419,8 +661,12 @@ public class PublicationManifestTests
 
     [Test]
     [Arguments("registryroot", "")]
+    [Arguments("registryroot", "ns=2;i=85")]
+    [Arguments("registryroot", "i=0")]
     [Arguments("applicationuri", "not a URI")]
+    [Arguments("applicationuri", "https://@example.test/app")]
     [Arguments("transportprofileuri", "not a URI")]
+    [Arguments("transportprofileuri", "https://example.test/%zz")]
     public async Task ParsedOpcUaReferencesValidateRequiredRootAndOptionalUriParameters(
         string parameter, string value)
     {
@@ -515,12 +761,14 @@ public class PublicationManifestTests
     {
         var json = JsonNode.Parse(ValidManifest)!.AsObject();
         json["capture"] = capture;
+        json.Remove("parent");
         json.Remove("requiredExtensions");
         json.Remove("extensions");
 
         var manifest = PublicationManifest.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
 
         await Assert.That(manifest.Capture).IsEqualTo(capture);
+        await Assert.That(manifest.Parent).IsNull();
         await Assert.That(manifest.RequiredExtensions.Count).IsZero();
         await Assert.That(manifest.Extensions.Count).IsZero();
     }
@@ -547,32 +795,109 @@ public class PublicationManifestTests
         var returned = manifest.GetExactBytes();
         returned[0] = (byte)'[';
         await Assert.That(manifest.GetExactBytes().SequenceEqual(ValidManifest)).IsTrue();
+
+        var withTrailingWhitespace = new byte[ValidManifest.Length + 1];
+        ValidManifest.CopyTo(withTrailingWhitespace, 0);
+        withTrailingWhitespace[^1] = (byte)'\n';
+        var equivalentJson = PublicationManifest.Parse(withTrailingWhitespace);
+        await Assert.That(equivalentJson.Scope).IsEqualTo(manifest.Scope);
+        await Assert.That(equivalentJson.SnapshotId).IsNotEqualTo(manifest.SnapshotId);
+        await Assert.That(equivalentJson.GetExactBytes().SequenceEqual(withTrailingWhitespace)).IsTrue();
     }
 
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task SnapshotValidationUsesCoreResourceIdentityWithoutChangingVersionIdentity(bool versionCaseDiffers)
+    public async Task OversizedManifestIsRejectedWithoutCopyingItsInput()
+    {
+        var limits = new RegistryJsonLimits { MaxBytes = ValidManifest.Length };
+        var oversized = new byte[1024 * 1024];
+        ValidManifest.CopyTo(oversized, 0);
+        Array.Fill(oversized, (byte)' ', ValidManifest.Length, oversized.Length - ValidManifest.Length);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        RegistryException? rejection = null;
+        try { PublicationManifest.Parse(oversized, limits); }
+        catch (RegistryException exception) { rejection = exception; }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        await Assert.That(rejection?.Diagnostic.Code).IsEqualTo("byte_limit");
+        await Assert.That(allocated).IsLessThan(oversized.Length / 2L);
+    }
+
+    [Test]
+    [Arguments("exact", true)]
+    [Arguments("encoded-snapshot", true)]
+    [Arguments("encoded-version", true)]
+    [Arguments("uppercase-snapshot", false)]
+    [Arguments("uppercase-version", false)]
+    [Arguments("details", false)]
+    [Arguments("group", false)]
+    public async Task SnapshotValidationRequiresLowercaseDigestAndExactManifestVersion(string variation, bool valid)
     {
         var manifest = PublicationManifest.Parse(ValidManifest);
-        var version = "/publications/team/snapshots/" + manifest.SnapshotId.ToUpperInvariant() +
-            "/versions/" + (versionCaseDiffers ? "Manifest" : "manifest");
+        var id = manifest.SnapshotId;
+        var encodedFirst = "%" + ((int)id[0]).ToString("X2", CultureInfo.InvariantCulture) + id[1..];
+        var snapshotId = variation switch
+        {
+            "encoded-snapshot" => encodedFirst,
+            "uppercase-snapshot" => id.ToUpperInvariant(),
+            _ => id
+        };
+        var versionId = variation switch
+        {
+            "encoded-version" => "%6danifest",
+            "uppercase-version" => "Manifest",
+            _ => "manifest"
+        };
+        var version = $"/publications/team/snapshots/{snapshotId}/versions/{versionId}" +
+            (variation == "details" ? "$details" : "");
+        if (variation == "group") { version = "/publications/team"; }
         var descriptor = new PublicationByteDescriptor(new(manifest.Registry.Reference.Registry, version),
-            "sha256:" + manifest.SnapshotId, ValidManifest.Length);
+            "sha256:" + id, ValidManifest.Length);
+        await Assert.That(id.Any(static character => character is >= 'a' and <= 'f')).IsTrue();
 
-        if (versionCaseDiffers)
+        if (!valid)
         {
             var error = await Assert.That(() => manifest.ValidateSnapshotDescriptor(descriptor))
-                .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected Version case rejection.");
+                .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected snapshot identity rejection.");
             await Assert.That(error.Code).IsEqualTo("snapshot_identity_mismatch");
-            return;
         }
-
-        manifest.ValidateSnapshotDescriptor(descriptor);
+        else
+        {
+            manifest.ValidateSnapshotDescriptor(descriptor);
+        }
         await Assert.That(manifest.SnapshotId)
             .IsEqualTo(Convert.ToHexString(SHA256.HashData(ValidManifest)).ToLowerInvariant());
         await Assert.That(manifest.GetExactBytes().SequenceEqual(ValidManifest)).IsTrue();
-        await Assert.That(descriptor.Reference.Version).IsEqualTo(version);
+    }
+
+    [Test]
+    [Arguments("registry", "/reference/version")]
+    [Arguments("view", "/documents/0/viewVersion")]
+    [Arguments("origin", "/documents/0/originVersion")]
+    [Arguments("content", "/reference/version")]
+    [Arguments("extension", "/reference/version")]
+    public async Task ManifestRejectsDetailsRequestPathsAsVersionReferences(string location, string expectedPath)
+    {
+        var json = JsonNode.Parse(ValidManifest)!.AsObject();
+        var reference = location switch
+        {
+            "registry" => json["registry"]!["reference"]!,
+            "view" or "origin" => json["documents"]![0]!,
+            "content" => json["documents"]![0]!["content"]!["reference"]!,
+            _ => json["extensions"]!["urn:example:manifest-extension"]!["reference"]!
+        };
+        var property = location switch
+        {
+            "view" => "viewVersion",
+            "origin" => "originVersion",
+            _ => "version"
+        };
+        reference[property] = reference[property]!.GetValue<string>() + "$details";
+
+        var error = await Assert.That(() => PublicationManifest.Parse(Encoding.UTF8.GetBytes(json.ToJsonString())))
+            .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected entity XID rejection.");
+
+        await Assert.That(error.Code).IsEqualTo("invalid_version_xid");
+        await Assert.That(error.Path).IsEqualTo(expectedPath);
     }
 
     [Test]
@@ -639,10 +964,13 @@ public class PublicationManifestTests
     }
 
     [Test]
-    public async Task RejectsInvalidVersionXidsAndNonCanonicalDigests()
+    [Arguments("/sets/manual/documents/intro")]
+    [Arguments("ns=2;i=17")]
+    [Arguments("nsu=urn:example:registry;s=/sets/manual/documents/intro/versions/7")]
+    public async Task RejectsInvalidVersionXidsAndNonCanonicalDigests(string version)
     {
         var invalidVersion = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(ValidManifest)
-            .Replace("/sets/manual/documents/intro/versions/7", "/sets/manual/documents/intro", StringComparison.Ordinal));
+            .Replace("/sets/manual/documents/intro/versions/7", version, StringComparison.Ordinal));
         var versionError = await Assert.That(() => PublicationManifest.Parse(invalidVersion))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected Version XID rejection.");
         await Assert.That(versionError.Code).IsEqualTo("invalid_version_xid");
@@ -689,6 +1017,10 @@ public class PublicationManifestTests
 
     [Test]
     [Arguments("/sets/manual/documents/intro/versions/7", "/sets/MANUAL/documents/INTRO/versions/7")]
+    [Arguments("/sets/manual/documents/intro/versions/7", "/sets/MANUAL/documents/intro/versions/7")]
+    [Arguments("/sets/manual/documents/intro/versions/7", "/sets/manual/documents/INTRO/versions/7")]
+    [Arguments("/sets/manual/documents/intro/versions/7", "/sets/%4danual/documents/intro/versions/7")]
+    [Arguments("/sets/manual/documents/intro/versions/7", "/sets/manual/documents/%49ntro/versions/7")]
     [Arguments("/sets/manual/documents/intro/versions/7", "/sets/manual/documents/intro/versions/%37")]
     [Arguments("/sets/manual/documents/intro/versions/A", "/sets/manual/documents/intro/versions/a")]
     [Arguments("/sets/manual/documents/intro/versions/A", "/sets/manual/documents/intro/versions/%61")]
@@ -723,6 +1055,70 @@ public class PublicationManifestTests
         await Assert.That(parsed.Documents.Count).IsEqualTo(3);
         await Assert.That(parsed.Documents[1].ViewVersion).IsEqualTo("/sets/MANUAL/documents/INTRO/versions/A");
         await Assert.That(parsed.Documents[2].ViewVersion).IsEqualTo("/sets/manual/documents/other/versions/a");
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(3072)]
+    [Arguments(3073)]
+    [Arguments(3074)]
+    public async Task VerifiesCanonicalBase64AcrossDecodeBoundaries(int length)
+    {
+        var bytes = new byte[length];
+        for (var index = 0; index < bytes.Length; index++) { bytes[index] = (byte)(index % 251); }
+        var encoded = Convert.ToBase64String(bytes);
+        var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        var descriptor = new PublicationByteDescriptor(new(access, "/groups/main/resources/item/versions/v1"), digest, length);
+
+        PublicationIntegrity.VerifyCanonicalBase64(encoded, descriptor, CancellationToken.None);
+        if (length > 3072)
+        {
+            bytes[^1] ^= 1;
+            var failure = await Assert.That(() => PublicationIntegrity.VerifyCanonicalBase64(
+                Convert.ToBase64String(bytes), descriptor, CancellationToken.None)).Throws<PublicationException>();
+            await Assert.That(failure!.Code).IsEqualTo("digest_mismatch");
+        }
+    }
+
+    [Test]
+    public async Task VerifiesExactUtf8AcrossASurrogatePairAtTheChunkBoundary()
+    {
+        var text = "\"" + new string('a', 1022) + "\U0001F642\u00e9\"";
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        var descriptor = new PublicationByteDescriptor(new(access, "/groups/main/resources/item/versions/v1"), digest, bytes.Length);
+
+        PublicationIntegrity.VerifyUtf8Text(text, descriptor, CancellationToken.None);
+        var wrongSize = await Assert.That(() => PublicationIntegrity.VerifyUtf8Text(text,
+            descriptor with { Size = bytes.Length - 1 }, CancellationToken.None)).Throws<PublicationException>();
+        await Assert.That(wrongSize!.Code).IsEqualTo("size_mismatch");
+        var wrongDigest = await Assert.That(() => PublicationIntegrity.VerifyUtf8Text(
+            text.Replace('\u00e9', '\u00ea'), descriptor, CancellationToken.None)).Throws<PublicationException>();
+        await Assert.That(wrongDigest!.Code).IsEqualTo("digest_mismatch");
+    }
+
+    [Test]
+    public async Task BudgetedJsonComparisonPreservesExactNumbersAndStopsAtTheWorkLimit()
+    {
+        using var left = JsonDocument.Parse("""{"data":["retained",18446744073709551616],"enabled":true}""");
+        using var right = JsonDocument.Parse("""{"enabled":true,"data":["retained",18446744073709551616.0]}""");
+        long work = 0;
+        await Assert.That(Compare(count => work += count)).IsTrue();
+        await Assert.That(Compare(Allow(work))).IsTrue();
+        await Assert.That(() => Compare(Allow(work - 1))).Throws<InvalidOperationException>();
+
+        bool Compare(Action<long> charge) =>
+            PublicationJson.Equal(left.RootElement, right.RootElement, null, CancellationToken.None, charge);
+
+        static Action<long> Allow(long remaining) => count =>
+        {
+            if (count > remaining) { throw new InvalidOperationException("Comparison budget exhausted."); }
+            remaining -= count;
+        };
     }
 
     [Test]

@@ -69,11 +69,16 @@ public class RegistryPathTests
     }
 
     [Test]
+    [Arguments("/$details", "bad_details")]
     [Arguments("/groups/G/resources/R%24details", "malformed_id")]
     [Arguments("/groups/G/resources/R%24details$details", "malformed_id")]
+    [Arguments("/model$details", "bad_details")]
+    [Arguments("/capabilitiesoffered$details", "bad_details")]
     [Arguments("/groups/G$details", "bad_details")]
     [Arguments("/groups$details", "bad_details")]
+    [Arguments("/groups/G/resources$details", "bad_details")]
     [Arguments("/groups/G/resources/R/meta$details", "bad_details")]
+    [Arguments("/groups/G/resources/R/versions$details", "bad_details")]
     public async Task SeparatesDetailsSyntaxFromEncodedDollar(string path, string code)
     {
         await Assert.That(TestErrors.Capture(() => RegistryPath.Parse(path)).Code).IsEqualTo(code);

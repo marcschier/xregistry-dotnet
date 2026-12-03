@@ -22,7 +22,7 @@ public sealed class PublicationOpenRecord
 
     private PublicationOpenRecord(byte[] exactBytes, string scope, PublicationByteDescriptor snapshot,
         PublicationByteDescriptor registry, string completeness, PublicationChannelSelection? channel,
-        IReadOnlyList<PublicationSnapshotSource> sources)
+        IReadOnlyList<PublicationSnapshotSource> sources, bool hasRepeatedSources)
     {
         _exactBytes = (byte[])exactBytes.Clone();
         Scope = scope;
@@ -31,6 +31,7 @@ public sealed class PublicationOpenRecord
         Completeness = completeness;
         Channel = channel;
         Sources = sources;
+        HasRepeatedSources = hasRepeatedSources;
     }
 
     /// <summary>Gets the exact publication scope URI.</summary>
@@ -51,8 +52,27 @@ public sealed class PublicationOpenRecord
     /// <summary>Gets constituent pinned sources, when this is a federated context.</summary>
     public IReadOnlyList<PublicationSnapshotSource> Sources { get; }
 
+    /// <summary>Indicates whether the JSON record explicitly repeats a source list.</summary>
+    public bool HasRepeatedSources { get; }
+
+    /// <summary>Checks an explicitly repeated source list against the verified composition record.</summary>
+    public void ValidateCompositionSources(PublicationComposition composition)
+    {
+        ArgumentNullException.ThrowIfNull(composition);
+        if (HasRepeatedSources)
+        {
+            composition.ValidateRepeatedSources(Sources);
+        }
+    }
+
     /// <summary>Returns a copy of the exact open-record JSON bytes.</summary>
     public byte[] GetExactBytes() => (byte[])_exactBytes.Clone();
+
+    internal void WriteTo(Utf8JsonWriter writer)
+    {
+        using var document = JsonDocument.Parse(_exactBytes.AsMemory(), new JsonDocumentOptions { MaxDepth = 256 });
+        document.RootElement.WriteTo(writer);
+    }
 
     /// <summary>Parses an xregistry-open/1 record.</summary>
     /// <exception cref="PublicationException">The record does not satisfy the open-record schema.</exception>
@@ -60,7 +80,11 @@ public sealed class PublicationOpenRecord
     public static PublicationOpenRecord Parse(ReadOnlySpan<byte> exactJson, RegistryJsonLimits? limits = null)
     {
         using var document = RegistryJson.ParseDocument(exactJson, limits);
-        var root = document.RootElement;
+        return ParseValidated(document.RootElement, exactJson, limits);
+    }
+
+    internal static PublicationOpenRecord ParseValidated(JsonElement root, ReadOnlySpan<byte> exactJson, RegistryJsonLimits? limits)
+    {
         PublicationJson.RequireObject(root, "");
         PublicationJson.RequireOnly(root, "", "format", "scope", "snapshot", "registry", "completeness", "channel", "sources");
         PublicationJson.RequireString(root, "format", "", "xregistry-open/1");
@@ -70,16 +94,17 @@ public sealed class PublicationOpenRecord
         var registry = PublicationByteDescriptor.Parse(PublicationJson.RequireProperty(root, "registry", ""), limits);
         var completeness = PublicationJson.RequireOneOf(root, "completeness", "", "linked", "offline-complete");
         var channel = root.TryGetProperty("channel", out var channelValue) ? ParseChannel(channelValue, limits) : null;
-        var sources = root.TryGetProperty("sources", out var sourceValues) ? ParseSources(sourceValues, limits) : [];
+        var hasRepeatedSources = root.TryGetProperty("sources", out var sourceValues);
+        var sources = hasRepeatedSources ? ParseSources(sourceValues, limits) : [];
 
         return new PublicationOpenRecord(exactJson.ToArray(), scope, snapshot, registry, completeness, channel,
-            Array.AsReadOnly(sources));
+            Array.AsReadOnly(sources), hasRepeatedSources);
     }
 
     /// <summary>Creates a schema-checked xregistry-open/1 record for one selected snapshot.</summary>
     public static PublicationOpenRecord Create(string scope, PublicationByteDescriptor snapshot,
         PublicationByteDescriptor registry, string completeness, PublicationChannelSelection? channel = null,
-        IReadOnlyList<PublicationSnapshotSource>? sources = null)
+        IReadOnlyList<PublicationSnapshotSource>? sources = null, RegistryJsonLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -87,16 +112,15 @@ public sealed class PublicationOpenRecord
         ArgumentNullException.ThrowIfNull(completeness);
         sources ??= [];
 
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        var buffer = RegistryJson.WriteBounded(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("format", "xregistry-open/1");
             writer.WriteString("scope", scope);
             writer.WritePropertyName("snapshot");
-            WriteDescriptor(writer, snapshot);
+            PublicationJson.WriteDescriptor(writer, snapshot);
             writer.WritePropertyName("registry");
-            WriteDescriptor(writer, registry);
+            PublicationJson.WriteDescriptor(writer, registry);
             writer.WriteString("completeness", completeness);
             if (channel is not null)
             {
@@ -105,7 +129,7 @@ public sealed class PublicationOpenRecord
                 writer.WritePropertyName("reference");
                 writer.WriteStartObject();
                 writer.WritePropertyName("registry");
-                WriteRegistry(writer, channel.Registry);
+                PublicationJson.WriteRegistry(writer, channel.Registry);
                 writer.WriteString("resource", channel.Resource);
                 writer.WriteEndObject();
                 writer.WritePropertyName("epoch");
@@ -119,17 +143,17 @@ public sealed class PublicationOpenRecord
                 {
                     writer.WriteStartObject();
                     writer.WritePropertyName("registry");
-                    WriteRegistry(writer, source.Registry);
+                    PublicationJson.WriteRegistry(writer, source.Registry);
                     writer.WritePropertyName("snapshot");
-                    WriteDescriptor(writer, source.Snapshot);
+                    PublicationJson.WriteDescriptor(writer, source.Snapshot);
                     writer.WriteEndObject();
                 }
                 writer.WriteEndArray();
             }
             writer.WriteEndObject();
-        }
+        }, limits);
 
-        return Parse(buffer.ToArray());
+        return Parse(buffer.WrittenSpan, limits);
     }
 
     /// <summary>Checks this open record against its exact manifest and selected descriptor.</summary>
@@ -167,7 +191,7 @@ public sealed class PublicationOpenRecord
         PublicationJson.RequireOnly(reference, path + "/reference", "registry", "resource");
         var access = PublicationByteDescriptor.ParseRegistryAccess(
             PublicationJson.RequireProperty(reference, "registry", path + "/reference"));
-        var resource = PublicationJson.RequireResource(
+        var resource = PublicationJson.RequireChannelResource(
             PublicationJson.RequireString(reference, "resource", path + "/reference"),
             path + "/reference/resource");
         var epoch = PublicationJson.RequireNonNegativeInteger(
@@ -175,10 +199,17 @@ public sealed class PublicationOpenRecord
         return new PublicationChannelSelection(access, resource, epoch);
     }
 
-    private static PublicationSnapshotSource[] ParseSources(JsonElement element, RegistryJsonLimits? limits)
+    internal static PublicationSnapshotSource[] ParseSources(JsonElement element, RegistryJsonLimits? limits,
+        int maxSources = int.MaxValue)
     {
         var array = PublicationJson.RequireArray(element, "/sources");
-        var sources = new PublicationSnapshotSource[array.GetArrayLength()];
+        var count = array.GetArrayLength();
+        if (count > maxSources)
+        {
+            throw PublicationJson.Error("object_limit", "/sources",
+                "The composition exceeds the configured number of constituent sources.");
+        }
+        var sources = new PublicationSnapshotSource[count];
         var index = 0;
         foreach (var source in array.EnumerateArray())
         {
@@ -189,50 +220,12 @@ public sealed class PublicationOpenRecord
                 PublicationJson.RequireProperty(source, "registry", path));
             var snapshot = PublicationByteDescriptor.Parse(
                 PublicationJson.RequireProperty(source, "snapshot", path), limits);
-            if (!PublicationReferenceComparer.ReferencesEqual(snapshot.Reference,
-                    new PublicationVersionReference(registry, snapshot.Reference.Version)))
-            {
-                throw PublicationJson.Error("source_context_mismatch", path + "/registry",
-                    "A source Registry access context must match the Registry in its pinned snapshot reference.");
-            }
-
             sources[index++] = new PublicationSnapshotSource(registry, snapshot);
         }
 
         return sources;
     }
 
-    private static void WriteDescriptor(Utf8JsonWriter writer, PublicationByteDescriptor descriptor)
-    {
-        writer.WriteStartObject();
-        writer.WritePropertyName("reference");
-        writer.WriteStartObject();
-        writer.WritePropertyName("registry");
-        WriteRegistry(writer, descriptor.Reference.Registry);
-        writer.WriteString("version", descriptor.Reference.Version);
-        writer.WriteEndObject();
-        writer.WriteString("digest", descriptor.Digest);
-        writer.WritePropertyName("size");
-        writer.WriteRawValue(descriptor.Size.ToString(CultureInfo.InvariantCulture));
-        writer.WriteEndObject();
-    }
-
-    private static void WriteRegistry(Utf8JsonWriter writer, PublicationRegistryAccess registry)
-    {
-        writer.WriteStartObject();
-        writer.WriteString("binding", registry.Binding);
-        writer.WriteString("endpoint", registry.Endpoint);
-        if (registry.Parameters.Count != 0)
-        {
-            writer.WriteStartObject("parameters");
-            foreach (var parameter in registry.Parameters.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
-            {
-                writer.WriteString(parameter.Key, parameter.Value);
-            }
-            writer.WriteEndObject();
-        }
-        writer.WriteEndObject();
-    }
 }
 
 /// <summary>Compares publication references using decoded Core XID identity and explicit access context.</summary>

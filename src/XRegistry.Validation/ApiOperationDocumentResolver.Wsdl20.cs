@@ -105,11 +105,13 @@ public static partial class ApiOperationDocumentResolver
 
     private static async ValueTask<ApiOperationResolutionResult> ResolveWsdl20Async(string contentType, ReadOnlyMemory<byte> bytes,
         ApiOperationSelector selector, Uri? documentUri, ApiOperationDocumentDependencyResolver? resolver,
+        ApiOperationDocumentContentResolver? contentResolver,
         CancellationToken token)
     {
         var media = contentType.Split(';', 2)[0].Trim();
         if (!media.Equals("application/xml", StringComparison.OrdinalIgnoreCase) &&
-            !media.Equals("text/xml", StringComparison.OrdinalIgnoreCase))
+            !media.Equals("text/xml", StringComparison.OrdinalIgnoreCase) &&
+            !media.Equals("application/wsdl+xml", StringComparison.OrdinalIgnoreCase))
         {
             return Failure(ApiOperationResolutionStatus.Unsupported, "contenttype.unsupported",
                 "WSDL 2.0 operation selection requires an XML document.");
@@ -119,6 +121,12 @@ public static partial class ApiOperationDocumentResolver
             return Failure(ApiOperationResolutionStatus.Unsupported, "selector.unsupported",
                 "WSDL 2.0 requires expanded interface/operation names, without an input/output overload suffix.");
         }
+        if (!RegistryDocumentTextEncoding.TryResolve(contentType, out var encoding, out _) ||
+            !encoding.CanDecode(bytes.Span))
+        {
+            return Failure(ApiOperationResolutionStatus.Unsupported, "contenttype.unsupported",
+                "The WSDL content type or character encoding is unsupported or ambiguous.");
+        }
         var budget = new ValidationContext(new()
         {
             MaxDocumentBytes = Capabilities.MaxDocumentBytes,
@@ -127,6 +135,34 @@ public static partial class ApiOperationDocumentResolver
             MaxNodes = Capabilities.MaxDocumentNodes,
             MaxWork = 8_388_608
         }, token);
+        return await CheckWsdl20Async(bytes, encoding, documentUri, resolver, contentResolver, budget, selector)
+            .ConfigureAwait(false) ?? throw new InvalidOperationException("WSDL selection requires a resolution result.");
+    }
+
+    internal static async ValueTask ValidateWsdl20Async(ReadOnlyMemory<byte> bytes, ValidationContext budget)
+    {
+        var encoding = ReadWsdlValidationEncoding(bytes, budget, wsdl20: true);
+        var resolve = budget.Options.ResolveReference;
+        var failure = await CheckWsdl20Async(bytes, encoding, budget.Options.DocumentUri, resolve is null ? null : resolve.Invoke,
+            budget.Options.ResolveApiDocumentReference, budget, null).ConfigureAwait(false);
+        if (failure is null) { return; }
+        var status = failure.Status switch
+        {
+            ApiOperationResolutionStatus.Indeterminate or ApiOperationResolutionStatus.Denied => DocumentValidationStatus.Indeterminate,
+            ApiOperationResolutionStatus.Unsupported => DocumentValidationStatus.Unsupported,
+            _ => DocumentValidationStatus.Invalid
+        };
+        throw new ValidationFailure(status, failure.Diagnostic!);
+    }
+
+    private static async ValueTask<ApiOperationResolutionResult?> CheckWsdl20Async(
+        ReadOnlyMemory<byte> bytes, RegistryDocumentTextEncoding? encoding, Uri? documentUri,
+        ApiOperationDocumentDependencyResolver? resolver, ApiOperationDocumentContentResolver? contentResolver,
+        ValidationContext budget, ApiOperationSelector? selector)
+    {
+        var token = budget.CancellationToken;
+        var maxReferences = Math.Min(Capabilities.MaxReferencedDocuments, budget.Options.MaxReferences);
+        var maxReferenceDepth = Math.Min(Capabilities.MaxReferenceDepth, budget.Options.MaxDepth);
         XNamespace ns = Wsdl20Namespace;
         var documents = new Dictionary<XElement, (string Namespace, Uri? Origin, HashSet<string> Imports)>();
         var includes = new Dictionary<XElement, List<XElement>>();
@@ -135,30 +171,45 @@ public static partial class ApiOperationDocumentResolver
         var schemaCopies = new Dictionary<XElement, XElement>();
         var schemaDependencies = new Dictionary<XElement, XElement[]>();
         var schemaNamespacePeers = new Dictionary<XElement, List<XElement>>();
-        var externalSchemas = new Dictionary<Uri, XElement>();
-        var schemaContainers = new Dictionary<Uri, XElement>();
-        var unavailableSchemas = new HashSet<Uri>();
+        var externalSchemas = new Dictionary<Uri, XElement>(DocumentUriReference.DocumentIdentityComparer);
+        var catalogSchemas = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        var schemaContainers = new Dictionary<Uri, XElement>(DocumentUriReference.DocumentIdentityComparer);
+        var schemaContainerOrigins = new Dictionary<XElement, Uri>();
+        var unavailableSchemas = new HashSet<Uri>(DocumentUriReference.DocumentIdentityComparer);
+        var unavailableSchemaCatalogs = new HashSet<string>(StringComparer.Ordinal);
         var inlineSchemas = new List<XElement>();
-        var loaded = new Dictionary<Uri, XElement>();
-        var unavailable = new HashSet<Uri>();
+        var loaded = new Dictionary<Uri, XElement>(DocumentUriReference.DocumentIdentityComparer);
+        var effectiveDocuments = new Dictionary<Uri, XElement>(DocumentUriReference.DocumentIdentityComparer);
+        var unavailable = new HashSet<Uri>(DocumentUriReference.DocumentIdentityComparer);
+        var unavailableCatalogs = new HashSet<string>(StringComparer.Ordinal);
         var incompleteNamespaces = new HashSet<string>(StringComparer.Ordinal);
         var catalogs = new List<(string Namespace, int Depth)>();
         var references = 0;
         try
         {
-            foreach (var value in selector.Tokens) { budget.Work(value.Length, "$/selector"); }
-            CheckExpanded(selector.Tokens[1]);
-            CheckExpanded(selector.Tokens[3]);
-            var root = ReadWsdlXml(bytes, budget);
-            if (documentUri is not null) { loaded.Add(documentUri, root); }
+            if (selector is not null)
+            {
+                foreach (var value in selector.Tokens) { budget.Work(value.Length, "$/selector"); }
+                RequireWsdlExpandedSelectorName(selector.Tokens[1], allowEmptyNamespace: false, "wsdl.expanded_name");
+                RequireWsdlExpandedSelectorName(selector.Tokens[3], allowEmptyNamespace: false, "wsdl.expanded_name");
+            }
+            var root = ReadWsdlXml(bytes, budget, encoding);
+            if (documentUri is not null)
+            {
+                budget.Work(1L + 3L * documentUri.OriginalString.Length, "$/import");
+                if (!DocumentUriReference.ReinterpretsIpv4Host(documentUri.OriginalString, documentUri))
+                {
+                    loaded.Add(documentUri, root);
+                    effectiveDocuments.Add(documentUri, root);
+                }
+            }
             await LoadAsync(root, documentUri, 0).ConfigureAwait(false);
             for (var index = 0; index < catalogs.Count; index++)
             {
                 var catalog = catalogs[index];
                 budget.Work();
                 if (documents.Values.Any(document => document.Namespace == catalog.Namespace)) { continue; }
-                await AcquireAsync(new Uri(catalog.Namespace, UriKind.Absolute), catalog.Namespace, null, catalog.Depth, false)
-                    .ConfigureAwait(false);
+                await AcquireCatalogAsync(catalog.Namespace, catalog.Depth).ConfigureAwait(false);
             }
             foreach (var document in documents)
                 foreach (var schema in document.Key.Elements(ns + "types").Elements(
@@ -175,34 +226,35 @@ public static partial class ApiOperationDocumentResolver
                             Uri.TryCreate(xmlBase.Value, UriKind.Absolute, out _))))
                     {
                         copy.SetAttributeValue(XNamespace.Xml + "base",
-                            WsdlImportUri(schema, "", document.Value.Origin, budget).AbsoluteUri);
+                            WsdlSchemaBase(schema, document.Value.Origin, budget));
                     }
                     schemaCopies.Add(schema, copy);
                 }
             foreach (var document in documents.Keys)
-                foreach (var element in document.Descendants())
-                {
-                    budget.Work();
-                    if (element.Name.Namespace != ns && element.Attribute(ns + "required") is { } required)
-                    {
-                        var value = required.Value.Trim(' ', '\t', '\r', '\n');
-                        ValidationContext.Require(value is "true" or "false" or "1" or "0", "$", "wsdl.extension_required",
-                            "A WSDL extension's required attribute must be an XML Boolean.");
-                        if (value is "true" or "1")
-                        {
-                            return Failure(ApiOperationResolutionStatus.Unsupported, "wsdl.extension",
-                                "A required WSDL extension needs an explicitly implemented processing policy.");
-                        }
-                    }
-                }
+            {
+                CheckWsdlRequiredExtensions(document, ns, budget);
+            }
+            var schemaContentNames = new Dictionary<XElement, string>();
+            var schemaDocuments = new List<XElement>();
             foreach (var document in documents.Keys)
             {
-                var needsSchemas = document.Elements(ns + "interface").SelectMany(element => element.Descendants())
-                    .Any(element => element.Name.Namespace == ns && element.Name.LocalName is "input" or "output" or "fault" &&
-                        element.Attribute("element") is { } attribute &&
-                        !attribute.Value.Trim(' ', '\t', '\r', '\n').StartsWith('#'));
-                if (needsSchemas) { _ = await SchemasAsync(document).ConfigureAwait(false); }
+                var previousCount = schemaContentNames.Count;
+                foreach (var declaration in document.Elements(ns + "interface"))
+                {
+                    foreach (var fault in declaration.Elements(ns + "fault")) { ReadSchemaContentName(fault); }
+                    foreach (var operation in declaration.Elements(ns + "operation"))
+                        foreach (var message in operation.Elements())
+                        {
+                            budget.Work();
+                            if (message.Name == ns + "input" || message.Name == ns + "output")
+                            {
+                                ReadSchemaContentName(message);
+                            }
+                        }
+                }
+                if (schemaContentNames.Count != previousCount) { schemaDocuments.Add(document); }
             }
+            foreach (var document in schemaDocuments) { _ = await SchemasAsync(document).ConfigureAwait(false); }
             var interfaces = new Dictionary<string, XElement>(StringComparer.Ordinal);
             foreach (var document in documents)
                 foreach (var declaration in document.Key.Elements(ns + "interface"))
@@ -215,6 +267,12 @@ public static partial class ApiOperationDocumentResolver
                 Dictionary<string, Wsdl20FaultComponent> Faults, int Depth)>(StringComparer.Ordinal);
             var active = new HashSet<string>(StringComparer.Ordinal);
             foreach (var name in interfaces.Keys) { _ = Visit(name, 0); }
+            if (selector is null)
+            {
+                return incompleteNamespaces.Count == 0 ? null :
+                    Failure(ApiOperationResolutionStatus.Indeterminate, "reference.unresolved",
+                        "Unavailable namespace information prevents complete WSDL document validation.", "$/import");
+            }
             var selectedNamespace = selector.Tokens[1][1..selector.Tokens[1].LastIndexOf('}')];
             if (selectedNamespace != documents[root].Namespace && !documents[root].Imports.Contains(selectedNamespace) ||
                 !closures.TryGetValue(selector.Tokens[1], out var closure) ||
@@ -314,7 +372,7 @@ public static partial class ApiOperationDocumentResolver
 
                 void CheckInheritanceDepth(int depth)
                 {
-                    if (depth > Capabilities.MaxReferenceDepth)
+                    if (depth > maxReferenceDepth)
                     {
                         ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/interface", "limit.depth",
                             "The WSDL interface inheritance limit was exceeded.");
@@ -332,14 +390,6 @@ public static partial class ApiOperationDocumentResolver
                     }
                     else { result.Add(operation.OperationName, operation); }
                 }
-            }
-
-            void CheckExpanded(string name)
-            {
-                var close = name.LastIndexOf('}');
-                ValidationContext.Require(name.StartsWith('{') && close > 1 && close < name.Length - 1,
-                    "$/selector", "wsdl.expanded_name", "A WSDL 2.0 selector requires an expanded QName.");
-                XmlConvert.VerifyNCName(name[(close + 1)..]);
             }
 
             string QName(XElement element, string value, bool wsdlComponent = true)
@@ -450,16 +500,28 @@ public static partial class ApiOperationDocumentResolver
                 return references.ToArray();
             }
 
+            void ReadSchemaContentName(XElement reference)
+            {
+                budget.Work();
+                if (reference.Attribute("element") is { } attribute &&
+                    !attribute.Value.Trim(' ', '\t', '\r', '\n').StartsWith('#'))
+                {
+                    schemaContentNames.Add(reference, QName(reference, attribute.Value, wsdlComponent: false));
+                }
+            }
+
             (string Model, Wsdl20SchemaElementSelection? Element) Content(XElement reference)
             {
                 var authored = reference.Attribute("element")?.Value.Trim(' ', '\t', '\r', '\n') ?? "#other";
                 if (authored is "#any" or "#none") { return (authored, null); }
-                if (authored.StartsWith('#'))
+                if (authored == "#other")
                 {
                     ValidationContext.Fail(DocumentValidationStatus.Unsupported, "$/operation", "wsdl20.element",
                         "This WSDL 2.0 policy does not interpret other type systems.");
                 }
-                var name = QName(reference, authored, wsdlComponent: false);
+                ValidationContext.Require(!authored.StartsWith('#'), "$/operation", "wsdl20.element",
+                    "A WSDL message or fault element must be a QName, #any, #none, or #other.");
+                var name = schemaContentNames[reference];
                 var containing = reference.Ancestors().Last();
                 var schemas = schemaContexts[containing];
                 ValidationContext.Require(schemas.TryGetValue(name, out var element), "$/operation", "wsdl20.schema_element",
@@ -501,7 +563,7 @@ public static partial class ApiOperationDocumentResolver
                     roots.Add(dependency);
                     await LoadSchemaAsync(dependency, 0).ConfigureAwait(false);
                     Expose(dependency, SchemaNamespace(dependency));
-                    foreach (var schema in inlineSchemas.Concat(externalSchemas.Values)
+                    foreach (var schema in inlineSchemas.Concat(externalSchemas.Values).Concat(catalogSchemas.Values)
                         .Where(schema => SchemaNamespace(schema) == expectedNamespace).Distinct().ToArray())
                     {
                         roots.Add(schema);
@@ -569,7 +631,7 @@ public static partial class ApiOperationDocumentResolver
                 async ValueTask LoadSchemaAsync(XElement schema, int depth)
                 {
                     budget.Work();
-                    if (depth > Capabilities.MaxReferenceDepth)
+                    if (depth > maxReferenceDepth)
                     {
                         ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.depth",
                             "The schema dependency depth limit was exceeded.");
@@ -604,7 +666,7 @@ public static partial class ApiOperationDocumentResolver
                         if (reference.Name == xs + "import")
                         {
                             var expected = reference.Attribute("namespace")?.Value.Trim(' ', '\t', '\r', '\n') ?? "";
-                            var peers = inlineSchemas.Concat(externalSchemas.Values).Where(candidate =>
+                            var peers = inlineSchemas.Concat(externalSchemas.Values).Concat(catalogSchemas.Values).Where(candidate =>
                                 !ReferenceEquals(candidate, target) && SchemaNamespace(candidate) == expected).Distinct().ToArray();
                             foreach (var peer in peers)
                             {
@@ -627,7 +689,8 @@ public static partial class ApiOperationDocumentResolver
                         var namespaceName = reference.Attribute("namespace")?.Value.Trim(' ', '\t', '\r', '\n') ?? "";
                         var inline = inlineSchemas.FirstOrDefault(schema => SchemaNamespace(schema) == namespaceName);
                         if (inline is not null) { return inline; }
-                        var acquiredSchema = externalSchemas.Values.FirstOrDefault(schema => SchemaNamespace(schema) == namespaceName);
+                        var acquiredSchema = externalSchemas.Values.Concat(catalogSchemas.Values)
+                            .FirstOrDefault(schema => SchemaNamespace(schema) == namespaceName);
                         if (acquiredSchema is not null) { return acquiredSchema; }
                         if (namespaceName.Length == 0)
                         {
@@ -643,8 +706,12 @@ public static partial class ApiOperationDocumentResolver
                             ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "reference.unresolved",
                                 "A relative namespace has no resolved schema or absolute catalog identifier.");
                         }
-                        uri = new Uri(namespaceName, UriKind.Absolute);
-                        origin = null;
+                        if (depth > maxReferenceDepth)
+                        {
+                            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.depth",
+                                "The schema dependency depth limit was exceeded.");
+                        }
+                        return await AcquireSchemaCatalogAsync(namespaceName).ConfigureAwait(false);
                     }
                     else
                     {
@@ -652,10 +719,20 @@ public static partial class ApiOperationDocumentResolver
                         {
                             return await ResolveSchemaFragmentAsync(reference, location, origin, depth).ConfigureAwait(false);
                         }
-                        uri = WsdlImportUri(reference, location, origin, budget);
+                        var resolved = ResolveWsdlUri(reference, location, origin, budget);
+                        if (resolved.ReinterpretedHost)
+                        {
+                            if (reference.Name.LocalName == "import")
+                            {
+                                return await ResolveSchemaCatalogFallbackAsync(reference, depth).ConfigureAwait(false);
+                            }
+                            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "reference.unresolved",
+                                "The schema dependency host cannot be represented without changing its authored identity.");
+                        }
+                        uri = resolved.Uri;
                         origin = uri;
                     }
-                    if (depth > Capabilities.MaxReferenceDepth)
+                    if (depth > maxReferenceDepth)
                     {
                         ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.depth",
                             "The schema dependency depth limit was exceeded.");
@@ -666,49 +743,97 @@ public static partial class ApiOperationDocumentResolver
                         ValidationContext.Require(captured.Name == XName.Get("schema", "http://www.w3.org/2001/XMLSchema"),
                             "$/types", "xsd.root", "A fragment-free schema location must identify an XML Schema document.");
                         externalSchemas.Add(uri, captured);
-                        if (schemaOrigins.TryAdd(captured, origin))
+                        if (schemaOrigins.TryAdd(captured, schemaContainerOrigins.GetValueOrDefault(captured) ?? origin))
                         {
                             schemaCopies.Add(captured, NamespaceCompleteWsdlOperation(captured, budget));
                         }
                         return captured;
                     }
-                    ReadOnlyMemory<byte>? acquired = null;
+                    (ReadOnlyMemory<byte>? Bytes, Uri? EffectiveUri, RegistryDocumentTextEncoding? Encoding) acquired = default;
                     if (!unavailableSchemas.Contains(uri))
                     {
-                        if (++references > Capabilities.MaxReferencedDocuments)
+                        if (++references > maxReferences)
                         {
                             ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.references",
                                 "The shared WSDL and schema dependency count was exceeded.");
                         }
                         token.ThrowIfCancellationRequested();
-                        acquired = resolver is null ? null : await resolver(uri.AbsoluteUri, token).ConfigureAwait(false);
+                        acquired = await AcquireWsdlDependencyAsync(DocumentUriReference.SerializeDocument(uri), resolver,
+                            contentResolver, budget, "$/types", token).ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
                     }
-                    if (acquired is null)
+                    if (acquired.Bytes is null)
                     {
                         unavailableSchemas.Add(uri);
                         if (location is not null && reference.Name.LocalName == "import")
                         {
-                            var catalogReference = new XElement(reference);
-                            catalogReference.Attribute("schemaLocation")!.Remove();
-                            return await ResolveSchemaAsync(catalogReference, null, depth).ConfigureAwait(false);
+                            return await ResolveSchemaCatalogFallbackAsync(reference, depth).ConfigureAwait(false);
                         }
                         ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "reference.unresolved",
                             "No explicitly supplied document resolves the schema dependency.");
                     }
-                    var schemaRoot = ReadWsdlXml(acquired.Value, budget);
+                    var schemaRoot = ReadWsdlXml(acquired.Bytes.Value, budget, acquired.Encoding);
                     ValidationContext.Require(schemaRoot.Name == XName.Get("schema", "http://www.w3.org/2001/XMLSchema"),
                         "$/types", "xsd.root", "A schema dependency must be an XML Schema document.");
+                    var effective = acquired.EffectiveUri ?? uri;
+                    schemaRoot = KeepEffectiveDocument(schemaRoot, effective, acquired.Bytes.Value.Length, "$/types");
+                    if (schemaOrigins.TryAdd(schemaRoot, effective))
+                    {
+                        schemaCopies.Add(schemaRoot, NamespaceCompleteWsdlOperation(schemaRoot, budget));
+                    }
                     externalSchemas.Add(uri, schemaRoot);
-                    schemaOrigins.Add(schemaRoot, origin);
-                    schemaCopies.Add(schemaRoot, NamespaceCompleteWsdlOperation(schemaRoot, budget));
                     return schemaRoot;
+                }
+
+                async ValueTask<XElement> ResolveSchemaCatalogFallbackAsync(XElement reference, int depth)
+                {
+                    var catalogReference = new XElement(reference);
+                    catalogReference.Attribute("schemaLocation")!.Remove();
+                    return await ResolveSchemaAsync(catalogReference, null, depth).ConfigureAwait(false);
+                }
+
+                async ValueTask<XElement> AcquireSchemaCatalogAsync(string namespaceName)
+                {
+                    budget.Work(1L + namespaceName.Length, "$/types");
+                    if (catalogSchemas.TryGetValue(namespaceName, out var cached)) { return cached; }
+                    if (!unavailableSchemaCatalogs.Contains(namespaceName))
+                    {
+                        if (++references > maxReferences)
+                        {
+                            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.references",
+                                "The shared WSDL and schema dependency count was exceeded.");
+                        }
+                        token.ThrowIfCancellationRequested();
+                        var acquired = await AcquireWsdlDependencyAsync(namespaceName, resolver, contentResolver,
+                            budget, "$/types", token).ConfigureAwait(false);
+                        token.ThrowIfCancellationRequested();
+                        if (acquired.Bytes is { } schemaBytes)
+                        {
+                            var schemaRoot = ReadWsdlXml(schemaBytes, budget, acquired.Encoding);
+                            ValidationContext.Require(schemaRoot.Name == XName.Get("schema", "http://www.w3.org/2001/XMLSchema"),
+                                "$/types", "xsd.root", "A schema dependency must be an XML Schema document.");
+                            if (acquired.EffectiveUri is { } effective)
+                            {
+                                schemaRoot = KeepEffectiveDocument(schemaRoot, effective, schemaBytes.Length, "$/types");
+                            }
+                            catalogSchemas.Add(namespaceName, schemaRoot);
+                            if (schemaOrigins.TryAdd(schemaRoot, acquired.EffectiveUri))
+                            {
+                                schemaCopies.Add(schemaRoot, NamespaceCompleteWsdlOperation(schemaRoot, budget));
+                            }
+                            return schemaRoot;
+                        }
+                        unavailableSchemaCatalogs.Add(namespaceName);
+                    }
+                    throw new ValidationFailure(DocumentValidationStatus.Indeterminate,
+                        new("$/types", "reference.unresolved",
+                            "No explicitly supplied document resolves the schema dependency."));
                 }
 
                 async ValueTask<XElement> ResolveSchemaFragmentAsync(XElement reference, string location, Uri? origin, int depth)
                 {
                     budget.Work(location.Length + 1L);
-                    if (depth > Capabilities.MaxReferenceDepth)
+                    if (depth > maxReferenceDepth)
                     {
                         ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.depth",
                             "The schema dependency depth limit was exceeded.");
@@ -730,34 +855,53 @@ public static partial class ApiOperationDocumentResolver
                     var documentPart = location[..separator];
                     XElement container;
                     Uri? retrieval = null;
-                    if (documentPart.Length == 0 && origin is null &&
-                        !reference.AncestorsAndSelf().Any(element => element.Attribute(XNamespace.Xml + "base") is not null))
+                    if (documentPart.Length == 0 &&
+                        !reference.AncestorsAndSelf().Any(element =>
+                            element.Attribute(XNamespace.Xml + "base") is { Value.Length: > 0 }))
                     {
                         container = reference.AncestorsAndSelf().Last();
+                        retrieval = origin;
                     }
                     else
                     {
-                        retrieval = WsdlImportUri(reference, documentPart, origin, budget);
+                        var resolved = ResolveWsdlUri(reference, documentPart, origin, budget);
+                        if (resolved.ReinterpretedHost)
+                        {
+                            if (reference.Name.LocalName == "import")
+                            {
+                                return await ResolveSchemaCatalogFallbackAsync(reference, depth).ConfigureAwait(false);
+                            }
+                            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "reference.unresolved",
+                                "The schema dependency host cannot be represented without changing its authored identity.");
+                        }
+                        retrieval = resolved.Uri;
                         if (!loaded.TryGetValue(retrieval, out container!) &&
                             !schemaContainers.TryGetValue(retrieval, out container!) &&
                             !externalSchemas.TryGetValue(retrieval, out container!))
                         {
-                            if (++references > Capabilities.MaxReferencedDocuments)
+                            if (++references > maxReferences)
                             {
                                 ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.references",
                                     "The shared WSDL and schema dependency count was exceeded.");
                             }
                             token.ThrowIfCancellationRequested();
-                            var acquired = resolver is null ? null : await resolver(retrieval.AbsoluteUri, token).ConfigureAwait(false);
+                            var acquired = await AcquireWsdlDependencyAsync(DocumentUriReference.SerializeDocument(retrieval),
+                                resolver, contentResolver, budget, "$/types", token).ConfigureAwait(false);
                             token.ThrowIfCancellationRequested();
-                            if (acquired is null)
+                            if (acquired.Bytes is null)
                             {
                                 ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "reference.unresolved",
                                     "No explicitly supplied document resolves the schema fragment's containing document.");
                             }
-                            container = ReadWsdlXml(acquired.Value, budget);
+                            var effective = acquired.EffectiveUri ?? retrieval;
+                            container = KeepEffectiveDocument(ReadWsdlXml(acquired.Bytes.Value, budget, acquired.Encoding),
+                                effective, acquired.Bytes.Value.Length, "$/types");
                             schemaContainers.Add(retrieval, container);
+                            schemaContainerOrigins.TryAdd(container, effective);
                         }
+                        if (documents.TryGetValue(container, out var wsdl)) { retrieval = wsdl.Origin; }
+                        else if (schemaOrigins.TryGetValue(container, out var schemaOrigin)) { retrieval = schemaOrigin; }
+                        else if (schemaContainerOrigins.TryGetValue(container, out var containerOrigin)) { retrieval = containerOrigin; }
                     }
                     var selected = XmlSchemaFragment.Select(container, pointerParts, budget,
                         "$/types", "wsdl20.schema_fragment_duplicate");
@@ -767,7 +911,7 @@ public static partial class ApiOperationDocumentResolver
                         if (selected.Ancestors().Any(element => element.Attribute(XNamespace.Xml + "base") is not null))
                         {
                             copy.SetAttributeValue(XNamespace.Xml + "base",
-                                WsdlImportUri(selected, "", retrieval, budget).AbsoluteUri);
+                                WsdlSchemaBase(selected, retrieval, budget));
                         }
                         schemaCopies.Add(selected, copy);
                     }
@@ -805,7 +949,7 @@ public static partial class ApiOperationDocumentResolver
                 {
                     budget.Work();
                     if (!path.Add(schema)) { return; }
-                    if (depth > Capabilities.MaxReferenceDepth)
+                    if (depth > maxReferenceDepth)
                     {
                         ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/types", "limit.depth",
                             "The schema dependency depth limit was exceeded, including cached dependencies.");
@@ -839,7 +983,7 @@ public static partial class ApiOperationDocumentResolver
         async ValueTask LoadAsync(XElement entry, Uri? origin, int depth)
         {
             budget.Work();
-            if (depth > Capabilities.MaxReferenceDepth)
+            if (depth > maxReferenceDepth)
             {
                 ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/import", "limit.depth",
                     "The WSDL document nesting limit was exceeded.");
@@ -880,7 +1024,18 @@ public static partial class ApiOperationDocumentResolver
                     catalogs.Add((expectedNamespace, depth + 1));
                     continue;
                 }
-                var uri = WsdlImportUri(reference, location, origin, budget);
+                var resolved = ResolveWsdlUri(reference, location, origin, budget);
+                if (resolved.ReinterpretedHost)
+                {
+                    if (include)
+                    {
+                        ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/include", "reference.unresolved",
+                            "The WSDL dependency host cannot be represented without changing its authored identity.");
+                    }
+                    incompleteNamespaces.Add(expectedNamespace);
+                    continue;
+                }
+                var uri = resolved.Uri;
                 var dependency = await AcquireAsync(uri, expectedNamespace, uri, depth + 1, include).ConfigureAwait(false);
                 if (include && dependency is not null) { includes[entry].Add(dependency); }
             }
@@ -895,26 +1050,32 @@ public static partial class ApiOperationDocumentResolver
             }
             if (!loaded.TryGetValue(uri, out var dependency))
             {
-                if (++references > Capabilities.MaxReferencedDocuments)
+                if (++references > maxReferences)
                 {
                     ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/import", "limit.references",
                         "The WSDL imported-document limit was exceeded.");
                 }
                 token.ThrowIfCancellationRequested();
-                var acquired = resolver is null ? null : await resolver(uri.AbsoluteUri, token).ConfigureAwait(false);
+                var acquired = await AcquireWsdlDependencyAsync(DocumentUriReference.SerializeDocument(uri), resolver,
+                    contentResolver, budget, "$/import", token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
-                if (acquired is null)
+                if (acquired.Bytes is null)
                 {
                     unavailable.Add(uri);
                     Missing();
                     return null;
                 }
-                dependency = ReadWsdlXml(acquired.Value, budget);
+                dependency = ReadWsdlXml(acquired.Bytes.Value, budget, acquired.Encoding);
                 ValidationContext.Require(dependency.Name == ns + "description", "$/import", "wsdl.version",
                     "A WSDL 2.0 import or include must resolve to a WSDL 2.0 description.");
                 CheckNamespace();
+                var effective = acquired.EffectiveUri ?? origin;
+                dependency = KeepEffectiveDocument(dependency, effective, acquired.Bytes.Value.Length, "$/import");
                 loaded.Add(uri, dependency);
-                await LoadAsync(dependency, origin, depth).ConfigureAwait(false);
+                if (!documents.ContainsKey(dependency))
+                {
+                    await LoadAsync(dependency, effective, depth).ConfigureAwait(false);
+                }
             }
             else { CheckNamespace(); }
             return dependency;
@@ -936,6 +1097,53 @@ public static partial class ApiOperationDocumentResolver
                     "$/import", "wsdl.import_namespace",
                     "The acquired WSDL namespace contradicts its import or include.");
             }
+        }
+
+        async ValueTask AcquireCatalogAsync(string namespaceName, int depth)
+        {
+            budget.Work(1L + namespaceName.Length, "$/import");
+            if (unavailableCatalogs.Contains(namespaceName))
+            {
+                incompleteNamespaces.Add(namespaceName);
+                return;
+            }
+            if (++references > maxReferences)
+            {
+                ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/import", "limit.references",
+                    "The WSDL imported-document limit was exceeded.");
+            }
+            token.ThrowIfCancellationRequested();
+            var acquired = await AcquireWsdlDependencyAsync(namespaceName, resolver, contentResolver,
+                budget, "$/import", token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (acquired.Bytes is null)
+            {
+                unavailableCatalogs.Add(namespaceName);
+                incompleteNamespaces.Add(namespaceName);
+                return;
+            }
+            var dependency = ReadWsdlXml(acquired.Bytes.Value, budget, acquired.Encoding);
+            ValidationContext.Require(dependency.Name == ns + "description", "$/import", "wsdl.version",
+                "A WSDL 2.0 import must resolve to a WSDL 2.0 description.");
+            ValidationContext.Require(
+                dependency.Attribute("targetNamespace")?.Value.Trim(' ', '\t', '\r', '\n') == namespaceName,
+                "$/import", "wsdl.import_namespace",
+                "The acquired WSDL namespace contradicts its import.");
+            dependency = KeepEffectiveDocument(dependency, acquired.EffectiveUri, acquired.Bytes.Value.Length, "$/import");
+            if (!documents.ContainsKey(dependency))
+            {
+                await LoadAsync(dependency, acquired.EffectiveUri, depth).ConfigureAwait(false);
+            }
+        }
+
+        XElement KeepEffectiveDocument(XElement dependency, Uri? effective, int byteCount, string path)
+        {
+            if (effective is null || effectiveDocuments.TryAdd(effective, dependency)) { return dependency; }
+            var captured = effectiveDocuments[effective];
+            budget.Work(byteCount, path);
+            ValidationContext.Require(XNode.DeepEquals(captured, dependency), path, "dependency.inconsistent",
+                "WSDL dependencies for the same effective URI returned different documents.");
+            return captured;
         }
 
         static string Name(XElement element)

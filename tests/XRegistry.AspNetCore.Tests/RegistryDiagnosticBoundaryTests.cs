@@ -58,13 +58,111 @@ public class RegistryDiagnosticBoundaryTests
         var creation = RegistryJson.Parse(await absent.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(creation.GetProperty("code").GetString()).IsEqualTo("required_attribute_missing");
         await Assert.That(creation.GetProperty("args").GetProperty("list").GetString()).IsEqualTo(nested ? "settings.field" : "field");
-        using var created = await host.Client.PutAsync("/teams/existing",
-            Json(nested ? """{"settings":{"field":"present"}}""" : """{"field":"present"}"""));
+        using var missingPatch = await host.Client.PatchAsync("/teams/patch-new", Json(missing));
+        await Assert.That(missingPatch.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var partialCreation = RegistryJson.Parse(await missingPatch.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(partialCreation.GetProperty("code").GetString()).IsEqualTo("required_attribute_missing");
+        await Assert.That(partialCreation.GetProperty("args").GetProperty("list").GetString())
+            .IsEqualTo(nested ? "settings.field" : "field");
+        using var uncreated = await host.Client.GetAsync("/teams/patch-new");
+        await Assert.That(uncreated.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var complete = nested ? """{"settings":{"field":"present"}}""" : """{"field":"present"}""";
+        using var patched = await host.Client.PatchAsync("/teams/patch-new", Json(complete));
+        await Assert.That(patched.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var created = await host.Client.PutAsync("/teams/existing", Json(complete));
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         using var replacement = await host.Client.PutAsync("/teams/existing", Json(missing));
         await Assert.That(replacement.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(RegistryJson.Parse(await replacement.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("code").GetString())
             .IsEqualTo("required_attribute_missing");
+    }
+
+    [Test]
+    public async Task RequiredVersionMetadataSurvivesApiProjectionAndDocumentViewDeduplication()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false,
+              "attributes":{"field":{"type":"string","required":true,"default":"fallback"}}}}}}}
+            """));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model);
+        const string resource = "/teams/g/notes/n";
+        const string version = resource + "/versions/1";
+        using var created = await host.Client.PutAsync(resource, Json("{}"));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That((await ReadMetadata(created)).GetProperty("field").GetString()).IsEqualTo("fallback");
+
+        foreach (var route in new[] { resource, version, version + "?doc" })
+        {
+            using var response = await host.Client.GetAsync(route);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(route);
+            await Assert.That((await ReadMetadata(response)).GetProperty("field").GetString()).IsEqualTo("fallback");
+        }
+
+        using var document = await host.Client.GetAsync(resource + "?doc&inline=versions");
+        await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var root = await ReadMetadata(document);
+        await Assert.That(root.TryGetProperty("field", out _)).IsFalse();
+        await Assert.That(root.GetProperty("versions").GetProperty("1").GetProperty("field").GetString())
+            .IsEqualTo("fallback");
+
+        static async Task<JsonElement> ReadMetadata(HttpResponseMessage response) =>
+            RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
+    }
+
+    [Test]
+    public async Task RequiredComplexVersionMetadataIsAvailableInDetailsButNotOnRawDocumentHeaders()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"files":{"singular":"file","attributes":{
+              "field":{"type":"string","required":true,"default":"fallback"},
+              "items":{"type":"array","item":{"type":"string"},"required":true}
+            }}}}}}
+            """));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model);
+        const string resource = "/teams/g/files/f";
+        using var created = await host.Client.PutAsync(resource + "$details",
+            Json("""{"items":["first","second"],"contenttype":"application/octet-stream","filebase64":"AP8="}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        foreach (var route in new[] { resource, resource + "/versions/1" })
+        {
+            using var raw = await host.Client.GetAsync(route);
+            await Assert.That(raw.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(route);
+            await Assert.That(raw.Headers.GetValues("xRegistry-field").Single()).IsEqualTo("fallback");
+            await Assert.That(raw.Headers.Contains("xRegistry-items")).IsFalse();
+            await Assert.That(Convert.ToHexString(await raw.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF");
+
+            using var details = await host.Client.GetAsync(route + "$details");
+            await Assert.That(details.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(route);
+            var metadata = RegistryJson.Parse(await details.Content.ReadAsByteArrayAsync()).RootElement;
+            await Assert.That(metadata.GetProperty("field").GetString()).IsEqualTo("fallback");
+            await Assert.That(string.Join(",", metadata.GetProperty("items").EnumerateArray().Select(static item => item.GetString())))
+                .IsEqualTo("first,second");
+        }
+    }
+
+    [Test]
+    public async Task ResourcePostRejectsNewVersionWithoutRequiredAttributes()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false,
+              "attributes":{"field":{"type":"string","required":true}}}}}}}
+            """));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model);
+        const string resource = "/teams/g/notes/n";
+        using var created = await host.Client.PostAsync(resource, Json("""{"versionid":"first","field":"required"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var rejected = await host.Client.PostAsync(resource, Json("""{"versionid":"second"}"""));
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("required_attribute_missing");
+        await Assert.That(problem.GetProperty("args").GetProperty("list").GetString()).IsEqualTo("field");
+
+        using var versions = await host.Client.GetAsync(resource + "/versions");
+        await Assert.That(versions.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var member = RegistryJson.Parse(await versions.Content.ReadAsByteArrayAsync()).RootElement.EnumerateObject().Single();
+        await Assert.That(member.Name).IsEqualTo("first");
+        await Assert.That(member.Value.GetProperty("field").GetString()).IsEqualTo("required");
     }
 
     [Test]
@@ -159,8 +257,12 @@ public class RegistryDiagnosticBoundaryTests
     {
         await using var host = await HttpTests.TestHost.StartAsync(pathBase: pathBase, httpOptions: new() { MountPath = mount });
         var prefix = pathBase + mount;
-        using var missingApi = await host.Client.GetAsync(prefix + "/model/extra?unused=private-query");
-        await RequireProblem(missingApi, "api_not_found", prefix + "/model/extra", HttpStatusCode.NotFound);
+        foreach (var administrativePath in new[] { "capabilities", "capabilitiesoffered", "model", "modelsource", "export" })
+        {
+            var unsupported = $"{prefix}/{administrativePath}/extra";
+            using var missingApi = await host.Client.GetAsync(unsupported + "?unused=private-query");
+            await RequireProblem(missingApi, "api_not_found", unsupported, HttpStatusCode.NotFound);
+        }
         using var missingBody = await host.Client.PutAsync(prefix + "/teams/g?unused=private-query", Json(""));
         await RequireProblem(missingBody, "missing_body", prefix + "/teams/g", HttpStatusCode.BadRequest);
         using var forbiddenHeader = new HttpRequestMessage(HttpMethod.Put, prefix + "/teams/g") { Content = Json("{}") };

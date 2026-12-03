@@ -16,6 +16,7 @@
     <Project Path="src/XRegistry.Bindings.Git/XRegistry.Bindings.Git.csproj" />
     <Project Path="src/XRegistry.Bindings.Oci/XRegistry.Bindings.Oci.csproj" />
     <Project Path="src/XRegistry.Bindings.OpcUa/XRegistry.Bindings.OpcUa.csproj" />
+    <Project Path="src/XRegistry.Bindings.OpcUa.Server/XRegistry.Bindings.OpcUa.Server.csproj" />
     <Project Path="src/XRegistry.Client/XRegistry.Client.csproj" />
     <Project Path="src/XRegistry.Federation/XRegistry.Federation.csproj" />
     <Project Path="src/XRegistry.Models/XRegistry.Models.csproj" />
@@ -32,6 +33,7 @@
     <Project Path="tests/XRegistry.Bridge.Tests/XRegistry.Bridge.Tests.csproj" />
     <Project Path="tests/XRegistry.Core.Tests/XRegistry.Core.Tests.csproj" />
     <Project Path="tests/XRegistry.Federation.Tests/XRegistry.Federation.Tests.csproj" />
+    <Project Path="tests/XRegistry.Federation.LegacyOracle.Tests/XRegistry.Federation.LegacyOracle.Tests.csproj" />
     <Project Path="tests/XRegistry.File.Tests/XRegistry.File.Tests.csproj" />
     <Project Path="tests/XRegistry.Git.InteropProbe/XRegistry.Git.InteropProbe.csproj" />
     <Project Path="tests/XRegistry.Git.Tests/XRegistry.Git.Tests.csproj" />

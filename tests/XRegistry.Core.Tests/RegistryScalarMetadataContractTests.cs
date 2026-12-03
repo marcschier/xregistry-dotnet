@@ -14,6 +14,54 @@ public class RegistryScalarMetadataContractTests
         """));
 
     [Test]
+    [Arguments("\"\"", true)]
+    [Arguments("\"Zg==\"", true)]
+    [Arguments("\"Zm8=\"", true)]
+    [Arguments("\"+/8A\"", true)]
+    [Arguments("\"Zg\"", false)]
+    [Arguments("\"Zh==\"", false)]
+    [Arguments("\"Zm9=\"", false)]
+    [Arguments("\"-_8A\"", false)]
+    [Arguments("\"Zg== \"", false)]
+    [Arguments("\"    \"", false)]
+    [Arguments("[102]", false)]
+    public async Task BinaryAttributesUseCanonicalStandardBase64InJson(string value, bool valid)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""{"attributes":{"packet":{"type":"binary"}}}"""));
+        var input = RegistryJson.Parse("{\"packet\":" + value + "}");
+        var options = new RegistryMetadataValidationOptions { Mode = RegistryMetadataMode.ClientInput };
+        if (valid)
+        {
+            var result = RegistryMetadataValidator.Validate(input, model.Attributes, options);
+            await Assert.That(result.Metadata.RootElement.GetProperty("packet").GetString())
+                .IsEqualTo(input.RootElement.GetProperty("packet").GetString());
+        }
+        else
+        {
+            var diagnostic = TestErrors.Capture(() => RegistryMetadataValidator.Validate(input, model.Attributes, options));
+            await Assert.That(diagnostic.Code).IsEqualTo("invalid_attribute");
+            await Assert.That(diagnostic.Path).IsEqualTo("/packet");
+        }
+    }
+
+    [Test]
+    public async Task BinaryEnumAndDefaultCompareExactOctets()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"attributes":{"packet":{"type":"binary","enum":["AA=="],"strict":true,"required":true,"default":"AA=="}}}
+            """));
+        var options = new RegistryMetadataValidationOptions { Mode = RegistryMetadataMode.ClientInput };
+        var accepted = RegistryMetadataValidator.Validate(RegistryJson.Parse("""{"packet":"AA=="}"""), model.Attributes, options);
+        await Assert.That(accepted.Metadata.RootElement.GetProperty("packet").GetString()).IsEqualTo("AA==");
+        var unlisted = TestErrors.Capture(() =>
+            RegistryMetadataValidator.Validate(RegistryJson.Parse("""{"packet":"aA=="}"""), model.Attributes, options));
+        await Assert.That(unlisted.Code).IsEqualTo("invalid_attribute");
+        var invalidModel = TestErrors.Capture(() =>
+            RegistryModel.Compile(RegistryJson.Parse("""{"attributes":{"packet":{"type":"binary","required":true,"default":"AB=="}}}""")));
+        await Assert.That(invalidModel.Path).IsEqualTo("/attributes/packet/default");
+    }
+
+    [Test]
     [Arguments("name", false)]
     [Arguments("documentation", false)]
     [Arguments("icon", false)]

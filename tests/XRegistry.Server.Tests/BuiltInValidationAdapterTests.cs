@@ -13,6 +13,43 @@ namespace XRegistry.Server.Tests;
 public class BuiltInValidationAdapterTests
 {
     [Test]
+    public async Task CompatibilityPatternUsesOnlyAsteriskAsAWildcard()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"sets":{"singular":"set","resources":{"schemas":{"singular":"schema",
+              "validateformat":true,"validatecompatibility":true}}}}}
+            """));
+        var group = model.Groups["sets"];
+        var version = new RegistryVersionCandidate("v1",
+            RegistryJson.Parse("""{"format":"Avro/1.11.0","ancestorid":"v1"}"""),
+            new RegistryDocument(Encoding.UTF8.GetBytes("\"int\"")), null);
+        var context = new RegistryResourceValidationContext(group.Resources["schemas"], group,
+            RegistryJson.Parse("{}"), RegistryJson.Parse("""{"compatibility":"backward"}"""),
+            [version], new RegistryLimits())
+        {
+            EnabledFormats = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Avro/1.11.0" },
+            EnabledCompatibilities = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Avro?1.11.0"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "backward" }
+            }
+        };
+        var validator = new BuiltInRegistryResourceValidator();
+        var disabled = (await validator.ValidateAsync(context))["v1"];
+        await Assert.That(disabled.Format).IsEqualTo(RegistryValidationStatus.Valid);
+        await Assert.That(disabled.Compatibility).IsEqualTo(RegistryValidationStatus.Unsupported);
+        await Assert.That(disabled.CompatibilityReason!).Contains("compatibility.disabled");
+
+        var enabled = (await validator.ValidateAsync(context with
+        {
+            EnabledCompatibilities = new Dictionary<string, IReadOnlySet<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Avro/*"] = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "backward" }
+            }
+        }))["v1"];
+        await Assert.That(enabled.Compatibility).IsEqualTo(RegistryValidationStatus.Valid);
+    }
+
+    [Test]
     public async Task WordBoundaryAndControlPatternsPublishAndQuantifiedAssertionsRejectAtomically()
     {
         const string schema = """{"type":"string","pattern":"\\b\\cA\u002B\\B"}""";
@@ -291,6 +328,20 @@ public class BuiltInValidationAdapterTests
              "meta":{"compatibility":"full"}}
             """);
         await Assert.That(calls).IsEqualTo(validateCompatibility ? 2 : 1);
+        if (strict && validateCompatibility)
+        {
+            var before = (await Send(engine, RegistryAction.Read, "/sets/g/schemas/s$details")).Metadata!.RootElement.GetRawText();
+            var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+            await ExpectCode(() => Send(engine, RegistryAction.Post, "/sets/g/schemas/s$details", """
+                {"versionid":"v2","format":"JsonSchema/draft-07","schema":{"$ref":"https://schemas.example/item"}}
+                """), "compatibility_unknown");
+            await Assert.That(calls).IsEqualTo(6);
+            await Assert.That((await Send(engine, RegistryAction.Read, "/sets/g/schemas/s$details")).Metadata!.RootElement.GetRawText())
+                .IsEqualTo(before);
+            await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+            return;
+        }
+
         await Send(engine, RegistryAction.Post, "/sets/g/schemas/s$details", """
             {"versionid":"v2","format":"JsonSchema/draft-07","schema":{"$ref":"https://schemas.example/item"}}
             """);
@@ -306,8 +357,11 @@ public class BuiltInValidationAdapterTests
             await Assert.That(result.Metadata.RootElement.TryGetProperty("formatvalidatedreason", out _)).IsFalse();
             await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidated", out var flag))
                 .IsEqualTo(validateCompatibility);
-            if (validateCompatibility) { await Assert.That(flag.GetBoolean()).IsTrue(); }
-            await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidatedreason", out _)).IsFalse();
+            var uncheckedComparison = validateCompatibility && version == "v2";
+            if (validateCompatibility) { await Assert.That(flag.GetBoolean()).IsEqualTo(!uncheckedComparison); }
+            await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidatedreason", out var reason))
+                .IsEqualTo(uncheckedComparison);
+            if (uncheckedComparison) { await Assert.That(reason.GetString()!).Contains("compatibility.dependencies"); }
             var stored = await Send(engine, RegistryAction.Read, "/sets/g/schemas/s/versions/" + version);
             using var bytes = stored.Document!.OpenRead();
             using var reader = new StreamReader(bytes, Encoding.UTF8);
@@ -343,6 +397,17 @@ public class BuiltInValidationAdapterTests
             """);
         await Assert.That(calls).IsEqualTo(3);
         await AssertVersionsAsync(false, "v1", "v2");
+        if (strict)
+        {
+            var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, "/sets/g/schemas/s/meta",
+                """{"compatibility":"full"}"""), "compatibility_unknown");
+            await Assert.That(calls).IsEqualTo(7);
+            await AssertVersionsAsync(false, "v1", "v2");
+            await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+            return;
+        }
+
         await Send(engine, RegistryAction.Patch, "/sets/g/schemas/s/meta", """{"compatibility":"full"}""");
         await Assert.That(calls).IsEqualTo(7);
         await AssertVersionsAsync(true, "v1", "v2");
@@ -365,8 +430,11 @@ public class BuiltInValidationAdapterTests
                 await Assert.That(result.Metadata.RootElement.TryGetProperty("formatvalidatedreason", out _)).IsFalse();
                 await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidated", out var flag))
                     .IsEqualTo(compatibilityRequested);
-                if (compatibilityRequested) { await Assert.That(flag.GetBoolean()).IsTrue(); }
-                await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidatedreason", out _)).IsFalse();
+                var uncheckedComparison = compatibilityRequested && version == "v2";
+                if (compatibilityRequested) { await Assert.That(flag.GetBoolean()).IsEqualTo(!uncheckedComparison); }
+                await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidatedreason", out var reason))
+                    .IsEqualTo(uncheckedComparison);
+                if (uncheckedComparison) { await Assert.That(reason.GetString()!).Contains("compatibility.dependencies"); }
                 var stored = await Send(engine, RegistryAction.Read, "/sets/g/schemas/s/versions/" + version);
                 using var bytes = stored.Document!.OpenRead();
                 using var reader = new StreamReader(bytes, Encoding.UTF8);
@@ -569,7 +637,7 @@ public class BuiltInValidationAdapterTests
         var source = "syntax='proto" + syntax + "'; message Row{map<string,int32> foo=1;message FooEntry{}} " +
             "service S{rpc Get(Row)returns(Row);}";
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details",
-            "{\"format\":\"" + format + "\",\"schemabase64\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(source)) + "\"}"),
+            "{\"format\":\"" + format + "\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(source)) + "\"}"),
             "format_violation");
         await Assert.That((await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetProperty("setscount").GetInt32()).IsEqualTo(0);
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
@@ -584,7 +652,7 @@ public class BuiltInValidationAdapterTests
         var source = "syntax='proto3'; message Row{string foo_bar=1;string fooBar=2;} " +
             "service S{rpc Get(Row)returns(Row);}";
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details",
-            "{\"format\":\"" + format + "\",\"schemabase64\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(source)) + "\"}"),
+            "{\"format\":\"" + format + "\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(source)) + "\"}"),
             "format_violation");
         await Assert.That((await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetProperty("setscount").GetInt32()).IsEqualTo(0);
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
@@ -615,6 +683,18 @@ public class BuiltInValidationAdapterTests
         await Assert.That(unchanged.Metadata.RootElement.GetProperty("epoch").GetInt32()).IsEqualTo(0);
         await Assert.That(unchanged.Metadata.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
         await Assert.That(unchanged.Metadata.RootElement.TryGetProperty("formatvalidatedreason", out _)).IsFalse();
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(1);
+
+        const string versions = "/sets/g/schemas/s/versions";
+        var before = (await Send(engine, RegistryAction.Read, versions)).Metadata!.RootElement.GetRawText();
+        await ExpectCode(() => Send(engine, RegistryAction.Post, versions, """
+            {
+              "valid":{"format":"JsonSchema/draft-07","schema":{"type":"number"}},
+              "invalid":{"format":"JsonSchema/draft-07","schema":{"type":7}}
+            }
+            """), "format_violation");
+        await Assert.That((await Send(engine, RegistryAction.Read, versions)).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before);
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(1);
     }
 
@@ -699,6 +779,8 @@ public class BuiltInValidationAdapterTests
             var details = await Send(engine, RegistryAction.Read, "/sets/g/schemas/s/versions/" + version + "$details");
             await Assert.That(details.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
             await Assert.That(details.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsTrue();
+            await Assert.That(details.Metadata.RootElement.GetProperty("ancestorid").GetString())
+                .IsEqualTo(version == "v2" ? "v1" : version);
             snapshots.Add(version, details.Metadata.RootElement.GetRawText());
         }
         var path = mutation == "policy" ? "/sets/g/schemas/s/meta" :
@@ -774,11 +856,26 @@ public class BuiltInValidationAdapterTests
     public async Task AllQualifiedSyntaxFamiliesProduceValidatedMetadata(string format, string document)
     {
         var engine = ValidatingEngine(strict: true);
+        var media = format == "gRPC/proto3" ? ",\"contenttype\":\"text/plain\"" : "";
         var result = await Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details",
-            "{\"format\":\"" + format + "\",\"schemabase64\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(document)) + "\"}");
+            "{\"format\":\"" + format + "\"" + media + ",\"schemabase64\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(document)) + "\"}");
         await Assert.That(result.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
         await Assert.That(result.Metadata.RootElement.TryGetProperty("formatvalidatedreason", out _)).IsFalse();
         await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidated", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task GrpcPublicationDoesNotValidateSourceDeclaredAsBinary()
+    {
+        var engine = ValidatingEngine();
+        var bytes = Convert.ToBase64String("syntax='proto3'; service Catalog {}"u8);
+        var result = await Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details", $$"""
+            {"format":"gRPC/proto3","contenttype":"application/octet-stream","schemabase64":"{{bytes}}"}
+            """);
+
+        await Assert.That(result.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsFalse();
+        await Assert.That(result.Metadata.RootElement.GetProperty("formatvalidatedreason").GetString()!)
+            .Contains("contenttype.unsupported");
     }
 
     [Test]
@@ -807,7 +904,7 @@ public class BuiltInValidationAdapterTests
                     ? Encoding.UTF8.GetBytes("syntax='proto3'; package p; message Row {}") : null);
             }
         });
-        var metadata = "{\"format\":\"gRPC/proto3\",\"schemabase64\":\"" +
+        var metadata = "{\"format\":\"gRPC/proto3\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" +
             Convert.ToBase64String(Encoding.UTF8.GetBytes(
                 "syntax='proto3'; import 'types.proto'; service S { rpc Get(p.Row) returns(p.Row); }")) + "\"}";
         var result = await Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details", metadata);
@@ -826,7 +923,7 @@ public class BuiltInValidationAdapterTests
             ResolveReference = (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
                 Encoding.UTF8.GetBytes("syntax='proto3'; import 'root.proto';"))
         });
-        var metadata = "{\"format\":\"gRPC/proto3\",\"schemabase64\":\"" +
+        var metadata = "{\"format\":\"gRPC/proto3\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" +
             Convert.ToBase64String(Encoding.UTF8.GetBytes("syntax='proto3'; import 'child.proto'; service S {}")) + "\"}";
         if (strict)
         {
@@ -854,7 +951,7 @@ public class BuiltInValidationAdapterTests
         foreach (var strict in new[] { false, true })
         {
             var engine = ValidatingEngine(strict: strict);
-            var metadata = "{\"format\":\"gRPC/proto3\",\"schemabase64\":\"" +
+            var metadata = "{\"format\":\"gRPC/proto3\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" +
                 Convert.ToBase64String(Encoding.UTF8.GetBytes(document)) + "\"}";
             await ExpectCode(() => Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details", metadata),
                 "format_violation");
@@ -873,7 +970,7 @@ public class BuiltInValidationAdapterTests
         const string changed = "syntax='proto3'; service S { }";
         var engine = ValidatingEngine(strict: strict);
         string Metadata(string version, string source, bool meta = false) =>
-            "{\"versionid\":\"" + version + "\",\"format\":\"gRPC/proto3\",\"schemabase64\":\"" +
+            "{\"versionid\":\"" + version + "\",\"format\":\"gRPC/proto3\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" +
             Convert.ToBase64String(Encoding.UTF8.GetBytes(source)) + "\"" +
             (meta ? ",\"meta\":{\"compatibility\":\"full\"}" : "") + "}";
         await Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details", Metadata("v1", original, true));
@@ -896,6 +993,57 @@ public class BuiltInValidationAdapterTests
             await Assert.That(accepted.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
             await Assert.That(accepted.Metadata.RootElement.GetProperty("compatibilityvalidatedreason").GetString()!)
                 .Contains("compatibility.policy");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GrpcImportsCannotEstablishCompatibilityFromIdenticalRoots(bool strict)
+    {
+        const string source = "syntax='proto3'; import 'types.proto'; service S { rpc Get(p.Row) returns(p.Row); }";
+        const string original = "syntax='proto3'; package p; message Row { string value = 1; }";
+        const string changed = "syntax='proto3'; package p; message Row { int32 value = 1; }";
+        var dependency = original;
+        var engine = ValidatingEngine(strict: strict, validationOptions: new()
+        {
+            DocumentUri = new Uri("https://schemas.example/api.proto"),
+            ResolveReference = (reference, _) =>
+            {
+                if (reference != "https://schemas.example/types.proto")
+                {
+                    throw new InvalidOperationException("Unexpected dependency identity.");
+                }
+
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(dependency));
+            }
+        });
+        var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(source));
+        string Metadata(string version, bool first) =>
+            "{\"versionid\":\"" + version + "\",\"format\":\"gRPC/proto3\",\"contenttype\":\"text/plain\",\"schemabase64\":\"" +
+            encoded + "\"" + (first ? ",\"meta\":{\"compatibility\":\"full\"}" : "") + "}";
+
+        var first = await Send(engine, RegistryAction.Replace, "/sets/g/schemas/s$details", Metadata("v1", true));
+        await Assert.That(first.Metadata!.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsTrue();
+        var before = (await Send(engine, RegistryAction.Read, "/sets/g/schemas/s$details")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        dependency = changed;
+        if (strict)
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Post, "/sets/g/schemas/s$details",
+                Metadata("v2", false)), "compatibility_unknown");
+            await Assert.That((await Send(engine, RegistryAction.Read, "/sets/g/schemas/s$details")).Metadata!.RootElement.GetRawText())
+                .IsEqualTo(before);
+            await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        }
+        else
+        {
+            var next = await Send(engine, RegistryAction.Post, "/sets/g/schemas/s$details", Metadata("v2", false));
+            await Assert.That(next.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+            await Assert.That(next.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
+            await Assert.That(next.Metadata.RootElement.GetProperty("compatibilityvalidatedreason").GetString()!)
+                .Contains("compatibility.dependencies");
+            await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events + 1);
         }
     }
 

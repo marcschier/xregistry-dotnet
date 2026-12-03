@@ -11,5 +11,6 @@
     <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Server" />
     <PackageReference Include="TUnit" />
     <ProjectReference Include="..\..\src\XRegistry.Bindings.OpcUa\XRegistry.Bindings.OpcUa.csproj" />
+    <ProjectReference Include="..\..\src\XRegistry.Bindings.OpcUa.Server\XRegistry.Bindings.OpcUa.Server.csproj" />
   </ItemGroup>
 </Project>

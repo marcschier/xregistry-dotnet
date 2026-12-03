@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Cryptography;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
@@ -22,6 +23,7 @@ public class BuiltInRegistryModelsTests
     [Arguments(RegistryModelKind.Publication, "publications")]
     [Arguments(RegistryModelKind.Wot, "thingmodelgroups")]
     [Arguments(RegistryModelKind.Media, "endpoints")]
+    [Arguments(RegistryModelKind.Descriptor, "descriptorgroups")]
     public async Task EveryPackagedModelCompilesWithOnlyExplicitPackagedDependencies(
         RegistryModelKind kind, string expectedGroup)
     {
@@ -42,21 +44,33 @@ public class BuiltInRegistryModelsTests
     [Test]
     [Arguments(RegistryModelKind.Core, "00f9342b7ef4f65fcf3859632c909dacd3cb7f6d8b8c019e03ea1936cc307e6e")]
     [Arguments(RegistryModelKind.Endpoint, "9533a1720ec2da0b74b8f0bdb9df32057fc59b257aabb46f6aaae6535fc814e7")]
-    [Arguments(RegistryModelKind.Message, "0b72ea67304b040f7057ee0a924999a09d0a41605eff47ab196199278bd6e121")]
+    [Arguments(RegistryModelKind.Message, "9b6965ea3e9276a52c9107f32db1add5cbc5e4e7b5dd19b3f31fb17f418b7a29")]
     [Arguments(RegistryModelKind.Schema, "b2e7efd1a89512c6a0a9731c6e868ce1785ec1923d0348527667d8e191e484f7")]
     [Arguments(RegistryModelKind.CloudEvents, "8000babf16b868ff97144b534b0639a68d408285c9ced823e5d5c3414eff08f7")]
     [Arguments(RegistryModelKind.Registry, "47bafa8618545f0f5bfb80f234117fed66f3008dddd11102c3cc406f46052b74")]
     [Arguments(RegistryModelKind.OpenUsd, "bd2209ff833d3016809eb699330c5ebf798f610925a583796998427eff7a242d")]
-    [Arguments(RegistryModelKind.Api, "c3d333b91a8b5b926ba3c41a88c6a55a141697c6f514dc53d820da1608e4250f")]
+    [Arguments(RegistryModelKind.Api, "11c5b5b1c76f5671c67a5d199aea7fe1ef12c156c5c63081791d250a4f7c736c")]
     [Arguments(RegistryModelKind.Publication, "f287f3c0972e5fda9a8e3c5e8a727ecc43c536f254795cf6a6433a4d69e6d134")]
     [Arguments(RegistryModelKind.Wot, "5a1cd2f60e8b54dd7151d6be25d033701a251780c14468711227b2e69a86d832")]
     [Arguments(RegistryModelKind.Media, "f8a0fa6cbd975f4c38ee211d291d5b64416bccc4d9a7242eaf4f9da34367cfa8")]
+    [Arguments(RegistryModelKind.Descriptor, "9b2ec552922a3219c749caeed575882ab9585c937b5110d6008f5864085b7bf5")]
     public async Task SourceBytesMatchIndependentBaselineOrCorrectionDigest(RegistryModelKind kind, string expected)
     {
         using var source = BuiltInRegistryModels.OpenSource(kind);
         var digest = Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant();
 
         await Assert.That(digest).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task HistoricalApiSnapshotRemainsPackagedWithoutChangingItsBytes()
+    {
+        using var source = typeof(BuiltInRegistryModels).Assembly.GetManifestResourceStream(
+            "XRegistry.Models.BuiltIn.api-legacy.json")
+            ?? throw new InvalidDataException("The historical API model resource is missing.");
+
+        await Assert.That(Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant())
+            .IsEqualTo("c3d333b91a8b5b926ba3c41a88c6a55a141697c6f514dc53d820da1608e4250f");
     }
 
     [Test]
@@ -96,8 +110,21 @@ public class BuiltInRegistryModelsTests
     [Test]
     public async Task PublicationModelDefinesChannelsObjectsAndJsonSnapshots()
     {
-        var resources = BuiltInRegistryModels.Compile(RegistryModelKind.Publication).Groups["publications"].Resources;
+        using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Publication);
+        var authored = JsonNode.Parse(source.RootElement.GetRawText())!;
+        authored["groups"]!["teams"] = JsonNode.Parse("""
+            {"singular":"team","ximportresources":["/publications/channels","/publications/snapshots","/publications/objects"]}
+            """);
+        var model = RegistryModel.Compile(RegistryJson.Parse(authored.ToJsonString()));
+        var publications = model.Groups["publications"];
+        var resources = publications.Resources;
 
+        await Assert.That(publications.Singular).IsEqualTo("publication");
+        foreach (var (plural, singular) in new[] { ("channels", "channel"), ("snapshots", "snapshot"), ("objects", "object") })
+        {
+            await Assert.That(resources[plural].Singular).IsEqualTo(singular);
+            await Assert.That(ReferenceEquals(resources[plural], model.Groups["teams"].Resources[plural])).IsTrue();
+        }
         await Assert.That(resources["channels"].HasDocument).IsFalse();
         await Assert.That(resources["channels"].MaxVersions).IsEqualTo(System.Numerics.BigInteger.One);
         await Assert.That(resources["objects"].SetVersionId).IsTrue();
@@ -135,7 +162,9 @@ public class BuiltInRegistryModelsTests
         var endpoint = media.Groups["endpoints"];
         await Assert.That(string.Join(",", media.Groups.Keys.Order(StringComparer.Ordinal)))
             .IsEqualTo("endpoints,messagegroups");
+        await Assert.That(endpoint.Annotations.ModelVersion).IsEqualTo("1.0-rc4");
         await Assert.That(endpoint.Attributes["usage"].Type).IsEqualTo(RegistryValueType.Array);
+        await Assert.That(endpoint.Attributes["usage"].Required).IsFalse();
         await Assert.That(endpoint.Attributes["usage"].Item!.Type).IsEqualTo(RegistryValueType.String);
         await Assert.That(string.Join(",", endpoint.Attributes["usage"].Item!.EnumValues.Select(static value => value.GetString())))
             .IsEqualTo("subscriber,consumer,producer");
@@ -192,25 +221,19 @@ public class BuiltInRegistryModelsTests
     }
 
     [Test]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
-    public async Task CompiledEndpointModelsExposeVersionedHttpOptions(string protocol)
+    public async Task CompiledEndpointModelsExposeCanonicalHttpOptions()
     {
         var endpoint = BuiltInRegistryModels.Compile(RegistryModelKind.Endpoint)
-            .Groups["endpoints"].Attributes["protocol"].IfValues[protocol]["protocoloptions"];
+            .Groups["endpoints"].Attributes["protocol"].IfValues["HTTP"]["protocoloptions"];
 
         await Assert.That(endpoint.Type).IsEqualTo(RegistryValueType.Any);
     }
 
     [Test]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
-    public async Task CompiledMessageModelsRetainOpaqueHttpDeclarationsForVersionedProtocols(string protocol)
+    public async Task CompiledMessageModelsRetainOpaqueCanonicalHttpDeclarations()
     {
         var message = BuiltInRegistryModels.Compile(RegistryModelKind.Message)
-            .Groups["messagegroups"].Resources["messages"].Attributes["protocol"].IfValues[protocol]["protocoloptions"];
+            .Groups["messagegroups"].Resources["messages"].Attributes["protocol"].IfValues["HTTP"]["protocoloptions"];
 
         await Assert.That(message.Type).IsEqualTo(RegistryValueType.Object);
         await Assert.That(message.Attributes["headers"].Type).IsEqualTo(RegistryValueType.Array);
@@ -221,13 +244,10 @@ public class BuiltInRegistryModelsTests
     }
 
     [Test]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
-    public async Task CompiledMediaModelExposesVersionedHttpEndpointOptions(string protocol)
+    public async Task CompiledMediaModelExposesCanonicalHttpEndpointOptions()
     {
         var endpoint = BuiltInRegistryModels.Compile(RegistryModelKind.Media)
-            .Groups["endpoints"].Attributes["protocol"].IfValues[protocol]["protocoloptions"];
+            .Groups["endpoints"].Attributes["protocol"].IfValues["HTTP"]["protocoloptions"];
 
         await Assert.That(endpoint.Type).IsEqualTo(RegistryValueType.Object);
         await Assert.That(endpoint.Attributes.ContainsKey("endpoints")).IsTrue();
@@ -235,9 +255,53 @@ public class BuiltInRegistryModelsTests
     }
 
     [Test]
+    [Arguments(RegistryModelKind.Endpoint)]
+    [Arguments(RegistryModelKind.Message)]
+    [Arguments(RegistryModelKind.CloudEvents)]
+    [Arguments(RegistryModelKind.Media)]
+    public async Task PackagedAndIncludedModelsDoNotAddVersionedHttpBranches(RegistryModelKind kind)
+    {
+        var model = BuiltInRegistryModels.Compile(kind);
+        foreach (var protocol in new[] { "HTTP/1.1", "HTTP/2", "HTTP/3" })
+        {
+            if (kind != RegistryModelKind.Message)
+            {
+                var endpoint = model.Groups["endpoints"].Attributes["protocol"].IfValues;
+                await Assert.That(endpoint.ContainsKey("HTTP")).IsTrue();
+                await Assert.That(endpoint.ContainsKey(protocol)).IsFalse();
+            }
+            if (kind != RegistryModelKind.Endpoint)
+            {
+                var message = model.Groups["messagegroups"].Resources["messages"].Attributes["protocol"].IfValues;
+                await Assert.That(message.ContainsKey("HTTP")).IsTrue();
+                await Assert.That(message.ContainsKey(protocol)).IsFalse();
+            }
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CompositeModelsDoNotAddVersionedHttpBranches(bool serverPreset)
+    {
+        var model = serverPreset ? BuiltInRegistryModels.CompileAllForServer() : BuiltInRegistryModels.CompileAll();
+        var endpoint = model.Groups["endpoints"].Attributes["protocol"].IfValues;
+        var message = model.Groups["messagegroups"].Resources["messages"].Attributes["protocol"].IfValues;
+        await Assert.That(endpoint.ContainsKey("HTTP")).IsTrue();
+        await Assert.That(message.ContainsKey("HTTP")).IsTrue();
+        foreach (var protocol in new[] { "HTTP/1.1", "HTTP/2", "HTTP/3" })
+        {
+            await Assert.That(endpoint.ContainsKey(protocol)).IsFalse();
+            await Assert.That(message.ContainsKey(protocol)).IsFalse();
+        }
+    }
+
+    [Test]
     [Arguments("media-endpoints-options", "4fcf905ad2ca26ea8ce03d5ee0a92338622733f313bbca8dd7543a7b2f04d8fb")]
-    [Arguments("media-endpoints-endpoint-source", "e1acb299119866671bcc2b8561ddc240c7c85261740f91b732e13a799bd04f4b")]
-    [Arguments("media-endpoints-message-source", "473ad3ea899db6ea4cf5c9a11014901be1eb947ec117fc750c40628f54fde2d9")]
+    [Arguments("media-endpoints-endpoint-source", "866663068e77a1a3a09489e4008f9e2ff7b7bbb5b0e1ff0c75bccec4390d3c74")]
+    [Arguments("media-endpoints-endpoint-source-legacy", "e1acb299119866671bcc2b8561ddc240c7c85261740f91b732e13a799bd04f4b")]
+    [Arguments("media-endpoints-message-source", "cae588db40f354f65151e55247f7025299f1fd4a24aab334962404dc8b7086f3")]
+    [Arguments("media-endpoints-message-source-legacy", "473ad3ea899db6ea4cf5c9a11014901be1eb947ec117fc750c40628f54fde2d9")]
     public async Task MediaPackagedDependencyBytesMatchPublisherSnapshotDigests(string name, string expected)
     {
         using var source = typeof(BuiltInRegistryModels).Assembly.GetManifestResourceStream(
@@ -273,7 +337,6 @@ public class BuiltInRegistryModelsTests
 
     [Test]
     [Arguments(-1)]
-    [Arguments(11)]
     [Arguments(int.MaxValue)]
     public async Task UnknownModelKindIsRejected(int value)
     {

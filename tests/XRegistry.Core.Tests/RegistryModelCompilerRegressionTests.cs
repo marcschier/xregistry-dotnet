@@ -15,6 +15,33 @@ public class RegistryModelCompilerRegressionTests
         """;
 
     [Test]
+    [Arguments("/attributes/title")]
+    [Arguments("/attributes/mode/ifvalues/on")]
+    [Arguments("/attributes/mode/ifvalues/on/siblingattributes/detail")]
+    [Arguments("/groups/gs")]
+    [Arguments("/groups/gs/resources/rs")]
+    [Arguments("/groups/gs/constraints/rs.color")]
+    public async Task ModelDefinitionMapsRejectNullEntriesAtTheirAuthoredPaths(string path)
+    {
+        var source = JsonNode.Parse("""
+            {
+              "attributes":{"title":"string","mode":{"type":"string","ifvalues":{"on":{"siblingattributes":{"detail":"string"}}}}},
+              "groups":{"gs":{"singular":"g","constraints":{"rs.color":{"default":"blue"}},
+                "resources":{"rs":{"singular":"r","attributes":{"color":"string"}}}}}
+            }
+            """)!;
+        _ = RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()));
+        var segments = path[1..].Split('/');
+        var owner = source;
+        foreach (var segment in segments[..^1]) { owner = owner[segment]!; }
+        owner[segments[^1]] = null;
+        var diagnostic = TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString())));
+
+        await Assert.That(diagnostic.Code).IsEqualTo("model_error");
+        await Assert.That(diagnostic.Path).IsEqualTo(path);
+    }
+
+    [Test]
     public async Task AttributeNamesFollowCoreCharacterAndLengthRules()
     {
         var acceptedNames = new[] { "a", "_", "a9_b", new string('a', 63) };

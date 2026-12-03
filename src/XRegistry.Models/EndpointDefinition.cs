@@ -1,7 +1,9 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers.Binary;
 using System.Collections.Frozen;
+using System.Net;
 using System.Text.Json;
 using static XRegistry.Models.EndpointTemplateExpansion;
 
@@ -87,6 +89,551 @@ public sealed class EndpointDefinition
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         return EndpointDefinitionSemantics.GetOption(Resolved.RootElement, name);
+    }
+
+    /// <summary>Builds the RTMP command routing values for one materialized endpoint address.</summary>
+    /// <remarks>Uses the public application and stream names only. Does not connect or supply credentials.</remarks>
+    public (string TcUrl, string Application, string StreamName, string Command, string? PublishType) GetRtmpRoute(
+        int addressIndex, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Protocol != "RTMP/1.0")
+        {
+            throw Error("invalid_attribute", "/protocol", "RTMP command routing requires the RTMP/1.0 selector.");
+        }
+
+        var entry = GetMediaEntryUri(addressIndex);
+        var application = GetProtocolOption("application").GetString()!;
+        var streamName = GetProtocolOption("streamname").GetString()!;
+        var tcUrl = EndpointDefinitionSemantics.BuildRtmpTcUrl(entry, addressIndex, application, cancellationToken);
+        var producer = MediaEndpointSemantics.IsProducer(Resolved.RootElement);
+        return (tcUrl, application, streamName, producer ? "publish" : "play", producer ? "live" : null);
+    }
+
+    /// <summary>Gets the listener address and optional Stream ID for an SRT live caller.</summary>
+    /// <remarks>
+    /// Both producers and consumers initiate the connection. A null Stream ID means the option
+    /// was omitted; a present string is passed unchanged. No credentials or native options are inferred.
+    /// </remarks>
+    public (Uri Listener, string? StreamId) GetSrtLiveCallerRoute(int addressIndex)
+    {
+        if (Protocol != "SRT")
+        {
+            throw Error("invalid_attribute", "/protocol", "An SRT live caller route requires the SRT selector.");
+        }
+        var entry = GetMediaEntryUri(addressIndex);
+        var listener = EndpointDefinitionSemantics.GetMediaListenerAuthority(entry, addressIndex, "SRT");
+        var streamId = GetProtocolOption("streamid");
+        return (new Uri(listener, UriKind.Absolute), streamId.ValueKind == JsonValueKind.Undefined ? null : streamId.GetString());
+    }
+
+    internal string GetMediaEntryUri(int addressIndex)
+    {
+        var addresses = GetProtocolOption("endpoints");
+        if (addresses.ValueKind != JsonValueKind.Array || addressIndex < 0 || addressIndex >= addresses.GetArrayLength())
+        {
+            throw new ArgumentOutOfRangeException(nameof(addressIndex), "Select an address declared by the Endpoint.");
+        }
+        return addresses[addressIndex].GetProperty("uri").GetString()!;
+    }
+
+    /// <summary>Returns the leading whole transport packets for one MPEG-TS UDP datagram or SRT live payload.</summary>
+    /// <param name="packets">A nonempty, packet-aligned buffer of 188-byte transport packets.</param>
+    /// <param name="maxPayloadBytes">The caller's path or native transport limit, excluding protocol headers.</param>
+    /// <remarks>
+    /// Checks the sync byte of each returned packet. The returned span borrows the input buffer;
+    /// the caller can advance by its length to prepare the next payload. This method does not
+    /// validate the MPEG-TS program or send the payload.
+    /// </remarks>
+    public ReadOnlySpan<byte> SelectMpegTsPayload(ReadOnlySpan<byte> packets, int maxPayloadBytes)
+    {
+        if (Protocol is not ("MPEGTS-UDP" or "SRT"))
+        {
+            throw Error("invalid_attribute", "/protocol", "MPEG-TS packetization requires the MPEGTS-UDP or SRT selector.");
+        }
+        if (!MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "MPEG-TS packetization requires a producer Endpoint.");
+        }
+        return SelectMpegTsPackets(packets, maxPayloadBytes, packetLimit: 7);
+    }
+
+    /// <summary>Checks one received MPEG-TS UDP datagram or SRT live payload.</summary>
+    /// <remarks>The returned span borrows the complete input. Oversized or malformed payloads
+    /// are rejected rather than truncated. Does not validate the MPEG-TS program.</remarks>
+    public ReadOnlySpan<byte> ReadMpegTsPayload(ReadOnlySpan<byte> payload, int maxPayloadBytes)
+    {
+        if (Protocol is not ("MPEGTS-UDP" or "SRT"))
+        {
+            throw Error("invalid_attribute", "/protocol", "MPEG-TS payload reading requires the MPEGTS-UDP or SRT selector.");
+        }
+        if (MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "MPEG-TS payload reading requires a consumer Endpoint.");
+        }
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxPayloadBytes, 188);
+        if (payload.IsEmpty || payload.Length % 188 != 0 || payload.Length > Math.Min(maxPayloadBytes, 7 * 188))
+        {
+            throw new ArgumentException("The payload must contain one to seven whole 188-byte MPEG-TS packets within the transport limit.", nameof(payload));
+        }
+        ValidateMpegTsPacketSync(payload, nameof(payload));
+        return payload;
+    }
+
+    /// <summary>Writes one clear RTP/2 MPEG-TS packet using a receiving SDP mapping.</summary>
+    /// <param name="mapping">An active clear-RTP MP2T mapping from the receiver's SDP.</param>
+    /// <param name="packets">A nonempty, packet-aligned MPEG-TS buffer.</param>
+    /// <param name="destination">The output buffer, bounded to the caller's UDP payload limit.</param>
+    /// <param name="sequenceNumber">The sender's next RTP sequence number.</param>
+    /// <param name="timestamp">The sender's 90 kHz RTP timestamp for the first byte in the payload.</param>
+    /// <param name="synchronizationSource">The sender's session SSRC.</param>
+    /// <param name="timestampDiscontinuity">True to set the RFC 2250 discontinuity marker.</param>
+    /// <returns>The length written, including the 12-byte RTP header.</returns>
+    /// <remarks>Does not establish a session, negotiate extensions or perform SRTP protection.</remarks>
+    public int WriteMpegTsRtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> packets, Span<byte> destination,
+        ushort sequenceNumber, uint timestamp, uint synchronizationSource, bool timestampDiscontinuity)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            GetProtocolOption("streamformat").GetString() != "rtp-mpegts")
+        {
+            throw Error("invalid_attribute", "/protocoloptions/streamformat", "This operation requires an RTP/2 MPEG-TS producer.");
+        }
+        if (!mapping.CanReceive || !IsClearMpegTsRtpMapping(mapping))
+        {
+            throw new ArgumentException("The receiver must advertise an active, clear RTP mapping for MPEG-TS.", nameof(mapping));
+        }
+        const int headerBytes = 12;
+        if (destination.Length < headerBytes + 188)
+        {
+            throw new ArgumentException("The destination must fit an RTP header and one MPEG-TS packet.", nameof(destination));
+        }
+
+        var payload = SelectMpegTsPackets(packets, destination.Length - headerBytes, int.MaxValue);
+        payload.CopyTo(destination[headerBytes..]);
+        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, timestampDiscontinuity);
+        return headerBytes + payload.Length;
+    }
+
+    /// <summary>Writes one clear RTP packet from a single H.264 NAL unit in RFC 6184 mode 0 or 1.</summary>
+    /// <remarks>
+    /// Supply a NAL unit without an Annex B start code or length prefix. Start at offset zero, then pass the
+    /// returned offset and increment the sequence number until the offset reaches the NAL length. Retain the
+    /// same RTP timestamp and SSRC for fragments. The marker is set only on the last packet of an access unit.
+    /// No aggregation, interleaved mode, encoder-profile validation, SRTP protection or network I/O is performed.
+    /// </remarks>
+    public (int BytesWritten, int NextOffset) WriteH264RtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> nalUnit,
+        int offset, Span<byte> destination, ushort sequenceNumber, uint timestamp, uint synchronizationSource,
+        bool lastNalInAccessUnit)
+    {
+        const int rtpHeaderBytes = 12;
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            GetProtocolOption("streamformat").GetString() != "rtp" ||
+            GetProtocolOption("videocodec").GetString() != "H264")
+        {
+            throw Error("invalid_attribute", "/protocoloptions/videocodec", "This operation requires an RTP/2 H.264 producer.");
+        }
+        if (!mapping.CanReceive || mapping.MediaKind != "video" || !IsClearRtpMapping(mapping, "H264"))
+        {
+            throw new ArgumentException("The receiver must advertise an active, clear H.264 RTP mapping.", nameof(mapping));
+        }
+        var mode = mapping.FormatParameters is { } parameters
+            ? MediaRtpSessionDescription.ValidateH264Parameters(parameters) : 0;
+        if (mode == 2)
+        {
+            throw new NotSupportedException("Interleaved H.264 RTP packetization mode is not supported.");
+        }
+        if (nalUnit.Length < 2 || (nalUnit[0] & 0x80) != 0 || (nalUnit[0] & 0x1F) is 0 or > 23)
+        {
+            throw new ArgumentException("The input must be a single H.264 NAL unit with a valid NAL header.", nameof(nalUnit));
+        }
+        if (offset < 0 || offset == 1 || offset >= nalUnit.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        }
+        if (offset == 0 && destination.Length - rtpHeaderBytes >= nalUnit.Length)
+        {
+            nalUnit.CopyTo(destination[rtpHeaderBytes..]);
+            WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, lastNalInAccessUnit);
+            return (rtpHeaderBytes + nalUnit.Length, nalUnit.Length);
+        }
+        if (mode == 0)
+        {
+            throw new ArgumentException("H.264 mode 0 requires a complete NAL unit in one packet.", nameof(destination));
+        }
+        const int fragmentHeaderBytes = rtpHeaderBytes + 2;
+        if (destination.Length <= fragmentHeaderBytes)
+        {
+            throw new ArgumentException("The destination must fit both headers and at least one fragment byte.", nameof(destination));
+        }
+        if (nalUnit.Overlaps(destination))
+        {
+            throw new ArgumentException("The fragment destination must not overwrite the source NAL unit.", nameof(destination));
+        }
+        var nalHeader = nalUnit[0];
+        var start = offset == 0;
+        var firstByte = start ? 1 : offset;
+        var bytes = Math.Min(destination.Length - fragmentHeaderBytes, nalUnit.Length - firstByte);
+        var end = firstByte + bytes;
+        var complete = end == nalUnit.Length;
+        nalUnit.Slice(firstByte, bytes).CopyTo(destination[fragmentHeaderBytes..]);
+        destination[rtpHeaderBytes] = (byte)((nalHeader & 0x60) | 28);
+        destination[rtpHeaderBytes + 1] = (byte)((nalHeader & 0x1F) | (start ? 0x80 : 0) | (complete ? 0x40 : 0));
+        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource,
+            complete && lastNalInAccessUnit);
+        return (fragmentHeaderBytes + bytes, end);
+    }
+
+    private static void WriteRtpHeader(Span<byte> destination, int payloadType, ushort sequenceNumber, uint timestamp,
+        uint synchronizationSource, bool marker)
+    {
+        destination[0] = 0x80;
+        destination[1] = (byte)((marker ? 0x80 : 0) | payloadType);
+        BinaryPrimitives.WriteUInt16BigEndian(destination[2..4], sequenceNumber);
+        BinaryPrimitives.WriteUInt32BigEndian(destination[4..8], timestamp);
+        BinaryPrimitives.WriteUInt32BigEndian(destination[8..12], synchronizationSource);
+    }
+
+    /// <summary>Writes one clear RTP packet carrying one encoded Opus packet.</summary>
+    /// <remarks>The caller supplies sequence, 48 kHz RTP timestamp, SSRC and talkspurt state.</remarks>
+    public int WriteOpusRtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> opusPacket, Span<byte> destination,
+        ushort sequenceNumber, uint timestamp, uint synchronizationSource, bool startOfTalkspurt)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            GetProtocolOption("streamformat").GetString() != "rtp" || GetProtocolOption("audiocodec").GetString() != "Opus")
+        {
+            throw Error("invalid_attribute", "/protocoloptions/audiocodec", "This operation requires an RTP/2 Opus producer.");
+        }
+        ValidateOpusMapping(mapping, requireReceiving: true);
+        _ = MediaOpusPacket.DurationSamples(opusPacket);
+        if (opusPacket.Length > destination.Length - 12)
+        {
+            throw new ArgumentException("The destination must fit the RTP header and the entire Opus packet.", nameof(destination));
+        }
+        opusPacket.CopyTo(destination[12..]);
+        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, startOfTalkspurt);
+        return 12 + opusPacket.Length;
+    }
+
+    /// <summary>Reads one clear Opus RTP payload and its duration in 48 kHz timestamp units.</summary>
+    /// <remarks>The returned span borrows the packet. Codec decoding and packet ordering remain with the caller.</remarks>
+    public ReadOnlySpan<byte> ReadOpusRtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> packet,
+        out MediaRtpPacketHeader header, out int durationSamples)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "This operation requires an RTP/2 consumer.");
+        }
+        ValidateOpusMapping(mapping, requireReceiving: false);
+        var payload = ReadRtpPayload(packet, mapping.PayloadType, out header);
+        durationSamples = MediaOpusPacket.DurationSamples(payload);
+        return payload;
+    }
+
+    private static void ValidateOpusMapping(MediaRtpPayloadMapping mapping, bool requireReceiving)
+    {
+        if (requireReceiving && !mapping.CanReceive || mapping.MediaKind != "audio" ||
+            !IsClearRtpMapping(mapping, "opus", 48_000) || mapping.EncodingParameters != "2")
+        {
+            throw new ArgumentException("The media section must advertise an active, clear Opus RTP mapping.", nameof(mapping));
+        }
+    }
+
+    /// <summary>Reads the MPEG-TS payload and fixed header fields from one clear RTP/2 packet.</summary>
+    /// <remarks>
+    /// The caller supplies the mapping for this RTP media section and handles RTP/RTCP demultiplexing,
+    /// sequencing and any negotiated extension semantics. The returned span borrows the packet.
+    /// </remarks>
+    public ReadOnlySpan<byte> ReadMpegTsRtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> packet,
+        out MediaRtpPacketHeader header)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "This operation requires an RTP/2 consumer.");
+        }
+        if (!IsClearMpegTsRtpMapping(mapping))
+        {
+            throw new ArgumentException("The media section must advertise an active, clear RTP mapping for MPEG-TS.", nameof(mapping));
+        }
+        var payload = ReadRtpPayload(packet, mapping.PayloadType, out header);
+        if (payload.IsEmpty || payload.Length % 188 != 0)
+        {
+            throw new ArgumentException("The RTP payload must contain whole 188-byte MPEG-TS packets.", nameof(packet));
+        }
+        ValidateMpegTsPacketSync(payload, nameof(packet));
+        return payload;
+    }
+
+    /// <summary>Reads the NAL body or FU-A fragment from a clear H.264 RTP packet.</summary>
+    /// <remarks>
+    /// The returned span excludes the NAL or FU headers. The result supplies the original NAL header and
+    /// fragment boundaries. The caller validates fragment continuity and reconstructs complete NAL units.
+    /// Use <see cref="ReadH264RtpAggregationPacket"/> for STAP-A. Interleaved or protected packets are not supported.
+    /// </remarks>
+    public ReadOnlySpan<byte> ReadH264RtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> packet,
+        out MediaRtpPacketHeader header, out MediaH264NalFragment fragment)
+    {
+        var mode = H264RtpReceiveMode(mapping);
+        var payload = ReadRtpPayload(packet, mapping.PayloadType, out header);
+        if (payload.IsEmpty || (payload[0] & 0x80) != 0)
+        {
+            throw new ArgumentException("The H.264 RTP payload has no valid NAL header.", nameof(packet));
+        }
+        var type = payload[0] & 0x1F;
+        if (type is >= 1 and <= 23 && payload.Length >= 2)
+        {
+            fragment = new(payload[0], IsStart: true, IsEnd: true);
+            return payload[1..];
+        }
+        if (type != 28 || mode != 1 || payload.Length < 2)
+        {
+            throw new ArgumentException("The payload must be a single H.264 NAL or an FU-A in mode 1.", nameof(packet));
+        }
+
+        var start = (payload[1] & 0x80) != 0;
+        var end = (payload[1] & 0x40) != 0;
+        type = payload[1] & 0x1F;
+        if (start && end || header.Marker && !end || type is 0 or > 23)
+        {
+            throw new ArgumentException("The H.264 FU-A fragment has invalid flags or NAL type.", nameof(packet));
+        }
+        fragment = new((byte)((payload[0] & 0x60) | type), start, end);
+        return payload[2..];
+    }
+
+    /// <summary>Reads the complete NAL-unit ranges from one clear H.264 STAP-A packet in mode 1.</summary>
+    /// <remarks>
+    /// Ranges are relative to the supplied packet and include each original NAL header. The caller
+    /// supplies enough range slots; none are written unless the entire aggregate is valid.
+    /// </remarks>
+    public int ReadH264RtpAggregationPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> packet,
+        Span<Range> nalUnits, out MediaRtpPacketHeader header)
+    {
+        if (H264RtpReceiveMode(mapping) != 1)
+        {
+            throw new ArgumentException("H.264 STAP-A requires packetization mode 1.", nameof(mapping));
+        }
+        var payload = ReadRtpPayload(packet, mapping.PayloadType, out header, out var payloadStart);
+        if (payload.Length < 5 || (payload[0] & 0x9F) != 24)
+        {
+            throw new ArgumentException("The RTP payload must contain a valid H.264 STAP-A aggregate.", nameof(packet));
+        }
+
+        var count = 0;
+        for (var offset = 1; offset < payload.Length;)
+        {
+            if (payload.Length - offset < 2)
+            {
+                throw new ArgumentException("The H.264 aggregate has a truncated NAL length.", nameof(packet));
+            }
+            var size = BinaryPrimitives.ReadUInt16BigEndian(payload[offset..]);
+            offset += 2;
+            if (size < 2 || size > payload.Length - offset || (payload[offset] & 0x80) != 0 ||
+                (payload[offset] & 0x1F) is 0 or > 23)
+            {
+                throw new ArgumentException("The H.264 aggregate contains an invalid or truncated NAL unit.", nameof(packet));
+            }
+            count++;
+            offset += size;
+        }
+        if (count > nalUnits.Length)
+        {
+            throw new ArgumentException("The range buffer does not fit all NAL units in the aggregate.", nameof(nalUnits));
+        }
+        var cursor = 1;
+        for (var i = 0; i < count; i++)
+        {
+            var size = BinaryPrimitives.ReadUInt16BigEndian(payload[cursor..]);
+            var start = payloadStart + cursor + 2;
+            nalUnits[i] = start..(start + size);
+            cursor += 2 + size;
+        }
+        return count;
+    }
+
+    private int H264RtpReceiveMode(MediaRtpPayloadMapping mapping)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "This operation requires an RTP/2 consumer.");
+        }
+        if (mapping.MediaKind != "video" || !IsClearRtpMapping(mapping, "H264"))
+        {
+            throw new ArgumentException("The media section must advertise an active, clear H.264 RTP mapping.", nameof(mapping));
+        }
+        var mode = mapping.FormatParameters is { } parameters
+            ? MediaRtpSessionDescription.ValidateH264Parameters(parameters) : 0;
+        return mode != 2 ? mode : throw new NotSupportedException("Interleaved H.264 RTP packetization mode is not supported.");
+    }
+
+    private static ReadOnlySpan<byte> ReadRtpPayload(ReadOnlySpan<byte> packet, int payloadType,
+        out MediaRtpPacketHeader header) => ReadRtpPayload(packet, payloadType, out header, out _);
+
+    private static ReadOnlySpan<byte> ReadRtpPayload(ReadOnlySpan<byte> packet, int payloadType,
+        out MediaRtpPacketHeader header, out int payloadStart)
+    {
+        if (packet.Length < 12 || packet[0] >> 6 != 2 || (packet[1] & 0x7F) != payloadType)
+        {
+            throw new ArgumentException("The packet must be RTP version 2 and use the selected media payload type.", nameof(packet));
+        }
+
+        payloadStart = 12 + (packet[0] & 0x0F) * 4;
+        if (payloadStart > packet.Length)
+        {
+            throw new ArgumentException("The RTP contributing-source list is truncated.", nameof(packet));
+        }
+        if ((packet[0] & 0x10) != 0)
+        {
+            if (packet.Length - payloadStart < 4)
+            {
+                throw new ArgumentException("The RTP header extension is truncated.", nameof(packet));
+            }
+            payloadStart += 4 + 4 * BinaryPrimitives.ReadUInt16BigEndian(packet[(payloadStart + 2)..]);
+            if (payloadStart > packet.Length)
+            {
+                throw new ArgumentException("The RTP header extension exceeds the packet.", nameof(packet));
+            }
+        }
+
+        var end = packet.Length;
+        if ((packet[0] & 0x20) != 0)
+        {
+            var paddingBytes = packet[^1];
+            if (paddingBytes == 0 || paddingBytes > end - payloadStart)
+            {
+                throw new ArgumentException("The RTP packet has an invalid padding count.", nameof(packet));
+            }
+            end -= paddingBytes;
+        }
+        header = new(BinaryPrimitives.ReadUInt16BigEndian(packet[2..]),
+            BinaryPrimitives.ReadUInt32BigEndian(packet[4..]), BinaryPrimitives.ReadUInt32BigEndian(packet[8..]),
+            (packet[1] & 0x80) != 0);
+        return packet[payloadStart..end];
+    }
+
+    private static bool IsClearMpegTsRtpMapping(MediaRtpPayloadMapping mapping) => IsClearRtpMapping(mapping, "MP2T");
+
+    private static bool IsClearRtpMapping(MediaRtpPayloadMapping mapping, string encoding, int clockRate = 90_000) =>
+        mapping.Port != 0 && mapping.Profile is "RTP/AVP" or "RTP/AVPF" &&
+        string.Equals(mapping.Encoding, encoding, StringComparison.OrdinalIgnoreCase) && mapping.ClockRate == clockRate &&
+        mapping.PayloadType is >= 0 and <= 127;
+
+    private static ReadOnlySpan<byte> SelectMpegTsPackets(ReadOnlySpan<byte> packets, int maxPayloadBytes, int packetLimit)
+    {
+        const int packetBytes = 188;
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxPayloadBytes, packetBytes);
+        if (packets.IsEmpty || packets.Length % packetBytes != 0)
+        {
+            throw new ArgumentException("The buffer must contain whole 188-byte transport packets.", nameof(packets));
+        }
+
+        var length = Math.Min(packets.Length / packetBytes, Math.Min(maxPayloadBytes / packetBytes, packetLimit))
+            * packetBytes;
+        var payload = packets[..length];
+        ValidateMpegTsPacketSync(payload, nameof(packets));
+        return payload;
+    }
+
+    private static void ValidateMpegTsPacketSync(ReadOnlySpan<byte> packets, string parameter)
+    {
+        for (var offset = 0; offset < packets.Length; offset += 188)
+        {
+            if (packets[offset] != 0x47)
+            {
+                throw new ArgumentException($"The transport packet at byte offset {offset} has no MPEG-TS sync byte.", parameter);
+            }
+        }
+    }
+
+    /// <summary>Reads media-scoped payload mappings from public SDP already acquired by the caller.</summary>
+    /// <remarks>
+    /// Checks media-scoped RTP payload declarations and mappings and rejects SDP key and inline crypto fields.
+    /// For producers, requires a receiving mapping for recognized codecs or for MPEG-TS carriage.
+    /// Checks selected standard mapping syntax, not encoder agreement or native session compatibility.
+    /// Does not fetch SDP.
+    /// </remarks>
+    public IReadOnlyList<MediaRtpPayloadMapping> ReadPublicRtpSessionDescription(string description,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(description);
+        RequireRtpDescriptionProtocol();
+        var producer = MediaEndpointSemantics.IsProducer(Resolved.RootElement);
+        return MediaRtpSessionDescription.Read(description,
+            producer ? GetProtocolOption("streamformat").GetString() : null,
+            producer ? GetProtocolOption("videocodec").GetString() : null,
+            producer ? GetProtocolOption("audiocodec").GetString() : null,
+            MediaRtpSessionDescription.Mode.Rtp, cancellationToken);
+    }
+
+    /// <summary>Prepares a GET for the advertised public RTP session description.</summary>
+    /// <remarks>The caller must authorize the HTTPS destination and use a transport without
+    /// automatic redirects, credentials or content decoding. This method does not send the request.</remarks>
+    public HttpRequestMessage CreatePublicRtpSessionDescriptionRequest(Func<Uri, bool> authorizeDestination)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeDestination);
+        RequireRtpDescriptionProtocol();
+        var description = GetProtocolOption("sessiondescription");
+        if (description.ValueKind != JsonValueKind.String ||
+            !Uri.TryCreate(description.GetString(), UriKind.Absolute, out var uri) || !MediaWhipSignaling.IsHttpsEndpoint(uri))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/sessiondescription", "An advertised HTTPS session description is required.");
+        }
+        if (!authorizeDestination(uri))
+        {
+            throw new UnauthorizedAccessException("The RTP session description destination is not authorized.");
+        }
+        var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Accept.ParseAdd(MediaWhipSignaling.SdpMediaType);
+        request.Headers.AcceptEncoding.ParseAdd("identity");
+        return request;
+    }
+
+    /// <summary>Reads bounded UTF-8 SDP from a complete, unencoded HTTP response.</summary>
+    /// <remarks>Send the authorized request with <see cref="HttpCompletionOption.ResponseHeadersRead"/>.
+    /// The caller owns the response. Redirects and unsolicited partial responses are not accepted.</remarks>
+    public async ValueTask<IReadOnlyList<MediaRtpPayloadMapping>> ReadPublicRtpSessionDescriptionResponseAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        cancellationToken.ThrowIfCancellationRequested();
+        RequireRtpDescriptionProtocol();
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            throw new HttpRequestException("The RTP session description requires HTTP 200.", null, response.StatusCode);
+        }
+        var headers = response.Content.Headers;
+        if (!MediaWhipSignaling.HasCompleteSdpMediaType(headers, MediaWhipSignaling.SdpMediaType))
+        {
+            throw new InvalidDataException("The response must contain a complete, unencoded application/sdp description.");
+        }
+        const int limit = MediaRtpSessionDescription.MaximumDescriptionLength;
+        var length = headers.ContentLength;
+        if (length is <= 0 or > limit)
+        {
+            throw new InvalidDataException("The RTP session description is empty or exceeds the supported SDP byte limit.");
+        }
+        var bytes = new byte[(int)(length ?? limit) + 1];
+        var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        var count = await stream.ReadAtLeastAsync(bytes.AsMemory(), bytes.Length, false, cancellationToken).ConfigureAwait(false);
+        if (count is 0 or > limit || length.HasValue && count != length.Value)
+        {
+            throw new InvalidDataException("The RTP session description is empty, incomplete or exceeds the supported SDP byte limit.");
+        }
+        return ReadPublicRtpSessionDescription(MediaWhipSignaling.DecodeSdp(bytes.AsMemory(0, count), cancellationToken),
+            cancellationToken);
+    }
+
+    private void RequireRtpDescriptionProtocol()
+    {
+        if (Protocol != "RTP/2")
+        {
+            throw Error("invalid_attribute", "/protocol", "RTP session description validation requires the RTP/2 selector.");
+        }
     }
 
     /// <summary>Checks bounded authored Endpoint metadata without bindings, substitution, defaults, or acquisition.</summary>

@@ -58,6 +58,9 @@ packaged dependencies. It does not replace the messaging Endpoint model in
 contract or establish runtime media compatibility; see
 [built-in models](../../docs/models.md).
 
+`--Model descriptor` enables the metadata-only Descriptor server preset.
+The sample does not assemble or advertise Descriptor bundles.
+
 The `registry` and `all` choices (including the default `all`) use explicit
 trusted server presets: `BuiltInRegistryModels.CompileForServer(RegistryModelKind.Registry)`
 and `CompileAllForServer()`. They add the catalog Resource's `modelcompatiblewith`
@@ -114,11 +117,12 @@ incomplete Registry initialization is not replaced by an empty success on restar
 pwsh -NoProfile -File eng\test-file-server.ps1 -RuntimeIdentifier win-x64 -DataRoot D:\NativeRegistryTests
 ```
 
-The persistent driver executes the native host, proves JIT is not mistaken for
-AOT, exercises both discovery locations and all-model startup, installs a custom
+The driver verifies the native host's OS, process and OS architectures, .NET 10
+runtime, and zero JIT count. It rejects the managed control as native, exercises
+both discovery locations and all-model startup, installs a custom
 model, preserves binary/empty Documents across metadata updates, checks nested
 rollback and export, kills/restarts the native process, and reopens an offline
-backup. The Windows x64 run passed 15 checks, including capability administration
+backup. The Windows x64 run passed 17 checks, including capability administration
 and stable short-URL Document/details behavior across restart.
 
 These are actual HTTP/durability checks, not full specification qualification.

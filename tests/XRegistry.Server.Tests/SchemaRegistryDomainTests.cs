@@ -63,6 +63,22 @@ public class SchemaRegistryDomainTests
     }
 
     [Test]
+    public async Task PackagedSchemaGroupUsesTheDeclaredNamesAndOnlyAcceptsStringFormats()
+    {
+        var engine = SchemaEngine();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/schemagroups/invalid",
+            """{"format":42}"""), "invalid_attribute");
+        var created = await Send(engine, RegistryAction.Replace, "/schemagroups/group",
+            """{"format":"JsonSchema/draft-07"}""");
+        await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
+        var groups = (await Send(engine, RegistryAction.Read, "/schemagroups")).Metadata!.RootElement;
+        var group = groups.GetProperty("group");
+        await Assert.That(group.GetProperty("schemagroupid").GetString()).IsEqualTo("group");
+        await Assert.That(group.GetProperty("format").GetString()).IsEqualTo("JsonSchema/draft-07");
+        await Assert.That(groups.EnumerateObject().Count()).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task PackagedSchemaModelAllowsDifferentFormatsWithinAnUnconstrainedGroup()
     {
         var engine = SchemaEngine();
@@ -82,6 +98,26 @@ public class SchemaRegistryDomainTests
         await content.CopyToAsync(copy);
         await Assert.That(Encoding.UTF8.GetString(copy.ToArray())).IsEqualTo(proto);
         await Assert.That(document.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("1");
+    }
+
+    [Test]
+    public async Task PackagedSchemaModelRejectsAnOrphanSchemaWithoutPublishingIt()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = SchemaEngine(persistence);
+        const string schema = """{"format":"JsonSchema/draft-07","schema":{"type":"string"}}""";
+        using var before = await persistence.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/schemas/s", schema), "unknown_group_type");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/schemas/s"), "unknown_group_type");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
+
+        const string nested = "/schemagroups/g/schemas/s";
+        await Send(engine, RegistryAction.Replace, nested + "$details", schema);
+        var stored = await Send(engine, RegistryAction.Read, nested + "$details");
+        await Assert.That(stored.Metadata!.RootElement.GetProperty("xid").GetString()).IsEqualTo(nested);
     }
 
     [Test]
@@ -139,6 +175,8 @@ public class SchemaRegistryDomainTests
     public async Task SchemaWildcardExtensionsRoundTripWithoutRewritingExactValuesOrDocumentBytes()
     {
         var engine = SchemaEngine();
+        await Send(engine, RegistryAction.Replace, "/schemagroups/g",
+            """{"vendor":{"sequence":184467440737095516160001,"enabled":false}}""");
         await Send(engine, RegistryAction.Replace, "/schemagroups/g/schemas/s$details", """
             {"format":"JsonSchema/draft-07","schema":{"type":"string"},
              "vendor":{"sequence":184467440737095516160001,"values":[false,"",{"name":"preserved"}]}}
@@ -149,6 +187,10 @@ public class SchemaRegistryDomainTests
         await Assert.That(metadata.GetProperty("vendor").GetProperty("values")[0].GetBoolean()).IsFalse();
         await Assert.That(metadata.GetProperty("vendor").GetProperty("values")[1].GetString()).IsEqualTo("");
         await Assert.That(metadata.GetProperty("vendor").GetProperty("values")[2].GetProperty("name").GetString()).IsEqualTo("preserved");
+        var group = (await Send(engine, RegistryAction.Read, "/schemagroups/g")).Metadata!.RootElement
+            .GetProperty("vendor");
+        await Assert.That(group.GetProperty("sequence").GetRawText()).IsEqualTo("184467440737095516160001");
+        await Assert.That(group.GetProperty("enabled").GetBoolean()).IsFalse();
         var document = await Send(engine, RegistryAction.Read, "/schemagroups/g/schemas/s");
         using var content = document.Document!.OpenRead();
         using var copy = new MemoryStream();

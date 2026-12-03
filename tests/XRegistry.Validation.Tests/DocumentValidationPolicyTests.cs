@@ -98,4 +98,40 @@ public class DocumentValidationPolicyTests
             """{"type":"string"}"""u8.ToArray(), ["""{"type":"number"}"""u8.ToArray()]);
         await Assert.That(strict.Accepted).IsFalse();
     }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReferencedIdentityIsUncheckedOrRejectedWithoutMisreportingFormat(bool strict)
+    {
+        var source = """{"$ref":"https://schemas.example/item"}"""u8.ToArray();
+        var calls = 0;
+        var result = await new DocumentValidationPolicy().EvaluateAsync(new()
+        {
+            ValidateFormat = true,
+            ValidateCompatibility = true,
+            Format = "JsonSchema/draft-07",
+            Compatibility = "full",
+            StrictValidation = strict
+        }, source, [source], new()
+        {
+            ResolveReference = (reference, _) =>
+            {
+                if (reference != "https://schemas.example/item")
+                {
+                    throw new InvalidOperationException("Unexpected dependency identity.");
+                }
+
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+            }
+        });
+
+        await Assert.That(calls).IsEqualTo(2);
+        await Assert.That(result.Accepted).IsEqualTo(!strict);
+        await Assert.That(result.FormatValidated).IsTrue();
+        if (strict) { await Assert.That(result.CompatibilityValidated).IsNull(); }
+        else { await Assert.That(result.CompatibilityValidated).IsFalse(); }
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("compatibility.dependencies");
+    }
 }

@@ -32,8 +32,62 @@ public class ConstraintIntegrationTests
         await ExpectCode(() => Send(engine, RegistryAction.Post, "/teams/g/notes/n", """{"color":"red"}"""), "mismatched_version_attribute");
         var second = await Send(engine, RegistryAction.Post, "/teams/g/notes/n", """{"color":"red","shared":1.0}""");
         await Assert.That(second.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("2");
+
+        const string absent = "/teams/g/notes/absent";
+        await Send(engine, RegistryAction.Replace, absent, """{"color":"red"}""");
+        await Send(engine, RegistryAction.Post, absent, """{"color":"red"}""");
+        var versions = absent + "/versions";
+        var before = (await Send(engine, RegistryAction.Read, versions)).Metadata!.RootElement;
+        await Assert.That(before.EnumerateObject().Count()).IsEqualTo(2);
+        foreach (var member in before.EnumerateObject())
+        {
+            await Assert.That(member.Value.TryGetProperty("shared", out _)).IsFalse();
+        }
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, versions + "/2", """{"shared":1}"""),
+            "mismatched_version_attribute");
+        await Assert.That((await Send(engine, RegistryAction.Read, versions)).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before.GetRawText());
+
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/teams/g", """{"color":"blue"}"""), "constraint_failure");
         await Assert.That((await Send(engine, RegistryAction.Read, "/teams/g")).Metadata!.RootElement.GetProperty("color").GetString()).IsEqualTo("red");
+    }
+
+    [Test]
+    [Arguments("""{"default":"blue"}""", "blue")]
+    [Arguments("""{"enum":[]}""", "red")]
+    public async Task GroupTypeDefaultsApplyToEveryInstanceAndEmptyEnumsPreserveAttributeLimits(
+        string constraint, string defaultColor)
+    {
+        var engine = Create("""
+            {"groups":{"teams":{"singular":"team","constraints":{"notes.color":CONSTRAINT},
+              "resources":{"notes":{"singular":"note","hasdocument":false,"attributes":{
+                "color":{"type":"string","enum":["red","blue"],"strict":true,"required":true,"default":"red"}
+              }}}}}}
+            """.Replace("CONSTRAINT", constraint, StringComparison.Ordinal));
+        foreach (var group in new[] { "a", "b" })
+        {
+            var path = $"/teams/{group}/notes/n";
+            var created = await Send(engine, RegistryAction.Replace, path, "{}");
+            await Assert.That(created.Metadata!.RootElement.GetProperty("color").GetString()).IsEqualTo(defaultColor);
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, """{"color":"green"}"""), "invalid_attribute");
+        }
+    }
+
+    [Test]
+    public async Task GroupEnumRestrictsAnOtherwiseOpenAttributeEnum()
+    {
+        var engine = Create("""
+            {"groups":{"teams":{"singular":"team","constraints":{"notes.color":{"enum":["green"]}},
+              "resources":{"notes":{"singular":"note","hasdocument":false,"attributes":{
+                "color":{"type":"string","enum":["red","blue"],"strict":false}
+              }}}}}}
+            """);
+        const string path = "/teams/g/notes/n";
+        var created = await Send(engine, RegistryAction.Replace, path, """{"color":"green"}""");
+        await Assert.That(created.Metadata!.RootElement.GetProperty("color").GetString()).IsEqualTo("green");
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, """{"color":"red"}"""), "constraint_failure");
+        var retained = await Send(engine, RegistryAction.Read, path);
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("color").GetString()).IsEqualTo("green");
     }
 
     [Test]

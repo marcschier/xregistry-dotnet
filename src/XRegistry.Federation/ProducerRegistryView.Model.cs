@@ -8,12 +8,14 @@ namespace XRegistry.Federation;
 
 public sealed partial class ProducerRegistryView
 {
-    private readonly Dictionary<string, JsonElement> _groupContexts = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Group, string Resource), GroupContext> _groupContexts = [];
+    private readonly Dictionary<(Slot Source, string Group), RegistryGroupDefinition> _instanceGroups = [];
     private readonly Dictionary<(Slot Source, string Owner), Dictionary<string, JsonObject>> _modelVersions = [];
     private readonly Dictionary<(Slot Source, string Owner), JsonObject> _modelMeta = [];
     private readonly Dictionary<RegistryResourceDefinition, IReadOnlyList<MatchingAttribute>> _matchingAttributes =
         new(ReferenceEqualityComparer.Instance);
     private sealed record MatchingAttribute(RegistryAttributeDefinition Definition, string[] Path);
+    private sealed record GroupContext(JsonElement Metadata, RegistryGroupDefinition Definition);
 
     private async ValueTask<JsonObject> ModelMetaAsync(Slot source, string owner, CancellationToken token)
     {
@@ -30,10 +32,7 @@ public sealed partial class ProducerRegistryView
         var definition = Resource(path)!;
         if (source.Representation == FederationRepresentation.DocumentView)
         {
-            metadata.Remove("formatvalidated");
-            metadata.Remove("formatvalidatedreason");
-            metadata.Remove("compatibilityvalidated");
-            metadata.Remove("compatibilityvalidatedreason");
+            foreach (var name in DocumentViewVersionFields.Validation) { metadata.Remove(name); }
         }
         if (metadata["format"] is null) { return; }
         if (definition.ValidateFormat && metadata["formatvalidated"] is null)
@@ -52,20 +51,64 @@ public sealed partial class ProducerRegistryView
         }
     }
 
-    private async ValueTask<JsonElement> GroupContextAsync(RegistryPath path, CancellationToken token)
+    private async ValueTask<GroupContext> GroupContextAsync(RegistryPath path, CancellationToken token)
     {
         var groupPath = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
         var target = LogicalPath(groupPath);
-        if (_groupContexts.TryGetValue(target, out var cached)) { return cached; }
+        var key = (target, path.ResourceType!);
+        if (_groupContexts.TryGetValue(key, out var cached)) { return cached; }
         var first = await _slots[0].GetAsync(token).ConfigureAwait(false);
         var source = first.Owner == FederationResolutionOwner.Producer ? first :
             await SelectGroupAsync(target, token).ConfigureAwait(false);
         var raw = await source.ReadPolicyAsync(new(FederationOperation.Entity, target), token).ConfigureAwait(false);
-        var normalized = await NormalizeAsync(source, Entity(raw), groupPath, token).ConfigureAwait(false);
+        var entity = Entity(raw);
+        CheckEntityIdentity(entity, groupPath);
+        var definition = InstanceGroup(source, groupPath, EntityElement(raw), token);
+        var equalsNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var constraint in definition.Constraints.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            _budget.ChargeWork();
+            if (constraint.ResourceType == path.ResourceType && constraint.EqualsPath is [var name])
+            {
+                equalsNames.Add(name);
+            }
+        }
+        foreach (var collectionName in definition.Resources.Keys)
+        {
+            token.ThrowIfCancellationRequested();
+            _budget.ChargeWork();
+            var countName = collectionName + "count";
+            if (!equalsNames.Contains(countName)) { continue; }
+            var collection = target + "/" + collectionName;
+            var members = first.Owner == FederationResolutionOwner.Producer
+                ? Complete(source, collection,
+                    await source.ReadPolicyAsync(new(FederationOperation.Collection, collection), token).ConfigureAwait(false))
+                : await CollectionAsync(collection, token).ConfigureAwait(false);
+            entity[countName] = members.Count;
+        }
+        var normalized = await NormalizeAsync(source, entity, groupPath, token,
+            requireCollectionCounts: false).ConfigureAwait(false);
         var metadata = Element(normalized);
+        var context = new GroupContext(metadata, definition);
         TrackModelDependency(source, groupPath);
-        _groupContexts.Add(target, metadata);
-        return metadata;
+        _groupContexts.Add(key, context);
+        return context;
+    }
+
+    private RegistryGroupDefinition InstanceGroup(Slot source, RegistryPath path, JsonElement metadata, CancellationToken token)
+    {
+        var key = (source, LogicalPath(path));
+        if (_instanceGroups.TryGetValue(key, out var cached)) { return cached; }
+        var constraints = metadata.TryGetProperty("constraints", out var value) ? value : default;
+        try
+        {
+            var group = RegistryMetadataValidator.ApplyGroupInstanceConstraints(
+                _model.Groups[path.GroupType!], constraints, ModelJsonLimits(), _budget.ChargeWork, token);
+            _instanceGroups.Add(key, group);
+            return group;
+        }
+        catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
     }
 
     private void TrackModelDependency(Slot source, RegistryPath path)
@@ -78,19 +121,6 @@ public sealed partial class ProducerRegistryView
     {
         MaxNodes = (int)Math.Min(int.MaxValue, Math.Max(1, _budget.Limits.MaxWork - _budget.Work)),
     };
-
-    private void ChargeGroupConstraintWork(RegistryGroupDefinition group, RegistryResourceDefinition resource, CancellationToken token)
-    {
-        foreach (var constraint in group.Constraints.Values)
-        {
-            token.ThrowIfCancellationRequested();
-            _budget.ChargeWork(1);
-            if (constraint.ResourceType == resource.Plural)
-            {
-                _budget.ChargeWork(2L * constraint.AttributePath.Count + constraint.EnumValues.Count + constraint.EqualsPath.Count + 2);
-            }
-        }
-    }
 
     private IReadOnlyList<MatchingAttribute> MatchingAttributes(RegistryResourceDefinition resource, CancellationToken token)
     {
@@ -113,7 +143,8 @@ public sealed partial class ProducerRegistryView
         }
     }
 
-    private void CheckMatchingSet(RegistryResourceDefinition resource, IEnumerable<JsonObject> versions, CancellationToken token)
+    private void CheckMatchingSet(RegistryGroupDefinition group, RegistryResourceDefinition resource,
+        IEnumerable<JsonObject> versions, CancellationToken token)
     {
         var attributes = MatchingAttributes(resource, token);
         JsonObject? first = null;
@@ -122,7 +153,7 @@ public sealed partial class ProducerRegistryView
             token.ThrowIfCancellationRequested();
             _budget.ChargeWork();
             if (first is null) { first = version; continue; }
-            if (resource.Singular == "api" &&
+            if (RegistryMetadataValidator.IsApiResource(group, resource) &&
                 !RegistryMetadataValidator.ApiVersionFormatsEqual(ModelValueAt(first, ["format"]),
                     ModelValueAt(version, ["format"])))
             {

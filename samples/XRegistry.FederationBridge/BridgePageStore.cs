@@ -20,7 +20,7 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
     private long _bytes;
 
     internal async ValueTask<BridgeResponse> CreateAsync(ClaimsPrincipal caller, RegistryPath path, string rawQuery,
-        int limit, ProducerRegistryResult result, BridgeResponse response, RegistryQueryBudget budget)
+        ulong limit, ProducerRegistryResult result, BridgeResponse response, RegistryQueryBudget budget)
     {
         RequireEnabled();
         if (result.IsDocument || response.StatusCode != 200 || result.Metadata.ValueKind != JsonValueKind.Object)
@@ -32,37 +32,57 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         {
             throw new BridgeHttpException(413, "too_large", "The complete page capture exceeds its record limit.");
         }
-        var pages = new List<byte[]>();
-        for (var offset = 0; offset < records.Length || offset == 0; offset += limit)
+        var pageSize = (int)Math.Min(limit, (ulong)options.PagingLimits.MaxPageRecords);
+        var pages = new List<Page>();
+        long storedBytes = 0;
+        var count = 0;
+        var total = 0;
+        using var output = new MemoryStream();
+        output.WriteByte((byte)'{');
+        foreach (var record in records)
         {
             budget.Spend();
-            using var output = new MemoryStream();
-            using (var json = new Utf8JsonWriter(output))
+            var name = JsonEncodedText.Encode(record.Name).EncodedUtf8Bytes.ToArray();
+            var value = record.Value.GetRawText();
+            var propertyBytes = (long)name.Length + 3 + Encoding.UTF8.GetByteCount(value);
+            budget.Spend(0);
+            if (propertyBytes + 2 > options.MaxResponseBytes)
             {
-                json.WriteStartObject();
-                for (var index = offset; index < Math.Min(offset + limit, records.Length); index++)
-                {
-                    budget.Spend();
-                    records[index].WriteTo(json);
-                }
-                json.WriteEndObject();
+                throw new BridgeHttpException(413, "too_large", "One projected record exceeds the page byte limit.");
             }
-            if (output.Length > options.MaxResponseBytes)
+            if (count == pageSize || output.Length + propertyBytes + (count == 0 ? 0 : 1) + 1 > options.MaxResponseBytes)
             {
-                throw new BridgeHttpException(413, "too_large", "One complete page exceeds the response byte limit.");
+                Finish();
             }
-            pages.Add(output.ToArray());
+            if (storedBytes + output.Length + propertyBytes + (count == 0 ? 0 : 1) + 1 + 2048 > options.PagingLimits.MaxCaptureBytes)
+            {
+                throw new BridgeHttpException(413, "too_large", "The frozen page set exceeds its retention budget.");
+            }
+            if (count != 0) { output.WriteByte((byte)','); }
+            output.WriteByte((byte)'"');
+            output.Write(name);
+            output.WriteByte((byte)'"');
+            output.WriteByte((byte)':');
+            // The captured result already contains validated JSON values.
+            output.Write(Encoding.UTF8.GetBytes(value));
+            count++;
+            total++;
         }
+        if (count != 0 || pages.Count == 0) { Finish(); }
         var capture = new Capture(path.EscapedPath, options.PublicRoot.AbsoluteUri.TrimEnd('/'), _model,
             Caller(caller), Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawQuery))), pages.ToArray(),
             new(response.Headers, StringComparer.OrdinalIgnoreCase), result.Origins.ToArray(), result.Dependencies.ToArray(),
-            records.Length, options.TimeProvider.GetTimestamp());
+            records.Length, limit, options.TimeProvider.GetTimestamp());
         if (capture.ChargedBytes > options.PagingLimits.MaxCaptureBytes || capture.Pages.Length > options.PagingLimits.MaxTokens)
         {
             throw new BridgeHttpException(413, "too_large", "The frozen page set exceeds its retention budget.");
         }
         await AuthorizeAsync(caller, capture, budget).ConfigureAwait(false);
         var initial = Response(capture, 0);
+        // Tokens have fixed lengths and page offsets grow monotonically, so these
+        // cover the longest interior and final response headers.
+        if (capture.Pages.Length > 2) { budget.Spend(); _ = Response(capture, capture.Pages.Length - 2); }
+        if (capture.Pages.Length > 1) { budget.Spend(); _ = Response(capture, capture.Pages.Length - 1); }
         budget.Spend(0);
         lock (_gate)
         {
@@ -83,6 +103,39 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
             for (var index = 0; index < capture.Tokens.Length; index++) { _tokens.Add(capture.Tokens[index], (capture, index)); }
         }
         return initial;
+
+        void Finish()
+        {
+            budget.Spend();
+            if (pages.Count >= options.PagingLimits.MaxTokens)
+            {
+                throw new BridgeHttpException(413, "too_large", "The frozen page set exceeds its token budget.");
+            }
+            output.WriteByte((byte)'}');
+            storedBytes += output.Length + 2048;
+            if (storedBytes > options.PagingLimits.MaxCaptureBytes)
+            {
+                throw new BridgeHttpException(413, "too_large", "The frozen page set exceeds its retention budget.");
+            }
+            pages.Add(new(output.ToArray(), total - count));
+            output.SetLength(0);
+            output.Position = 0;
+            output.WriteByte((byte)'{');
+            count = 0;
+        }
+    }
+
+    internal void AddUnpagedSelf(ProducerRegistryResult result, BridgeResponse response)
+    {
+        if (result.IsDocument || response.StatusCode != 200 || result.Metadata.ValueKind != JsonValueKind.Object)
+        {
+            throw new BridgeHttpException(500, "invalid_page", "Only complete collection metadata can include pagination metadata.");
+        }
+        var count = result.Metadata.EnumerateObject().Count();
+        var self = "<>;rel=self;count=" + count.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            (count == 0 ? "" : ";offset=0");
+        response.Headers["Link"] = response.Headers.TryGetValue("Link", out var existing) ? existing + ", " + self : self;
+        BridgeApplication.ValidateResponseHeaders(response.Headers, options.MaxHeaderBytes);
     }
 
     internal async ValueTask<BridgeResponse> ReadAsync(ClaimsPrincipal caller, RegistryPath path, string token, RegistryQueryBudget budget)
@@ -151,18 +204,24 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         var headers = new Dictionary<string, string>(capture.Headers, StringComparer.OrdinalIgnoreCase);
         var links = new List<string>();
         if (headers.TryGetValue("Link", out var existing)) { links.Add(existing); }
-        if (index + 1 < capture.Pages.Length) { links.Add(Link("next", index + 1)); }
-        if (index != 0) { links.Add(Link("prev", index - 1)); }
-        links.Add(Link("first", 0));
-        links.Add(Link("last", capture.Pages.Length - 1));
+        links.Add(Link("self", index));
+        if (capture.Pages.Length > 1)
+        {
+            if (index + 1 < capture.Pages.Length) { links.Add(Link("next", index + 1)); }
+            if (index != 0) { links.Add(Link("prev", index - 1)); }
+            links.Add(Link("first", 0));
+            links.Add(Link("last", capture.Pages.Length - 1));
+        }
         headers["Link"] = string.Join(", ", links);
         headers["X-Bridge-Capture"] = "frozen-result-bytes";
         BridgeApplication.ValidateResponseHeaders(headers, options.MaxHeaderBytes);
-        return new BridgeResponse(200, capture.Pages[index], headers);
+        return new BridgeResponse(200, capture.Pages[index].Bytes, headers);
 
         string Link(string relation, int page) =>
             "<" + capture.Root + capture.Path + "?cursor=" + capture.Tokens[page] + ">;rel=" + relation +
-            ";count=" + capture.Records.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            ";count=" + capture.Records.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+            (capture.Records == 0 ? "" : ";offset=" + capture.Pages[page].Offset.ToString(System.Globalization.CultureInfo.InvariantCulture)) +
+            ";limit=" + capture.Limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private bool Expired(Capture capture) =>
@@ -223,23 +282,27 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         return SHA256.HashData(output.GetBuffer().AsSpan(0, checked((int)output.Length)));
     }
 
-    private sealed class Capture(string path, string root, string model, byte[] caller, string query, byte[][] pages,
-        Dictionary<string, string> headers, FederationViewOrigin[] origins, FederationViewDependency[] dependencies, int records, long started)
+    private sealed record Page(byte[] Bytes, int Offset);
+
+    private sealed class Capture(string path, string root, string model, byte[] caller, string query, Page[] pages,
+        Dictionary<string, string> headers, FederationViewOrigin[] origins, FederationViewDependency[] dependencies,
+        int records, ulong limit, long started)
     {
         internal string Path { get; } = path;
         internal string Root { get; } = root;
         internal string Model { get; } = model;
         internal byte[] Caller { get; } = caller;
         internal string Query { get; } = query;
-        internal byte[][] Pages { get; } = pages;
+        internal Page[] Pages { get; } = pages;
         internal Dictionary<string, string> Headers { get; } = headers;
         internal FederationViewOrigin[] Origins { get; } = origins;
         internal FederationViewDependency[] Dependencies { get; } = dependencies;
         internal int Records { get; } = records;
+        internal ulong Limit { get; } = limit;
         internal long Started { get; } = started;
         internal string[] Tokens { get; } = pages.Select(_ => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_')).ToArray();
-        internal long ChargedBytes => Pages.Sum(page => (long)page.Length + 2048) +
+        internal long ChargedBytes => Pages.Sum(page => (long)page.Bytes.Length + 2048) +
             Headers.Sum(header => Encoding.UTF8.GetByteCount(header.Key + header.Value) * 2L) +
             Dependencies.Sum(dependency => Encoding.UTF8.GetByteCount(dependency.Source + dependency.Path.EscapedPath) * 2L + 64) +
             Origins.Sum(origin => Encoding.UTF8.GetByteCount(origin.Name + origin.Context.Source + origin.Context.Revision + origin.CredentialStamp) * 2L + 256) +

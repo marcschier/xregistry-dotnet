@@ -1,12 +1,22 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using System.Text.Json;
 
 namespace XRegistry.Models;
 
 internal static class MediaEndpointSemantics
 {
+    internal const string WhepSignaling = "WHEP/draft-ietf-wish-whep-03";
+    private const int MaxSrtStreamIdBytes = 512;
+
+    private static readonly Dictionary<string, string> ProtocolNames = new[]
+    {
+        "SRT", "WebRTC", "RTSP/1.0", "RTSP/2.0", "RTP/2", "MPEGTS-UDP",
+        "RTMP/1.0", "HLS", "DASH", "RIST-Simple/2020", "RIST-Main/2024"
+    }.ToDictionary(static name => name, StringComparer.OrdinalIgnoreCase);
+
     private static readonly RegistryJson Defaults = RegistryJson.Parse("""
         {
           "SRT":{"streamformat":"mpegts","videocodec":"H264","audiocodec":"AAC"},
@@ -20,11 +30,22 @@ internal static class MediaEndpointSemantics
         }
         """);
 
-    internal static bool IsDraftMediaProtocol(string? protocol) => protocol is
-        "SRT" or "WebRTC" or "RTSP/1.0" or "RTSP/2.0" or "RTP/2" or "MPEGTS-UDP" or
-        "RTMP/1.0" or "HLS" or "DASH" or "RIST-Simple/2020" or "RIST-Main/2024";
+    internal static string? CanonicalDraftMediaProtocol(string? protocol) =>
+        protocol is not null && ProtocolNames.TryGetValue(protocol, out var canonical) ? canonical : null;
+
+    internal static bool IsDraftMediaProtocol(string? protocol) =>
+        protocol is not null && ProtocolNames.ContainsKey(protocol);
+
+    internal static bool IsDraftMediaEndpoint(JsonElement endpoint) =>
+        endpoint.ValueKind == JsonValueKind.Object &&
+        endpoint.TryGetProperty("protocol", out var protocol) &&
+        protocol.ValueKind == JsonValueKind.String &&
+        IsDraftMediaProtocol(protocol.GetString());
 
     internal static bool IsMediaProtocol(string? protocol) => HttpProtocolSemantics.IsHttp(protocol) || IsDraftMediaProtocol(protocol);
+
+    internal static void RejectMessageResources(string plural) =>
+        throw Invalid("/" + plural, "Media Endpoints must not contain Message Resources.");
 
     internal static bool IsProducer(JsonElement endpoint) =>
         endpoint.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Array &&
@@ -38,18 +59,24 @@ internal static class MediaEndpointSemantics
         options.ValueKind == JsonValueKind.Object &&
         options.TryGetProperty("signaling", out var signaling) &&
         signaling.ValueKind == JsonValueKind.String &&
-        signaling.GetString() is "WHIP/RFC9725" or "WHEP/draft-ietf-wish-whep-03";
+        signaling.GetString() is "WHIP/RFC9725" or WhepSignaling;
 
     internal static void DeferRuntimeChecks(JsonElement endpoint, EndpointDefinitionEvaluation evaluation)
     {
-        evaluation.Defer("media_session_setup", "/protocol",
-            "The connector must support the selected media mapping and apply native session, security and admission rules; metadata does not establish reachability or decodability.");
+        var hasOptions = endpoint.TryGetProperty("protocoloptions", out var options);
+        var setup = "The connector must support the selected media mapping and apply native session, security and admission rules; metadata does not establish reachability or decodability.";
+        if (EndpointDefinitionSemantics.Protocol(endpoint) == "WebRTC" && hasOptions &&
+            options.TryGetProperty("signaling", out var signaling) && signaling.GetString() == WhepSignaling)
+        {
+            setup += $" The selected {WhepSignaling} mapping depends on the 18 August 2025 Internet-Draft, which expired on 19 February 2026.";
+        }
+        evaluation.Defer("media_session_setup", "/protocol", setup);
         if (IsProducer(endpoint))
         {
             evaluation.Defer("media_input_compatibility", "/protocoloptions",
                 "The provider's receiving path and the producer's encoder must support the effective format and codecs; unsupported requirements must not be replaced with defaults.");
         }
-        if (endpoint.TryGetProperty("protocoloptions", out var options))
+        if (hasOptions)
         {
             foreach (var name in new[] { "signalingreference", "sessiondescription" })
             {
@@ -225,6 +252,15 @@ internal static class MediaEndpointSemantics
             RejectOption(options, protocol, "application", "RTMP/1.0");
             RejectOption(options, protocol, "streamname", "RTMP/1.0");
         }
+        if (protocol == "SRT" && hasOptions && options.TryGetProperty("streamid", out var streamIdValue))
+        {
+            var streamId = streamIdValue.GetString()!;
+            if ((resolved || !streamId.Contains('{', StringComparison.Ordinal)) &&
+                (streamId.Length > MaxSrtStreamIdBytes || Encoding.UTF8.GetByteCount(streamId) > MaxSrtStreamIdBytes))
+            {
+                throw Invalid("/protocoloptions/streamid", "An SRT Stream ID must be at most 512 UTF-8 bytes.");
+            }
+        }
         if (protocol == "RTMP/1.0")
         {
             RequiredText(options, "application", resolved);
@@ -235,7 +271,7 @@ internal static class MediaEndpointSemantics
             var signaling = RequiredText(options, "signaling", resolved);
             var signalingIsTemplate = !resolved && signaling?.Contains('{', StringComparison.Ordinal) == true;
             if (signaling is not null && !signalingIsTemplate &&
-                signaling is not ("WHIP/RFC9725" or "WHEP/draft-ietf-wish-whep-03" or "external"))
+                signaling is not ("WHIP/RFC9725" or WhepSignaling or "external"))
             {
                 throw Invalid("/protocoloptions/signaling", "The signaling selector is not defined by the Media Endpoints working draft.");
             }
@@ -254,7 +290,7 @@ internal static class MediaEndpointSemantics
                 throw Invalid("/protocoloptions/signalingreference", "Fixed signaling selectors do not use signalingreference.");
             }
             if ((signaling == "WHIP/RFC9725" && !producer) ||
-                (signaling == "WHEP/draft-ietf-wish-whep-03" && producer))
+                (signaling == WhepSignaling && producer))
             {
                 throw Invalid("/usage", "WHIP defines producer usage and WHEP defines consumer usage.");
             }
@@ -318,6 +354,7 @@ internal static class MediaEndpointSemantics
         {
             throw Invalid("/messagegroups", "Media Endpoints must not associate Message Groups.");
         }
+        var hasEmptyMessageCollection = false;
         if (endpoint.TryGetProperty("messages", out var messages) && messages.ValueKind != JsonValueKind.Null)
         {
             if (messages.ValueKind != JsonValueKind.Object)
@@ -327,10 +364,10 @@ internal static class MediaEndpointSemantics
             foreach (var _ in messages.EnumerateObject())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                throw Invalid("/messages", "Media Endpoints must not contain Message Resources.");
+                RejectMessageResources("messages");
             }
+            hasEmptyMessageCollection = true;
         }
-        var hasEmptyMessageCollection = false;
         if (endpoint.TryGetProperty("messagescount", out var count) && count.ValueKind != JsonValueKind.Null)
         {
             if (count.ValueKind != JsonValueKind.Number ||

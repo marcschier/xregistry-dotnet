@@ -29,7 +29,9 @@ public class RegistryModelTests
         await Assert.That(resource.ValidateFormat).IsFalse();
         await Assert.That(resource.ValidateCompatibility).IsFalse();
         await Assert.That(resource.Annotations.Description).IsNull();
+        await Assert.That(resource.Annotations.Icon).IsNull();
         await Assert.That(resource.Annotations.ModelVersion).IsNull();
+        await Assert.That(resource.Annotations.ModelCompatibleWith).IsNull();
         await Assert.That(resource.Annotations.Labels.Count).IsEqualTo(0);
         await Assert.That(resource.VersionMode).IsEqualTo("manual");
         await Assert.That(resource.SingleVersionRoot).IsFalse();
@@ -230,6 +232,7 @@ public class RegistryModelTests
         var model = RegistryModel.Compile(RegistryJson.Parse("""
             {"groups":{"dirs":{"singular":"dir","resources":{"files":{
               "singular":"file","description":"Files published for the team",
+              "icon":"images/file.svg","modelcompatiblewith":"https://spec.example/models/files",
               "modelversion":"1.0-rc4+local","labels":{"empty":"","owner":"team"}
             }}}}}
             """));
@@ -244,6 +247,8 @@ public class RegistryModelTests
         var effective = model.EffectiveModel.RootElement.GetProperty("groups").GetProperty("dirs")
             .GetProperty("resources").GetProperty("files");
         await Assert.That(effective.GetProperty("description").GetString()).IsEqualTo("Files published for the team");
+        await Assert.That(effective.GetProperty("icon").GetString()).IsEqualTo("images/file.svg");
+        await Assert.That(effective.GetProperty("modelcompatiblewith").GetString()).IsEqualTo("https://spec.example/models/files");
         await Assert.That(effective.GetProperty("modelversion").GetString()).IsEqualTo("1.0-rc4+local");
         await Assert.That(effective.GetProperty("labels").GetProperty("empty").GetString()).IsEqualTo("");
         await Assert.That(effective.GetProperty("labels").GetProperty("owner").GetString()).IsEqualTo("team");
@@ -355,7 +360,7 @@ public class RegistryModelTests
     {
         RegistryModel model;
         using (var document = JsonDocument.Parse(
-            """{"attributes":{"large":{"type":"integer","required":true,"default":9007199254740993},"unused":{"type":"string","default":null}}}"""))
+            """{"attributes":{"large":{"type":"integer","required":true,"default":9007199254740993,"description":"Exact value"},"unused":{"type":"string","default":null}}}"""))
         {
             model = RegistryModel.Compile(RegistryJson.FromElement(document.RootElement));
         }
@@ -364,8 +369,10 @@ public class RegistryModelTests
         await Assert.That(model.Attributes["unused"].DefaultValue.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(model.Source.RootElement.GetProperty("attributes").GetProperty("unused")
             .GetProperty("default").ValueKind).IsEqualTo(JsonValueKind.Null);
-        await Assert.That(model.EffectiveModel.RootElement.GetProperty("attributes").GetProperty("large")
-            .GetProperty("name").GetString()).IsEqualTo("large");
+        var attributes = model.EffectiveModel.RootElement.GetProperty("attributes");
+        await Assert.That(attributes.GetProperty("large").GetProperty("name").GetString()).IsEqualTo("large");
+        await Assert.That(attributes.GetProperty("large").GetProperty("description").GetString()).IsEqualTo("Exact value");
+        await Assert.That(attributes.GetProperty("unused").TryGetProperty("description", out _)).IsFalse();
         await Assert.That(() => ((IDictionary<string, RegistryAttributeDefinition>)model.Attributes)
             .Add("bad", model.Attributes["large"])).Throws<NotSupportedException>();
     }
@@ -401,6 +408,47 @@ public class RegistryModelTests
             .IsEqualTo("/groups/dirs/resources/files/singular");
         await Assert.That(RegistryModel.Compile(RegistryJson.Parse("""{"attributes":{"_extension":"string"}}"""))
             .Attributes["_extension"].Type).IsEqualTo(RegistryValueType.String);
+    }
+
+    [Test]
+    public async Task ResourceNamesMatchTheirMapKeysAndAreScopedToTheirGroup()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{
+              "dirs":{"singular":"dir","resources":{"files":{"plural":"files","singular":"file"}}},
+              "teams":{"singular":"team","resources":{"files":{"singular":"file"}}}
+            }}
+            """));
+        foreach (var group in new[] { "dirs", "teams" })
+        {
+            var resource = model.EffectiveModel.RootElement.GetProperty("groups").GetProperty(group)
+                .GetProperty("resources").GetProperty("files");
+            await Assert.That(resource.GetProperty("plural").GetString()).IsEqualTo("files");
+            await Assert.That(resource.GetProperty("singular").GetString()).IsEqualTo("file");
+        }
+
+        var mismatched = TestErrors.Capture(() => CompileResource("""{"plural":"documents","singular":"file"}"""));
+        await Assert.That(mismatched.Code).IsEqualTo("model_error");
+        await Assert.That(mismatched.Path).IsEqualTo("/groups/dirs/resources/files/plural");
+        var missing = TestErrors.Capture(() => CompileResource("{}"));
+        await Assert.That(missing.Code).IsEqualTo("model_error");
+        await Assert.That(missing.Path).IsEqualTo("/groups/dirs/resources/files/singular");
+    }
+
+    [Test]
+    [Arguments("file", "other")]
+    [Arguments("other", "files")]
+    [Arguments("other", "file")]
+    public async Task ResourceTypeNamesCannotCollideWithinTheirGroup(string plural, string singular)
+    {
+        var error = TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse(
+            $$$$$"""
+            {"groups":{"dirs":{"singular":"dir","resources":{
+              "files":{"singular":"file"},"{{{{{plural}}}}}":{"singular":"{{{{{singular}}}}}"}
+            }}}}
+            """)));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/groups/dirs/resources/" + plural);
     }
 
     [Test]
@@ -625,6 +673,12 @@ public class RegistryModelTests
         await Assert.That(suggested.Immutable).IsFalse();
         await Assert.That(tag.MatchVersions).IsFalse();
 
+        var invalid = TestErrors.Capture(() => RegistryMetadataValidator.Validate(
+            RegistryJson.Parse("""{"suggested":"outside-the-enum"}"""), model.Attributes,
+            new() { Mode = RegistryMetadataMode.ClientInput }));
+        await Assert.That(invalid.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(invalid.Path).IsEqualTo("/suggested");
+
         var effective = model.EffectiveModel.RootElement;
         var effectiveSuggested = effective.GetProperty("attributes").GetProperty("suggested");
         await Assert.That(effectiveSuggested.GetProperty("strict").GetBoolean()).IsTrue();
@@ -677,6 +731,27 @@ public class RegistryModelTests
     }
 
     [Test]
+    public async Task ExtendedObjectNameCharsetDoesNotChangeTheDefaultOfNestedObjects()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"attributes":{"outer":{"type":"object","namecharset":"extended","attributes":{
+              "extra-field":"string","inner":{"type":"object","attributes":{"*":"string"}}
+            }}}}
+            """));
+        var options = new RegistryMetadataValidationOptions { Mode = RegistryMetadataMode.ClientInput };
+        var accepted = RegistryMetadataValidator.Validate(
+            RegistryJson.Parse("""{"outer":{"extra-field":"valid","inner":{"inner_field":"valid"}}}"""),
+            model.Attributes, options);
+        await Assert.That(accepted.Metadata.RootElement.GetProperty("outer").GetProperty("extra-field").GetString())
+            .IsEqualTo("valid");
+
+        var diagnostic = TestErrors.Capture(() => RegistryMetadataValidator.Validate(
+            RegistryJson.Parse("""{"outer":{"inner":{"extra-field":"invalid"}}}"""), model.Attributes, options));
+        await Assert.That(diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(diagnostic.Path).IsEqualTo("/outer/inner/extra-field");
+    }
+
+    [Test]
     public async Task ObjectNameCharsetDefaultsToStrict()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""
@@ -724,6 +799,44 @@ public class RegistryModelTests
     }
 
     [Test]
+    [Arguments("""{"type":"string"}""")]
+    [Arguments("""{"type":"string","default":null}""")]
+    public async Task OmittedAndNullModelDefaultsDoNotPopulateAttributes(string definition)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse($$"""
+            {
+              "attributes":{"shape":{"type":"object","attributes":{"optional":{{definition}} } } }
+            }
+            """));
+        var attributes = model.Attributes["shape"].Attributes;
+        var absent = RegistryMetadataValidator.Validate(RegistryJson.Parse("{}"), attributes);
+        await Assert.That(absent.Metadata.RootElement.TryGetProperty("optional", out _)).IsFalse();
+
+        var present = RegistryMetadataValidator.Validate(
+            RegistryJson.Parse("""{"optional":"authored"}"""), attributes);
+        await Assert.That(present.Metadata.RootElement.GetProperty("optional").GetString()).IsEqualTo("authored");
+    }
+
+    [Test]
+    [Arguments("integer", "27", "27", "28")]
+    [Arguments("boolean", "true", "TRUE", "false")]
+    [Arguments("timestamp", "\"2026-01-02T03:04:05Z\"", "2026-01-02T03:04:05Z", "2026-01-02T03:04:06Z")]
+    public async Task StrictScalarEnumsRestrictConditionalKeysToSerializedMembers(
+        string type, string member, string allowed, string rejected)
+    {
+        string Source(string key) => $$$"""
+            {"attributes":{"mode":{"type":"{{{type}}}","enum":[{{{member}}}],
+              "ifvalues":{"{{{key}}}":{"siblingattributes":{"extra":"string"}} } } } }
+            """;
+
+        var acceptance = RegistryModel.Compile(RegistryJson.Parse(Source(allowed)));
+        await Assert.That(acceptance.Attributes["mode"].IfValues[allowed].ContainsKey("extra")).IsTrue();
+        var failure = TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse(Source(rejected))));
+        await Assert.That(failure.Code).IsEqualTo("model_error");
+        await Assert.That(failure.Path).IsEqualTo("/attributes/mode/ifvalues/" + rejected);
+    }
+
+    [Test]
     public async Task ObjectAttributeDefinitionsCanBeAbsentOrEmpty()
     {
         foreach (var json in new[]
@@ -740,21 +853,30 @@ public class RegistryModelTests
     }
 
     [Test]
+    [Arguments("""{"attributes":[]}""", "/attributes", "model_error")]
     [Arguments("""{"attributes":{"a":{}}}""", "/attributes/a/type", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"array"}}}""", "/attributes/a/item", "model_error")]
+    [Arguments("""{"attributes":{"a":{"type":"map"}}}""", "/attributes/a/item", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"array","item":{}}}}""", "/attributes/a/item/type", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"array","item":{"type":"array"}}}}""", "/attributes/a/item/item", "model_error")]
+    [Arguments("""{"attributes":{"a":{"type":"array","item":{"type":"map"}}}}""", "/attributes/a/item/item", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"map","item":{"type":"string","required":true}}}}""", "/attributes/a/item/required", "model_error")]
+    [Arguments("""{"attributes":{"a":{"type":"map","item":{"type":"string","target":"/dirs"}}}}""", "/attributes/a/item/target", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"array","item":{"type":"string","attributes":{}}}}}""", "/attributes/a/item/attributes", "model_error")]
     [Arguments("""{"groups":{"dirs":{"resources":{"files":{"singular":"file"}}}}}""", "/groups/dirs/singular", "model_error")]
+    [Arguments("""{"groups":[]}""", "/groups", "model_error")]
+    [Arguments("""{"groups":{"":{"singular":"team"}}}""", "/groups//plural", "model_error")]
+    [Arguments("""{"groups":{"team-list":{"singular":"team"}}}""", "/groups/team-list/plural", "model_error")]
     [Arguments("""{"groups":{"dirs":{"singular":"dir","resources":{"files":{}}}}}""", "/groups/dirs/resources/files/singular", "model_error")]
+    [Arguments("""{"groups":{"dirs":{"singular":"dir","resources":[]}}}""", "/groups/dirs/resources", "model_error")]
+    [Arguments("""{"groups":{"dirs":{"singular":"dir","resources":{"":{"singular":"file"}}}}}""", "/groups/dirs/resources//plural", "model_error")]
+    [Arguments("""{"groups":{"dirs":{"singular":"dir","resources":{"file-list":{"singular":"file"}}}}}""", "/groups/dirs/resources/file-list/plural", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","item":{"type":"string"}}}}""", "/attributes/a/item", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","attributes":{}}}}""", "/attributes/a/attributes", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"object","namecharset":"unknown"}}}""", "/attributes/a/namecharset", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","namecharset":"strict"}}}""", "/attributes/a/namecharset", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","name":"b"}}}""", "/attributes/a/name", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"STRING"}}}""", "/attributes/a/type", "model_error")]
-    [Arguments("""{"attributes":{"a":{"type":"binary"}}}""", "/attributes/a/type", "unsupported_model_type")]
     [Arguments("""{"attributes":{"a":{"type":"string","required":"true"}}}""", "/attributes/a/required", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","default":"x"}}}""", "/attributes/a/required", "model_required_true")]
     [Arguments("""{"attributes":{"a":{"type":"object","required":true,"default":{}}}}""", "/attributes/a/default", "model_scalar_default")]
@@ -771,6 +893,9 @@ public class RegistryModelTests
     [Arguments("""{"attributes":{"a":{"type":"string","target":"/dirs/files"}}}""", "/attributes/a/target", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"urlabsolute","target":"/dirs/files"}}}""", "/attributes/a/target", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"uri","target":"/dirs/files/meta"}}}""", "/attributes/a/target", "model_error")]
+    [Arguments("""{"attributes":{"a":{"type":"xid","target":"dirs/files"}}}""", "/attributes/a/target", "model_error")]
+    [Arguments("""{"attributes":{"a":{"type":"xid","target":"/dirs[/versions]"}}}""", "/attributes/a/target", "model_error")]
+    [Arguments("""{"attributes":{"a":{"type":"url","target":"/dirs/files/versions/1"}}}""", "/attributes/a/target", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","ifvalues":{"^future":{"siblingattributes":{}}}}}}""", "/attributes/a/ifvalues/^future", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","ifvalues":{"":{"siblingattributes":{}}}}}}""", "/attributes/a/ifvalues/", "model_error")]
     [Arguments("""{"attributes":{"a":{"type":"string","ifvalues":{"A":{"siblingattributes":{}},"a":{"siblingattributes":{}}}}}}""", "/attributes/a/ifvalues/a", "model_error")]
@@ -799,6 +924,21 @@ public class RegistryModelTests
     public async Task EnforcesNamingAndSystemAttributeOverlayRules(string json)
     {
         await Assert.That(TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse(json))).Code).IsEqualTo("model_error");
+    }
+
+    [Test]
+    public async Task NestedConditionalVersionExtensionsCannotClaimResourceProjectionNames()
+    {
+        var diagnostic = TestErrors.Capture(() => CompileResource("""
+            {"singular":"file","attributes":{
+              "kind":{"type":"string","ifvalues":{"on":{"siblingattributes":{
+                "phase":{"type":"string","ifvalues":{"ready":{"siblingattributes":{"versionscount":"integer"}}}}
+              }}}}
+            }}
+            """));
+        await Assert.That(diagnostic.Code).IsEqualTo("model_error");
+        await Assert.That(diagnostic.Path).IsEqualTo(
+            "/groups/dirs/resources/files/attributes/kind/ifvalues/on/siblingattributes/phase/ifvalues/ready/siblingattributes/versionscount");
     }
 
     [Test]
@@ -846,6 +986,8 @@ public class RegistryModelTests
     [Arguments("""{"singular":"file","attributes":{"a":{"type":"array","item":"string","matchversions":true}}}""", "/attributes/a/matchversions")]
     [Arguments("""{"singular":"file","attributes":{"a":{"type":"map","item":"string","matchversions":true}}}""", "/attributes/a/matchversions")]
     [Arguments("""{"singular":"file","attributes":{"*":{"type":"integer","matchversions":true}}}""", "/attributes/*/matchversions")]
+    [Arguments("""{"singular":"file","attributes":{"*":{"type":"object","attributes":{"value":{"type":"integer","matchversions":true}}}}}""", "/attributes/*/attributes/value/matchversions")]
+    [Arguments("""{"singular":"file","attributes":{"parent":{"type":"object","attributes":{"*":{"type":"object","attributes":{"nested":{"type":"object","attributes":{"value":{"type":"integer","matchversions":true}}}}}}}}}""", "/attributes/parent/attributes/*/attributes/nested/attributes/value/matchversions")]
     [Arguments("""{"singular":"file","attributes":{"mode":{"type":"string","ifvalues":{"on":{"siblingattributes":{"value":{"type":"integer","matchversions":true}}}}}}}""", "/attributes/mode/ifvalues/on/siblingattributes/value/matchversions")]
     [Arguments("""{"singular":"file","attributes":{"items":{"type":"array","item":{"type":"object","attributes":{"value":{"type":"integer","matchversions":true}}}}}}""", "/attributes/items/item/attributes/value/matchversions")]
     [Arguments("""{"singular":"file","attributes":{"items":{"type":"map","item":{"type":"object","attributes":{"value":{"type":"integer","matchversions":true}}}}}}""", "/attributes/items/item/attributes/value/matchversions")]
@@ -905,6 +1047,10 @@ public class RegistryModelTests
     [Arguments("""{"singular":"file","maxversions":"1"}""", "maxversions")]
     [Arguments("""{"singular":"file","maxversions":null}""", "maxversions")]
     [Arguments("""{"singular":"file","hasdocument":1}""", "hasdocument")]
+    [Arguments("""{"singular":"file","typemap":[]}""", "typemap")]
+    [Arguments("""{"singular":"file","typemap":{"":"json"}}""", "typemap/")]
+    [Arguments("""{"singular":"file","typemap":{"application/custom":""}}""", "typemap/application~1custom")]
+    [Arguments("""{"singular":"file","typemap":{"application/custom":1}}""", "typemap/application~1custom")]
     [Arguments("""{"singular":"file","typemap":{"a**b":"json"}}""", "typemap/a**b")]
     [Arguments("""{"singular":"file","typemap":{"a":"yaml"}}""", "typemap/a")]
     public async Task RejectsInconsistentResourceControls(string resource, string suffix)
@@ -943,6 +1089,16 @@ public class RegistryModelTests
         await Assert.That(resource.ResolveDocumentFormat("application/unknown")).IsEqualTo(RegistryDocumentFormat.Binary);
         var overridden = CompileResource("""{"singular":"file","typemap":{"Application/JSON":"binary"}}""");
         await Assert.That(overridden.ResolveDocumentFormat("application/json")).IsEqualTo(RegistryDocumentFormat.Binary);
+    }
+
+    [Test]
+    [Arguments("application/vnd.+custom")]
+    [Arguments("APPLICATION/VND.subtype+CUSTOM")]
+    public async Task TypeMapWildcardMatchesZeroOrMoreCharacters(string contentType)
+    {
+        var resource = CompileResource("""{"singular":"file","typemap":{"application/vnd.*+custom":"string"}}""");
+        await Assert.That(resource.ResolveDocumentFormat(contentType)).IsEqualTo(RegistryDocumentFormat.String);
+        await Assert.That(resource.ResolveDocumentFormat("application/vnd+custom")).IsEqualTo(RegistryDocumentFormat.Binary);
     }
 
     private static RegistryResourceDefinition CompileResource(string resource) =>

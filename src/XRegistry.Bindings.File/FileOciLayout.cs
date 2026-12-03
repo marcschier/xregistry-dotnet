@@ -99,6 +99,7 @@ public static class FileOciLayout
             var context = new NativeRegistryContext("file", destination.AbsoluteUri, package.RootDigest, true, package.RootDigest[7..])
             {
                 RequestedRevision = reference,
+                FileOrigin = new("oci-layout", false, package.RootDigest[7..]),
             };
             return new(context, publisher.EntryPointHash!, publisher.Written, publisher.Reused);
         }

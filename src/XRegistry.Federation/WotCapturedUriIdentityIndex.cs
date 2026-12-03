@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using XRegistry.Models;
 
 namespace XRegistry.Federation;
@@ -97,7 +96,8 @@ public sealed record WotCapturedUriIdentity
         {
             throw new ArgumentException("A captured URI identity must be absolute.", nameof(uri));
         }
-        var absolute = FederationJson.AbsoluteUri(uri.AbsoluteUri);
+        var absolute = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(uri));
+        WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
         if (absolute.Fragment.Length != 0)
         {
             throw new ArgumentException("A captured URI identity must not contain a fragment.", nameof(uri));
@@ -127,10 +127,11 @@ public sealed record WotCapturedUriAssociation
         ArgumentNullException.ThrowIfNull(uri);
         ArgumentNullException.ThrowIfNull(targetXid);
         if (!Enum.IsDefined(kind)) { throw new ArgumentOutOfRangeException(nameof(kind)); }
-        if (!uri.IsAbsoluteUri || FederationJson.AbsoluteUri(uri.AbsoluteUri).Fragment.Length != 0)
+        if (!uri.IsAbsoluteUri || FederationJson.AbsoluteUri(DocumentUriReference.Serialize(uri)).Fragment.Length != 0)
         {
             throw new ArgumentException("A captured URI association must be absolute and fragment-free.", nameof(uri));
         }
+        WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
         var path = RegistryPath.Parse(targetXid);
         if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.IsDetails)
         {
@@ -155,9 +156,11 @@ public sealed record WotCapturedUriAssociation
 /// <summary>Resolves external URI identities without consulting bindings or live Registry state.</summary>
 public sealed class WotCapturedUriIdentityIndex
 {
-    private readonly WotCapturedUriIdentity[] _identities;
+    private readonly Dictionary<string, List<WotCapturedUriIdentity>> _uris = new(StringComparer.Ordinal);
+    private readonly Dictionary<(int Source, string Resource, string Version), WotCapturedResourceIdentity> _documentVersions = [];
     private readonly Dictionary<IFederationReadSource, CapturedSource> _sources =
         new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(int Source, string Kind, string WotId), List<WotCapturedResourceIdentity>> _resourceIds = [];
 
     /// <summary>Builds associations from an owned captured graph's applicable wotid values and retained document bases.</summary>
     /// <remarks>
@@ -269,6 +272,24 @@ public sealed class WotCapturedUriIdentityIndex
             var resourceXid = DocumentTreeFormat.XidPath(parts[..4]);
             var selectedResourceXid = resourceXid;
             var versionId = parts.Length == 6 ? parts[5] : null;
+            if (association.Kind == WotCapturedUriIdentityKind.DocumentBase &&
+                association.Source is CapturedRegistryReadSource capturedSource)
+            {
+                var recordedBase = versionId is null ? null :
+                    capturedSource.GetRetainedDocumentBase(DocumentTreeFormat.XidPath(parts));
+                if (recordedBase is null)
+                {
+                    throw FederationJson.Invalid("A document-base association requires a retained base on an exact Version.");
+                }
+                readBudget.ChargeWork(1L + recordedBase.Length + association.Uri.OriginalString.Length);
+                var recordedUri = FederationJson.AbsoluteUri(recordedBase);
+                WotReferenceUriResolver.RequireUnambiguousIpv4Host(recordedUri);
+                if (recordedUri.Fragment.Length != 0 ||
+                    !DocumentUriReference.DocumentIdentityComparer.Equals(recordedUri, association.Uri))
+                {
+                    throw FederationJson.Invalid("A document-base association does not match the retained Version base.");
+                }
+            }
             var selectedId = versionId;
             if (selectedId is null)
             {
@@ -304,9 +325,16 @@ public sealed class WotCapturedUriIdentityIndex
             }
             var wotId = resource.Singular is "thingmodel" or "thingdescription"
                 ? FederationJson.String(version, "wotid") : null;
-            if (wotId is not null) { _ = FederationJson.AbsoluteUri(wotId); }
+            var wotUri = wotId is null ? null : FederationJson.AbsoluteUri(wotId);
             if (association.Kind == WotCapturedUriIdentityKind.WotId &&
-                (wotId is null || FederationJson.AbsoluteUri(wotId) != association.Uri || versionId is not null))
+                wotUri is { HostNameType: UriHostNameType.IPv4 })
+            {
+                readBudget.ChargeWork(wotUri.OriginalString.Length);
+                WotReferenceUriResolver.RequireUnambiguousIpv4Host(wotUri);
+            }
+            if (association.Kind == WotCapturedUriIdentityKind.WotId &&
+                (wotUri is null || wotUri.Fragment.Length != 0 || versionId is not null ||
+                 !DocumentUriReference.DocumentIdentityComparer.Equals(wotUri, association.Uri)))
             {
                 throw FederationJson.Invalid("A wotid association must identify its captured WoT Resource and applicable wotid.");
             }
@@ -324,9 +352,19 @@ public sealed class WotCapturedUriIdentityIndex
             cancellationToken.ThrowIfCancellationRequested();
             readBudget.ChargeWork();
             if (scope.Context.IsImmutable) { continue; }
-            var envelope = await scope.MetadataAsync(new(FederationOperation.Entity, xid)).ConfigureAwait(false);
+            JsonElement envelope;
+            try
+            {
+                envelope = await scope.MetadataAsync(new(FederationOperation.Entity, xid)).ConfigureAwait(false);
+            }
+            catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Unavailable)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "Previously observed URI identity metadata could not be rechecked.", exception.Diagnostic, exception);
+            }
             var entity = envelope.TryGetProperty("entity", out var value) ? value : envelope;
-            if (!EqualJson(retained, entity, readBudget, cancellationToken))
+            if (!FederationJson.EqualBounded(retained, entity, readBudget, cancellationToken))
             {
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                     "URI identity metadata changed during capture.");
@@ -344,7 +382,6 @@ public sealed class WotCapturedUriIdentityIndex
         ArgumentNullException.ThrowIfNull(identities);
         var readBudget = budget ?? new();
         cancellationToken.ThrowIfCancellationRequested();
-        var captured = new List<WotCapturedUriIdentity>();
         var immutableContexts = new HashSet<NativeRegistryContext>();
         var sourceCount = 0;
         foreach (var identity in identities)
@@ -370,7 +407,32 @@ public sealed class WotCapturedUriIdentityIndex
                 _sources.Add(identity.Target.Source, source);
             }
             source.Check(cancellationToken);
-            captured.Add(identity);
+            readBudget.ChargeWork(1L + identity.Uri.OriginalString.Length);
+            var uriKey = DocumentUriReference.SerializeDocument(identity.Uri);
+            if (!_uris.TryGetValue(uriKey, out var bucket))
+            {
+                bucket = [];
+                _uris.Add(uriKey, bucket);
+            }
+            bucket.Add(identity);
+            var target = identity.Target;
+            if (identity.Kind == WotCapturedUriIdentityKind.DocumentBase && target.VersionId is { } version)
+            {
+                readBudget.ChargeWork(1L + 8L * target.ResourceXid.Length + version.Length);
+                var resource = DocumentTreeFormat.XidPath(FederationSyntax.Xid(target.ResourceXid));
+                _documentVersions.TryAdd((source.Id, resource, version), target);
+            }
+            if (identity.Kind == WotCapturedUriIdentityKind.WotId && target.VersionId is null && target.WotId is { } wotId)
+            {
+                readBudget.ChargeWork(1L + wotId.Length);
+                var key = (source.Id, target.ResourceKind, wotId);
+                if (!_resourceIds.TryGetValue(key, out var matches))
+                {
+                    matches = [];
+                    _resourceIds.Add(key, matches);
+                }
+                matches.Add(target);
+            }
         }
         foreach (var source in _sources.Values)
         {
@@ -378,7 +440,43 @@ public sealed class WotCapturedUriIdentityIndex
             source.Check(cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
-        _identities = captured.ToArray();
+    }
+
+    /// <summary>Returns every Resource of the requested kind with an exact authored wotid in one captured source.</summary>
+    /// <remarks>Only the source's indexed Resource associations are searched. This does not apply Core filters,
+    /// normalize the supplied identifier, choose a preferred Resource, or select a Version.</remarks>
+    public IReadOnlyList<WotCapturedResourceIdentity> FindResourcesByWotId(IFederationReadSource source,
+        WotReferenceTargetKind kind, string wotId, FederationReadBudget? budget = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentException.ThrowIfNullOrEmpty(wotId);
+        var singular = kind switch
+        {
+            WotReferenceTargetKind.ThingModel => "thingmodel",
+            WotReferenceTargetKind.ThingDescription => "thingdescription",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        cancellationToken.ThrowIfCancellationRequested();
+        var readBudget = budget ?? new();
+        readBudget.ChargeWork(1L + wotId.Length);
+        if (!_sources.TryGetValue(source, out var captured)) { return []; }
+        captured.Check(cancellationToken);
+        if (!_resourceIds.TryGetValue((captured.Id, singular, wotId), out var matches)) { return []; }
+
+        readBudget.ChargeSource();
+        var results = new List<WotCapturedResourceIdentity>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var target in matches)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            readBudget.ChargeWork(1L + 8L * target.ResourceXid.Length);
+            if (!seen.Add(DocumentTreeFormat.XidPath(FederationSyntax.Xid(target.ResourceXid)))) { continue; }
+            readBudget.ChargeObject();
+            results.Add(target);
+        }
+        captured.Check(cancellationToken);
+        return results.AsReadOnly();
     }
 
     /// <summary>Classifies an ordinary reference against captured identities before closure binding lookup.</summary>
@@ -489,12 +587,22 @@ public sealed class WotCapturedUriIdentityIndex
 
         var readBudget = budget ?? new();
         cancellationToken.ThrowIfCancellationRequested();
+        if (uri.HostNameType == UriHostNameType.IPv4)
+        {
+            readBudget.ChargeWork(uri.OriginalString.Length);
+            WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
+        }
+        readBudget.ChargeWork(1L + uri.OriginalString.Length);
+        if (!_uris.TryGetValue(DocumentUriReference.SerializeDocument(uri), out var matches))
+        {
+            throw new FederationException(FederationErrorCode.NotFound,
+                "No captured Registry identity matches the resolved document URI.");
+        }
         var targets = new Dictionary<TargetKey, WotCapturedResourceIdentity>();
-        foreach (var match in _identities)
+        foreach (var match in matches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             readBudget.ChargeWork();
-            if (match.Uri != uri) { continue; }
             var target = match.Target;
             var source = _sources[target.Source];
             source.Check(cancellationToken);
@@ -516,11 +624,6 @@ public sealed class WotCapturedUriIdentityIndex
             targets.Add(key, target);
         }
 
-        if (targets.Count == 0)
-        {
-            throw new FederationException(FederationErrorCode.NotFound,
-                "No captured Registry identity matches the resolved document URI.");
-        }
         if (targets.Count != 1)
         {
             throw new FederationException(FederationErrorCode.Ambiguous,
@@ -532,6 +635,24 @@ public sealed class WotCapturedUriIdentityIndex
         return selected;
     }
 
+    internal WotCapturedResourceIdentity GetExactDocumentVersion(IFederationReadSource source, string xid,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + 8L * xid.Length);
+        var parts = FederationSyntax.Xid(xid);
+        if (parts.Length != 6) { throw FederationJson.Invalid("A captured Document must identify an exact Version."); }
+        var resource = DocumentTreeFormat.XidPath(parts[..4]);
+        if (_sources.TryGetValue(source, out var captured) &&
+            _documentVersions.TryGetValue((captured.Id, resource, parts[5]), out var target))
+        {
+            budget.ChargeSource();
+            captured.Check(cancellationToken);
+            return target;
+        }
+        throw FederationJson.Invalid("No captured Document is associated with the selected exact Version.");
+    }
+
     internal void CheckSource(IFederationReadSource source, CancellationToken cancellationToken) =>
         _sources[source].Check(cancellationToken);
 
@@ -540,35 +661,8 @@ public sealed class WotCapturedUriIdentityIndex
     {
         if (ReferenceEquals(left, right)) { return true; }
         return left is not null && right is not null &&
-            EqualJson(left.Source.RootElement, right.Source.RootElement, budget, cancellationToken) &&
-            EqualJson(left.EffectiveModel.RootElement, right.EffectiveModel.RootElement, budget, cancellationToken);
-    }
-
-    private static bool EqualJson(JsonElement left, JsonElement right, FederationReadBudget budget,
-        CancellationToken cancellationToken) =>
-        JsonNode.DeepEquals(ModelNode(left, budget, cancellationToken), ModelNode(right, budget, cancellationToken));
-
-    private static JsonNode? ModelNode(JsonElement value, FederationReadBudget budget,
-        CancellationToken cancellationToken)
-    {
-        FederationJson.CountWork(value, budget, cancellationToken);
-        RegistryJson bounded;
-        try
-        {
-            bounded = RegistryJson.FromElement(value, new RegistryJsonLimits
-            {
-                MaxBytes = budget.Limits.MaxObjectBytes,
-                MaxDepth = budget.Limits.MaxJsonDepth,
-                MaxNodes = (int)Math.Min(int.MaxValue, budget.Limits.MaxWork)
-            });
-        }
-        catch (RegistryException exception)
-        {
-            throw FederationJson.FromCore(exception);
-        }
-        cancellationToken.ThrowIfCancellationRequested();
-        return JsonNode.Parse(bounded.RootElement.GetRawText(),
-            documentOptions: new() { MaxDepth = budget.Limits.MaxJsonDepth });
+            FederationJson.EqualBounded(left.Source.RootElement, right.Source.RootElement, budget, cancellationToken) &&
+            FederationJson.EqualBounded(left.EffectiveModel.RootElement, right.EffectiveModel.RootElement, budget, cancellationToken);
     }
 
     private readonly record struct TargetKey(NativeRegistryContext Context, int? MutableSourceId,

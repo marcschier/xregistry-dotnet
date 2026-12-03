@@ -1184,6 +1184,798 @@
           "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
         }
       ]
+    },
+    {
+      "id": "pr571-2c460f9a",
+      "repository": "https://github.com/marcschier/xregistry-drafts",
+      "commit": "2c460f9a747607830811be43dcb6fa247af62ea7",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/bindings/opcua.md",
+          "owner": "opcua",
+          "kind": "normative",
+          "bytes": 177212,
+          "sha256": "6059956b2a60dabba044132d4e82e8180265c8a117915320acdb2ba9f31ec6a3"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr571-da752b20",
+      "repository": "https://github.com/marcschier/xregistry-drafts",
+      "commit": "da752b200afeb6ec9ea6bbf51bcca9ba4b8117ea",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/bindings/opcua.md",
+          "owner": "opcua",
+          "kind": "normative",
+          "bytes": 177354,
+          "sha256": "1b358fae243921d2d374a77228379811e537c8851214cb9a9153ca9147ffaf6c"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr571-b9fcc009",
+      "repository": "https://github.com/marcschier/xregistry-drafts",
+      "commit": "b9fcc0091c300c139f9d8f2112d63ff95505378e",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/publication/spec.md",
+          "owner": "publication",
+          "kind": "normative",
+          "bytes": 50084,
+          "sha256": "975a974c4836815e5c269ce41ca49dc690d5bde2edeef0fd7c5c51e1ad5ea3e4"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "upstream-c196b8c4",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "c196b8c48e928d30b58a2eaff707c4de3bcc20b5",
+      "status": "merged",
+      "files": [
+        {
+          "path": "endpoint/spec.md",
+          "owner": "endpoint",
+          "kind": "normative",
+          "bytes": 54549,
+          "sha256": "91cc03c7c813fd454838db10c68cfbc36abe8fba8f742c871db5da8085499012"
+        },
+        {
+          "path": "message/spec.md",
+          "owner": "message",
+          "kind": "normative",
+          "bytes": 61031,
+          "sha256": "d0a1041bee8bf174c8bec93d1467955e13933ef55c1889cea41feba9f4b51a18"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "upstream-4165ba00",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "4165ba00c8b3d9a7af9a4b8281cd8e5fda201859",
+      "status": "merged",
+      "files": [
+        {
+          "path": "core/http.md",
+          "owner": "http",
+          "kind": "normative",
+          "bytes": 104665,
+          "sha256": "088ae91243738b021b542c4e29aaa93d9765e05749faa2b9228f2b7b618f58fd"
+        },
+        {
+          "path": "core/model.md",
+          "owner": "model",
+          "kind": "normative",
+          "bytes": 68420,
+          "sha256": "c547018796ae043caee3b1ad8ea062c401a97b4fe8b25122baef2a740222d591"
+        },
+        {
+          "path": "core/spec.md",
+          "owner": "core",
+          "kind": "normative",
+          "bytes": 244576,
+          "sha256": "5dd70f6ef1cdd603ea3b2c52fdd1270c2b329772d3e52fce9e890633c4f0e636"
+        },
+        {
+          "path": "core/primer.md",
+          "owner": "core",
+          "kind": "informative",
+          "bytes": 63957,
+          "sha256": "fb68d224678630da67412ab8859d74947bb3ae0eb5cb20e885293b5576f4e1de"
+        },
+        {
+          "path": "endpoint/spec.md",
+          "owner": "endpoint",
+          "kind": "normative",
+          "bytes": 54549,
+          "sha256": "91cc03c7c813fd454838db10c68cfbc36abe8fba8f742c871db5da8085499012"
+        },
+        {
+          "path": "message/spec.md",
+          "owner": "message",
+          "kind": "normative",
+          "bytes": 62547,
+          "sha256": "7cf1af196e36944e1c1bf483a3a4584e29a0c6214bfc34d33011ec391cd92816"
+        },
+        {
+          "path": "message/model.json",
+          "owner": "message",
+          "kind": "artifact",
+          "bytes": 66995,
+          "sha256": "6333f60602f18054aef091b9d107fa85894f70601a3885dd6348af2aae2fb14a"
+        },
+        {
+          "path": "schema/spec.md",
+          "owner": "schema",
+          "kind": "normative",
+          "bytes": 30665,
+          "sha256": "86e857460eb832820483b424e2358138e161729909a26cce3a06ec7f624982a5"
+        },
+        {
+          "path": "core/templates/xregistry_openapi_template.json",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 79071,
+          "sha256": "0d8b03c2f0dbc84eef695f18301d30673c258d5d85b37445b8dde3d1134acafa"
+        },
+        {
+          "path": "tools/modelscheck",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 1727,
+          "sha256": "2d3998c92b02d7db4a81e1059d03b233716e20eb2c92bc14db9717273ee88b27"
+        },
+        {
+          "path": "tools/schema-generator.py",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 83736,
+          "sha256": "fa5fc57904346740757afa1c3f4be0bfffc4a7b284487fa2e20fe66af1a5024b"
+        },
+        {
+          "path": "tools/test_schema_generator.py",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 34722,
+          "sha256": "5a8433e998f253447e35a89bf0a1eda1c746791e72723b1dd6a8ac7ab06d347c"
+        },
+        {
+          "path": "cloudevents/samples/scenarios/watchkam-jsons07.xreg.json",
+          "owner": "cloudevents",
+          "kind": "artifact",
+          "bytes": 11733,
+          "sha256": "fc792242015fa64e3165e6fdea0740d41e9626558b08f5dacc2bf73bd7224984"
+        },
+        {
+          "path": "cloudevents/samples/scenarios/windgenerator-kafka-avro.xreg.json",
+          "owner": "cloudevents",
+          "kind": "artifact",
+          "bytes": 3277,
+          "sha256": "65ba4b66023d488d2ce72d5df58f689448cb2fb915142f5bd23956ba2a569592"
+        },
+        {
+          "path": "cloudevents/schemas/document-schema.json",
+          "owner": "cloudevents",
+          "kind": "artifact",
+          "bytes": 150166,
+          "sha256": "8c7e8317296a10d056974c07ab65139734eb016ab59b565cbd46c90ca79afc76"
+        },
+        {
+          "path": "cloudevents/schemas/document-schema.struct.json",
+          "owner": "cloudevents",
+          "kind": "artifact",
+          "bytes": 92427,
+          "sha256": "4801b4d1161fe6cb6cd04d7c09f55a9745dc0477145c80c32017a86385c96dba"
+        },
+        {
+          "path": "cloudevents/schemas/openapi.json",
+          "owner": "cloudevents",
+          "kind": "artifact",
+          "bytes": 246189,
+          "sha256": "4378038b55253a7b846c97a3c3a73b20fe3f9638f7736aa1a2b06ec29b6a25eb"
+        },
+        {
+          "path": "endpoint/schemas/document-schema.json",
+          "owner": "endpoint",
+          "kind": "artifact",
+          "bytes": 143027,
+          "sha256": "51bad6b236809a1c39576b65126c126f5345c40043ff7d52ce26727dd8e8ceb0"
+        },
+        {
+          "path": "endpoint/schemas/document-schema.struct.json",
+          "owner": "endpoint",
+          "kind": "artifact",
+          "bytes": 84885,
+          "sha256": "a269a18d7d224a052ce1f04e2938d0d40fa8d46df656b6491514b6fd05681caf"
+        },
+        {
+          "path": "endpoint/schemas/openapi.json",
+          "owner": "endpoint",
+          "kind": "artifact",
+          "bytes": 188628,
+          "sha256": "38d61a2ac7300b9f7e67256b8e3d655b92d187d59dc1df183ded11a7ae4667e3"
+        },
+        {
+          "path": "message/schemas/document-schema.json",
+          "owner": "message",
+          "kind": "artifact",
+          "bytes": 100796,
+          "sha256": "7953118bca81e5defabdadf196f54f199219308f73fb1e8532858d768513a071"
+        },
+        {
+          "path": "message/schemas/document-schema.struct.json",
+          "owner": "message",
+          "kind": "artifact",
+          "bytes": 72742,
+          "sha256": "f27aa48ede7c675c3cb24a7e5c312f8bbda502cd8035b6c04f566394ffb9c068"
+        },
+        {
+          "path": "message/schemas/openapi.json",
+          "owner": "message",
+          "kind": "artifact",
+          "bytes": 135812,
+          "sha256": "f83fde7e622ef314c5b5347c72693699073bf69ab256f4f25a9110e3beb35869"
+        },
+        {
+          "path": "schema/schemas/document-schema.json",
+          "owner": "schema",
+          "kind": "artifact",
+          "bytes": 7331,
+          "sha256": "9130c2a520f8c2bcc38ac878f984c71dcd9704db7273e9eba4d684c2fba1144d"
+        },
+        {
+          "path": "schema/schemas/document-schema.struct.json",
+          "owner": "schema",
+          "kind": "artifact",
+          "bytes": 7885,
+          "sha256": "130b041ea6b6b3ae0ebc2f4a21f4a8ffa5d009bd79e3446dd96a33b114257f07"
+        },
+        {
+          "path": "schema/schemas/openapi.json",
+          "owner": "schema",
+          "kind": "artifact",
+          "bytes": 89314,
+          "sha256": "bdc1bdb581dacd970c85313bebdf4ad9bfc1e0fb1f84cbda6240f3d3772d6e4d"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr571-a20aed15",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "a20aed1520279903058200fc21e970ce98fc1398",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/federation/spec.md",
+          "owner": "federation",
+          "kind": "normative",
+          "bytes": 86671,
+          "sha256": "359ecaf31218bf6fdc4fb4d0e056d32934b27e468a551ecfdee2ce4257053e26"
+        },
+        {
+          "path": "workingdrafts/bindings/deployment.md",
+          "owner": "deployment",
+          "kind": "normative",
+          "bytes": 17759,
+          "sha256": "a40ab32bc5df94ba0569d8bbf869bf6f2cf50027000bea7ddf05e188b23614b0"
+        },
+        {
+          "path": "workingdrafts/bindings/file.md",
+          "owner": "file",
+          "kind": "normative",
+          "bytes": 18649,
+          "sha256": "719e4a11f04e5e2f11c16455bb2239dbd297479ca57caa94c4266bebfc31c519"
+        },
+        {
+          "path": "workingdrafts/bindings/git.md",
+          "owner": "git",
+          "kind": "normative",
+          "bytes": 16032,
+          "sha256": "95915a271200099dd919fc2c8663b36709126a0fce159a0b7c2d13085506943a"
+        },
+        {
+          "path": "workingdrafts/bindings/http-federation.md",
+          "owner": "http-federation",
+          "kind": "normative",
+          "bytes": 31657,
+          "sha256": "5fe46ae8a17ce8fc8fae2ca4c1d1593ee849abd7e5452f33802ec941a4e2cd3e"
+        },
+        {
+          "path": "workingdrafts/bindings/mapping.md",
+          "owner": "mapping",
+          "kind": "normative",
+          "bytes": 50755,
+          "sha256": "c4c7a075880c9a0c7299f476ee797927629e5db9326d02dd333808ce8f56d6bf"
+        },
+        {
+          "path": "workingdrafts/bindings/mqtt.md",
+          "owner": "mqtt",
+          "kind": "normative",
+          "bytes": 59895,
+          "sha256": "342f191bec1e034d76c413d2d68afd5c8fde5aee76a4265da6c7c7f3d744f335"
+        },
+        {
+          "path": "workingdrafts/bindings/oci.md",
+          "owner": "oci",
+          "kind": "normative",
+          "bytes": 60935,
+          "sha256": "822a1b0ecc4ed99b4e29f72ba536909608ae312887faadca86f6b79a8d935341"
+        },
+        {
+          "path": "workingdrafts/bindings/opcua.md",
+          "owner": "opcua",
+          "kind": "normative",
+          "bytes": 195359,
+          "sha256": "b37b9d836ccb326af7d314dcc5f811be4a436555c36ab9d7eb49c066a5d5ce6a"
+        },
+        {
+          "path": "workingdrafts/publication/spec.md",
+          "owner": "publication",
+          "kind": "normative",
+          "bytes": 57449,
+          "sha256": "fd9565bf4b09372f8884593712954990a8b6fcd48bb8b38e325fe06b392bd1f4"
+        },
+        {
+          "path": "workingdrafts/publication/design/design.md",
+          "owner": "publication",
+          "kind": "informative",
+          "bytes": 97182,
+          "sha256": "7b75ba736c9deb9398d988c6c4a7cce9c9521799d101179d354ecaf3325dd625"
+        },
+        {
+          "path": "workingdrafts/models/registry/spec.md",
+          "owner": "registry",
+          "kind": "normative",
+          "bytes": 51718,
+          "sha256": "f6b235377e375baef0e918d48ba2c90dcb9a85bfa55db141a258f99cd51ea5ba"
+        },
+        {
+          "path": "workingdrafts/models/wot/spec.md",
+          "owner": "wot",
+          "kind": "normative",
+          "bytes": 94440,
+          "sha256": "ecf5e27bf42cf6a8b28039cd05d0a09fe7263edd6884383c3c33e659f970fd48"
+        },
+        {
+          "path": "workingdrafts/models/openusd/spec.md",
+          "owner": "openusd",
+          "kind": "normative",
+          "bytes": 53713,
+          "sha256": "b62e236fad68f6067e8a1f0810f4ef5c7dbfabe6433f5536eae88c6d8c133828"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr677-2e53cec6",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "2e53cec6e5dde13dc1f98d1c7ee4aeb5f8313d0a",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "core/spec.md",
+          "owner": "core",
+          "kind": "normative",
+          "bytes": 247661,
+          "sha256": "eb6061df16cc207b59a336f5295bb818c16d0a23c1a1a1c3e26c9928bb5e9070"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr689-7af5c684",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "7af5c6843104eb131dfc91ed2ee8798678030761",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "core/http.md",
+          "owner": "http",
+          "kind": "normative",
+          "bytes": 106620,
+          "sha256": "45683c2f43a8f8b0ccbc7c304b383bccd456e780fcf9e86f370e4eacebd6a942"
+        },
+        {
+          "path": "pagination/spec.md",
+          "owner": "pagination",
+          "kind": "normative",
+          "bytes": 14764,
+          "sha256": "a234bcdce57542624228f2e023339b1085e0dd25efca068a17e87cf8568c99f1"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr715-e86c3b4c",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "e86c3b4c63c85c68524cf5526a49a6745a9580f0",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/models/api/spec.md",
+          "owner": "api",
+          "kind": "normative",
+          "bytes": 33897,
+          "sha256": "253732e233028095681895c3f726f57609a4a1fb05e95767363ff2579308bd94"
+        },
+        {
+          "path": "workingdrafts/models/api/model.json",
+          "owner": "api",
+          "kind": "artifact",
+          "bytes": 1700,
+          "sha256": "d447c25150027e9e97185451c29d5fc2328507364b4b74f8ebceb8fa96d54d15"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr716-832c7f9a",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "832c7f9a94726d1b94ecf18b260be1f9559c551a",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/models/media-endpoints.md",
+          "owner": "media-endpoints",
+          "kind": "normative",
+          "bytes": 45678,
+          "sha256": "685732e3bbb1b7a71c06f5257c55606454f8df9175041e3ff925612fbf4ecec3"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr789-de406279",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "de4062796e10155879f1cdf36f31e44003154ee6",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "core/spec.md",
+          "owner": "core",
+          "kind": "normative",
+          "bytes": 244919,
+          "sha256": "741085b3cc558e1d3bd2d9984997e4991c6193268c439b326f5063bbc77089b5"
+        },
+        {
+          "path": "tools/schema-generator.py",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 85393,
+          "sha256": "df2adfc07e924e99d587e63dbb0d1d3632ec9ce87d36b334c1dece001fcb148f"
+        },
+        {
+          "path": "tools/test_schema_generator.py",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 34820,
+          "sha256": "5d7ab285c6fdbe85f94872d4c3ec68e47c2e74b85d60be5c27e67b787631a41a"
+        },
+        {
+          "path": "cloudevents/schemas/document-schema.avsc",
+          "owner": "cloudevents",
+          "kind": "artifact",
+          "bytes": 47853,
+          "sha256": "62d5734aa356e856f9881b944fab02c5b146f76b5359222edf7b8fa1ef672970"
+        },
+        {
+          "path": "endpoint/schemas/document-schema.avsc",
+          "owner": "endpoint",
+          "kind": "artifact",
+          "bytes": 34066,
+          "sha256": "4dbb85a4ac2f3cdb7d5beada457b70d6c919f45a3111c11e03fe51259b88bfd4"
+        },
+        {
+          "path": "message/schemas/document-schema.avsc",
+          "owner": "message",
+          "kind": "artifact",
+          "bytes": 26139,
+          "sha256": "e725b965cb20188311804bfaf17a15fe1948cf6272c6d583438f376295901e37"
+        },
+        {
+          "path": "schema/schemas/document-schema.avsc",
+          "owner": "schema",
+          "kind": "artifact",
+          "bytes": 15096,
+          "sha256": "ad19fc649966d78e8c7e5d5b0c755fb2203951ee9ea45b9e4fc5de80320198c6"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr796-2791038c",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "2791038cc20d3e652492576c99a0f46718868086",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "workingdrafts/models/descriptor/spec.md",
+          "owner": "descriptor",
+          "kind": "normative",
+          "bytes": 22279,
+          "sha256": "748d9999e4583859dd9916c8593892d67703da7662bcbad31e5ff78fc29165c8"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/model.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 2643,
+          "sha256": "9b2ec552922a3219c749caeed575882ab9585c937b5110d6008f5864085b7bf5"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/samples/descriptor.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 2606,
+          "sha256": "80493ae05ad04d8806460114acc31932b5b3964a7ca0c3aa8f3de8240f6f89d3"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/document-schema.avsc",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 10860,
+          "sha256": "d987462935779cc97c8f23f66788a91a3d2f1b889cc3f377ac617042920b537d"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/document-schema.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 7443,
+          "sha256": "6412852369a524f8ccbdc9fcd8701eabeb40b303532abd28ce9230b4c927090d"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/document-schema.struct.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 8921,
+          "sha256": "9c10035950d07ab028336d93c45d8c4458c2611a22fdd4300dad9aaaa19d232b"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/openapi.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 76181,
+          "sha256": "8dd8ff313fe2146753fd1f76ecaa1cc95f17d37d9ca032af4787929aed942092"
+        },
+        {
+          "path": "workingdrafts/models/openusd/spec.md",
+          "owner": "openusd",
+          "kind": "normative",
+          "bytes": 42802,
+          "sha256": "95f881af9a30db0b75a2a468ae909e80494d6df859bde53802d9abf0b513b2de"
+        },
+        {
+          "path": "tools/schema-generator.py",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 85111,
+          "sha256": "51dbff94759dc46d4e098f92c3a6ac2e30f7c703842ae5255f3495a5fe653392"
+        },
+        {
+          "path": "tools/test_schema_generator.py",
+          "owner": "model",
+          "kind": "artifact",
+          "bytes": 44503,
+          "sha256": "833f45e2c4889d6875aa8ab6288c8c95bd0cbe656b5575429acfe61df45faac2"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr799-5d6636dd",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "5d6636dd710eb5fdc6f024f8128b77eaa2911d39",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "core/spec.md",
+          "owner": "core",
+          "kind": "normative",
+          "bytes": 245451,
+          "sha256": "e9fc6cb01ce5398a4af59cc7ba4288858813ce827c94818f75a0188275cb2a46"
+        },
+        {
+          "path": "core/http.md",
+          "owner": "http",
+          "kind": "normative",
+          "bytes": 104906,
+          "sha256": "1364e828e2f28e3530d63c2426e0e241cfdabcab16966c0c98ed7a4e43d48550"
+        },
+        {
+          "path": "core/events.md",
+          "owner": "events",
+          "kind": "normative",
+          "bytes": 32910,
+          "sha256": "658dc06a1b791ee11fb82183be8880fdf2b632373c6b24b00704ec72bf7b00c2"
+        },
+        {
+          "path": "core/events.json",
+          "owner": "events",
+          "kind": "artifact",
+          "bytes": 2748,
+          "sha256": "d69bbc0ed6999d49df57eb8e75ceb2c138433606c054e7db08144c5b6e5507c2"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "pr802-c1d9eb4b",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "c1d9eb4bd6cda57e41cfe981dfd765a58b593784",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "core/primer.md",
+          "owner": "core",
+          "kind": "informative",
+          "bytes": 69751,
+          "sha256": "cb47cf091907ba181417070a2059548ba298b22fb8174d03fe6d82db07a95033"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
+    },
+    {
+      "id": "cloudevents-pr1406-278dcbde",
+      "repository": "https://github.com/cloudevents/spec",
+      "commit": "278dcbde5f51b65e62863c5d0d144c7f366fec74",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "cloudevents/extensions/descriptor.md",
+          "owner": "descriptor",
+          "kind": "normative",
+          "bytes": 11036,
+          "sha256": "d70071620a766cf499f3c3bab7ef972d1751bfe1351c7e49be400b8d0d608ce1"
+        },
+        {
+          "path": "cloudevents/extensions/descriptor.schema.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 2743,
+          "sha256": "7a99576d8efa842effdd42b4594a080f96b4c9d0d85eec8ec184b972b681f30e"
+        },
+        {
+          "path": "cloudevents/extensions/wot.md",
+          "owner": "descriptor",
+          "kind": "normative",
+          "bytes": 11868,
+          "sha256": "87b0beaba4317710649b5f948abaaf149e80bff7809f937c5f3a9a26ef2af341"
+        },
+        {
+          "path": "cloudevents/extensions/wot.schema.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 990,
+          "sha256": "4ec788bf6070180983fd955e08efd796c7f1c4ece6b5ce86177106e9e9eee519"
+        },
+        {
+          "path": "cloudevents/extensions/opcua.md",
+          "owner": "descriptor",
+          "kind": "normative",
+          "bytes": 35241,
+          "sha256": "823b1c69d319728e7e6606ef0853f8b4f8e82140f0c896e18790bf2e3c31a42f"
+        },
+        {
+          "path": "cloudevents/extensions/opcua.schema.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 964,
+          "sha256": "7b17907bc0ebbf1787898ffec0370da033dc47c65945245ca04e25a48efe1d7a"
+        },
+        {
+          "path": "cloudevents/extensions/openusd.md",
+          "owner": "descriptor",
+          "kind": "normative",
+          "bytes": 6456,
+          "sha256": "82b27addfd0d54aed254d6de7e1bdd34878c3c1771076c9fe1adfdc39e9e8716"
+        },
+        {
+          "path": "cloudevents/extensions/openusd.schema.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 949,
+          "sha256": "f48a105c69807b6d92ba326f2382f3904541df59cf7c9e0a33067f6af7568cc6"
+        },
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        }
+      ]
     }
   ],
   "composition": [
@@ -1460,7 +2252,7 @@
     {
       "source": "upstream-d290b1ec",
       "path": "core/events.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "upstream-d290b1ec",
@@ -1485,7 +2277,7 @@
     {
       "source": "upstream-d290b1ec",
       "path": "pagination/spec.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "upstream-d290b1ec",
@@ -1525,7 +2317,7 @@
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/models/registry/spec.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
@@ -1575,27 +2367,27 @@
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/bindings/http-federation.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/bindings/mapping.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/bindings/file.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/bindings/git.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/bindings/oci.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
@@ -1610,7 +2402,7 @@
     {
       "source": "pr571-d757328e",
       "path": "workingdrafts/publication/spec.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr571-d757328e",
@@ -1944,6 +2736,769 @@
     },
     {
       "source": "pr571-aafe5b18",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-2c460f9a",
+      "path": "workingdrafts/bindings/opcua.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-2c460f9a",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-da752b20",
+      "path": "workingdrafts/bindings/opcua.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-da752b20",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-b9fcc009",
+      "path": "workingdrafts/publication/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-b9fcc009",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-c196b8c4",
+      "path": "endpoint/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-c196b8c4",
+      "path": "message/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-c196b8c4",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "core/http.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "core/model.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "core/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "core/primer.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "endpoint/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "message/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "message/model.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "schema/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "core/templates/xregistry_openapi_template.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "tools/modelscheck",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "tools/schema-generator.py",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "tools/test_schema_generator.py",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "cloudevents/samples/scenarios/watchkam-jsons07.xreg.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "cloudevents/samples/scenarios/windgenerator-kafka-avro.xreg.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "cloudevents/schemas/document-schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "cloudevents/schemas/document-schema.struct.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "cloudevents/schemas/openapi.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "endpoint/schemas/document-schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "endpoint/schemas/document-schema.struct.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "endpoint/schemas/openapi.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "message/schemas/document-schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "message/schemas/document-schema.struct.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "message/schemas/openapi.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "schema/schemas/document-schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "schema/schemas/document-schema.struct.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "schema/schemas/openapi.json",
+      "role": "review-only"
+    },
+    {
+      "source": "upstream-4165ba00",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/federation/spec.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          1348,
+          1356
+        ],
+        [
+          1358,
+          1366
+        ],
+        [
+          1368,
+          1374
+        ],
+        [
+          1376,
+          1384
+        ],
+        [
+          1386,
+          1394
+        ],
+        [
+          1407,
+          1416
+        ],
+        [
+          1418,
+          1423
+        ],
+        [
+          1427,
+          1433
+        ],
+        [
+          1435,
+          1440
+        ]
+      ]
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/deployment.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/file.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/git.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/http-federation.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/mapping.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/mqtt.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/oci.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/bindings/opcua.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/publication/spec.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/publication/design/design.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/models/registry/spec.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/models/wot/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "workingdrafts/models/openusd/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr571-a20aed15",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr677-2e53cec6",
+      "path": "core/spec.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          858,
+          860
+        ]
+      ]
+    },
+    {
+      "source": "pr677-2e53cec6",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr689-7af5c684",
+      "path": "core/http.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          442,
+          446
+        ],
+        [
+          1620,
+          1623
+        ],
+        [
+          1707,
+          1709
+        ],
+        [
+          1744,
+          1746
+        ],
+        [
+          2037,
+          2039
+        ],
+        [
+          2180,
+          2182
+        ],
+        [
+          2358,
+          2360
+        ],
+        [
+          2861,
+          2863
+        ],
+        [
+          3261,
+          3264
+        ],
+        [
+          3266,
+          3266
+        ],
+        [
+          3268,
+          3270
+        ],
+        [
+          3274,
+          3276
+        ],
+        [
+          3300,
+          3300
+        ],
+        [
+          3304,
+          3307
+        ]
+      ],
+      "replaces": [
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            439,
+            440
+          ],
+          "new": [
+            442,
+            446
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            1694,
+            1697
+          ],
+          "new": [
+            1707,
+            1709
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            1732,
+            1735
+          ],
+          "new": [
+            1744,
+            1746
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            2026,
+            2029
+          ],
+          "new": [
+            2037,
+            2039
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            2170,
+            2173
+          ],
+          "new": [
+            2180,
+            2182
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            2349,
+            2352
+          ],
+          "new": [
+            2358,
+            2360
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            2853,
+            2856
+          ],
+          "new": [
+            2861,
+            2863
+          ]
+        },
+        {
+          "source": "upstream-d290b1ec",
+          "old": [
+            3254,
+            3257
+          ],
+          "new": [
+            3261,
+            3264
+          ]
+        }
+      ]
+    },
+    {
+      "source": "pr689-7af5c684",
+      "path": "pagination/spec.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr689-7af5c684",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr715-e86c3b4c",
+      "path": "workingdrafts/models/api/spec.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          268,
+          271
+        ]
+      ],
+      "replaces": [
+        {
+          "source": "pr571-d757328e",
+          "old": [
+            268,
+            272
+          ],
+          "new": [
+            268,
+            271
+          ]
+        }
+      ]
+    },
+    {
+      "source": "pr715-e86c3b4c",
+      "path": "workingdrafts/models/api/model.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr715-e86c3b4c",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr716-832c7f9a",
+      "path": "workingdrafts/models/media-endpoints.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          97,
+          100
+        ],
+        [
+          108,
+          109
+        ],
+        [
+          111,
+          115
+        ],
+        [
+          126,
+          129
+        ],
+        [
+          197,
+          199
+        ],
+        [
+          232,
+          238
+        ],
+        [
+          256,
+          256
+        ],
+        [
+          281,
+          286
+        ],
+        [
+          336,
+          336
+        ]
+      ]
+    },
+    {
+      "source": "pr716-832c7f9a",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "core/spec.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          1018,
+          1022
+        ]
+      ]
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "tools/schema-generator.py",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "tools/test_schema_generator.py",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "cloudevents/schemas/document-schema.avsc",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "endpoint/schemas/document-schema.avsc",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "message/schemas/document-schema.avsc",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "schema/schemas/document-schema.avsc",
+      "role": "review-only"
+    },
+    {
+      "source": "pr789-de406279",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/spec.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/model.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/samples/descriptor.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/schemas/document-schema.avsc",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/schemas/document-schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/schemas/document-schema.struct.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/descriptor/schemas/openapi.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "workingdrafts/models/openusd/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "tools/schema-generator.py",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "tools/test_schema_generator.py",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-2791038c",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr799-5d6636dd",
+      "path": "core/spec.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          4862,
+          4862
+        ],
+        [
+          4870,
+          4870
+        ],
+        [
+          4871,
+          4871
+        ],
+        [
+          4872,
+          4873
+        ],
+        [
+          4874,
+          4875
+        ]
+      ]
+    },
+    {
+      "source": "pr799-5d6636dd",
+      "path": "core/http.md",
+      "role": "review-only",
+      "selectedBlocks": [
+        [
+          410,
+          411
+        ]
+      ]
+    },
+    {
+      "source": "pr799-5d6636dd",
+      "path": "core/events.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr799-5d6636dd",
+      "path": "core/events.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr799-5d6636dd",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr802-c1d9eb4b",
+      "path": "core/primer.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr802-c1d9eb4b",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/descriptor.md",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/descriptor.schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/wot.md",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/wot.schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/opcua.md",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/opcua.schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/openusd.md",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
+      "path": "cloudevents/extensions/openusd.schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "cloudevents-pr1406-278dcbde",
       "path": "LICENSE",
       "role": "review-only"
     }

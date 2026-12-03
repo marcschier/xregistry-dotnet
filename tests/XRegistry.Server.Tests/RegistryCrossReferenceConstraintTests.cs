@@ -299,6 +299,244 @@ public class RegistryCrossReferenceConstraintTests
         await Assert.That(after.Find("/b/g/rs/alias")).IsNull();
     }
 
+    [Test]
+    [Arguments("{}")]
+    [Arguments("""{"format":"Open API/3.1"}""")]
+    public async Task ApiAliasRejectsMissingOrInvalidFormatsFromAnImportedGenericResource(string metadata)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ApiAliasModel, store);
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", metadata);
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", "{}");
+        using var before = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}"""), "invalid_attribute");
+
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/apigroups/g/apis/alias")).IsNull();
+        var target = (await Send(engine, RegistryAction.Read, "/source/g/apis/target/versions/v1")).Metadata!.RootElement;
+        if (metadata == "{}")
+        {
+            await Assert.That(target.TryGetProperty("format", out _)).IsFalse();
+        }
+        else
+        {
+            await Assert.That(target.GetProperty("format").GetString()).IsEqualTo("Open API/3.1");
+        }
+    }
+
+    [Test]
+    public async Task ExplicitApiAliasGroupEqualsUsesCoreCaseSensitiveComparison()
+    {
+        var model = JsonNode.Parse(ApiAliasModel)!;
+        model["groups"]!["source"]!["resources"]!["apis"]!["attributes"] = new JsonObject
+        {
+            ["format"] = new JsonObject { ["type"] = "string" }
+        };
+        model["groups"]!["apigroups"]!["constraints"] = new JsonObject
+        {
+            ["apis.format"] = new JsonObject { ["equals"] = "format" }
+        };
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model.ToJsonString(), store);
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"openapi/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", """{"format":"OpenAPI/3.1"}""");
+        using var beforeAlias = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}"""), "constraint_failure");
+
+        using var afterAlias = await store.ReadSnapshotAsync();
+        await Assert.That(afterAlias.Generation).IsEqualTo(beforeAlias.Generation);
+        await Assert.That(afterAlias.Find("/apigroups/g/apis/alias")).IsNull();
+        await Send(engine, RegistryAction.Patch, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}""");
+        using var beforeUpdate = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/source/g/apis/target/versions/v1",
+            """{"format":"openapi/3.1"}"""), "constraint_failure");
+
+        using var afterUpdate = await store.ReadSnapshotAsync();
+        await Assert.That(afterUpdate.Generation).IsEqualTo(beforeUpdate.Generation);
+        var target = (await Send(engine, RegistryAction.Read, "/source/g/apis/target/versions/v1")).Metadata!.RootElement;
+        var alias = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/alias/versions/v1")).Metadata!.RootElement;
+        await Assert.That(target.GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
+        await Assert.That(alias.GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
+    }
+
+    [Test]
+    public async Task ApiAliasRejectsDifferentFormatsAcrossImportedTargetVersions()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ApiAliasModel, store);
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v2", """{"format":"AsyncAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", "{}");
+        using var before = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}"""), "mismatched_version_attribute");
+
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/apigroups/g/apis/alias")).IsNull();
+        var versions = (await Send(engine, RegistryAction.Read, "/source/g/apis/target/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(versions.GetProperty("v1").GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
+        await Assert.That(versions.GetProperty("v2").GetProperty("format").GetString()).IsEqualTo("AsyncAPI/3.1");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ApiAliasDoesNotApplyReferringDefaultsToMissingMatchVersionsAttributes(bool instanceConstraint)
+    {
+        var model = JsonNode.Parse(ApiAliasModel)!;
+        model["groups"]!["source"]!["resources"]!["apis"]!["attributes"] = new JsonObject
+        {
+            ["color"] = new JsonObject { ["type"] = "string", ["matchversions"] = true }
+        };
+        if (!instanceConstraint)
+        {
+            model["groups"]!["apigroups"]!["constraints"] = new JsonObject
+            {
+                ["apis.color"] = new JsonObject { ["default"] = "red" }
+            };
+        }
+
+        var engine = Create(model.ToJsonString());
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v2", """{"format":"OpenAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", instanceConstraint
+            ? """{"constraints":{"apis.color":{"default":"red"}}}"""
+            : "{}");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/own/versions/v1", """{"format":"OpenAPI/3.1"}""");
+
+        var target = (await Send(engine, RegistryAction.Read, "/source/g/apis/target/versions")).Metadata!.RootElement;
+        var alias = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/alias/versions")).Metadata!.RootElement;
+        var own = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/own/versions/v1")).Metadata!.RootElement;
+        await Assert.That(own.GetProperty("color").GetString()).IsEqualTo("red");
+        foreach (var id in new[] { "v1", "v2" })
+        {
+            await Assert.That(target.GetProperty(id).TryGetProperty("color", out _)).IsFalse();
+            await Assert.That(alias.GetProperty(id).TryGetProperty("color", out _)).IsFalse();
+        }
+    }
+
+    [Test]
+    public async Task ApiAliasAcceptsCaseOnlyDifferencesAndRejectsLaterTargetChangesWithoutDisclosingItsPath()
+    {
+        var policy = new ReadPolicy();
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ApiAliasModel, store, policy);
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v2", """{"format":"openapi/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", "{}");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}""");
+        var aliasVersions = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/alias/versions")).Metadata!.RootElement;
+        await Assert.That(aliasVersions.GetProperty("v2").GetProperty("format").GetString()).IsEqualTo("openapi/3.1");
+        using var before = await store.ReadSnapshotAsync();
+        policy.Denied.Add("/apigroups/g");
+        policy.Denied.Add("/apigroups/g/apis/alias");
+
+        var exception = await Assert.That(async () =>
+            await Send(engine, RegistryAction.Patch, "/source/g/apis/target/versions/v2", """{"format":"AsyncAPI/3.1"}"""))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected the API alias to reject the update.");
+
+        await Assert.That(exception.Diagnostic.Code).IsEqualTo("mismatched_version_attribute");
+        await Assert.That(exception.Diagnostic.Path).IsEqualTo("/source/g/apis/target");
+        await Assert.That(exception.Diagnostic.Message.Contains("/apigroups/", StringComparison.Ordinal)).IsFalse();
+        var arguments = (IReadOnlyDictionary<string, string>)exception.Data["xregistry.args"]!;
+        await Assert.That(arguments.Values.Any(static value => value.Contains("/apigroups/", StringComparison.Ordinal))).IsFalse();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var target = (await Send(engine, RegistryAction.Read, "/source/g/apis/target/versions/v2")).Metadata!.RootElement;
+        await Assert.That(target.GetProperty("format").GetString()).IsEqualTo("openapi/3.1");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ApiGroupFormatChangesRevalidateNormalAndAliasedImportedResources(bool alias)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ApiAliasModel, store);
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", "{}");
+        if (alias)
+        {
+            await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+            await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/a",
+                """{"meta":{"xref":"/source/g/apis/target"}}""");
+        }
+        else
+        {
+            await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/a/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        }
+        using var before = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/apigroups/g",
+            """{"format":"OpenAPI/3.0"}"""), "invalid_attribute");
+
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var group = (await Send(engine, RegistryAction.Read, "/apigroups/g")).Metadata!.RootElement;
+        await Assert.That(group.TryGetProperty("format", out _)).IsFalse();
+        await Send(engine, RegistryAction.Patch, "/apigroups/g", """{"format":"openapi/3.1"}""");
+        group = (await Send(engine, RegistryAction.Read, "/apigroups/g")).Metadata!.RootElement;
+        await Assert.That(group.GetProperty("format").GetString()).IsEqualTo("openapi/3.1");
+        var version = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/a/versions/v1")).Metadata!.RootElement;
+        await Assert.That(version.GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
+    }
+
+    [Test]
+    [Arguments("/source/g/apis/target")]
+    [Arguments("/source/g/apis/target/meta")]
+    [Arguments("/source/g/apis/target/versions/v1")]
+    public async Task ApiAliasRequiresReadAccessToImportedTargetMetadata(string deniedPath)
+    {
+        var policy = new ReadPolicy();
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ApiAliasModel, store, policy);
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", "{}");
+        using var before = await store.ReadSnapshotAsync();
+        policy.Denied.Add(deniedPath);
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}"""), "forbidden");
+
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/apigroups/g/apis/alias")).IsNull();
+    }
+
+    [Test]
+    public async Task DanglingApiAliasConstrainsTheImportedTargetsLaterCreation()
+    {
+        var engine = Create(ApiAliasModel);
+        await Send(engine, RegistryAction.Replace, "/apigroups/g", "{}");
+        await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/alias",
+            """{"meta":{"xref":"/source/g/apis/target"}}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", "{}"),
+            "invalid_attribute");
+        await Send(engine, RegistryAction.Replace, "/source/g/apis/target/versions/v1", """{"format":"OpenAPI/3.1"}""");
+        var alias = (await Send(engine, RegistryAction.Read, "/apigroups/g/apis/alias")).Metadata!.RootElement;
+        await Assert.That(alias.GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
+    }
+
+    private const string ApiAliasModel = """
+        {"groups":{
+          "source":{"singular":"source","resources":{"apis":{"singular":"api","hasdocument":false}}},
+          "apigroups":{"singular":"apigroup","ximportresources":["/source/apis"],"attributes":{"format":"string"}}
+        }}
+        """;
+
     private static async Task Seed(RegistryEngine engine, string color)
     {
         await Send(engine, RegistryAction.Replace, "/a/g/rs/target", "{\"color\":\"" + color + "\"}");

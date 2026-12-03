@@ -125,6 +125,338 @@ public class FileRegistrySourceTests
     }
 
     [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, null, "/documents/main/assets/item", "document-tree")]
+    [Arguments(FileRegistryLayout.OciLayout, "offline", "/dirs/main/files/sample", "oci-layout")]
+    public async Task EveryFileReadRetainsTheLayoutAndFilesystemGuarantee(
+        FileRegistryLayout layout, string? reference, string target, string expectedLayout)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-origin-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            await using var source = await FileRegistrySource.OpenAsync(endpoint, layout, reference);
+            var context = source.Context;
+
+            await Assert.That(context.Source).IsEqualTo(endpoint.AbsoluteUri);
+            await Assert.That(context.FileOrigin!.Layout).IsEqualTo(expectedLayout);
+            await Assert.That(context.FileOrigin.HasImmutableFileSystemSnapshot).IsFalse();
+            await Assert.That(context.IsImmutable).IsEqualTo(layout == FileRegistryLayout.OciLayout);
+            await Assert.That(context.RootSha256).IsEqualTo(layout == FileRegistryLayout.OciLayout
+                ? FileIntegrationFixture.Offline["sha256:".Length..]
+                : "7e4c37ca61b2b875ee055a8fc67e5c90c48b344689823a12dc1fb0a6e33232bf");
+            await Assert.That(context.FileOrigin.RootSha256).IsEqualTo(context.RootSha256);
+
+            foreach (var operation in new[]
+                {
+                    FederationOperation.Entity, FederationOperation.Model,
+                    FederationOperation.Capabilities, FederationOperation.Document
+                })
+            {
+                var result = await source.ReadAsync(new(operation, operation == FederationOperation.Document ? target : "/"));
+                await Assert.That(result.Context).IsEqualTo(context);
+                await Assert.That(result.Context.FileOrigin!.Layout).IsEqualTo(expectedLayout);
+                await Assert.That(result.Context.FileOrigin.HasImmutableFileSystemSnapshot).IsFalse();
+                await Assert.That(result.Context.FileOrigin.RootSha256).IsEqualTo(context.RootSha256);
+                if (operation == FederationOperation.Entity)
+                {
+                    var entity = result.Metadata.GetProperty("entity");
+                    await Assert.That(entity.TryGetProperty("fileorigin", out _)).IsFalse();
+                    await Assert.That(entity.TryGetProperty("filelayout", out _)).IsFalse();
+                }
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, null, "/documents/main/assets/item", "document-tree")]
+    [Arguments(FileRegistryLayout.OciLayout, "offline", "/dirs/main/files/sample", "oci-layout")]
+    public async Task CatalogSelectionRetainsTheFileOriginOnTheSelectedDocument(
+        FileRegistryLayout layout, string? reference, string target, string expectedLayout)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-catalog-origin-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            var parameters = new System.Text.Json.Nodes.JsonObject { ["layout"] = expectedLayout };
+            if (reference is not null) { parameters["reference"] = reference; }
+            var data = new System.Text.Json.Nodes.JsonObject
+            {
+                ["versionid"] = "catalog-v2",
+                ["federationprofiles"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["binding"] = "file",
+                    ["endpoint"] = endpoint.AbsoluteUri,
+                    ["parameters"] = parameters,
+                }),
+            };
+            var description = CatalogDescription.Parse(Encoding.UTF8.GetBytes(data.ToJsonString()));
+            var catalog = new NativeRegistryContext("http", "https://catalog.example/registry");
+            const string descriptionXid = "/categories/public/registries/schemas/versions/catalog-v2";
+
+            await using var lease = await CatalogSourceSelection.OpenAsync(description, catalog, descriptionXid,
+                new(["file"]), async (advertisement, budget, token) =>
+                {
+                    var source = await FileRegistrySource.OpenProfileAsync(advertisement, endpoint, budget, token);
+                    return new FederationSourceLease(source, source.DisposeAsync);
+                });
+            var result = await lease.Source.ReadAsync(new(FederationOperation.Document, target));
+
+            await Assert.That(result.Context).IsEqualTo(lease.Source.Context);
+            await Assert.That(result.Context.Source).IsEqualTo(endpoint.AbsoluteUri);
+            await Assert.That(result.Context.FileOrigin!.Layout).IsEqualTo(expectedLayout);
+            await Assert.That(result.Context.FileOrigin.HasImmutableFileSystemSnapshot).IsFalse();
+            await Assert.That(result.Context.RootSha256).IsEqualTo(layout == FileRegistryLayout.OciLayout
+                ? FileIntegrationFixture.Offline["sha256:".Length..]
+                : "7e4c37ca61b2b875ee055a8fc67e5c90c48b344689823a12dc1fb0a6e33232bf");
+            await Assert.That(result.Context.FileOrigin.RootSha256).IsEqualTo(result.Context.RootSha256);
+            await Assert.That(result.Context.CatalogOrigin!.CatalogContext).IsEqualTo(catalog);
+            await Assert.That(result.Context.CatalogOrigin.DescriptionVersionXid).IsEqualTo(descriptionXid);
+            await Assert.That(result.Document!.Length > 0).IsTrue();
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, false, "document-tree")]
+    [Arguments(FileRegistryLayout.DocumentTree, true, "document-tree")]
+    [Arguments(FileRegistryLayout.OciLayout, false, "oci-layout")]
+    [Arguments(FileRegistryLayout.OciLayout, true, "oci-layout")]
+    public async Task SharedReadersRetainTheSuppliedFilesystemGuarantee(
+        FileRegistryLayout layout, bool immutableFileSystem, string expectedLayout)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-supplied-origin-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            await Assert.That(reader.Context.FileOrigin!.Layout).IsNull();
+            await Assert.That(reader.Context.FileOrigin.HasImmutableFileSystemSnapshot).IsFalse();
+            var supplied = new FileTreeContext(reader, new(null, immutableFileSystem));
+
+            if (layout == FileRegistryLayout.DocumentTree)
+            {
+                await using var mapping = await DirectoryMapping.OpenAsync(supplied);
+                var result = await mapping.ReadAsync(new(FederationOperation.Entity, "/"));
+                await Verify(result.Context, mapping.Context);
+            }
+            else
+            {
+                await using var snapshot = await OciSnapshot.OpenLayoutAsync(supplied, "offline");
+                var result = await snapshot.ReadAsync(new(FederationOperation.Entity, "/"));
+                await Verify(result.Context, snapshot.Context);
+            }
+
+            async Task Verify(NativeRegistryContext result, NativeRegistryContext selected)
+            {
+                await Assert.That(result).IsEqualTo(selected);
+                await Assert.That(result.FileOrigin!.Layout).IsEqualTo(expectedLayout);
+                await Assert.That(result.FileOrigin.HasImmutableFileSystemSnapshot).IsEqualTo(immutableFileSystem);
+                await Assert.That(result.FileOrigin.RootSha256).IsEqualTo(result.RootSha256);
+                await Assert.That(result.IsImmutable).IsEqualTo(layout == FileRegistryLayout.OciLayout);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, "document-tree", false)]
+    [Arguments(FileRegistryLayout.DocumentTree, "document-tree", true)]
+    [Arguments(FileRegistryLayout.OciLayout, "oci-layout", false)]
+    [Arguments(FileRegistryLayout.OciLayout, "oci-layout", true)]
+    public async Task SuppliedFileRootCommitmentsAreVerifiedAndRetained(
+        FileRegistryLayout layout, string expectedLayout, bool originCommitment)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-root-pin-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            var expected = layout == FileRegistryLayout.OciLayout
+                ? FileIntegrationFixture.Offline["sha256:".Length..]
+                : "7e4c37ca61b2b875ee055a8fc67e5c90c48b344689823a12dc1fb0a6e33232bf";
+            var supplied = new FileTreeContext(reader,
+                new(expectedLayout, false, originCommitment ? expected : null),
+                originCommitment ? null : expected);
+
+            if (layout == FileRegistryLayout.DocumentTree)
+            {
+                await using var mapping = await DirectoryMapping.OpenAsync(supplied);
+                await Verify(mapping.Context);
+            }
+            else
+            {
+                await using var snapshot = await OciSnapshot.OpenLayoutAsync(supplied, "offline");
+                await Verify(snapshot.Context);
+            }
+
+            async Task Verify(NativeRegistryContext context)
+            {
+                await Assert.That(context.RootSha256).IsEqualTo(expected);
+                await Assert.That(context.FileOrigin!.RootSha256).IsEqualTo(expected);
+                await Assert.That(context.FileOrigin.Layout).IsEqualTo(expectedLayout);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, "document-tree", false)]
+    [Arguments(FileRegistryLayout.DocumentTree, "document-tree", true)]
+    [Arguments(FileRegistryLayout.OciLayout, "oci-layout", false)]
+    [Arguments(FileRegistryLayout.OciLayout, "oci-layout", true)]
+    public async Task MismatchedFileRootCommitmentsRejectBeforeRootInterpretation(
+        FileRegistryLayout layout, string selectedLayout, bool originCommitment)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-root-mismatch-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            if (layout == FileRegistryLayout.DocumentTree)
+            {
+                IOFile.WriteAllText(Path.Combine(root.FullName, "registry.json"), "{not-json");
+            }
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            var wrong = new string('0', 64);
+            var supplied = new FileTreeContext(reader,
+                new(selectedLayout, false, originCommitment ? wrong : null),
+                originCommitment ? null : wrong);
+            if (layout == FileRegistryLayout.DocumentTree)
+            {
+                await FileIntegrationFixture.Error(() => DirectoryMapping.OpenAsync(supplied).AsTask(),
+                    FederationErrorCode.IntegrityError);
+                await Assert.That(supplied.Reads).IsEqualTo(1);
+            }
+            else
+            {
+                await FileIntegrationFixture.Error(() => OciSnapshot.OpenLayoutAsync(supplied, "offline").AsTask(),
+                    FederationErrorCode.IntegrityError);
+                await Assert.That(supplied.Reads).IsEqualTo(2);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, "document-tree")]
+    [Arguments(FileRegistryLayout.OciLayout, "oci-layout")]
+    public async Task ContradictoryFileRootCommitmentsRejectBeforeReading(FileRegistryLayout layout, string selectedLayout)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-root-conflict-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            var supplied = new FileTreeContext(reader, new(selectedLayout, false, new string('a', 64)),
+                new string('b', 64));
+            if (layout == FileRegistryLayout.DocumentTree)
+            {
+                await FileIntegrationFixture.Error(() => DirectoryMapping.OpenAsync(supplied).AsTask(),
+                    FederationErrorCode.IntegrityError);
+            }
+            else
+            {
+                await FileIntegrationFixture.Error(() => OciSnapshot.OpenLayoutAsync(supplied, "offline").AsTask(),
+                    FederationErrorCode.IntegrityError);
+            }
+            await Assert.That(supplied.Reads).IsEqualTo(0);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, null, "/documents/main/assets/item", "document-tree",
+        "7B2268656C6C6F223A22776F726C64227D0A")]
+    [Arguments(FileRegistryLayout.OciLayout, "offline", "/dirs/main/files/sample", "oci-layout",
+        "7B2274797065223A22737472696E67227D0A")]
+    public async Task FileBackedProducerResultsRetainOriginOutsideCoreMetadata(
+        FileRegistryLayout layout, string? reference, string target, string expectedLayout, string documentHex)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-producer-origin-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            await using var source = await FileRegistrySource.OpenAsync(endpoint, layout, reference);
+            var selectedContext = source.Context;
+            var registration = new FederationSourceRegistration("selected", FederationRepresentation.DocumentView,
+                (_, _) => ValueTask.FromResult(new FederationSourceLease(source, source.DisposeAsync, "access-profile")));
+            await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.example/registry"),
+                "view", [registration]);
+            var metadata = await view.ReadAsync(RegistryPath.Parse(target + "$details"));
+            var document = await view.ReadAsync(RegistryPath.Parse(target));
+
+            foreach (var result in new[] { metadata, document })
+            {
+                var origin = result.Origins.Single();
+                await Assert.That(origin.Context).IsEqualTo(selectedContext);
+                await Assert.That(origin.Context.Source).IsEqualTo(endpoint.AbsoluteUri);
+                await Assert.That(origin.Context.FileOrigin!.Layout).IsEqualTo(expectedLayout);
+                await Assert.That(origin.Context.FileOrigin.RootSha256).IsEqualTo(selectedContext.RootSha256);
+                await Assert.That(origin.Context.FileOrigin.HasImmutableFileSystemSnapshot).IsFalse();
+                await Assert.That(origin.CredentialStamp).IsEqualTo("access-profile");
+            }
+            await Assert.That(metadata.Metadata.TryGetProperty("fileorigin", out _)).IsFalse();
+            await Assert.That(metadata.Metadata.TryGetProperty("filelayout", out _)).IsFalse();
+            await Assert.That(await FileIntegrationFixture.Hex(document.Document!)).IsEqualTo(documentHex);
+            await Assert.That(document.DocumentSelection!.Source.Context).IsEqualTo(selectedContext);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments(FileRegistryLayout.DocumentTree, "oci-layout")]
+    [Arguments(FileRegistryLayout.OciLayout, "document-tree")]
+    public async Task AConflictingFileLayoutIsRejectedBeforeReadingContent(FileRegistryLayout layout, string selectedLayout)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-layout-conflict-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, layout);
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            var supplied = new FileTreeContext(reader, new(selectedLayout, false));
+            if (layout == FileRegistryLayout.DocumentTree)
+            {
+                await FileIntegrationFixture.Error(() => DirectoryMapping.OpenAsync(supplied).AsTask(),
+                    FederationErrorCode.InconsistentSnapshot);
+            }
+            else
+            {
+                await FileIntegrationFixture.Error(() => OciSnapshot.OpenLayoutAsync(supplied, "offline").AsTask(),
+                    FederationErrorCode.InconsistentSnapshot);
+            }
+            await Assert.That(supplied.Reads).IsEqualTo(0);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("DOCUMENT-TREE")]
+    [Arguments("automatic")]
+    public async Task FileOriginRejectsUnknownLayoutNames(string layout)
+    {
+        await Assert.That(() => new NativeFileOrigin(layout, false)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task FileOriginRejectsMalformedRootCommitments()
+    {
+        foreach (var invalid in new[]
+            {
+                "", new string('a', 63), new string('a', 65), new string('A', 64),
+                new string('g', 64), "sha256:" + new string('a', 64)
+            })
+        {
+            await Assert.That(() => new NativeFileOrigin("document-tree", false, invalid)).Throws<ArgumentException>();
+        }
+        var valid = new NativeFileOrigin("document-tree", false, new string('0', 64));
+        await Assert.That(valid.RootSha256).IsEqualTo(new string('0', 64));
+    }
+
+    [Test]
     [Arguments("document-tree", "not-allowed", FederationErrorCode.UnsupportedOperation)]
     [Arguments("document-tree", "", FederationErrorCode.UnsupportedOperation)]
     [Arguments("oci-layout", null, FederationErrorCode.InvalidPackage)]
@@ -265,6 +597,26 @@ public class FileRegistrySourceTests
             await Assert.That(result.Context.Revision).IsEqualTo(FileIntegrationFixture.Offline);
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private sealed class FileTreeContext(IDocumentTreeReader inner, NativeFileOrigin origin, string? rootSha256 = null)
+        : IDocumentTreeReader
+    {
+        public NativeRegistryContext Context { get; } = new(inner.Context.Binding, inner.Context.Source,
+            inner.Context.Revision, inner.Context.IsImmutable, rootSha256 ?? inner.Context.RootSha256)
+        {
+            RootPath = inner.Context.RootPath,
+            RequestedRevision = inner.Context.RequestedRevision,
+            CatalogOrigin = inner.Context.CatalogOrigin,
+            FileOrigin = origin
+        };
+        public int Reads { get; private set; }
+
+        public ValueTask<Stream?> OpenReadAsync(string rootRelativePath, CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            return inner.OpenReadAsync(rootRelativePath, cancellationToken);
+        }
     }
 }
 

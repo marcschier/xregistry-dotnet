@@ -181,6 +181,67 @@ public class OpcUaRegistryEventDecoderTests
     }
 
     [Test]
+    [Arguments(0, "EventId")]
+    [Arguments(1, "EventType")]
+    [Arguments(2, "SourceNode")]
+    [Arguments(3, "SourceName")]
+    [Arguments(4, "Time")]
+    [Arguments(5, "SourceUrl")]
+    [Arguments(6, "Subject")]
+    [Arguments(7, "Epoch")]
+    [Arguments(8, "MetaEpoch")]
+    [Arguments(9, "Changed")]
+    [Arguments(10, "CorrelationId")]
+    public async Task EventFieldStatusPreservesItsFieldAndNativeReason(int index, string fieldName)
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var valid = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1], epoch: 1u, metaEpoch: 1u);
+        var notification = WithField(valid, index, new Variant(StatusCodes.BadUserAccessDenied));
+
+        var failure = await Assert.ThrowsAsync<FederationException>(() =>
+            Task.FromResult(decoder.TryDecode(notification, out _)));
+
+        await Assert.That(failure!.Code).IsEqualTo(index < 2
+            ? FederationErrorCode.InvalidPackage : FederationErrorCode.PolicyDenied);
+        await Assert.That(failure.Data["OpcUa.EventField"]).IsEqualTo(fieldName);
+        await Assert.That(failure.Data["OpcUa.EventFieldIndex"]).IsEqualTo(index);
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode)
+            .IsEqualTo(StatusCodes.BadUserAccessDenied);
+    }
+
+    [Test]
+    [Arguments("uncertain")]
+    [Arguments("good")]
+    public async Task EventFieldStatusDistinguishesUnavailableAndInvalidValues(string severity)
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var valid = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1], epoch: 1u, metaEpoch: 1u);
+        var status = severity == "uncertain" ? StatusCodes.Uncertain : StatusCodes.Good;
+        var notification = WithField(valid, 9, new Variant(status));
+
+        var failure = await Assert.ThrowsAsync<FederationException>(() =>
+            Task.FromResult(decoder.TryDecode(notification, out _)));
+
+        await Assert.That(failure!.Code).IsEqualTo(severity == "uncertain"
+            ? FederationErrorCode.Unavailable : FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Data["OpcUa.EventField"]).IsEqualTo("Changed");
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode).IsEqualTo(status);
+    }
+
+    [Test]
+    public async Task UnknownEventTypeIsIgnoredEvenWhenAnotherFieldIsUnavailable()
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var notification = WithField(Notification(s_unknown, "/invalid", eventId: []),
+            3, new Variant(StatusCodes.BadUserAccessDenied));
+
+        var found = decoder.TryDecode(notification, out var decoded);
+
+        await Assert.That(found).IsFalse();
+        await Assert.That(decoded).IsNull();
+    }
+
+    [Test]
     public async Task ModelUpdatedUsesItsFixedSubjectAndCannotContainChanged()
     {
         var decoder = Decoder((s_modelUpdated, "io.xregistry.model.updated"));

@@ -11,6 +11,548 @@ namespace XRegistry.Validation.Tests;
 public class ApiOperationReferenceTests
 {
     [Test]
+    [Arguments("""{"description":"target"}""", null)]
+    [Arguments("""{"summary":"target"}""", "summary")]
+    [Arguments("""{"servers":[{"url":"https://target.example"}]}""", "servers")]
+    public async Task BuiltInOpenApiChecksRepeatedPathMetadataWithoutChangingOperationSelection(string target, string? field)
+    {
+        var source = """
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},
+             "paths":{"/items":{"$ref":"#/x-alias","summary":"local","servers":[{"url":"https://local.example"}],
+                       "get":{"operationId":"Read"}}},
+             "x-alias":{"$ref":"#/x-target"},"x-target":TARGET}
+            """.Replace("TARGET", target, StringComparison.Ordinal);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(source);
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", bytes);
+        var selected = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json", bytes,
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Read"));
+
+        await Assert.That(result.Status).IsEqualTo(field is null ? DocumentValidationStatus.Valid : DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code)
+            .IsEqualTo(field is null ? null : "dependency.path_item_conflict");
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Path).IsEqualTo(field is null ? null : "$/x-target/" + field);
+        await Assert.That(selected.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+    }
+
+    [Test]
+    [Arguments("""{"get":{}}""", null)]
+    [Arguments("""{"post":{}}""", "post")]
+    [Arguments("""{"parameters":[]}""", "parameters")]
+    [Arguments("""{"summary":"referenced"}""", "summary")]
+    [Arguments("""{"x-note":"referenced"}""", null)]
+    public async Task BuiltInOpenApiDoesNotGuessHowToCombineRepeatedPathItemFields(string target, string? conflict)
+    {
+        var source = """
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"pathItems":{"Reusable":{
+               "$ref":"#/x-alias","post":{},"parameters":[],"summary":"local","x-note":"local"}}},
+             "x-alias":{"$ref":"#/x-target"},"x-target":TARGET}
+            """.Replace("TARGET", target, StringComparison.Ordinal);
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", System.Text.Encoding.UTF8.GetBytes(source));
+
+        await Assert.That(result.Status).IsEqualTo(conflict is null
+            ? DocumentValidationStatus.Valid : DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code)
+            .IsEqualTo(conflict is null ? null : "dependency.path_item_conflict");
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Path).IsEqualTo(conflict is null ? null : "$/x-target/" + conflict);
+    }
+
+    [Test]
+    [Arguments(false, "valid", "", null)]
+    [Arguments(true, "valid", "", null)]
+    [Arguments(false, "invalid", "", "document.path_item")]
+    [Arguments(true, "invalid", "", "document.callback")]
+    [Arguments(false, "cycle", "", "dependency.cycle")]
+    [Arguments(true, "cycle", "", "dependency.cycle")]
+    [Arguments(false, "invalid", "./root.json", "document.path_item")]
+    [Arguments(true, "invalid", "https://REGISTRY.example:443/apis/root.json", "document.callback")]
+    [Arguments(false, "external", "./root.json?other", "dependency.unresolved")]
+    [Arguments(true, "external", "https://other.example/apis/root.json", "dependency.unresolved")]
+    public async Task BuiltInOpenApiChecksLocalAliasesInUnusedReusablePathItemsAndCallbacks(
+        bool callback, string scenario, string location, string? code)
+    {
+        var collection = callback ? "callbacks" : "pathItems";
+        const string operation = """
+            {"get":{"responses":{"200":{"description":"OK","links":{"Related":{"operationRef":"./inactive.json"}}}}}}
+            """;
+        var target = scenario switch
+        {
+            "cycle" => $$"""{"$ref":"#/components/{{collection}}/Reusable"}""",
+            "invalid" => "false",
+            _ when callback => """{"{$request.body#/url}":PATH}""".Replace("PATH", operation, StringComparison.Ordinal),
+            _ => operation
+        };
+        var source = $$"""
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"{{collection}}":{"Reusable":{"$ref":"{{location}}#%2Fx-target"} } },
+             "x-target":{{target}} }
+            """;
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", System.Text.Encoding.UTF8.GetBytes(source), new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.json"),
+            ResolveReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(scenario switch
+        {
+            "cycle" or "external" => DocumentValidationStatus.Indeterminate,
+            _ => code is null ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid
+        });
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+        await Assert.That(calls.Count).IsEqualTo(scenario == "external" ? 1 : 0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BuiltInOpenApiChecksExternalReusableAliasesFromTheirEffectiveDocument(bool callback)
+    {
+        var collection = callback ? "callbacks" : "pathItems";
+        var source = $$"""
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"{{collection}}":{"Reusable":{"$ref":"./component.json"} } } }
+            """;
+        const string item = """
+            {"post":{"requestBody":{"$ref":"./body.json"},
+                     "responses":{"200":{"description":"OK","links":{"Related":{"operationRef":"./inactive.json"}}}}}}
+            """;
+        var component = callback ? """{"{$request.body#/url}":PATH}""".Replace("PATH", item, StringComparison.Ordinal) : item;
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1",
+            System.Text.Encoding.UTF8.GetBytes(source), new()
+            {
+                DocumentUri = new Uri("https://registry.example/apis/root.json"),
+                ResolveApiDocumentReference = (uri, _) =>
+                {
+                    calls.Add(uri);
+                    return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
+                    {
+                        "https://registry.example/apis/component.json" => new(System.Text.Encoding.UTF8.GetBytes(component), "application/json")
+                            { EffectiveUri = "https://registry.example/retained/component.json" },
+                        "https://registry.example/retained/body.json" =>
+                            new("""{"content":{"application/json":{"schema":{"type":"string"}}}}"""u8.ToArray(), "application/json"),
+                        _ => throw new InvalidOperationException("An unused Link target must not be fetched.")
+                    });
+                }
+            });
+
+        await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That(calls.SequenceEqual(["https://registry.example/apis/component.json",
+            "https://registry.example/retained/body.json"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments(5, DocumentValidationStatus.Valid, null, 5)]
+    [Arguments(6, DocumentValidationStatus.Indeterminate, "limit.reference_depth", 5)]
+    public async Task BuiltInOpenApiBoundsReusableAliasChainsByCallerDepth(
+        int hops, DocumentValidationStatus status, string? code, int expectedCalls)
+    {
+        var source = """
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"examples":{"Reusable":{"$ref":"./1.json"}}}}
+            """u8.ToArray();
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", source, new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.json"),
+            MaxDepth = 5,
+            ResolveReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                var name = new Uri(uri).Segments[^1];
+                var index = int.Parse(name.AsSpan(0, name.Length - ".json".Length),
+                    System.Globalization.CultureInfo.InvariantCulture);
+                var target = index == hops ? """{"value":"example"}""" :
+                    $$"""{"$ref":"./{{index + 1}}.json"}""";
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(target));
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(status);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+        await Assert.That(calls.Count).IsEqualTo(expectedCalls);
+        await Assert.That(calls[^1]).IsEqualTo("https://registry.example/apis/5.json");
+    }
+
+    [Test]
+    [Arguments("""{"post":{"responses":{"200":{"description":"OK"}}}}""", null)]
+    [Arguments("""{"post":{"responses":{"200":false}}}""", "document.responses")]
+    public async Task BuiltInOpenApiChecksNestedInlineCallbacksInUnusedComponents(string item, string? code)
+    {
+        var source = """
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"pathItems":{"Reusable":{"post":{"callbacks":{
+               "OnEvent":{"{$request.body#/url}":ITEM}
+             }}}}}}
+            """.Replace("ITEM", item, StringComparison.Ordinal);
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", System.Text.Encoding.UTF8.GetBytes(source), new()
+        {
+            ResolveReference = (_, _) => throw new InvalidOperationException("An unused callback path is not activated.")
+        });
+
+        await Assert.That(result.Status).IsEqualTo(code is null ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+    }
+
+    [Test]
+    [Arguments(false, "Missing", "", "document.security_scheme_name")]
+    [Arguments(false, "Token", "\"role\"", null)]
+    [Arguments(true, "Missing", "", "document.security_scheme_name")]
+    [Arguments(true, "Token", "\"role\"", "document.security_scopes")]
+    [Arguments(true, "Token", "", null)]
+    public async Task BuiltInOpenApiChecksSecurityRequirementsOfUnusedInlineOperations(
+        bool callback, string scheme, string scopes, string? code)
+    {
+        var item = $$$"""
+            {"get":{"security":[{"{{{scheme}}}":[{{{scopes}}}]}],"responses":{"200":{"description":"OK"} } } }
+            """;
+        var component = callback ? """{"{$request.body#/url}":ITEM}""".Replace("ITEM", item, StringComparison.Ordinal) : item;
+        var source = $$$"""
+            {"openapi":"{{{(callback ? "3.0.4" : "3.1.1")}}}","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"securitySchemes":{"Token":{"type":"http","scheme":"bearer"} },
+                           "{{{(callback ? "callbacks" : "pathItems")}}}":{"Reusable":{{{component}}} } } }
+            """;
+        var result = await new BuiltInDocumentValidator().ValidateAsync(callback ? "OpenAPI/3.0" : "OpenAPI/3.1",
+            System.Text.Encoding.UTF8.GetBytes(source));
+
+        await Assert.That(result.Status).IsEqualTo(code is null ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+    }
+
+    [Test]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    public async Task BuiltInOpenApiChecksInlineUnusedOperationSchemasWithoutActivatingTheirLinks(bool callback, bool supplied)
+    {
+        const string item = """
+            {"post":{"requestBody":{"content":{"application/json":{"schema":{"$ref":"./value.json"}}}},
+                     "responses":{"200":{"description":"OK","links":{"Related":{"operationRef":"./inactive.json"}}}}}}
+            """;
+        var collection = callback ? "callbacks" : "pathItems";
+        var component = callback ? """{"{$request.body#/url}":ITEM}""".Replace("ITEM", item, StringComparison.Ordinal) : item;
+        var source = $$"""
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"{{collection}}":{"Reusable":{{component}} } } }
+            """;
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", System.Text.Encoding.UTF8.GetBytes(source), new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.json"),
+            ResolveReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                if (!supplied) { return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null); }
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+            }
+        });
+
+        await Assert.That(calls.Single()).IsEqualTo("https://registry.example/apis/value.json");
+        await Assert.That(result.Status).IsEqualTo(supplied ? DocumentValidationStatus.Valid : DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(supplied ? null : "dependency.unresolved");
+    }
+
+    [Test]
+    [Arguments(false, false, null)]
+    [Arguments(false, true, "document.link")]
+    [Arguments(true, false, null)]
+    [Arguments(true, true, "document.link")]
+    public async Task BuiltInOpenApiChecksLinkAliasesInUnusedResponsesWithoutFollowingOperations(
+        bool inline, bool invalid, string? code)
+    {
+        const string response = """{"description":"OK","links":{"Related":{"$ref":"./related.json"}}}""";
+        var components = inline
+            ? """{"pathItems":{"Unused":{"get":{"responses":{"200":RESPONSE}}}}}""".Replace("RESPONSE", response, StringComparison.Ordinal)
+            : """{"responses":{"Unused":RESPONSE}}""".Replace("RESPONSE", response, StringComparison.Ordinal);
+        var source = System.Text.Encoding.UTF8.GetBytes($$"""
+            {"openapi":"3.1.1","info":{"title":"Test","version":"1"},"paths":{},"components":{{components}} }
+            """);
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", source, new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.json"),
+            ResolveReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(invalid
+                    ? """{"operationRef":false}"""u8.ToArray()
+                    : """{"operationRef":"https://must-not-load.example/api#/paths/~1absent/get"}"""u8.ToArray());
+            }
+        });
+
+        await Assert.That(calls.Single()).IsEqualTo("https://registry.example/apis/related.json");
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+        await Assert.That(result.Status).IsEqualTo(invalid ? DocumentValidationStatus.Invalid : DocumentValidationStatus.Valid);
+    }
+
+    [Test]
+    [Arguments("3.0.4", "examples", "valid", null)]
+    [Arguments("3.1.1", "links", "valid", null)]
+    [Arguments("3.0.4", "examples", "invalid", "document.example")]
+    [Arguments("3.1.1", "links", "missing", "dependency.unresolved")]
+    [Arguments("3.0.4", "securitySchemes", "valid", null)]
+    [Arguments("3.1.1", "securitySchemes", "invalid", "document.security_scheme")]
+    [Arguments("3.1.1", "securitySchemes", "missing", "dependency.unresolved")]
+    public async Task BuiltInOpenApiChecksReusableAliasesWithoutFollowingTheirPayloadOrServiceUris(
+        string version, string collection, string scenario, string? code)
+    {
+        var source = $$"""
+            {"openapi":"{{version}}","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"{{collection}}":{"Reusable":{"$ref":"./component.json"} } } }
+            """;
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync(
+            version == "3.1.1" ? "OpenAPI/3.1" : "OpenAPI/3.0", System.Text.Encoding.UTF8.GetBytes(source), new()
+            {
+                DocumentUri = new Uri("https://registry.example/apis/root.json"),
+                ResolveReference = (uri, _) =>
+                {
+                    calls.Add(uri);
+                    if (scenario == "missing") { return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null); }
+                    var target = collection switch
+                    {
+                        "links" => """{"operationRef":"https://must-not-load.example/api#/paths/~1absent/get"}""",
+                        "securitySchemes" when scenario == "invalid" => "false",
+                        "securitySchemes" => """{"type":"openIdConnect","openIdConnectUrl":"https://must-not-load.example/discovery"}""",
+                        _ when scenario == "invalid" => """{"externalValue":false}""",
+                        _ => """{"externalValue":"https://must-not-load.example/value"}"""
+                    };
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(target));
+                }
+            });
+
+        await Assert.That(calls.Single()).IsEqualTo("https://registry.example/apis/component.json");
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+        await Assert.That(result.Status).IsEqualTo(scenario switch
+        {
+            "missing" => DocumentValidationStatus.Indeterminate,
+            "invalid" => DocumentValidationStatus.Invalid,
+            _ => DocumentValidationStatus.Valid
+        });
+    }
+
+    [Test]
+    [Arguments("3.0.4", "parameters", true)]
+    [Arguments("3.0.4", "headers", false)]
+    [Arguments("3.0.4", "requestBodies", true)]
+    [Arguments("3.1.1", "parameters", false)]
+    [Arguments("3.1.1", "headers", true)]
+    [Arguments("3.1.1", "requestBodies", false)]
+    [Arguments("3.0.4", "responses", true)]
+    [Arguments("3.1.1", "responses", false)]
+    [Arguments("2.0", "responses", true)]
+    [Arguments("2.0", "responses", false)]
+    [Arguments("2.0", "parameters", true)]
+    [Arguments("2.0", "parameters", false)]
+    public async Task BuiltInOpenApiChecksSchemasOfUnusedMessageComponents(string version, string collection, bool supplied)
+    {
+        var declaration = collection switch
+        {
+            "parameters" when version == "2.0" => """{"name":"filter","in":"body","schema":{"$ref":"./value.json"}}""",
+            "parameters" => """{"name":"filter","in":"query","schema":{"$ref":"./value.json"}}""",
+            "headers" => """{"schema":{"$ref":"./value.json"}}""",
+            "responses" when version == "2.0" => """{"description":"OK","schema":{"$ref":"./value.json"}}""",
+            "responses" => """
+                {"description":"OK","headers":{"X-Trace":{"schema":{"$ref":"./value.json"}}},
+                 "links":{"Unused":{"operationRef":"https://must-not-load.example/api#/paths/~1absent/get"}}}
+                """,
+            _ => """{"content":{"application/json":{"schema":{"$ref":"./value.json"}}}}"""
+        };
+        var source = version == "2.0" ? $$"""
+            {"swagger":"2.0","info":{"title":"Test","version":"1"},"paths":{},
+             "{{collection}}":{"Reusable":{{declaration}} } }
+            """ : $$"""
+            {"openapi":"{{version}}","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"{{collection}}":{"Reusable":{{declaration}} } } }
+            """;
+        var calls = new List<string>();
+        var format = version switch { "2.0" => "Swagger/2.0", "3.1.1" => "OpenAPI/3.1", _ => "OpenAPI/3.0" };
+        var result = await new BuiltInDocumentValidator().ValidateAsync(format,
+            System.Text.Encoding.UTF8.GetBytes(source), new()
+            {
+                DocumentUri = new Uri("https://registry.example/apis/root.json"),
+                ResolveReference = (uri, _) =>
+                {
+                    calls.Add(uri);
+                    if (!supplied) { return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null); }
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(new ReadOnlyMemory<byte>("""{"type":"string"}"""u8.ToArray()));
+                }
+            });
+
+        await Assert.That(calls.Single()).IsEqualTo("https://registry.example/apis/value.json");
+        await Assert.That(result.Status).IsEqualTo(supplied ? DocumentValidationStatus.Valid : DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(supplied ? null : "dependency.unresolved");
+    }
+
+    [Test]
+    [Arguments("3.1.1", "pathItems", """{"post":false}""", "document.operation")]
+    [Arguments("3.1.1", "pathItems", """{"post":{}}""", null)]
+    [Arguments("3.0.4", "callbacks", """{"{$request.body#/url}":{"post":{}}}""", "document.responses")]
+    [Arguments("3.1.1", "callbacks", """{"{$request.body#/url}":{"post":{"responses":{}}}}""", "document.responses")]
+    public async Task BuiltInOpenApiChecksInlineOperationsInReusableComponentsWithoutFetchingReferences(
+        string version, string collection, string declaration, string? code)
+    {
+        var source = """
+            {"openapi":"VERSION","info":{"title":"Test","version":"1"},"paths":{},
+             "components":{"COLLECTION":{"Reusable":DECLARATION}}}
+            """.Replace("VERSION", version, StringComparison.Ordinal)
+            .Replace("COLLECTION", collection, StringComparison.Ordinal)
+            .Replace("DECLARATION", declaration, StringComparison.Ordinal);
+        var result = await new BuiltInDocumentValidator().ValidateAsync(
+            version == "3.0.4" ? "OpenAPI/3.0" : "OpenAPI/3.1", System.Text.Encoding.UTF8.GetBytes(source), new()
+            {
+                ResolveReference = (_, _) => throw new InvalidOperationException("An unused component must not be fetched.")
+            });
+
+        await Assert.That(result.Status).IsEqualTo(code is null ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "valid", DocumentValidationStatus.Valid, null, 0)]
+    [Arguments("OpenAPI/3.0", "nested_invalid", DocumentValidationStatus.Invalid, "document.schema_keyword", 0)]
+    [Arguments("Swagger/2.0", "nested_invalid", DocumentValidationStatus.Invalid, "document.schema_keyword", 0)]
+    [Arguments("Swagger/2.0", "external", DocumentValidationStatus.Indeterminate, "dependency.unresolved", 1)]
+    public async Task BuiltInLegacyApiValidationChecksReusableSchemaDeclarationsWithoutAPathUse(
+        string format, string scenario, DocumentValidationStatus expected, string? code, int expectedCalls)
+    {
+        var schemas = JsonNode.Parse(scenario switch
+        {
+            "nested_invalid" => """{"Receipt":{"type":"object","properties":{"id":{"type":"wrong"}}}}""",
+            "external" => """{"Receipt":{"$ref":"./receipt.json"}}""",
+            _ => """{"Receipt":{"type":"string"}}"""
+        });
+        var swagger = format == "Swagger/2.0";
+        var entry = new JsonObject
+        {
+            [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
+            ["info"] = JsonNode.Parse("""{"title":"Test","version":"1"}"""),
+            ["paths"] = new JsonObject(),
+            [swagger ? "definitions" : "components"] = swagger ? schemas : new JsonObject { ["schemas"] = schemas }
+        };
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync(format, System.Text.Encoding.UTF8.GetBytes(entry.ToJsonString()), new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.json"),
+            ResolveReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+        await Assert.That(calls.SequenceEqual(expectedCalls == 1 ? ["https://registry.example/apis/receipt.json"] : [])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("application/yaml", "application/json", DocumentValidationStatus.Valid, 1)]
+    [Arguments("application/yaml; charset=utf-8", "application/json; charset=utf-8", DocumentValidationStatus.Valid, 1)]
+    [Arguments("application/json", "application/json", DocumentValidationStatus.Invalid, 0)]
+    [Arguments("application/yaml", "text/plain", DocumentValidationStatus.Unsupported, 1)]
+    [Arguments("application/yaml; charset=utf-16", "application/json", DocumentValidationStatus.Unsupported, 0)]
+    [Arguments("application/yaml", "application/json; charset=iso-8859-1", DocumentValidationStatus.Unsupported, 1)]
+    public async Task BuiltInOpenApiValidationUsesDeclaredMediaTypesForEntryAndDependency(
+        string entryType, string dependencyType, DocumentValidationStatus expected, int expectedCalls)
+    {
+        var source = """
+            openapi: 3.1.1
+            info: { title: Receipts, version: '1' }
+            paths:
+              /receipts:
+                $ref: ./path.json
+            """u8.ToArray();
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync("OpenAPI/3.1", source, new()
+        {
+            DocumentContentType = entryType,
+            DocumentUri = new Uri("https://registry.example/apis/root.yaml"),
+            ResolveApiDocumentReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
+                    """{"get":{"responses":{"200":{"description":"OK"}}}}"""u8.ToArray(), dependencyType));
+            },
+            ResolveReference = (_, _) => throw new InvalidOperationException("The byte-only resolver must not run.")
+        });
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(calls.SequenceEqual(expectedCalls == 1
+            ? ["https://registry.example/apis/path.json"] : [])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "3.0.4", true)]
+    [Arguments("OpenAPI/3.0", "3.0.4", false)]
+    [Arguments("OpenAPI/3.1", "3.1.1", true)]
+    [Arguments("OpenAPI/3.1", "3.1.1", false)]
+    public async Task BuiltInOpenApiValidationChecksReachedExternalSchemas(string format, string edition, bool supplied)
+    {
+        var source = """
+            {"openapi":"EDITION","info":{"title":"Test","version":"1"},"paths":{
+              "/items":{"get":{"responses":{"200":{"description":"OK","content":{
+                "application/json":{"schema":{"$ref":"./item.json"}}
+              }}}}}
+            }}
+            """.Replace("EDITION", edition, StringComparison.Ordinal);
+        var calls = new List<string>();
+        var result = await new BuiltInDocumentValidator().ValidateAsync(format, System.Text.Encoding.UTF8.GetBytes(source), new()
+        {
+            DocumentUri = new Uri("https://registry.example/apis/root.json"),
+            ResolveReference = (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult(supplied
+                    ? (ReadOnlyMemory<byte>?)"""{"type":"string"}"""u8.ToArray() : null);
+            }
+        });
+
+        await Assert.That(result.Status).IsEqualTo(supplied ? DocumentValidationStatus.Valid : DocumentValidationStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(supplied ? null : "dependency.unresolved");
+        await Assert.That(calls.SequenceEqual(["https://registry.example/apis/item.json"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "3.0.4", "valid", null)]
+    [Arguments("OpenAPI/3.1", "3.1.1", "components_only", null)]
+    [Arguments("Swagger/2.0", "2.0", "valid", null)]
+    [Arguments("OpenAPI/3.0", "3.0.4", "no_paths", "document.paths")]
+    [Arguments("OpenAPI/3.1", "3.1.1", "no_paths", "document.paths")]
+    [Arguments("Swagger/2.0", "2.0", "no_info", "document.info")]
+    [Arguments("OpenAPI/3.0", "3.0.4", "no_responses", "document.responses")]
+    [Arguments("Swagger/2.0", "2.0", "no_responses", "document.responses")]
+    [Arguments("OpenAPI/3.1", "3.1.1", "no_responses", null)]
+    [Arguments("OpenAPI/3.1", "3.1.1", "empty_responses", "document.responses")]
+    public async Task BuiltInHttpApiValidationRequiresDocumentAndOperationFields(
+        string format, string edition, string scenario, string? code)
+    {
+        var marker = format == "Swagger/2.0" ? "swagger" : "openapi";
+        var document = new JsonObject { [marker] = edition };
+        if (scenario != "no_info") { document["info"] = JsonNode.Parse("""{"title":"Test","version":"1"}"""); }
+        if (scenario == "components_only") { document["components"] = new JsonObject(); }
+        else if (scenario != "no_paths")
+        {
+            document["paths"] = JsonNode.Parse(scenario switch
+            {
+                "no_responses" => """{"/items":{"get":{"operationId":"list"}}}""",
+                "empty_responses" => """{"/items":{"get":{"operationId":"list","responses":{}}}}""",
+                _ => """{"/items":{"get":{"operationId":"list","responses":{"200":{"description":"OK"}}}}}"""
+            });
+        }
+
+        var result = await new BuiltInDocumentValidator().ValidateAsync(format, System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()));
+        await Assert.That(result.Status).IsEqualTo(code is null ? DocumentValidationStatus.Valid : DocumentValidationStatus.Invalid);
+        await Assert.That(result.Diagnostics.SingleOrDefault()?.Code).IsEqualTo(code);
+    }
+
+    [Test]
     [Arguments("Swagger/2.0", "2.0")]
     [Arguments("OpenAPI/3.0", "3.0.4")]
     [Arguments("OpenAPI/3.1", "3.1.1")]
@@ -191,6 +733,278 @@ public class ApiOperationReferenceTests
                     await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                 }
             }
+        }
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "valid", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("Swagger/2.0", "valid", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("OpenAPI/3.0", "wrong-dialect", ApiOperationResolutionStatus.Invalid, "document.schema_dialect")]
+    [Arguments("OpenAPI/3.0", "denied", ApiOperationResolutionStatus.Denied, "dependency.denied")]
+    [Arguments("OpenAPI/3.0", "missing", ApiOperationResolutionStatus.Indeterminate, "dependency.unresolved")]
+    public async Task OptInLegacySchemaAcquisitionUsesEffectiveBaseAndNeverFetchesDialectUrls(string format,
+        string reply, ApiOperationResolutionStatus status, string? code)
+    {
+        var swagger = format == "Swagger/2.0";
+        var response = new JsonObject { ["description"] = "OK" };
+        var schema = JsonNode.Parse("""{"$ref":"schemas/entry.yaml"}""");
+        if (swagger) { response["schema"] = schema; }
+        else { response["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = schema } }; }
+        var entry = new JsonObject
+        {
+            [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
+            ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = new JsonObject
+            {
+                ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = response }
+            } } }
+        };
+        var bytes = System.Text.Encoding.UTF8.GetBytes(entry.ToJsonString());
+        var route = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target");
+        var baseUri = new Uri("https://allowed.test/api/root.json");
+        var normal = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync(format, "application/json",
+            bytes, route, baseUri, (_, _) => throw new InvalidOperationException("Schema acquisition must be explicit."));
+        await Assert.That(normal.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync(format, "application/json",
+            bytes, route, baseUri, (uri, _) =>
+            {
+                requests.Add(uri);
+                ApiOperationDependencyDocument? acquired = uri switch
+                {
+                    "https://allowed.test/api/schemas/entry.yaml" => new("""
+                        type: object
+                        properties:
+                          second:
+                            $ref: next.json
+                          first:
+                            $ref: https://allowed.test/retained/entry.yaml#/x-alias
+                        x-alias:
+                          $ref: next.json
+                        """u8.ToArray(), "application/yaml") { EffectiveUri = "https://allowed.test/retained/entry.yaml" },
+                    "https://allowed.test/retained/next.json" => reply switch
+                    {
+                        "valid" => new("""{"type":"string"}"""u8.ToArray(), "application/json"),
+                        "wrong-dialect" => new("""{"$schema":"https://must-not-load.test/dialect"}"""u8.ToArray(), "application/json"),
+                        "denied" => throw new UnauthorizedAccessException(),
+                        _ => null
+                    },
+                    _ => throw new InvalidOperationException("An unexpected dependency URI was requested.")
+                };
+                return ValueTask.FromResult(acquired);
+            });
+        await Assert.That(result.Status).IsEqualTo(status);
+        await Assert.That(result.Diagnostic?.Code).IsEqualTo(code);
+        if (reply == "wrong-dialect") { await Assert.That(result.Diagnostic?.Path).IsEqualTo("$/$schema"); }
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/api/schemas/entry.yaml",
+            "https://allowed.test/retained/next.json"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", """{"type":"string","nullable":true,"x-custom":{"$defs":{"ignored":true}}}""", null)]
+    [Arguments("Swagger/2.0", """{"type":["string","null"],"minimum":0,"exclusiveMinimum":false}""", null)]
+    [Arguments("Swagger/2.0", """{"type":"file"}""", null)]
+    [Arguments("Swagger/2.0", """{"$ref":"#/x-download","x-download":{"type":"file"}}""", null)]
+    [Arguments("Swagger/2.0", """{"type":["file","string"]}""", "/type")]
+    [Arguments("Swagger/2.0", """{"type":"object","properties":{"download":{"type":"file"}}}""", "/properties/download/type")]
+    [Arguments("Swagger/2.0", """{"type":"file","properties":{"nested":{"$ref":"#"}}}""", "/type")]
+    [Arguments("OpenAPI/3.0", """{"type":"file"}""", "/type")]
+    [Arguments("Swagger/2.0", """{"properties":{"nested":{"type":"string","default":1}}}""", "/properties/nested/default")]
+    [Arguments("Swagger/2.0", """{"type":["integer","null"],"default":1.5}""", "/default")]
+    [Arguments("Swagger/2.0", """{"type":["integer","null"],"default":null}""", null)]
+    [Arguments("Swagger/2.0", """{"type":["integer","number"],"default":1.5}""", null)]
+    [Arguments("Swagger/2.0", """{"type":"integer","default":1e0}""", null)]
+    [Arguments("Swagger/2.0", """{"type":"string","default":null}""", "/default")]
+    [Arguments("Swagger/2.0", """{"default":{"any":"value"}}""", null)]
+    [Arguments("OpenAPI/3.0", """{"type":["string","null"]}""", "/type")]
+    [Arguments("OpenAPI/3.0", """{"type":"array"}""", "/items")]
+    [Arguments("OpenAPI/3.0", """{"properties":{"nested":{"exclusiveMinimum":1}}}""", "/properties/nested/exclusiveMinimum")]
+    [Arguments("OpenAPI/3.0", """{"$defs":{"part":{"type":"string"}}}""", "/$defs")]
+    [Arguments("OpenAPI/3.0", """{"required":["a","a"]}""", "/required")]
+    [Arguments("OpenAPI/3.0", """{"multipleOf":0}""", "/multipleOf")]
+    [Arguments("OpenAPI/3.0", """{"minLength":1.5}""", "/minLength")]
+    [Arguments("Swagger/2.0", """{"type":["string","string"]}""", "/type")]
+    [Arguments("Swagger/2.0", """{"nullable":true}""", "/nullable")]
+    [Arguments("Swagger/2.0", """{"oneOf":[{"type":"string"}]}""", "/oneOf")]
+    [Arguments("OpenAPI/3.0", """{"type":"integer","default":1e0}""", null)]
+    [Arguments("OpenAPI/3.0", """{"type":"string","nullable":true,"default":null}""", null)]
+    [Arguments("OpenAPI/3.0", """{"type":"string","default":1}""", "/default")]
+    [Arguments("OpenAPI/3.0", """{"type":"integer","default":1.5}""", "/default")]
+    [Arguments("OpenAPI/3.0", """{"type":"string","default":null}""", "/default")]
+    [Arguments("OpenAPI/3.0", """{"readOnly":true,"writeOnly":true}""", "/writeOnly")]
+    [Arguments("OpenAPI/3.0", """{"readOnly":true,"writeOnly":false}""", null)]
+    [Arguments("Swagger/2.0", """{"exclusiveMinimum":false}""", "/exclusiveMinimum")]
+    [Arguments("Swagger/2.0", """{"maximum":1,"exclusiveMaximum":true}""", null)]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind","mapping":{"a":"https://must-not-load.test/type"}},"oneOf":[{"type":"object"}]}""", null)]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind","mapping":{"a":"Type_1.2","b":"./models.json#/Cat"}},"oneOf":[{"type":"object"}]}""", null)]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind","mapping":{"a/b":"./models.json#/%zz"}},"oneOf":[{"type":"object"}]}""", "/discriminator/mapping/a~1b")]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind","mapping":{"cat":"http:/models.json"}},"oneOf":[{"type":"object"}]}""", "/discriminator/mapping/cat")]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind"},"properties":{"kind":{"type":"string"}}}""", null)]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{},"allOf":[{"type":"object"}]}""", "/discriminator/propertyName")]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind","mapping":[]},"anyOf":[{"type":"object"}]}""", "/discriminator/mapping")]
+    [Arguments("OpenAPI/3.0", """{"discriminator":{"propertyName":"kind","mapping":{"a/b":null}},"oneOf":[{"type":"object"}]}""", "/discriminator/mapping/a~1b")]
+    [Arguments("Swagger/2.0", """{"type":"object","discriminator":"kind","required":["kind"],"properties":{"kind":{"type":"string"}}}""", null)]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","required":["other"]}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","required":["kind"]}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","required":["kind"],"properties":{"Kind":{"type":"string"}}}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","properties":{"kind":{"type":"string"}}}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"required":["kind"],"properties":{"kind":{"type":"string"}}}]}""", null)]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"required":["kind"]},{"allOf":[{"properties":{"kind":{"type":"string"}}}]}]}""", null)]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"required":["other"]}]}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"properties":{"nested":{"required":["kind"]}}}]}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"$ref":"#/properties/Base","required":["kind"]}],"properties":{"Base":{"required":["other"]}}}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"$ref":"#/properties/Base"}],"properties":{"Base":{"required":["kind"],"properties":{"kind":{"type":"string"}}}}}""", null)]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","required":["kind"],"properties":{"nested":{"properties":{"kind":{"type":"string"}}}}}""", "/discriminator")]
+    [Arguments("Swagger/2.0", """{"discriminator":"kind","allOf":[{"$ref":"#"}]}""", "/discriminator")]
+    [Arguments("OpenAPI/3.0", """{"type":"array","items":{"type":"string"},"xml":{"name":"item","namespace":"urn:sample:xml","prefix":"s","wrapped":true,"x-opaque":{"wrapped":42}}}""", null)]
+    [Arguments("OpenAPI/3.0", """{"type":"object","xml":{"wrapped":false}}""", "/xml/wrapped")]
+    [Arguments("Swagger/2.0", """{"type":["object","string"],"xml":{"wrapped":true}}""", "/xml/wrapped")]
+    [Arguments("Swagger/2.0", """{"type":["array","object"],"items":{"type":"string"},"xml":{"wrapped":true}}""", null)]
+    [Arguments("OpenAPI/3.0", """{"xml":{"namespace":"relative/namespace"}}""", "/xml/namespace")]
+    [Arguments("Swagger/2.0", """{"xml":{"namespace":"relative/namespace"}}""", null)]
+    [Arguments("Swagger/2.0", """{"xml":{"attribute":"true"}}""", "/xml/attribute")]
+    [Arguments("OpenAPI/3.0", """{"xml":{"foreign/flag":true}}""", "/xml/foreign~1flag")]
+    [Arguments("Swagger/2.0", """{"enum":[{"a":1,"b":true},{"b":true,"a":1.0}]}""", "/enum")]
+    [Arguments("Swagger/2.0", """{"enum":[1,"1"]}""", null)]
+    [Arguments("OpenAPI/3.0", """{"enum":[1,1.0]}""", null)]
+    [Arguments("OpenAPI/3.0", """{"externalDocs":{"url":"../manual#part","description":"Manual","x-note":{"url":false}}}""", null)]
+    [Arguments("OpenAPI/3.0", """{"externalDocs":{"description":"Manual"}}""", "/externalDocs/url")]
+    [Arguments("OpenAPI/3.0", """{"externalDocs":{"url":"https://example.test/invalid%zz"}}""", "/externalDocs/url")]
+    [Arguments("OpenAPI/3.0", """{"externalDocs":{"url":"/manual","description":42}}""", "/externalDocs/description")]
+    [Arguments("OpenAPI/3.0", """{"externalDocs":{"url":"/manual","other/field":true}}""", "/externalDocs/other~1field")]
+    [Arguments("Swagger/2.0", """{"externalDocs":{"url":"../manual"}}""", "/externalDocs/url")]
+    [Arguments("Swagger/2.0", """{"externalDocs":{"url":"https://must-not-load.test/manual#part"}}""", null)]
+    public async Task OptInLegacySchemasCheckNativeKeywordInventoriesAndShapes(string format, string schema, string? suffix)
+    {
+        var swagger = format == "Swagger/2.0";
+        const string reference = """{"$ref":"schema.json"}""";
+        var response = swagger ? """{"description":"OK","schema":""" + reference + "}" :
+            """{"description":"OK","content":{"application/json":{"schema":""" + reference + "}}}";
+        var entry = "{" + (swagger ? "\"swagger\":\"2.0\"" : "\"openapi\":\"3.0.4\"") +
+            ""","paths":{"/": {"get":{"operationId":"Target","responses":{"200":""" + response + "}}}}}";
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"), (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(
+                    new(System.Text.Encoding.UTF8.GetBytes(schema), "application/json"));
+            });
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/schema.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(suffix is null ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
+        if (suffix is not null)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_keyword");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$" + suffix);
+        }
+    }
+
+    [Test]
+    public async Task OptInSwaggerSchemaRejectsFileAtTheBodyRoot()
+    {
+        var result = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync("Swagger/2.0", "application/json",
+            """
+            {"swagger":"2.0","paths":{"/":{"post":{"operationId":"Target",
+              "parameters":[{"name":"payload","in":"body","schema":{"type":"file"}}],
+              "responses":{"200":{"description":"OK"}}}}}}
+            """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"),
+            (_, _) => throw new InvalidOperationException("The inline schema needs no dependency."));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_keyword");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/~1/post/parameters/0/schema/type");
+    }
+
+    [Test]
+    [Arguments("application/json; charset=utf-8", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("application/json; charset", ApiOperationResolutionStatus.Invalid, "dependency.contenttype")]
+    [Arguments("application/json; charset=\"unterminated", ApiOperationResolutionStatus.Invalid, "dependency.contenttype")]
+    [Arguments("application/yaml; charset=", ApiOperationResolutionStatus.Invalid, "dependency.contenttype")]
+    [Arguments("application/json; charset=utf-8; CHARSET=utf-16", ApiOperationResolutionStatus.Invalid, "dependency.contenttype")]
+    [Arguments("application/schema+json", ApiOperationResolutionStatus.Unsupported, "contenttype.unsupported")]
+    public async Task OptInLegacySchemaAcquisitionChecksTheFullDeclaredMediaType(string mediaType,
+        ApiOperationResolutionStatus status, string? code)
+    {
+        const string entry = """
+            {"openapi":"3.0.4","paths":{"/sample":{"get":{"operationId":"Read","responses":{"200":{
+            "description":"OK","content":{"application/json":{"schema":{"$ref":"schema.json"}}}
+            }}}}}}
+            """;
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync("OpenAPI/3.0", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Read"),
+            new Uri("https://registry.example/apis/description.json"), (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(
+                    new("""{"type":"string"}"""u8.ToArray(), mediaType));
+            });
+        await Assert.That(calls.SequenceEqual(["https://registry.example/apis/schema.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(status);
+        await Assert.That(result.Diagnostic?.Code).IsEqualTo(code);
+        if (code is not null)
+        {
+            await Assert.That(result.Diagnostic?.Path).IsEqualTo("$/paths/~1sample/get/responses/200/content/application~1json/schema/$ref");
+        }
+    }
+
+    [Test]
+    public async Task OptInLegacySchemaAcquisitionDoesNotApplyToOpenApi31()
+    {
+        var result = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync("OpenAPI/3.1", "application/json",
+            "{}"u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"), null,
+            (_, _) => throw new InvalidOperationException("The legacy API must not retrieve OpenAPI 3.1 dependencies."));
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic?.Code).IsEqualTo("format.unsupported");
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "recursive", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("Swagger/2.0", "recursive", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("OpenAPI/3.0", "property", ApiOperationResolutionStatus.Invalid, "/properties/a~1b/$schema")]
+    [Arguments("OpenAPI/3.0", "oneOf", ApiOperationResolutionStatus.Invalid, "/oneOf/0/$schema")]
+    [Arguments("OpenAPI/3.0", "array", ApiOperationResolutionStatus.Invalid, "/items")]
+    [Arguments("Swagger/2.0", "array", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("Swagger/2.0", "map", ApiOperationResolutionStatus.Invalid, "/additionalProperties/$schema")]
+    public async Task LegacySchemaTraversalUsesOnlyNativeSchemaPositionsAndPreservesRecursion(
+        string format, string shape, ApiOperationResolutionStatus status, string? expectedSuffix)
+    {
+        var swagger = format == "Swagger/2.0";
+        var schema = JsonNode.Parse(shape switch
+        {
+            "recursive" => """
+                {"properties":{"node":{"$ref":"#/x-node"}},
+                "example":{"$schema":false,"properties":{"value":true},"$ref":"https://must-not-load.test/data"}}
+                """,
+            "property" => """{"properties":{"a/b":{"$schema":"urn:foreign"}}}""",
+            "oneOf" => """{"oneOf":[{"$schema":"urn:foreign"},{"type":"object"}]}""",
+            "array" => """{"type":"array","items":[{"type":"string"},{"type":"integer"}]}""",
+            _ => """{"additionalProperties":{"$schema":"urn:foreign"}}"""
+        });
+        var response = new JsonObject { ["description"] = "OK" };
+        if (swagger) { response["schema"] = schema; }
+        else { response["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = schema } }; }
+        var entry = new JsonObject
+        {
+            [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
+            ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = new JsonObject
+            {
+                ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = response }
+            } } },
+            ["x-node"] = JsonNode.Parse("""{"properties":{"child":{"$ref":"#/x-node"}},"additionalProperties":false}""")
+        };
+        var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (_, _) => throw new InvalidOperationException("Nested schema validation must not retrieve URLs."));
+        await Assert.That(result.Status).IsEqualTo(status);
+        if (expectedSuffix is not null)
+        {
+            var schemaPath = swagger ? "/schema" : "/content/application~1json/schema";
+            await Assert.That(result.Diagnostic!.Path).IsEqualTo("$/paths/~1source/get/responses/200" + schemaPath + expectedSuffix);
+            await Assert.That(result.Diagnostic.Code).IsEqualTo(shape == "array" ? "document.schema_reference" : "document.schema_dialect");
         }
     }
 
@@ -431,6 +1245,990 @@ public class ApiOperationReferenceTests
                     JsonNode.Parse(result.Operation.GetRawText()))).IsTrue();
                 await Assert.That(ApiOperationDocumentResolver.Capabilities.SupportsApiDocumentValidation).IsFalse();
             }
+        }
+    }
+
+    [Test]
+    [Arguments("\"openapi\":\"3.1.1\",", "\"relative/dialect\"", false)]
+    [Arguments("\"openapi\":\"3.1.1\",", "null", false)]
+    [Arguments("\"openapi\":\"3.1.1\",", "\"urn:vendor:dialect\"", true)]
+    [Arguments("", "\"relative/dialect\"", true)]
+    public async Task ReachedOpenApi31DocumentChecksItsDialectWithoutAcquiringIt(
+        string version, string dialect, bool accepted)
+    {
+        const string entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"$ref":"response.json#/components/responses/Ok"}
+            }}}}}
+            """;
+        var dependency = "{" + version + "\"jsonSchemaDialect\":" + dialect +
+            ""","info":{"title":"Secondary","version":"1"},"components":{"responses":{"Ok":{"description":"OK"}}}}""";
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"), resolveReference: (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(dependency));
+            });
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/response.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(accepted ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
+        if (!accepted)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_dialect");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/jsonSchemaDialect");
+        }
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.1", "\"openapi\":\"3.1.1\",", null)]
+    [Arguments("OpenAPI/3.1", "\"openapi\":\"3.0.4\",", "openapi")]
+    [Arguments("OpenAPI/3.0", "\"openapi\":false,", "openapi")]
+    [Arguments("OpenAPI/3.0", "\"swagger\":\"2.0\",", "openapi")]
+    [Arguments("Swagger/2.0", "\"swagger\":\"2.0\",", null)]
+    [Arguments("Swagger/2.0", "\"openapi\":\"3.1.1\",", "swagger")]
+    [Arguments("OpenAPI/3.1", "\"openapi\":\"3.1.1\",\"swagger\":\"2.0\",", "conflict")]
+    [Arguments("Swagger/2.0", "\"openapi\":\"3.1.1\",\"swagger\":\"2.0\",", "conflict")]
+    [Arguments("OpenAPI/3.1", "", null)]
+    public async Task ReachedHttpDescriptionsMustMatchTheSelectedNativeVersion(string format, string declaration, string? error)
+    {
+        var entryVersion = format switch
+        {
+            "Swagger/2.0" => "\"swagger\":\"2.0\",",
+            "OpenAPI/3.0" => "\"openapi\":\"3.0.4\",",
+            _ => "\"openapi\":\"3.1.1\","
+        };
+        var entry = "{" + entryVersion + """
+            "paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"$ref":"response.json#/result"}}}}}}
+            """;
+        var dependency = "{" + declaration + """
+            "info":{"title":"Secondary","version":"1"},"result":{"description":"OK"}}
+            """;
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"), resolveReference: (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(dependency));
+            });
+        await Assert.That(calls.SequenceEqual(["https://allowed.test/response.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(error is null ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (error is not null)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(error == "conflict"
+                ? "document.version_conflict" : "document." + error + "_version");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(error == "conflict" ? "$" : "$/" + error);
+        }
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.1")]
+    [Arguments("Swagger/2.0")]
+    public async Task HttpDescriptionsCannotDeclareBothNativeVersions(string format)
+    {
+        var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+            """
+            {"openapi":"3.1.1","swagger":"2.0","paths":{"/":{"get":{"operationId":"Target",
+              "responses":{"200":{"description":"OK"}}}}}}
+            """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (_, _) => throw new InvalidOperationException("A conflicting entry must not dispatch retrieval."));
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.version_conflict");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$");
+    }
+
+    [Test]
+    [Arguments("2.0", true)]
+    [Arguments("1.2", false)]
+    public async Task SwaggerDefinitionOnlyDependenciesHonorTheirDeclaredVersion(string version, bool accepted)
+    {
+        var result = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync("Swagger/2.0", "application/json",
+            """
+            {"swagger":"2.0","paths":{"/":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","schema":{"$ref":"types.json#/definitions/Value"}}}}}}}
+            """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"), (uri, _) =>
+            {
+                if (uri != "https://allowed.test/types.json") { throw new InvalidOperationException("Unexpected dependency."); }
+                var body = $$$$"""{"swagger":"{{{{version}}}}","definitions":{"Value":{"type":"string"}}}""";
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(
+                    new(System.Text.Encoding.UTF8.GetBytes(body), "application/json"));
+            });
+        await Assert.That(result.Status).IsEqualTo(accepted ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (!accepted)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.swagger_version");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/swagger");
+        }
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.1", """{"$schema":"relative/dialect"}""", "$schema", "document.schema_dialect")]
+    [Arguments("OpenAPI/3.1", """{"$schema":"urn:vendor:dialect"}""", null, null)]
+    [Arguments("OpenAPI/3.1", "false", null, null)]
+    [Arguments("OpenAPI/3.1", """{"$dynamicRef":5}""", "$dynamicRef", "document.schema_reference")]
+    [Arguments("OpenAPI/3.1", """{"$id":"types.json#node"}""", "$id", "document.schema_reference")]
+    [Arguments("OpenAPI/3.1", """{"$defs":{"local":{"$ref":true}}}""", "$defs/local/$ref", "document.schema_reference")]
+    [Arguments("OpenAPI/3.1", """{"$id":"types.json#","$dynamicRef":"https://must-not-load.test/schema#node"}""", null, null)]
+    [Arguments("OpenAPI/3.0", """{"$schema":"urn:vendor:dialect"}""", "$schema", "document.schema_dialect")]
+    [Arguments("Swagger/2.0", """{"$schema":"urn:vendor:dialect"}""", "$schema", "document.schema_dialect")]
+    [Arguments("Swagger/2.0", """{"$ref":"bad%zz"}""", "$ref", "document.schema_reference")]
+    [Arguments("OpenAPI/3.0", """{"$ref":"https://must-not-load.test/schema#named"}""", "$ref", "document.schema_reference")]
+    [Arguments("Swagger/2.0", """{"$ref":"https://must-not-load.test/schema#%2Fname%7E2"}""", "$ref", "document.schema_reference")]
+    [Arguments("Swagger/2.0", """{"$ref":"https://must-not-load.test/schema#%2Fname%7E1%252F"}""", null, null)]
+    [Arguments("OpenAPI/3.0", """{"$ref":"https://must-not-load.test/schema","$schema":false}""", null, null)]
+    public async Task ReusableSchemaDeclarationsCheckDialectAndReferencesWithoutAcquisition(
+        string format, string schema, string? member, string? diagnostic)
+    {
+        var swagger = format == "Swagger/2.0";
+        var root = JsonNode.Parse("""{"paths":{"/source":{"get":{"operationId":"Target","responses":{"200":{"description":"OK"}}}}}}""")!;
+        var entries = new JsonObject { ["Unused"] = JsonNode.Parse(schema) };
+        if (swagger)
+        {
+            root["swagger"] = "2.0";
+            root["definitions"] = entries;
+        }
+        else
+        {
+            root["openapi"] = format == "OpenAPI/3.1" ? "3.1.1" : "3.0.4";
+            root["components"] = new JsonObject { ["schemas"] = entries };
+        }
+        foreach (var selector in new[] { "operations/Target", "/paths/~1source/get" })
+        {
+            var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+                System.Text.Encoding.UTF8.GetBytes(root.ToJsonString()),
+                ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector),
+                resolveReference: (_, _) => throw new InvalidOperationException("Unused schemas do not trigger acquisition."));
+            await Assert.That(result.Status).IsEqualTo(member is null ? ApiOperationResolutionStatus.Selected :
+                ApiOperationResolutionStatus.Invalid);
+            if (member is not null)
+            {
+                await Assert.That(result.Diagnostic!.Code).IsEqualTo(diagnostic);
+                await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                    (swagger ? "$/definitions/Unused/" : "$/components/schemas/Unused/") + member);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("", """{"$ref":"./bad%zz"}""", "$ref")]
+    [Arguments("", """{"$ref":"#node","$dynamicRef":false}""", "$dynamicRef")]
+    [Arguments("", """{"$ref":"https://must-not-load.test/types.json#node","$dynamicRef":"#node"}""", null)]
+    [Arguments("", """{"properties":{"a/b":{"prefixItems":[true,{"$dynamicRef":5}]}}}""", "properties/a~1b/prefixItems/1/$dynamicRef")]
+    [Arguments("", """{"items":[{"$ref":"#item"}]}""", "items")]
+    [Arguments("", """{"items":{"$id":"vendor.json","$schema":"urn:vendor:dialect","properties":{"a":{"$ref":false}}}}""", null)]
+    [Arguments("", """{"items":{"$id":"vendor.json#section","$schema":"urn:vendor:dialect"}}""", "items/$id")]
+    [Arguments("", """{"items":{"$id":"vendor%zz.json","$schema":"urn:vendor:dialect"}}""", "items/$id")]
+    [Arguments("", """{"items":{"$id":false,"$schema":"urn:vendor:dialect"}}""", "items/$id")]
+    [Arguments("", """{"items":{"$schema":"relative/dialect"}}""", "items/$schema")]
+    [Arguments("", """{"items":{"$schema":"https://json-schema.org/draft/2020-12/schema"}}""", "items/$schema")]
+    [Arguments("", """{"$defs":{"node":{"$anchor":"_node.1","$dynamicAnchor":"dynamic-node"}},"$ref":"#_node.1"}""", null)]
+    [Arguments("", """{"$anchor":"node","items":{"$dynamicAnchor":"node"}}""", "items/$dynamicAnchor")]
+    [Arguments("", """{"$anchor":"node","items":{"$id":"#","$anchor":"node"}}""", "items/$anchor")]
+    [Arguments("", """{"$anchor":"node","items":{"$id":"child","$dynamicAnchor":"node"}}""", null)]
+    [Arguments("", """{"$anchor":"node","items":{"$id":"child","$anchor":"node","not":{"$anchor":"node"}}}""", "items/not/$anchor")]
+    [Arguments("", """{"$id":"./models","$ref":"#%6Eode","$defs":{"target":{"$dynamicAnchor":"node"}}}""", null)]
+    [Arguments("", """{"$id":"models","$dynamicRef":"#%6Eode","$defs":{"target":{"$dynamicAnchor":"node"}}}""", null)]
+    [Arguments("", """{"$id":"models","$dynamicRef":"#node","$defs":{"target":{"$anchor":"node"}}}""", null)]
+    [Arguments("", """{"$id":"models","$dynamicRef":"#node","$defs":{"target":{"$id":"child","$dynamicAnchor":"node"}}}""", "$dynamicRef")]
+    [Arguments("", """{"$id":"models","$dynamicRef":"#/$defs/Node","$defs":{"Node":false}}""", null)]
+    [Arguments("", """{"$id":"models","$dynamicRef":"#/$defs/Missing","$defs":{"Node":false}}""", "$dynamicRef")]
+    [Arguments("", """{"$id":"./models","$ref":"#Node","$defs":{"target":{"$anchor":"node"}}}""", "$ref")]
+    [Arguments("", """{"$id":"./models","$ref":"#node","$defs":{"target":{"$id":"child","$anchor":"node"}}}""", "$ref")]
+    [Arguments("", """{"$anchor":"node","items":{"$id":"child","$ref":"#node"}}""", "items/$ref")]
+    [Arguments("", """{"$ref":"#crossComponent"}""", null)]
+    [Arguments("", """{"$id":"models","$defs":{"a/b~":false},"items":{"$ref":"#%2F$defs%2Fa~1b~0"}}""", null)]
+    [Arguments("", """{"$id":"models","title":"not a schema","$ref":"#/title"}""", "$ref")]
+    [Arguments("", """{"$id":"models","examples":[{"type":"string"}],"$ref":"#/examples/0"}""", "$ref")]
+    [Arguments("", """{"$id":"models","x-provider":{"type":"number"},"$dynamicRef":"#/x-provider"}""", "$dynamicRef")]
+    [Arguments("", """{"$id":"models","$defs":{"x-provider":{"type":"number"}},"$ref":"#/$defs/x-provider"}""", null)]
+    [Arguments("", """{"$ref":"urn:schemas:child#/examples/0","$defs":{"child":{"$id":"urn:schemas:child","examples":[true]}}}""", "$ref")]
+    [Arguments("", """{"$id":"models","allOf":[true],"$ref":"#/allOf/00"}""", "$ref")]
+    [Arguments("", """{"$id":"models","$defs":{"top":true},"items":{"$id":"child","$ref":"#/$defs/top"}}""", "items/$ref")]
+    [Arguments("", """{"$id":"models","$defs":{"top":true},"items":{"$id":"#","$ref":"#/$defs/top"}}""", null)]
+    [Arguments("", """{"$ref":"urn:schemas:child#node","$defs":{"child":{"$id":"urn:schemas:child#","$anchor":"node"}}}""", null)]
+    [Arguments("", """{"$ref":"urn:schemas:child#missing","$defs":{"child":{"$id":"urn:schemas:child","$anchor":"node"}}}""", "$ref")]
+    [Arguments("", """{"$dynamicRef":"urn:schemas:child#/$defs/Missing","$defs":{"child":{"$id":"urn:schemas:child"}}}""", "$dynamicRef")]
+    [Arguments("", """{"$ref":"urn:schemas:unknown#missing","$defs":{"child":{"$id":"urn:schemas:child"}}}""", null)]
+    [Arguments("", """{"$id":"urn:schemas:child","items":{"$id":"urn:schemas:child#"}}""", "items/$id")]
+    [Arguments("", """{"$id":"https://schema.test/base/root","$ref":"./child#node","$defs":{"child":{"$id":"child","$anchor":"node"}}}""", null)]
+    [Arguments("", """{"$id":"https://schema.test/base/root","$ref":"./child#missing","$defs":{"child":{"$id":"child","$anchor":"node"}}}""", "$ref")]
+    [Arguments("", """{"$id":"https://schema.test/base/root","$defs":{"child":{"$id":"nested/child","$ref":"../root#missing"}}}""", "$defs/child/$ref")]
+    [Arguments("", """{"$id":"https://schema.test/base/root","items":{"$id":"./root#"}}""", "items/$id")]
+    [Arguments("", """{"$id":"HTTPS://SCHEMA.TEST:443/base/root","items":{"$id":"./root#"}}""", "items/$id")]
+    [Arguments("", """{"$ref":"https://SCHEMA.TEST:443/child#missing","$defs":{"child":{"$id":"https://schema.test/child"}}}""", "$ref")]
+    [Arguments("", """{"$ref":"https://schema.test/a/b#missing","$defs":{"child":{"$id":"https://schema.test/a%2Fb"}}}""", null)]
+    [Arguments("", """{"$id":"https://0177.0.0.1/root","$ref":"child#missing","$defs":{"child":{"$id":"https://127.0.0.1/child"}}}""", null)]
+    [Arguments("", """{"$defs":{"node":{"$anchor":"node:variant"}}}""", "$defs/node/$anchor")]
+    [Arguments("", """{"items":{"$dynamicAnchor":false}}""", "items/$dynamicAnchor")]
+    [Arguments("", """{"$id":"schema.json","$defs":{"a/b%7E2":true},"items":{"$ref":"#%2F$defs%2Fa~1b%257E2"}}""", null)]
+    [Arguments("", """{"items":{"$ref":"#%2F$defs%2Fa%7E2"}}""", "items/$ref")]
+    [Arguments("", """{"items":{"$dynamicRef":"types.json#/%FF"}}""", "items/$dynamicRef")]
+    [Arguments("", """{"properties":{"entry":{"type":["string","null"],"required":[],"dependentRequired":{"x":[]}}}}""", null)]
+    [Arguments("", """{"properties":{"entry":{"type":["string","string"]}}}""", "properties/entry/type")]
+    [Arguments("", """{"items":{"type":"file"}}""", "items/type")]
+    [Arguments("", """{"required":["name","name"]}""", "required")]
+    [Arguments("", """{"dependentRequired":{"a/b":[true]}}""", "dependentRequired/a~1b")]
+    [Arguments("", """{"dependencies":{"name":["kind"],"count":{"$ref":"./types.json#number"},"nullable":false}}""", null)]
+    [Arguments("", """{"dependencies":{"a/b":["name","name"]}}""", "dependencies/a~1b")]
+    [Arguments("", """{"dependencies":{"name":{"$ref":true}}}""", "dependencies/name/$ref")]
+    [Arguments("", """{"$schema":"https://json-schema.org/draft/2020-12/schema","dependencies":{"name":1}}""", "dependencies/name")]
+    [Arguments("", """{"$vocabulary":{"https://must-not-load.test/custom":true,"urn:optional":false}}""", null)]
+    [Arguments("", """{"$vocabulary":{"relative/vocabulary":true}}""", "$vocabulary/relative~1vocabulary")]
+    [Arguments("", """{"$vocabulary":{"urn:custom":"true"}}""", "$vocabulary/urn:custom")]
+    [Arguments("", """{"items":{"$id":"resource","$vocabulary":{"urn:custom":true}}}""", "items/$vocabulary")]
+    [Arguments("", """{"$recursiveAnchor":"_retained","$recursiveRef":"#_retained"}""", null)]
+    [Arguments("", """{"$recursiveAnchor":true}""", "$recursiveAnchor")]
+    [Arguments("", """{"$recursiveRef":"./bad%zz"}""", "$recursiveRef")]
+    [Arguments("", """{"items":{"exclusiveMinimum":0,"multipleOf":0.001,"minLength":1e1,"minContains":-0,"examples":[false],"enum":[]}}""", null)]
+    [Arguments("", """{"items":{"exclusiveMinimum":true}}""", "items/exclusiveMinimum")]
+    [Arguments("", """{"items":{"multipleOf":0}}""", "items/multipleOf")]
+    [Arguments("", """{"items":{"minContains":1.5}}""", "items/minContains")]
+    [Arguments("", """{"items":{"uniqueItems":"true"}}""", "items/uniqueItems")]
+    [Arguments("", """{"items":{"examples":{"one":true}}}""", "items/examples")]
+    [Arguments("", """{"properties":{"entry":{"xml":{"namespace":"urn:sample:xml"},"externalDocs":{"url":"./docs"},"discriminator":{"propertyName":"kind","mapping":{"a":"./models.json#/Cat"}}}}}""", null)]
+    [Arguments("", """{"properties":{"entry":{"xml":{"namespace":"relative/namespace"}}}}""", "properties/entry/xml/namespace")]
+    [Arguments("", """{"externalDocs":false}""", "externalDocs")]
+    [Arguments("", """{"discriminator":{"propertyName":"kind","mapping":{"cat":"./%zz"}}}""", "discriminator/mapping/cat")]
+    [Arguments("", """{"$schema":"https://json-schema.org/draft/2020-12/schema","xml":false,"externalDocs":0,"discriminator":1}""", null)]
+    [Arguments("", """{"examples":[{"$ref":false}],"x-provider":{"properties":{"a":{"$id":5}}}}""", null)]
+    [Arguments("\"jsonSchemaDialect\":\"urn:vendor:dialect\",", """{"$ref":true}""", null)]
+    [Arguments("\"jsonSchemaDialect\":\"urn:vendor:dialect\",", """{"$schema":"https://json-schema.org/draft/2020-12/schema#","$ref":true}""", "$ref")]
+    public async Task ReachedOpenApi31SchemasCheckCoreReferencesOnlyForKnownDialects(string documentDialect,
+        string schema, string? member)
+    {
+        var entry = "{" + documentDialect + """
+            "openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}
+            }}}}}
+            """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+        foreach (var selector in new[] { "operations/Target", "/paths/~1source/get" })
+        {
+            var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+                System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector),
+                resolveReference: (_, _) => throw new InvalidOperationException("Schema references must not trigger acquisition."));
+            await Assert.That(result.Status).IsEqualTo(member is null ? ApiOperationResolutionStatus.Selected :
+                ApiOperationResolutionStatus.Invalid);
+            if (member is not null)
+            {
+                var code = member switch
+                {
+                    "properties/entry/type" or "items/type" or "required" or "dependentRequired/a~1b" or "dependencies/a~1b" or
+                    "$vocabulary/relative~1vocabulary" or "$vocabulary/urn:custom" or "items/$vocabulary" or
+                    "items/exclusiveMinimum" or "items/multipleOf" or "items/minContains" or
+                    "items/uniqueItems" or "items/examples" or "properties/entry/xml/namespace" or
+                    "externalDocs" or "discriminator/mapping/cat" => "document.schema_keyword",
+                    "items/$schema" => "document.schema_dialect",
+                    _ => "document.schema_reference"
+                };
+                await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+                await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                    "$/paths/~1source/get/responses/200/content/application~1json/schema/" + member);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("#/components/schemas/Enabled", "", true)]
+    [Arguments("#%2Fcomponents%2Fschemas%2FTarget", "", true)]
+    [Arguments("#/components/schemas/Missing", "", false)]
+    [Arguments("#/components/schemas/Target/title", "", false)]
+    [Arguments("#/components/schemas/Target/examples/0", "", false)]
+    [Arguments("#/components/schemas/Target/$defs/Actual", "", true)]
+    [Arguments("#/components/schemas/Enabled", "\"$id\":\"schema.json\",", false)]
+    [Arguments("./other.json#/components/schemas/Missing", "", true)]
+    [Arguments("#/paths/~1source/get/responses/200/content/application~1json/schema", "", true)]
+    [Arguments("#/paths/~1missing/get", "", false)]
+    [Arguments("#/paths/~1source/get/operationId", "", false)]
+    [Arguments("https://ALLOWED.test:443/api.json#/components/schemas/Enabled", "", true)]
+    [Arguments("https://ALLOWED.test:443/api.json#/components/schemas/Target/examples/0", "", false)]
+    [Arguments("./api.json#/components/schemas/Target/$defs/Actual", "", true)]
+    [Arguments("./api.json#/$defs/Actual", "\"$id\":\"./api.json\",\"$defs\":{\"Actual\":true},", true)]
+    [Arguments("./api.json#/components/schemas/Enabled", "\"$id\":\"./api.json\",", false)]
+    [Arguments("./api.json#/components/schemas/Missing", "", false)]
+    [Arguments("./api.json#/components/schemas/Missing", "\"$id\":\"nested/schema.json\",", true)]
+    public async Task ReachedOpenApi31SchemaChecksLocalDocumentPointerWithoutFetching(string reference,
+        string schemaId, bool accepted)
+    {
+        var entry = """
+            {"openapi":"3.1.1","components":{"schemas":{"Enabled":true,"Target":{
+              "title":"Target","examples":[{"type":"string"}],"$defs":{"Actual":true}}}},
+              "paths":{"/source":{"get":{"operationId":"Target","responses":{
+                "200":{"description":"OK","content":{"application/json":{"schema":{SCHEMA_ID"$ref":"REFERENCE"}}}}
+              }}}}}
+            """.Replace("SCHEMA_ID", schemaId, StringComparison.Ordinal)
+                .Replace("REFERENCE", reference, StringComparison.Ordinal);
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"),
+            resolveReference: (_, _) => throw new InvalidOperationException("Schema references must not trigger acquisition."));
+
+        await Assert.That(result.Status).IsEqualTo(accepted ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (!accepted)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                "$/paths/~1source/get/responses/200/content/application~1json/schema/$ref");
+        }
+    }
+
+    [Test]
+    [Arguments("#/components/schemas/B", """{"type":true}""", "$/components/schemas/B/type")]
+    [Arguments("#/components/schemas/B", """{"$ref":"#/components/schemas/A"}""", null)]
+    [Arguments("#/components/schemas/B", """{"$schema":"urn:vendor:dialect","type":true}""", null)]
+    [Arguments("#/components/schemas/B", """{"$ref":"#/components/schemas/Missing"}""", "$/components/schemas/B/$ref")]
+    [Arguments("#/components/schemas/B/$defs/Leaf", """{"$defs":{"Leaf":{"type":true}}}""", "$/components/schemas/B/$defs/Leaf/type")]
+    [Arguments("#/components/schemas/B/$defs/Leaf", """{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"Leaf":{"xml":false}}}""", null)]
+    [Arguments("#/components/schemas/B/$defs/Leaf", """{"$id":"schema.json","$defs":{"Leaf":{"$ref":"#/$defs/Root"},"Root":true}}""", null)]
+    [Arguments("#/components/schemas/B/examples/0", """{"examples":[{"type":"string"}]}""",
+        "$/components/schemas/A/$ref")]
+    [Arguments("./response.json#/components/schemas/B/$defs/Leaf", """{"$defs":{"Leaf":false}}""", null)]
+    [Arguments("https://ALLOWED.test:443/response.json#/components/schemas/B/examples/0", """{"examples":[{}]}""",
+        "$/components/schemas/A/$ref")]
+    [Arguments("./response.json#/components/schemas/B", """{"$ref":"./response.json#/components/schemas/Unused"}""",
+        "$/components/schemas/Unused/type")]
+    [Arguments("./response.json#/components/schemas/B", """{"$ref":"./response.json#/components/schemas/A"}""", null)]
+    public async Task ReachedOpenApi31ComponentReferencesValidateReferencedRootsOnce(
+        string reference, string second, string? failurePath)
+    {
+        const string entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"$ref":"response.json#/result"}
+            }}}}}
+            """;
+        var response = """
+            {"openapi":"3.1.1","components":{"schemas":{
+              "A":{"$ref":"REFERENCE"},"B":SECOND,"Unused":{"type":true}
+            }},"result":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/A"}}}}}
+            """.Replace("REFERENCE", reference, StringComparison.Ordinal)
+                .Replace("SECOND", second, StringComparison.Ordinal);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"), resolveReference: (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(response));
+            });
+
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/response.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(failurePath is null ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (failurePath is not null)
+        {
+            await Assert.That(result.Diagnostic!.Path).IsEqualTo(failurePath);
+        }
+    }
+
+    [Test]
+    [Arguments("""{"$ref":"urn:schemas:b#node"}""", """{"$id":"urn:schemas:b","$anchor":"node"}""", null)]
+    [Arguments("""{"$ref":"urn:schemas:b#missing"}""", """{"$id":"urn:schemas:b","$anchor":"node"}""", "$/components/schemas/A/$ref")]
+    [Arguments("""{"$id":"https://SCHEMA.test:443/root"}""", """{"$id":"https://schema.test/root#"}""", "$/components/schemas/B/$id")]
+    [Arguments("""{"$ref":"./child#missing"}""", """{"$id":"child","$anchor":"node"}""", "$/components/schemas/A/$ref")]
+    public async Task OpenApi31PrimaryComponentsShareReachedSchemaResourceIds(string first, string second, string? failurePath)
+    {
+        var entry = """
+            {"openapi":"3.1.1","components":{"schemas":{"A":FIRST,"B":SECOND}},
+              "paths":{"/source":{"get":{"operationId":"Target","responses":{"200":{"description":"OK"}}}}}}
+            """.Replace("FIRST", first, StringComparison.Ordinal).Replace("SECOND", second, StringComparison.Ordinal);
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"),
+            resolveReference: (_, _) => throw new InvalidOperationException("Schema references must not trigger acquisition."));
+
+        await Assert.That(result.Status).IsEqualTo(failurePath is null ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (failurePath is not null)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(failurePath);
+        }
+    }
+
+    [Test]
+    [Arguments("""{"$ref":"urn:schemas:component#node"}""", null)]
+    [Arguments("""{"$ref":"urn:schemas:component#missing"}""", "$ref")]
+    [Arguments("""{"$id":"urn:schemas:component#"}""", "$id")]
+    public async Task ReachedOpenApi31OperationSchemasReuseThePrimaryComponentResourceIndex(string schema, string? invalidMember)
+    {
+        var entry = """
+            {"openapi":"3.1.1","components":{"schemas":{"Component":{"$id":"urn:schemas:component","$anchor":"node"}}},
+              "paths":{"/source":{"get":{"operationId":"Target","responses":{
+                "200":{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}
+              }}}}}
+            """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (_, _) => throw new InvalidOperationException("Schema references must not trigger acquisition."));
+
+        await Assert.That(result.Status).IsEqualTo(invalidMember is null ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (invalidMember is not null)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                "$/paths/~1source/get/responses/200/content/application~1json/schema/" + invalidMember);
+        }
+    }
+
+    [Test]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    public async Task ReachedOpenApi31SchemaReferencesAreCheckedWhenTheTargetIdIsDiscoveredLater(
+        bool fromComponent, bool targetDeclaresAnchor)
+    {
+        const string reference = """{"$ref":"urn:schemas:later#node"}""";
+        var target = targetDeclaresAnchor ? """{"$id":"urn:schemas:later","$anchor":"node"}""" :
+            """{"$id":"urn:schemas:later"}""";
+        static string Response(string schema) =>
+            """{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}"""
+                .Replace("SCHEMA", schema, StringComparison.Ordinal);
+        var components = fromComponent ? "\"components\":{\"schemas\":{\"Source\":" + reference + "}}," : "";
+        var responses = (fromComponent ? "" : "\"200\":" + Response(reference) + ",") +
+            "\"201\":" + Response(target);
+        var entry = """
+            {"openapi":"3.1.1",COMPONENTS"paths":{"/source":{"get":{"operationId":"Target","responses":{RESPONSES}}}}}
+            """.Replace("COMPONENTS", components, StringComparison.Ordinal).Replace("RESPONSES", responses, StringComparison.Ordinal);
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (_, _) => throw new InvalidOperationException("Schema references must not trigger acquisition."));
+
+        await Assert.That(result.Status).IsEqualTo(targetDeclaresAnchor ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (!targetDeclaresAnchor)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(fromComponent ? "$/components/schemas/Source/$ref" :
+                "$/paths/~1source/get/responses/200/content/application~1json/schema/$ref");
+        }
+    }
+
+    [Test]
+    [Arguments("""{"$ref":"urn:schemas:shared#node"}""", """{"$id":"urn:schemas:shared","$anchor":"node"}""", null)]
+    [Arguments("""{"$ref":"urn:schemas:shared#node"}""", """{"$id":"urn:schemas:shared"}""", "$ref")]
+    [Arguments("""{"$id":"urn:schemas:shared"}""", """{"$id":"urn:schemas:shared"}""", "$id")]
+    public async Task ReachedOpenApi31SchemasShareIdsAcrossAlreadyAcquiredDocuments(
+        string firstSchema, string secondSchema, string? invalidMember)
+    {
+        const string entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"$ref":"first.json#/result"},"201":{"$ref":"second.json#/result"}
+            }}}}}
+            """;
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"), resolveReference: (uri, _) =>
+            {
+                requests.Add(uri);
+                var schema = uri switch
+                {
+                    "https://allowed.test/first.json" => firstSchema,
+                    "https://allowed.test/second.json" => secondSchema,
+                    _ => throw new InvalidOperationException("Schema references must not trigger acquisition.")
+                };
+                var response = """
+                    {"result":{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}}
+                    """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(response));
+            });
+
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/first.json", "https://allowed.test/second.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(invalidMember is null ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (invalidMember is not null)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/result/content/application~1json/schema/" + invalidMember);
+        }
+    }
+
+    [Test]
+    [Arguments("node", "")]
+    [Arguments("/$defs/value", "")]
+    [Arguments("", "")]
+    [Arguments("missing", "document.schema_reference")]
+    [Arguments("node", "dependency.denied")]
+    [Arguments("node", "dependency.unresolved")]
+    [Arguments("node", "document.schema_dialect")]
+    [Arguments("node", "dependency.effective_uri")]
+    public async Task OptInOpenApi31SchemaReferencesAcquireOnlyThroughTheSuppliedResolver(string fragment, string failureCode)
+    {
+        var entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"schema.jsonFRAGMENT"}}}}
+            }}}}}
+            """.Replace("FRAGMENT", fragment.Length == 0 ? "" : "#" + fragment, StringComparison.Ordinal);
+        const string schema = """
+            {"$schema":"https://json-schema.org/draft/2020-12/schema","$anchor":"node",
+             "$defs":{"value":{"$ref":"child.json#child"}}}
+            """;
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"), (uri, _) =>
+            {
+                requests.Add(uri);
+                if (failureCode == "dependency.denied") { throw new UnauthorizedAccessException(); }
+                if (failureCode == "dependency.unresolved") { return ValueTask.FromResult<ApiOperationDependencyDocument?>(null); }
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
+                {
+                    "https://allowed.test/schema.json" => new(System.Text.Encoding.UTF8.GetBytes(failureCode == "document.schema_dialect"
+                        ? """{"$schema":"urn:vendor:dialect","$anchor":"node"}""" : schema), "application/schema+json")
+                    {
+                        EffectiveUri = failureCode == "dependency.effective_uri"
+                            ? "https://allowed.test/retained/%2e%2e/schema.json"
+                            : "https://allowed.test/retained/schema.json"
+                    },
+                    "https://allowed.test/retained/child.json" => new(
+                        """{"$anchor":"child","$ref":"../schema.json#node"}"""u8.ToArray(), "application/schema+json"),
+                    _ => throw new InvalidOperationException("Unexpected schema acquisition: " + uri)
+                });
+            });
+
+        await Assert.That(requests.SequenceEqual(failureCode.Length == 0
+            ? ["https://allowed.test/schema.json", "https://allowed.test/retained/child.json"]
+            : ["https://allowed.test/schema.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(failureCode switch
+        {
+            "" => ApiOperationResolutionStatus.Selected,
+            "dependency.denied" => ApiOperationResolutionStatus.Denied,
+            "dependency.unresolved" or "dependency.effective_uri" => ApiOperationResolutionStatus.Indeterminate,
+            "document.schema_dialect" => ApiOperationResolutionStatus.Unsupported,
+            _ => ApiOperationResolutionStatus.Invalid
+        });
+        if (failureCode.Length != 0) { await Assert.That(result.Diagnostic!.Code).IsEqualTo(failureCode); }
+    }
+
+    [Test]
+    [Arguments("/examples/0", """{"examples":[{"type":"string"}]}""", "document.schema_reference")]
+    [Arguments("/$defs/value", """{"$defs":{"value":false}}""", null)]
+    [Arguments("/$defs/child/$defs/value", """{"$defs":{"child":{"$id":"child","$defs":{"value":false}}}}""", null)]
+    [Arguments("/$defs/child/$defs/value", """{"$defs":{"child":{"$id":"child","$schema":"urn:vendor:dialect","$defs":{"value":false}}}}""",
+        "document.schema_dialect")]
+    [Arguments("/$defs/child", """{"$defs":{"child":{"$id":"child","$schema":"urn:vendor:dialect"}}}""", "document.schema_dialect")]
+    [Arguments("", """{"$ref":"child#node","$defs":{"child":{"$id":"child","$schema":"urn:vendor:dialect","$anchor":"node"}}}""",
+        "document.schema_dialect")]
+    [Arguments("", """{"$ref":"child","$defs":{"child":{"$id":"child","$schema":"urn:vendor:dialect"}}}""", "document.schema_dialect")]
+    [Arguments("", """{"$defs":{"unused":{"$id":"child","$schema":"urn:vendor:dialect"}}}""", null)]
+    [Arguments("", """{"$ref":"#/examples/0","examples":[{"type":"string"}]}""", "document.schema_reference")]
+    [Arguments("", """{"$ref":"#/$defs/value","$defs":{"value":false}}""", null)]
+    public async Task OptInOpenApi31StandalonePointersRequireDeclaredSchemaPositions(
+        string targetFragment, string schema, string? failureCode)
+    {
+        var entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"schema.json#POINTER"}}}}
+            }}}}}
+            """.Replace("POINTER", targetFragment, StringComparison.Ordinal);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"), (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
+                    System.Text.Encoding.UTF8.GetBytes(schema), "application/schema+json"));
+            });
+
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/schema.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(failureCode switch
+        {
+            null => ApiOperationResolutionStatus.Selected,
+            "document.schema_dialect" => ApiOperationResolutionStatus.Unsupported,
+            _ => ApiOperationResolutionStatus.Invalid
+        });
+        if (failureCode is not null) { await Assert.That(result.Diagnostic!.Code).IsEqualTo(failureCode); }
+    }
+
+    [Test]
+    [Arguments("#/components/schemas/Value", "urn:vendor:dialect", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("./api.json#/components/schemas/Value", "urn:vendor:dialect", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("#/components/schemas/Value", "https://json-schema.org/draft/2020-12/schema", ApiOperationResolutionStatus.Selected)]
+    public async Task OptInOpenApi31SchemaReferencesDoNotTreatLocalOpaqueComponentsAsResolved(string reference,
+        string dialect, ApiOperationResolutionStatus expected)
+    {
+        var entry = """
+            {"openapi":"3.1.1","components":{"schemas":{"Value":{"$schema":"DIALECT","type":"string"}}},
+              "paths":{"/source":{"get":{"operationId":"Target","responses":{
+                "200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"REFERENCE"}}}}
+              }}}}}
+            """.Replace("DIALECT", dialect, StringComparison.Ordinal)
+                .Replace("REFERENCE", reference, StringComparison.Ordinal);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(entry);
+        var selector = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target");
+        var uri = new Uri("https://allowed.test/api.json");
+        var ordinary = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json", bytes,
+            selector, documentUri: uri);
+        await Assert.That(ordinary.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            bytes, selector, uri, (_, _) => throw new InvalidOperationException("Local schemas must not be reacquired."));
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == ApiOperationResolutionStatus.Unsupported)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_dialect");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                "$/paths/~1source/get/responses/200/content/application~1json/schema/$ref");
+        }
+    }
+
+    [Test]
+    [Arguments("./opaque.json#node", """{"$id":"./opaque.json","$anchor":"node"}""", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("#/components/schemas/Value", "false", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("./opaque.json#node", """
+        {"$id":"./opaque.json","$schema":"https://json-schema.org/draft/2020-12/schema","$anchor":"node"}
+        """, ApiOperationResolutionStatus.Selected)]
+    public async Task OptInOpenApi31LocalTargetsInheritTheDocumentDialect(string reference, string target,
+        ApiOperationResolutionStatus expected)
+    {
+        var entry = """
+            {"openapi":"3.1.1","jsonSchemaDialect":"urn:vendor:dialect","components":{"schemas":{"Value":SCHEMA}},
+              "paths":{"/source":{"get":{"operationId":"Target","responses":{
+                "200":{"description":"OK","content":{"application/json":{"schema":{
+                  "$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"REFERENCE"}}}}
+              }}}}}
+            """.Replace("SCHEMA", target, StringComparison.Ordinal)
+                .Replace("REFERENCE", reference, StringComparison.Ordinal);
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"),
+            (_, _) => throw new InvalidOperationException("An indexed schema must not be reacquired."));
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == ApiOperationResolutionStatus.Unsupported)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_dialect");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                "$/paths/~1source/get/responses/200/content/application~1json/schema/$ref");
+        }
+    }
+
+    [Test]
+    [Arguments("", """{"$schema":"urn:vendor:dialect","$ref":"./child.json"}""", "/$schema")]
+    [Arguments("\"jsonSchemaDialect\":\"urn:vendor:dialect\",", """{"$ref":"./child.json"}""", "")]
+    [Arguments("\"jsonSchemaDialect\":\"urn:vendor:dialect\",", "false", "")]
+    [Arguments("", """{"$defs":{"unused":{"$id":"unused.json","$schema":"urn:vendor:dialect"}}}""", null)]
+    public async Task OptInOpenApi31RequiresSupportedDialectForTheSelectedSchemaRoot(string dialect, string schema,
+        string? unsupportedSuffix)
+    {
+        var entry = "{" + dialect + """
+            "openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}
+            }}}}}
+            """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(entry);
+        var reference = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target");
+        var uri = new Uri("https://allowed.test/api.json");
+        var ordinary = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            bytes, reference, documentUri: uri);
+        await Assert.That(ordinary.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            bytes, reference, uri, (_, _) => throw new InvalidOperationException("Opaque schema references must not be followed."));
+        await Assert.That(result.Status).IsEqualTo(unsupportedSuffix is null ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Unsupported);
+        if (unsupportedSuffix is not null)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_dialect");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(
+                "$/paths/~1source/get/responses/200/content/application~1json/schema" + unsupportedSuffix);
+        }
+    }
+
+    [Test]
+    [Arguments("/components/schemas/Value", """{"$ref":"./models.json#/components/schemas/Value"}""", null)]
+    [Arguments("/components/schemas/Value/$defs/leaf", """{"$defs":{"leaf":false}}""", null)]
+    [Arguments("/components/schemas/Value/examples/0", """{"examples":[{"type":"string"}]}""", ApiOperationResolutionStatus.Invalid)]
+    [Arguments("/components/schemas/Value", """{"$ref":"#/components/schemas/Value/examples/0","examples":[{}]}""",
+        ApiOperationResolutionStatus.Invalid)]
+    [Arguments("/components/schemas/Value/$defs/leaf", """{"$schema":"urn:vendor:dialect","$defs":{"leaf":false}}""",
+        ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("/components/schemas/Value", """{"$schema":"urn:vendor:dialect"}""", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("/components/schemas/Missing", "true", ApiOperationResolutionStatus.Invalid)]
+    [Arguments("/info", "true", ApiOperationResolutionStatus.Unsupported)]
+    [Arguments("/components/schemas/Value", """{"type":true}""", ApiOperationResolutionStatus.Invalid)]
+    public async Task OptInOpenApi31SchemaReferencesCanTargetAcquiredDescriptionComponents(
+        string targetFragment, string schema, ApiOperationResolutionStatus? expectedFailure)
+    {
+        var entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"models.json#POINTER"}}}}
+            }}}}}
+            """.Replace("POINTER", targetFragment, StringComparison.Ordinal);
+        var dependency = """
+            {"openapi":"3.1.1","info":{"title":"Schemas","version":"1"},"components":{"schemas":{"Value":SCHEMA}}}
+            """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/api.json"), (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
+                    System.Text.Encoding.UTF8.GetBytes(dependency), "application/json"));
+            });
+
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/models.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(expectedFailure ?? ApiOperationResolutionStatus.Selected);
+        if (expectedFailure is not null)
+        {
+            var expectedCode = schema == """{"type":true}""" ? "document.schema_keyword" :
+                schema.Contains("urn:vendor:dialect", StringComparison.Ordinal) ? "document.schema_dialect" :
+                "document.schema_reference";
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(expectedCode);
+        }
+    }
+
+    [Test]
+    [Arguments("schemas/%2e%2e/document.json", "https://allowed.test/api.json", "dependency.base_uri", ApiOperationResolutionStatus.Indeterminate)]
+    [Arguments("https://allowed.test/schemas/%2e%2e/document.json", "https://allowed.test/api.json", "dependency.unresolved",
+        ApiOperationResolutionStatus.Indeterminate)]
+    [Arguments("document.json", "https://allowed.test/schemas/%2e%2e/api.json", "dependency.base_uri",
+        ApiOperationResolutionStatus.Indeterminate)]
+    [Arguments("///document.json", "https://allowed.test/api.json", "dependency.base_uri", ApiOperationResolutionStatus.Indeterminate)]
+    [Arguments("https://user@allowed.test/document.json", "https://allowed.test/api.json", "dependency.uri",
+        ApiOperationResolutionStatus.Invalid)]
+    [Arguments("//user@allowed.test/document.json", "https://allowed.test/api.json", "dependency.uri",
+        ApiOperationResolutionStatus.Invalid)]
+    public async Task OptInOpenApi31DoesNotDispatchRewrittenOrCredentialBearingDependencyUris(
+        string reference, string sourceUri, string diagnostic, ApiOperationResolutionStatus expectedStatus)
+    {
+        var entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"REFERENCE"}}}}
+            }}}}}
+            """.Replace("REFERENCE", reference, StringComparison.Ordinal);
+        var result = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync("application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri(sourceUri), (_, _) => throw new InvalidOperationException("The rejected URI must not reach the resolver."));
+
+        await Assert.That(result.Status).IsEqualTo(expectedStatus);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(diagnostic);
+    }
+
+    [Test]
+    [Arguments("media", "https://allowed.test/root/child", false)]
+    [Arguments("component", "https://allowed.test/root/child", false)]
+    [Arguments("dependency", "https://allowed.test/retained/child", false)]
+    [Arguments("dependency", "https://allowed.test/root/child", true)]
+    public async Task ReachedOpenApi31RelativeSchemaIdsUseTheContainingDocumentRetrievalUri(
+        string location, string resource, bool accepted)
+    {
+        var schema = """
+            {"$ref":"RESOURCE#missing","$defs":{"child":{"$id":"child","$anchor":"node"}}}
+            """.Replace("RESOURCE", resource, StringComparison.Ordinal);
+        var response = """
+            {"description":"OK","content":{"application/json":{"schema":SCHEMA}}}
+            """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+        var entry = """
+            {"openapi":"3.1.1",COMPONENT"paths":{"/source":{"get":{"operationId":"Target","responses":{"200":RESPONSE}}}}}
+            """.Replace("COMPONENT", location == "component" ? "\"components\":{\"schemas\":{\"Test\":" + schema + "}}," : "",
+                StringComparison.Ordinal)
+                .Replace("RESPONSE", location switch
+                {
+                    "dependency" => """{"$ref":"response.json#/result"}""",
+                    "component" => """{"description":"OK"}""",
+                    _ => response
+                }, StringComparison.Ordinal);
+        var dependency = """{"openapi":"3.1.1","result":RESPONSE}""".Replace("RESPONSE", response, StringComparison.Ordinal);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveWithContentTypesAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            new Uri("https://allowed.test/root/api.json"), (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
+                    System.Text.Encoding.UTF8.GetBytes(dependency), "application/json")
+                {
+                    EffectiveUri = "https://allowed.test/retained/result.json"
+                });
+            });
+
+        await Assert.That(requests.SequenceEqual(location == "dependency" ?
+            ["https://allowed.test/root/response.json"] : Array.Empty<string>())).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(accepted ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (!accepted)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(location switch
+            {
+                "component" => "$/components/schemas/Test/$ref",
+                "dependency" => "$/result/content/application~1json/schema/$ref",
+                _ => "$/paths/~1source/get/responses/200/content/application~1json/schema/$ref"
+            });
+        }
+    }
+
+    [Test]
+    [Arguments("", """{"$ref":true}""", false)]
+    [Arguments("\"openapi\":\"3.1.1\",", """{"$ref":true}""", true)]
+    [Arguments("", """{"$schema":"urn:vendor:dialect","$ref":true}""", true)]
+    [Arguments("", """{"$ref":"#/result/content/application~1json/schema/$defs/Actual","$defs":{"Actual":false}}""", true)]
+    [Arguments("", """{"$ref":"#/result/content/application~1json/schema/$defs/Missing","$defs":{"Actual":false}}""", false)]
+    [Arguments("", """{"$ref":"./response.json#/result/content/application~1json/schema/$defs/Missing"}""", false)]
+    [Arguments("", """{"$ref":"#/result/content/application~1json/schema/examples/0","examples":[{}]}""", false)]
+    [Arguments("", """{"$ref":"./response.json#/result/content/application~1json/schema/x-data","x-data":{}}""", false)]
+    [Arguments("", """{"$ref":"./response.json#/result/content/application~1json/schema/$defs/Actual","$defs":{"Actual":false}}""", true)]
+    public async Task ReachedOpenApi31ResponseFragmentsDefaultToTheOasSchemaDialect(
+        string version, string schema, bool accepted)
+    {
+        const string entry = """
+            {"openapi":"3.1.1","paths":{"/source":{"get":{"operationId":"Target","responses":{
+              "200":{"$ref":"response.json#/result"}
+            }}}}}
+            """;
+        var response = "{" + version + """
+            "jsonSchemaDialect":"urn:vendor:dialect",
+            "result":{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}}
+            """.Replace("SCHEMA", schema, StringComparison.Ordinal);
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"), resolveReference: (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(response));
+            });
+        await Assert.That(requests.SequenceEqual(["https://allowed.test/response.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(accepted ? ApiOperationResolutionStatus.Selected :
+            ApiOperationResolutionStatus.Invalid);
+        if (!accepted)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_reference");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/result/content/application~1json/schema/$ref");
+        }
+    }
+
+    [Test]
+    [Arguments("Swagger/2.0", "body", "\"https://json-schema.org/draft/2020-12/schema\"", "/parameters/0/schema")]
+    [Arguments("Swagger/2.0", "response", "\"urn:vendor:dialect\"", "/responses/200/schema")]
+    [Arguments("OpenAPI/3.0", "media", "\"https://json-schema.org/draft/2020-12/schema\"", "/responses/200/content/application~1json/schema")]
+    [Arguments("OpenAPI/3.1", "media", "\"relative/dialect\"", "/responses/200/content/application~1json/schema")]
+    [Arguments("OpenAPI/3.1", "parameter", "null", "/parameters/0/schema")]
+    [Arguments("OpenAPI/3.1", "header", "\"https:///missing-host\"", "/responses/200/headers/X-Test/schema")]
+    public async Task ReachedHttpSchemasRejectDisallowedOrMalformedDialectDeclarations(
+        string format, string location, string dialect, string schemaPath)
+    {
+        var schema = $$"""{"type":"string","$schema":{{dialect}}}""";
+        var members = location switch
+        {
+            "body" => """ "parameters":[{"in":"body","name":"payload","schema":SCHEMA}],"responses":{"200":{"description":"OK"}} """,
+            "response" => """ "responses":{"200":{"description":"OK","schema":SCHEMA}} """,
+            "media" => """ "responses":{"200":{"description":"OK","content":{"application/json":{"schema":SCHEMA}}}} """,
+            "parameter" => """ "parameters":[{"in":"query","name":"payload","schema":SCHEMA}],"responses":{"200":{"description":"OK"}} """,
+            "header" => """ "responses":{"200":{"description":"OK","headers":{"X-Test":{"schema":SCHEMA}}}} """,
+            _ => throw new ArgumentOutOfRangeException(nameof(location))
+        };
+        var version = format switch
+        {
+            "Swagger/2.0" => "\"swagger\":\"2.0\"",
+            "OpenAPI/3.0" => "\"openapi\":\"3.0.4\"",
+            _ => "\"openapi\":\"3.1.1\""
+        };
+        var bytes = System.Text.Encoding.UTF8.GetBytes("{" + version +
+            ",\"paths\":{\"/source\":{\"post\":{\"operationId\":\"Target\"," +
+            members.Replace("SCHEMA", schema, StringComparison.Ordinal) + "}}}}");
+        foreach (var selector in new[] { "operations/Target", "/paths/~1source/post" })
+        {
+            var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json", bytes,
+                ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector),
+                resolveReference: (_, _) => throw new InvalidOperationException("Dialect validation must not retrieve schema URLs."));
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_dialect");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/~1source/post" + schemaPath + "/$schema");
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+    }
+
+    [Test]
+    public async Task ResolvedHttpResponseChecksAttachedDialectWithoutRetrievingTheSchema()
+    {
+        const string entry = """
+            {"openapi":"3.0.4","paths":{"/source":{"get":{"operationId":"Target","responses":{"200":{
+            "$ref":"responses.json#/result"}}}}}}
+            """;
+        const string response = """
+            {"result":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/target"}}}},
+            "target":{"$schema":"https://json-schema.org/draft/2020-12/schema"}}
+            """;
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.0", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(entry), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api/root.json"),
+            resolveReference: (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(response));
+            });
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.schema_dialect");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$/target/$schema");
+        await Assert.That(calls.SequenceEqual(["https://allowed.test/api/responses.json"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "valid", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("Swagger/2.0", "valid", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("OpenAPI/3.0", "foreign", ApiOperationResolutionStatus.Invalid, "document.schema_dialect")]
+    [Arguments("Swagger/2.0", "foreign", ApiOperationResolutionStatus.Invalid, "document.schema_dialect")]
+    [Arguments("OpenAPI/3.0", "shape", ApiOperationResolutionStatus.Invalid, "document.schema_reference")]
+    [Arguments("OpenAPI/3.0", "cycle", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")]
+    [Arguments("OpenAPI/3.0", "external", ApiOperationResolutionStatus.Selected, null)]
+    [Arguments("OpenAPI/3.0", "invalid-external-pointer", ApiOperationResolutionStatus.Invalid, "document.schema_reference")]
+    public async Task LegacySchemaReferencesCheckLocalTargetsAndIgnoreReferenceSiblingsWithoutFetching(
+        string format, string target, ApiOperationResolutionStatus status, string? code)
+    {
+        var swagger = format == "Swagger/2.0";
+        var schema = JsonNode.Parse("""{"$ref":"#/x-schemas/A","$schema":false}""")!;
+        var response = new JsonObject { ["description"] = "OK" };
+        if (swagger) { response["schema"] = schema; }
+        else
+        {
+            response["content"] = new JsonObject { ["application/json"] = new JsonObject { ["schema"] = schema } };
+        }
+        var document = new JsonObject
+        {
+            [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
+            ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = new JsonObject
+            {
+                ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = response }
+            } } },
+            ["x-schemas"] = new JsonObject
+            {
+                ["A"] = JsonNode.Parse("""{"$ref":"#/x-schemas/B","$schema":"ignored"}"""),
+                ["B"] = JsonNode.Parse(target switch
+                {
+                    "valid" => """{"type":"string"}""",
+                    "foreign" => """{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"string"}""",
+                    "shape" => "true",
+                    "cycle" => """{"$ref":"#/x-schemas/A"}""",
+                    "invalid-external-pointer" => """{"$ref":"https://must-not-load.test/schema#/%FF"}""",
+                    _ => """{"$ref":"https://must-not-load.test/schema"}"""
+                })
+            }
+        };
+        var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api/root.json"),
+            resolveReference: (_, _) => throw new InvalidOperationException("Schema URLs are not retrieved."));
+        await Assert.That(result.Status).IsEqualTo(status);
+        await Assert.That(result.Diagnostic?.Code).IsEqualTo(code);
+        if (target == "foreign") { await Assert.That(result.Diagnostic!.Path).IsEqualTo("$/x-schemas/B/$schema"); }
+        if (target == "invalid-external-pointer") { await Assert.That(result.Diagnostic!.Path).IsEqualTo("$/x-schemas/B/$ref"); }
+        if (status == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(JsonNode.DeepEquals(document["paths"]!["/source"]!["get"],
+                JsonNode.Parse(result.Operation.GetRawText()))).IsTrue();
         }
     }
 
@@ -1048,8 +2846,11 @@ public class ApiOperationReferenceTests
             {
                 ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
-                    {"/target":{"get":{"operationId":"Target","responses":{"200":{"description":"","links":{
-                    "first":{"operationRef":"../operations/target#/O"},
+                    {"/target":{"get":{"operationId":"Target",
+                    "servers":[{"url":"https://must-not-load.test/operations"}],
+                    "responses":{"200":{"description":"","links":{
+                    "first":{"operationRef":"../operations/target#/O",
+                    "server":{"url":"https://must-not-load.test/linked-operation"}},
                     "second":{"operationRef":"../operations/target#/O"}}}}}}}
                     """),
                 ["components"] = JsonNode.Parse("""
@@ -1067,7 +2868,10 @@ public class ApiOperationReferenceTests
                     var json = uri switch
                     {
                         "https://allowed.test/operations/target" =>
-                            """{"O":{"security":[{"Auth":["write","write",""]},{}],"responses":{"200":{"description":""}}}}""",
+                            """
+                            {"O":{"servers":[{"url":"https://must-not-load.test/dependency-operation"}],
+                              "security":[{"Auth":["write","write",""]},{}],"responses":{"200":{"description":""}}}}
+                            """,
                         "https://allowed.test/api/schemes/entry" =>
                             """{"S":{"$ref":"../types/auth#/OAuth"}}""",
                         "https://allowed.test/api/types/auth" =>
@@ -2616,7 +4420,7 @@ public class ApiOperationReferenceTests
     {
         var document = """
             {"swagger":"2.0","parameters":{"Body":{"name":"body","in":"body","schema":{"enum":[1,1]},
-            "type":"string","enum":[1,1]}},"paths":{"/target":{"get":{"operationId":"Target"}},
+            "x-type":"string","x-enum":[1,1]}},"paths":{"/target":{"get":{"operationId":"Target"}},
             "/other":{"get":{"operationId":"Other","parameters":[{"name":"p","in":"query","type":"string","enum":[1,1]}]}}}}
             """u8.ToArray();
         foreach (var selector in new[] { "operations/Target", "/paths/~1target/get", "/paths/~1other/get" })
@@ -3214,12 +5018,16 @@ public class ApiOperationReferenceTests
             ("""{"name":"p","in":"body"}""", "/schema"),
             ("""{"name":"p","in":"body","schema":false}""", "/schema"),
             ("""{"name":"p","in":"body","schema":[]}""", "/schema"),
+            ("""{"name":"p","in":"body","schema":{},"type":"string"}""", "/type"),
+            ("""{"name":"p","in":"query","type":"string","schema":{}}""", "/schema"),
+            ("""{"name":"p","in":"query","type":"string","unknown/~":false}""", "/unknown~1~0"),
             ("""{"name":"p","in":"query"}""", "/type"),
             ("""{"name":"p","in":"query","type":"object"}""", "/type"),
             ("""{"name":"p","in":"query","type":"file"}""", "/type"),
             ("""{"name":"p","in":"header","type":"file"}""", "/type"),
             ("""{"name":"p","in":"query","type":"array"}""", "/items"),
             ("""{"name":"p","in":"query","type":"array","items":{"type":"file"}}""", "/items/type"),
+            ("""{"name":"p","in":"query","type":"array","items":{"type":"integer","unknown":false}}""", "/items/unknown"),
             ("""{"name":"p","in":"query","type":"array","items":{"type":"integer","collectionFormat":"multi"}}""", "/items/collectionFormat"),
             ("""{"name":"p","in":"header","type":"array","items":{"type":"string"},"collectionFormat":"multi"}""", "/collectionFormat"),
             ("""{"name":"p","in":"query","type":"string","allowEmptyValue":null}""", "/allowEmptyValue"),
@@ -3299,7 +5107,7 @@ public class ApiOperationReferenceTests
                         if (location is "query" or "formData") { parameter["allowEmptyValue"] = false; }
                         if (type == "array") { parameter["items"] = new JsonObject { ["type"] = "array",
                             ["items"] = new JsonObject { ["type"] = "string" } }; }
-                        parameter["examples"] = new JsonObject { ["non-native"] =
+                        parameter["x-examples"] = new JsonObject { ["non-native"] =
                             new JsonObject { ["$ref"] = "https://must-not-load.test/example" } };
                     }
                     var operation = new JsonObject { ["operationId"] = "Target", ["parameters"] = new JsonArray(parameter) };
@@ -3501,6 +5309,7 @@ public class ApiOperationReferenceTests
             ("""{"type":""}""", "/type"), ("""{"type":"object"}""", "/type"),
             ("""{"type":"file"}""", "/type"), ("""{"type":"String"}""", "/type"),
             ("""{"type":"string","description":false}""", "/description"),
+            ("""{"type":"string","unknown/~":false}""", "/unknown~1~0"),
             ("""{"type":"integer","format":3}""", "/format"),
             ("""{"type":"array"}""", "/items"),
             ("""{"type":"array","items":[]}""", "/items"),
@@ -3510,6 +5319,7 @@ public class ApiOperationReferenceTests
             ("""{"type":"array","items":{"type":"file"}}""", "/items/type"),
             ("""{"type":"array","items":{"type":"array"}}""", "/items/items"),
             ("""{"type":"array","items":{"type":"string","format":false}}""", "/items/format"),
+            ("""{"type":"array","items":{"type":"string","description":"Not an Items field"}}""", "/items/description"),
             ("""{"type":"array","items":{"type":"array","items":{"type":"boolean","collectionFormat":"multi"}}}""", "/items/items/collectionFormat"),
             ("""{"type":"array","items":{"type":"string"},"collectionFormat":"multi"}""", "/collectionFormat"),
             ("""{"type":"array","items":{"type":"string"},"collectionFormat":"CSV"}""", "/collectionFormat"),
@@ -3656,7 +5466,8 @@ public class ApiOperationReferenceTests
                 var operation = new JsonObject { ["operationId"] = "Target", ["requestBody"] = new JsonObject {
                     ["content"] = new JsonObject { ["application/x-www-form-urlencoded"] = new JsonObject {
                         ["encoding"] = new JsonObject { ["p"] = new JsonObject { ["style"] = style,
-                            ["contentType"] = contentType, ["headers"] = false } } } } } };
+                            ["contentType"] = contentType, ["headers"] = false,
+                            ["x-opaque"] = new JsonObject { ["$ref"] = "https://not-acquired.test/encoding" } } } } } } };
                 var document = new JsonObject { ["openapi"] = version,
                     ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } } };
                 var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
@@ -3838,6 +5649,8 @@ public class ApiOperationReferenceTests
         {
             ("multipart/form-data", "null", "", "document.encoding"),
             ("multipart/form-data", "[]", "", "document.encoding"),
+            ("multipart/form-data", """{"unknown/~":false}""", "/unknown~1~0", "document.encoding"),
+            ("application/x-www-form-urlencoded", """{"X-trait":false}""", "/X-trait", "document.encoding"),
             ("multipart/form-data", """{"contentType":null}""", "/contentType", "document.encoding"),
             ("multipart/form-data", """{"contentType":"text/plain,"}""", "/contentType", "document.encoding"),
             ("multipart/form-data", """{"contentType":"text/plain,,image/*"}""", "/contentType", "document.encoding"),
@@ -4233,7 +6046,7 @@ public class ApiOperationReferenceTests
             }
         }
         var swagger = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
-            """{"swagger":"2.0","paths":{"/items":{"summary":null,"description":false,"get":{"operationId":"Target"}}}}"""u8.ToArray(),
+            """{"swagger":"2.0","paths":{"/items":{"x-summary":null,"x-description":false,"get":{"operationId":"Target"}}}}"""u8.ToArray(),
             ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
         await Assert.That(swagger.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
         await Assert.That(swagger.Operation.GetProperty("operationId").GetString()).IsEqualTo("Target");
@@ -4246,7 +6059,7 @@ public class ApiOperationReferenceTests
     {
         foreach (var (field, json) in new[]
         {
-            ("summary", "null"), ("summary", "false"), ("description", "[]"),
+            ("summary", "null"), ("summary", "false"), ("description", "[]"), ("unknown/~", "false"),
             ("$ref", "null"), ("$ref", "\"bad%escape\""), ("$ref", "\"bad uri\"")
         })
         {
@@ -4258,16 +6071,17 @@ public class ApiOperationReferenceTests
                 var document = new JsonObject { ["openapi"] = version,
                     ["paths"] = new JsonObject { ["/items"] = location == "path" ? pathItem.DeepClone()
                         : JsonNode.Parse("""{"get":{"operationId":"Target"}}""") } };
-                var expectedPath = "$/paths/~1items/" + field;
+                var member = field.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+                var expectedPath = "$/paths/~1items/" + member;
                 if (location == "retrieved")
                 {
                     document["paths"]!["/items"] = JsonNode.Parse("""{"$ref":"https://allowed.test/path#/P"}""");
-                    expectedPath = "$/P/" + field;
+                    expectedPath = "$/P/" + member;
                 }
                 if (location == "component")
                 {
                     document["components"] = new JsonObject { ["pathItems"] = new JsonObject { ["P"] = pathItem.DeepClone() } };
-                    expectedPath = "$/components/pathItems/P/" + field;
+                    expectedPath = "$/components/pathItems/P/" + member;
                 }
                 foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
                 {
@@ -4632,6 +6446,7 @@ public class ApiOperationReferenceTests
             ("""{"name":"p","in":"path","required":false,"schema":{}}""", "/required", "document.parameter"),
             ("""{"name":"p","in":"query","required":null,"schema":{}}""", "/required", "document.parameter"),
             ("""{"name":"p","in":"query","description":false,"schema":{}}""", "/description", "document.parameter"),
+            ("""{"name":"p","in":"query","schema":{},"unknown/~":false}""", "/unknown~1~0", "document.parameter"),
             ("""{"name":"p","in":"query","deprecated":0,"schema":{}}""", "/deprecated", "document.parameter"),
             ("""{"name":"p","in":"query","explode":null,"schema":{}}""", "/explode", "document.parameter"),
             ("""{"name":"p","in":"query","allowReserved":false,"schema":null}""", "/schema", "document.parameter"),
@@ -4795,6 +6610,7 @@ public class ApiOperationReferenceTests
             ("""{"content":[]}""", "/content", "document.request_body"),
             ("""{"content":{},"description":false}""", "/description", "document.request_body"),
             ("""{"content":{},"required":null}""", "/required", "document.request_body"),
+            ("""{"content":{},"unknown/~":false}""", "/unknown~1~0", "document.request_body"),
             ("""{"content":{"bad":{}}}""", "/content/bad", "document.response_media"),
             ("""{"content":{"application/json":null}}""", "/content/application~1json", "document.response_media"),
             ("""{"content":{"application/json":{"example":null,"examples":{}}}}""",
@@ -5084,11 +6900,11 @@ public class ApiOperationReferenceTests
         {
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
-                """{"swagger":"2.0","paths":{"/items":{"post":{"operationId":"Target","requestBody":{"$ref":"https://must-not-load.test/body"}}}}}"""u8.ToArray(),
+                """{"swagger":"2.0","paths":{"/items":{"post":{"operationId":"Target","x-requestBody":{"$ref":"https://must-not-load.test/body"}}}}}"""u8.ToArray(),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector),
                 resolveReference: (_, _) => { calls++; throw new UnauthorizedAccessException(); });
             await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
-            await Assert.That(result.Operation.GetProperty("requestBody").GetProperty("$ref").GetString())
+            await Assert.That(result.Operation.GetProperty("x-requestBody").GetProperty("$ref").GetString())
                 .IsEqualTo("https://must-not-load.test/body");
             await Assert.That(calls).IsEqualTo(0);
         }
@@ -5247,6 +7063,7 @@ public class ApiOperationReferenceTests
             ("""{"schema":{},"allowEmptyValue":false}""", "/allowEmptyValue", "document.header"),
             ("""{"schema":{},"allowReserved":false}""", "/allowReserved", "document.header"),
             ("""{"schema":{},"description":null}""", "/description", "document.header"),
+            ("""{"schema":{},"X-extension":false}""", "/X-extension", "document.header"),
             ("""{"schema":{},"required":0}""", "/required", "document.header"),
             ("""{"schema":{},"deprecated":null}""", "/deprecated", "document.header"),
             ("""{"schema":{},"explode":"false"}""", "/explode", "document.header"),
@@ -5438,7 +7255,7 @@ public class ApiOperationReferenceTests
             ("denied", ApiOperationResolutionStatus.Denied, "dependency.denied"),
             ("not json", ApiOperationResolutionStatus.Invalid, "dependency.json"),
             ("""{"L":false}""", ApiOperationResolutionStatus.Invalid, "document.link"),
-            ("""{"L":{}}""", ApiOperationResolutionStatus.Invalid, "document.link"),
+            ("""{"L":{"operationId":null}}""", ApiOperationResolutionStatus.Invalid, "document.link"),
             ("""{"L":{"$ref":"#/L"}}""", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")
         })
         {
@@ -5625,24 +7442,63 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OpenApi30LinkWithoutTargetRetainsMetadataWithoutResolvingAnOperation(bool referenced)
+    {
+        const string linkJson = """{"description":"No operation specified","x-note":{"$ref":"https://not-acquired.test/note"}}""";
+        const string linkUri = "https://allowed.test/link.json";
+        var link = JsonNode.Parse(referenced ? """{"$ref":"https://allowed.test/link.json"}""" : linkJson);
+        var operation = new JsonObject
+        {
+            ["operationId"] = "Target",
+            ["responses"] = new JsonObject
+            {
+                ["200"] = new JsonObject { ["description"] = "", ["links"] = new JsonObject { ["next"] = link } }
+            }
+        };
+        var document = new JsonObject { ["openapi"] = "3.0.4",
+            ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } } };
+        foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
+        {
+            var calls = new List<string>();
+            var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.0", "application/json",
+                System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+                ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector),
+                resolveReference: (uri, _) =>
+                {
+                    calls.Add(uri);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == linkUri
+                        ? System.Text.Encoding.UTF8.GetBytes(linkJson) : throw new UnauthorizedAccessException());
+                });
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+            await Assert.That(result.Operation.GetProperty("responses").GetProperty("200").GetProperty("links")
+                .GetProperty("next").GetRawText()).IsEqualTo(link!.ToJsonString());
+            await Assert.That(calls.SequenceEqual(referenced ? [linkUri] : [])).IsTrue();
+        }
+    }
+
+    [Test]
     [Arguments("OpenAPI/3.0", "3.0.4")]
     [Arguments("OpenAPI/3.1", "3.1.1")]
     public async Task OpenApiLinkDeclarationsRejectMalformedFieldsAndConflictingTargets(string format, string version)
     {
         var invalid = new List<(string Json, string Suffix)>
         {
-            ("null", ""), ("[]", ""), ("false", ""), ("{}", "/operationId"),
+            ("null", ""), ("[]", ""), ("false", ""),
             ("""{"operationId":null}""", "/operationId"),
             ("""{"operationRef":false}""", "/operationRef"),
             ("""{"operationRef":"bad%escape"}""", "/operationRef"),
             ("""{"operationId":"Target","operationRef":"#/paths/~1items/get"}""", "/operationRef"),
             ("""{"operationId":"Target","description":null}""", "/description"),
+            ("""{"operationId":"Target","unknown/~":false}""", "/unknown~1~0"),
             ("""{"operationId":"Target","parameters":[]}""", "/parameters"),
             ("""{"operationId":"Target","server":false}""", "/server"),
             ("""{"$ref":null}""", "/$ref"), ("""{"$ref":"bad%escape"}""", "/$ref")
         };
         if (format == "OpenAPI/3.1")
         {
+            invalid.Add(("{}", "/operationId"));
             invalid.Add(("""{"$ref":"#/L","summary":false}""", "/summary"));
             invalid.Add(("""{"$ref":"#/L","description":null}""", "/description"));
         }
@@ -5713,7 +7569,7 @@ public class ApiOperationReferenceTests
             {
                 var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
                     { ["200"] = new JsonObject { ["description"] = "", ["links"] = new JsonObject
-                    { ["L"] = valid ? JsonNode.Parse(json) : new JsonObject() } } } };
+                    { ["L"] = valid ? JsonNode.Parse(json) : JsonNode.Parse("""{"operationId":null}""") } } } };
                 var document = new JsonObject { ["openapi"] = version, ["L"] = JsonNode.Parse("""{"operationId":"Target"}"""),
                     ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } },
                     ["components"] = new JsonObject { ["links"] = new JsonObject { ["L"] = JsonNode.Parse(json) } } };
@@ -6026,6 +7882,7 @@ public class ApiOperationReferenceTests
         {
             ("null", ""), ("false", ""), ("[]", ""),
             ("""{"summary":null}""", "/summary"), ("""{"description":false}""", "/description"),
+            ("""{"value":{"arbitrary":true},"unknown/~":false}""", "/unknown~1~0"),
             ("""{"externalValue":42}""", "/externalValue"),
             ("""{"externalValue":"bad%escape"}""", "/externalValue"),
             ("""{"value":null,"externalValue":""}""", "/externalValue"),
@@ -6152,7 +8009,8 @@ public class ApiOperationReferenceTests
             ("""{"schema":"string"}""", "/schema"),
             ("""{"examples":null}""", "/examples"), ("""{"examples":[]}""", "/examples"),
             ("""{"example":null,"examples":{}}""", "/examples"),
-            ("""{"encoding":false}""", "/encoding")
+            ("""{"encoding":false}""", "/encoding"),
+            ("""{"schema":{},"unknown/~":false}""", "/unknown~1~0")
         };
         if (format == "OpenAPI/3.0") { invalid.Add(("""{"schema":false}""", "/schema")); }
         foreach (var (json, suffix) in invalid)
@@ -6551,18 +8409,21 @@ public class ApiOperationReferenceTests
             ("""{"200":{"description":false}}""", "/200/description"),
             ("""{"200":{"$ref":null}}""", "/200/$ref"),
             ("""{"200":{"$ref":"bad path"}}""", "/200/$ref"),
-            ("""{"200":{"description":"","headers":[]}}""", "/200/headers")
+            ("""{"200":{"description":"","headers":[]}}""", "/200/headers"),
+            ("""{"200":{"description":"","unknown/~":false}}""", "/200/unknown~1~0")
         };
         if (format == "Swagger/2.0")
         {
             invalid.Add(("""{"2XX":{"description":""}}""", "/2XX"));
             invalid.Add(("""{"200":{"description":"","schema":false}}""", "/200/schema"));
             invalid.Add(("""{"200":{"description":"","examples":[]}}""", "/200/examples"));
+            invalid.Add(("""{"200":{"description":"","content":{}}}""", "/200/content"));
         }
         else
         {
             invalid.Add(("""{"200":{"description":"","content":[]}}""", "/200/content"));
             invalid.Add(("""{"200":{"description":"","links":false}}""", "/200/links"));
+            invalid.Add(("""{"200":{"description":"","schema":{}}}""", "/200/schema"));
         }
         if (format == "OpenAPI/3.1")
         {
@@ -6611,7 +8472,7 @@ public class ApiOperationReferenceTests
             responses.Add("""{"1XX":{"description":""},"2XX":{"description":"range"},"200":{"description":"exact"},"5XX":{"description":""}}""");
             responses.Add("""{"200":{"description":"","content":{},"links":{}}}""");
         }
-        else { responses.Add("""{"200":{"description":"","schema":{},"examples":{},"content":false,"links":false}}"""); }
+        else { responses.Add("""{"200":{"description":"","schema":{},"examples":{},"x-content":false,"x-links":false}}"""); }
         if (format != "OpenAPI/3.1")
         {
             responses.Add("""{"200":{"$ref":"#/Ok","summary":false,"description":false,"headers":false}}""");
@@ -6807,7 +8668,7 @@ public class ApiOperationReferenceTests
             ("[2001:db8::1]:443", "/api/%7Bversion%7D"), ("localhost", "/a//b/../c")
         })
         {
-            var operation = JsonNode.Parse("""{"operationId":"Target","host":false,"basePath":null}""")!;
+            var operation = JsonNode.Parse("""{"operationId":"Target","x-host":false,"x-basePath":null}""")!;
             var document = new JsonObject
             {
                 ["swagger"] = "2.0", ["host"] = host, ["basePath"] = basePath,
@@ -6888,14 +8749,20 @@ public class ApiOperationReferenceTests
             ("""{"title":null,"version":"1"}""", "$/info/title"),
             ("""{"title":"API","version":1}""", "$/info/version"),
             ("""{"title":"API","version":"1","description":false}""", "$/info/description"),
+            ("""{"title":"API","version":"1","other/~":0}""", "$/info/other~1~0"),
             ("""{"title":"API","version":"1","termsOfService":{}}""", "$/info/termsOfService"),
             ("""{"title":"API","version":"1","contact":null}""", "$/info/contact"),
+            ("""{"title":"API","version":"1","contact":{"X-private":true}}""", "$/info/contact/X-private"),
             ("""{"title":"API","version":"1","contact":{"name":1}}""", "$/info/contact/name"),
             ("""{"title":"API","version":"1","contact":{"url":false}}""", "$/info/contact/url"),
             ("""{"title":"API","version":"1","contact":{"email":[]}}""", "$/info/contact/email"),
+            ("""{"title":"API","version":"1","contact":{"email":"not a mailbox"}}""", "$/info/contact/email"),
+            ("""{"title":"API","version":"1","contact":{"email":"Support <support@example.test>"}}""", "$/info/contact/email"),
+            ("""{"title":"API","version":"1","contact":{"email":"support@@example.test"}}""", "$/info/contact/email"),
             ("""{"title":"API","version":"1","license":[]}""", "$/info/license"),
             ("""{"title":"API","version":"1","license":{}}""", "$/info/license/name"),
             ("""{"title":"API","version":"1","license":{"name":null}}""", "$/info/license/name"),
+            ("""{"title":"API","version":"1","license":{"name":"L","email":"a@example.test"}}""", "$/info/license/email"),
             ("""{"title":"API","version":"1","license":{"name":"L","url":0}}""", "$/info/license/url"),
             ("""{"title":"API","version":"1","contact":{"url":"bad path"}}""", "$/info/contact/url"),
             ("""{"title":"API","version":"1","license":{"name":"L","url":"/bad%XY"}}""", "$/info/license/url"),
@@ -6910,6 +8777,20 @@ public class ApiOperationReferenceTests
             invalid.Add(("""{"title":"API","version":"1","summary":false}""", "$/info/summary"));
             invalid.Add(("""{"title":"API","version":"1","license":{"name":"L","identifier":1}}""", "$/info/license/identifier"));
             invalid.Add(("""{"title":"API","version":"1","license":{"name":"L","identifier":"MIT","url":"/license"}}""",
+                "$/info/license/identifier"));
+            foreach (var expression in new[] { "", "MIT OR", "MIT or Apache-2.0", "MIT AND ()", "MIT +",
+                "(MIT OR Apache-2.0) WITH LLVM-exception", "MIT WITH", "DocumentRef-doc:MIT", "LicenseRef-",
+                "LicenseRef-Custom+", "MIT+AND (Apache-2.0)", "MIT WITH LicenseRef-Custom" })
+            {
+                var invalidLicense = new JsonObject { ["name"] = "L", ["identifier"] = expression };
+                invalid.Add((new JsonObject { ["title"] = "API", ["version"] = "1", ["license"] = invalidLicense }
+                    .ToJsonString(), "$/info/license/identifier"));
+            }
+        }
+        else
+        {
+            invalid.Add(("""{"title":"API","version":"1","summary":"Not a field in this version"}""", "$/info/summary"));
+            invalid.Add(("""{"title":"API","version":"1","license":{"name":"L","identifier":"MIT"}}""",
                 "$/info/license/identifier"));
         }
         foreach (var (json, diagnosticPath) in invalid)
@@ -6947,15 +8828,17 @@ public class ApiOperationReferenceTests
             """{"title":"","version":""}""",
             """{"title":"API","version":"not a semantic version","description":"","termsOfService":"","contact":{},"license":{"name":""}}""",
             """{"title":"API","version":"2026/preview","contact":{"name":"","email":"support@example.test","url":"../support#contact"},"license":{"name":"L","url":"/licenses/%C3%A9"},"x-private":{"$ref":"https://not-acquired.test"}}""",
+            """{"title":"API","version":"1","contact":{"email":"\"API Support\"@example.test"}}""",
             """{"title":"API","version":"1","contact":{"x-private":{"url":false}},"license":{"name":"L","x-private":{"identifier":false}}}"""
         };
         if (format == "OpenAPI/3.1")
         {
             infos.Add("""{"title":"API","version":"1","summary":"","license":{"name":"L","identifier":"MIT OR Apache-2.0"}}""");
+            infos.Add("""{"title":"API","version":"1","license":{"name":"L","identifier":"GPL-2.0+ WITH Bison-exception-2.2 AND(MIT OR DocumentRef-vendor:LicenseRef-Proprietary)"}}""");
         }
         else
         {
-            infos.Add("""{"title":"API","version":"1","summary":false,"license":{"name":"L","identifier":false,"url":"/license"}}""");
+            infos.Add("""{"title":"API","version":"1","x-summary":false,"license":{"name":"L","x-identifier":false,"url":"/license"}}""");
         }
         if (format == "Swagger/2.0")
         {
@@ -7293,7 +9176,9 @@ public class ApiOperationReferenceTests
         {
             ("null", ""), ("false", ""), ("1", ""), ("{}", ""), ("\"server\"", ""),
             ("[null]", "/0"), ("[false]", "/0"), ("[1]", "/0"), ("[[]]", "/0"), ("[\"server\"]", "/0"),
-            ("[{}]", "/0/url"), ("""[{"$ref":"https://not-acquired.test/server"}]""", "/0/url")
+            ("[{}]", "/0/url"), ("""[{"$ref":"https://not-acquired.test/server"}]""", "/0/url"),
+            ("""[{"url":"/","unknown/~":false}]""", "/0/unknown~1~0"),
+            ("""[{"url":"/","variables":{"name/~":{"default":"","X-note":false}}}]""", "/0/variables/name~1~0/X-note")
         };
         foreach (var bad in new[] { "null", "false", "1", "[]", "{}" })
         {
@@ -7390,7 +9275,7 @@ public class ApiOperationReferenceTests
         }
         var swagger = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
             System.Text.Encoding.UTF8.GetBytes("""
-                {"swagger":"2.0","servers":false,"paths":{"/items":{"servers":false,"get":{"operationId":"Target","servers":false}}}}
+                {"swagger":"2.0","servers":false,"paths":{"/items":{"x-servers":false,"get":{"operationId":"Target","x-servers":false}}}}
                 """), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
         await Assert.That(swagger.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
     }
@@ -7952,11 +9837,13 @@ public class ApiOperationReferenceTests
         foreach (var scheme in schemes)
         {
             var operation = JsonNode.Parse("""{"operationId":"Target","security":[{"Auth":[]}]}""")!;
+            var auth = new JsonObject { ["type"] = "http", ["scheme"] = scheme };
+            if (string.Equals(scheme, "bearer", StringComparison.OrdinalIgnoreCase)) { auth["bearerFormat"] = ""; }
             var document = new JsonObject
             {
                 ["openapi"] = version,
                 ["components"] = new JsonObject { ["securitySchemes"] = new JsonObject
-                    { ["Auth"] = new JsonObject { ["type"] = "http", ["scheme"] = scheme, ["bearerFormat"] = "" } } },
+                    { ["Auth"] = auth } },
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
             };
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
@@ -7970,7 +9857,7 @@ public class ApiOperationReferenceTests
         }
         var swagger = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
             System.Text.Encoding.UTF8.GetBytes("""
-                {"swagger":"2.0","securityDefinitions":{"Basic":{"type":"basic","scheme":false}},
+                {"swagger":"2.0","securityDefinitions":{"Basic":{"type":"basic","x-scheme":false}},
                  "paths":{"/items":{"get":{"operationId":"Target","security":[{"Basic":[]}]}}}}
                 """), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
         await Assert.That(swagger.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
@@ -8014,6 +9901,7 @@ public class ApiOperationReferenceTests
             ("""{"type":false}""", "/type"), ("""{"type":"APIKEY"}""", "/type"),
             ("""{"type":"unknown"}""", "/type"),
             ("""{"type":"apiKey","name":"key","in":"header","description":1}""", "/description"),
+            ("""{"type":"apiKey","name":"key","in":"header","unknown/~":false}""", "/unknown~1~0"),
             ("""{"type":"apiKey","in":"header"}""", "/name"),
             ("""{"type":"apiKey","name":false,"in":"header"}""", "/name"),
             ("""{"type":"apiKey","name":"key"}""", "/in"),
@@ -8022,6 +9910,8 @@ public class ApiOperationReferenceTests
         };
         if (format == "Swagger/2.0")
         {
+            invalid.Add(("""{"type":"basic","scheme":"Basic"}""", "/scheme"));
+            invalid.Add(("""{"type":"oauth2","flow":"implicit","authorizationUrl":"a","tokenUrl":"t","scopes":{}}""", "/tokenUrl"));
             invalid.Add(("""{"$ref":"https://not-acquired.test/scheme"}""", "/type"));
             invalid.Add(("""{"type":"http","scheme":"basic"}""", "/type"));
             invalid.Add(("""{"type":"apiKey","name":"key","in":"cookie"}""", "/in"));
@@ -8039,12 +9929,22 @@ public class ApiOperationReferenceTests
             invalid.Add(("""{"type":"http"}""", "/scheme"));
             invalid.Add(("""{"type":"http","scheme":false}""", "/scheme"));
             invalid.Add(("""{"type":"http","scheme":"bearer","bearerFormat":false}""", "/bearerFormat"));
+            invalid.Add(("""{"type":"http","scheme":"basic","bearerFormat":"JWT"}""", "/bearerFormat"));
+            invalid.Add(("""{"type":"apiKey","name":"key","in":"header","flows":{}}""", "/flows"));
             invalid.Add(("""{"type":"openIdConnect"}""", "/openIdConnectUrl"));
             invalid.Add(("""{"type":"openIdConnect","openIdConnectUrl":false}""", "/openIdConnectUrl"));
             invalid.Add(("""{"type":"oauth2"}""", "/flows"));
             invalid.Add(("""{"type":"oauth2","flows":[]}""", "/flows"));
+            invalid.Add(("""{"type":"oauth2","flows":{"unknown/~":{}}}""", "/flows/unknown~1~0"));
+            invalid.Add(("""{"type":"oauth2","flows":{"X-private":false}}""", "/flows/X-private"));
             invalid.Add(("""{"type":"oauth2","flows":{"implicit":false}}""", "/flows/implicit"));
             invalid.Add(("""{"type":"oauth2","flows":{"implicit":{"scopes":{}}}}""", "/flows/implicit/authorizationUrl"));
+            invalid.Add(("""{"type":"oauth2","flows":{"implicit":{"authorizationUrl":"a","tokenUrl":"t","scopes":{}}}}""",
+                "/flows/implicit/tokenUrl"));
+            invalid.Add(("""{"type":"oauth2","flows":{"password":{"tokenUrl":"t","authorizationUrl":"a","scopes":{}}}}""",
+                "/flows/password/authorizationUrl"));
+            invalid.Add(("""{"type":"oauth2","flows":{"clientCredentials":{"tokenUrl":"t","scopes":{},"unknown/~":false}}}""",
+                "/flows/clientCredentials/unknown~1~0"));
             invalid.Add(("""{"type":"oauth2","flows":{"clientCredentials":{"scopes":{}}}}""", "/flows/clientCredentials/tokenUrl"));
             invalid.Add(("""{"type":"oauth2","flows":{"password":{"tokenUrl":"t"}}}""", "/flows/password/scopes"));
             invalid.Add(("""{"type":"oauth2","flows":{"authorizationCode":{"authorizationUrl":"a","tokenUrl":"t","scopes":{"read/~":false}}}}""",
@@ -8139,15 +10039,16 @@ public class ApiOperationReferenceTests
             {
                 schemes[flow] = new JsonObject
                 {
-                    ["type"] = "oauth2", ["flow"] = flow, ["authorizationUrl"] = "relative/auth",
-                    ["tokenUrl"] = "relative/token",
+                    ["type"] = "oauth2", ["flow"] = flow,
                     ["scopes"] = JsonNode.Parse("""{"read/~":"","x-private":{"$ref":"https://not-acquired.test"}}""")
                 };
+                if (flow is "implicit" or "accessCode") { schemes[flow]!["authorizationUrl"] = "relative/auth"; }
+                if (flow != "implicit") { schemes[flow]!["tokenUrl"] = "relative/token"; }
             }
         }
         else
         {
-            schemes["Http"] = JsonNode.Parse("""{"type":"http","scheme":"CustomAuth","bearerFormat":"opaque"}""");
+            schemes["Http"] = JsonNode.Parse("""{"type":"http","scheme":"CustomAuth","x-bearerFormat":"opaque"}""");
             schemes["Bearer"] = JsonNode.Parse("""{"type":"http","scheme":"BeArEr","bearerFormat":""}""");
             schemes["Cookie"] = JsonNode.Parse("""{"type":"apiKey","name":"key","in":"cookie"}""");
             schemes["Discovery"] = JsonNode.Parse("""{"type":"openIdConnect","openIdConnectUrl":"relative/discovery"}""");
@@ -8156,7 +10057,14 @@ public class ApiOperationReferenceTests
             var flows = new JsonObject { ["x-private"] = false };
             foreach (var flow in new[] { "implicit", "password", "clientCredentials", "authorizationCode" })
             {
-                flows[flow] = JsonNode.Parse("""{"authorizationUrl":"relative/auth","tokenUrl":"relative/token","refreshUrl":"","scopes":{"read/~":"","x-scope":"scope"}}""");
+                var declaration = new JsonObject
+                {
+                    ["refreshUrl"] = "", ["scopes"] = JsonNode.Parse("""{"read/~":"","x-scope":"scope"}"""),
+                    ["x-private"] = new JsonObject { ["$ref"] = "https://not-acquired.test/flow-extension" }
+                };
+                if (flow is "implicit" or "authorizationCode") { declaration["authorizationUrl"] = "relative/auth"; }
+                if (flow != "implicit") { declaration["tokenUrl"] = "relative/token"; }
+                flows[flow] = declaration;
             }
             schemes["OAuth"] = new JsonObject { ["type"] = "oauth2", ["flows"] = flows };
             if (format == "OpenAPI/3.1") { schemes["Tls"] = new JsonObject { ["type"] = "mutualTLS" }; }
@@ -8177,7 +10085,8 @@ public class ApiOperationReferenceTests
                 ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector),
                 resolveReference: (_, _) => { calls++; throw new UnauthorizedAccessException(); });
             await Assert.That(result.Status).IsEqualTo(selector.EndsWith("Missing", StringComparison.Ordinal)
-                ? ApiOperationResolutionStatus.NotFound : ApiOperationResolutionStatus.Selected);
+                ? ApiOperationResolutionStatus.NotFound : ApiOperationResolutionStatus.Selected)
+                .Because(result.Diagnostic?.ToString() ?? "The authored security schemes are valid.");
             await Assert.That(calls).IsEqualTo(0);
             if (result.Status == ApiOperationResolutionStatus.Selected)
             {
@@ -8590,10 +10499,13 @@ public class ApiOperationReferenceTests
             ("""[{"name":"tag","description":1}]""", "document.tag_description", "/0/description"),
             ("""[{"name":"tag","description":[]}]""", "document.tag_description", "/0/description"),
             ("""[{"name":"tag","description":{}}]""", "document.tag_description", "/0/description"),
+            ("""[{"name":"tag","unknown/~":1}]""", "document.unknown_member", "/0/unknown~1~0"),
             ("""[{"name":"tag","externalDocs":null}]""", "document.external_docs", "/0/externalDocs"),
             ("""[{"name":"tag","externalDocs":{}}]""", "document.external_docs_url", "/0/externalDocs/url"),
             ("""[{"name":"tag","externalDocs":{"url":"https://docs.test","description":null}}]""",
                 "document.external_docs_description", "/0/externalDocs/description"),
+            ("""[{"name":"tag","externalDocs":{"url":"https://docs.test","X-note":false}}]""",
+                "document.unknown_member", "/0/externalDocs/X-note"),
             ("""[{"name":"same"},{"name":"same"}]""", "document.tag_duplicate", "/1/name"),
             ("""[{"name":""},{"name":""}]""", "document.tag_duplicate", "/1/name")
         };
@@ -8912,12 +10824,12 @@ public class ApiOperationReferenceTests
             var document = new JsonObject
             {
                 ["openapi"] = format == "OpenAPI/3.0" ? "3.0.4" : "3.1.1",
-                ["schemes"] = null, ["consumes"] = true, ["produces"] = 1,
+                ["x-schemes"] = null, ["x-consumes"] = true, ["x-produces"] = 1,
                 ["paths"] = new JsonObject
                 {
                     ["/items"] = new JsonObject
                     {
-                        ["get"] = new JsonObject { ["operationId"] = "Target", ["schemes"] = "FTP", ["consumes"] = null, ["produces"] = 1 }
+                        ["get"] = new JsonObject { ["operationId"] = "Target", ["x-schemes"] = "FTP", ["x-consumes"] = null, ["x-produces"] = 1 }
                     }
                 }
             };
@@ -8927,7 +10839,7 @@ public class ApiOperationReferenceTests
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                     ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector));
                 await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
-                await Assert.That(result.Operation.GetProperty("schemes").GetString()).IsEqualTo("FTP");
+                await Assert.That(result.Operation.GetProperty("x-schemes").GetString()).IsEqualTo("FTP");
             }
         }
     }
@@ -8949,7 +10861,8 @@ public class ApiOperationReferenceTests
             """{"url":"https://docs.test","description":true}""",
             """{"url":"https://docs.test","description":1}""",
             """{"url":"https://docs.test","description":[]}""",
-            """{"url":"https://docs.test","description":{}}"""
+            """{"url":"https://docs.test","description":{}}""",
+            """{"url":"https://docs.test","unknown/~":false}"""
         })
         {
             foreach (var atRoot in new[] { false, true })
@@ -8975,10 +10888,11 @@ public class ApiOperationReferenceTests
                     await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
                     var objectValue = metadata.StartsWith('{');
                     var description = metadata.Contains("description", StringComparison.Ordinal);
-                    await Assert.That(result.Diagnostic!.Code).IsEqualTo(!objectValue
+                    var unknown = metadata.Contains("unknown/~", StringComparison.Ordinal);
+                    await Assert.That(result.Diagnostic!.Code).IsEqualTo(unknown ? "document.unknown_member" : !objectValue
                         ? "document.external_docs" : description ? "document.external_docs_description" : "document.external_docs_url");
                     await Assert.That(result.Diagnostic.Path).IsEqualTo((atRoot ? "$" : "$/paths/~1items/get") +
-                        "/externalDocs" + (!objectValue ? "" : description ? "/description" : "/url"));
+                        "/externalDocs" + (unknown ? "/unknown~1~0" : !objectValue ? "" : description ? "/description" : "/url"));
                     await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                     await Assert.That(calls).IsEqualTo(0);
                 }
@@ -9098,9 +11012,10 @@ public class ApiOperationReferenceTests
     public async Task HttpOperationMetadataShapesApplyToNamedAndPointerSelections(
         string format, string versionField, string version)
     {
-        foreach (var field in new[] { "operationId", "summary", "description", "deprecated", "tags" })
+        var foreignField = format == "Swagger/2.0" ? "servers" : "schemes";
+        foreach (var field in new[] { "operationId", "summary", "description", "deprecated", "tags", "unknown/~", foreignField })
         {
-            var values = field == "deprecated"
+            var values = field == "unknown/~" || field == foreignField ? new[] { "false" } : field == "deprecated"
                 ? new[] { "null", "1", "\"false\"", "{}", "[]" }
                 : field == "tags"
                     ? new[] { "null", "true", "1", "\"tag\"", "{}", "[\"valid\",null]", "[\"valid\",1]", "[false]", "[{}]", "[[]]" }
@@ -9124,7 +11039,8 @@ public class ApiOperationReferenceTests
                     await Assert.That(result.Diagnostic!.Code).IsEqualTo(field == "operationId"
                         ? "document.operation_id" : "document.operation_metadata");
                     var itemIndex = value.StartsWith('[') && value != "[]" ? "/" + (value.StartsWith("[\"valid\"", StringComparison.Ordinal) ? "1" : "0") : "";
-                    await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/~1items/get/" + field + itemIndex);
+                    await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/~1items/get/" +
+                        field.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal) + itemIndex);
                     await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                     await Assert.That(calls).IsEqualTo(0);
                 }
@@ -9252,7 +11168,7 @@ public class ApiOperationReferenceTests
             var item = new JsonObject
             {
                 [method] = new JsonObject { ["operationId"] = "Target" },
-                ["TRACE"] = new JsonObject { ["$ref"] = "https://not-acquired.test/uppercase" }
+                ["x-TRACE"] = new JsonObject { ["$ref"] = "https://not-acquired.test/uppercase" }
             };
             foreach (var referenced in new[] { false, true })
             {
@@ -9287,7 +11203,7 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task SwaggerTraceFieldsDoNotCreateOperationsOrAcquireOperationReferences(bool referencedPath)
+    public async Task SwaggerTraceExtensionsDoNotCreateOperationsOrAcquireOperationReferences(bool referencedPath)
     {
         foreach (var trace in new[]
         {
@@ -9296,7 +11212,7 @@ public class ApiOperationReferenceTests
             """{"$ref":"https://not-acquired.test/operation"}"""
         })
         {
-            var item = $$"""{"get":{"operationId":"Get"},"trace":{{trace}}}""";
+            var item = $$"""{"get":{"operationId":"Get"},"x-trace":{{trace}}}""";
             var document = referencedPath
                 ? """{"swagger":"2.0","paths":{"/items":{"$ref":"https://allowed.test/path"}}}"""
                 : $$$$"""{"swagger":"2.0","paths":{"/items":{{{{item}}}}}}""";
@@ -9340,7 +11256,7 @@ public class ApiOperationReferenceTests
                 System.Text.Encoding.UTF8.GetBytes(document),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#" + selector));
             await Assert.That(result.Status).IsEqualTo(supportsTrace ? ApiOperationResolutionStatus.Selected
-                : selector.StartsWith('/') ? ApiOperationResolutionStatus.Invalid : ApiOperationResolutionStatus.NotFound);
+                : ApiOperationResolutionStatus.Invalid);
             if (supportsTrace)
             {
                 await Assert.That(result.Operation.GetProperty("operationId").GetString()).IsEqualTo("Trace");
@@ -9349,10 +11265,8 @@ public class ApiOperationReferenceTests
             else
             {
                 await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-                if (selector.StartsWith('/'))
-                {
-                    await Assert.That(result.Diagnostic!.Code).IsEqualTo("selection.operation_pointer");
-                }
+                await Assert.That(result.Diagnostic!.Code).IsEqualTo(selector.StartsWith('/')
+                    ? "selection.operation_pointer" : "document.path_item");
             }
         }
     }
@@ -9650,6 +11564,79 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
+    [Arguments("Swagger/2.0", "swagger", "2.0")]
+    [Arguments("OpenAPI/3.0", "openapi", "3.0.4")]
+    [Arguments("OpenAPI/3.1", "openapi", "3.1.1")]
+    public async Task MalformedPathTemplateBracesFailBeforeSelectionOrAcquisition(string format, string versionField, string version)
+    {
+        var document = new JsonObject
+        {
+            [versionField] = version,
+            ["paths"] = new JsonObject
+            {
+                ["/literal/%7Bpart%7D"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } },
+                ["x-{metadata"] = new JsonObject { ["$ref"] = "https://not-acquired.test/extension" }
+            }
+        };
+        var paths = document["paths"]!.AsObject();
+        var selection = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target");
+        var control = ApiOperationDocumentResolver.Resolve(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()), selection);
+        await Assert.That(control.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        foreach (var malformed in new[] { "/items/{id", "/items/id}", "/items/{}", "/items/{{id}}" })
+        {
+            paths[malformed] = new JsonObject { ["$ref"] = "https://not-acquired.test/path-item" };
+            foreach (var reference in new[] { selection, ApiOperationReference.Parse("/apigroups/g/apis/a#/paths/~1literal~1%257Bpart%257D/get") })
+            {
+                var calls = 0;
+                var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+                    System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()), reference,
+                    resolveReference: (_, _) => { calls++; throw new UnauthorizedAccessException(); });
+                await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+                await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.path_template");
+                await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/" + malformed.Replace("/", "~1", StringComparison.Ordinal));
+                await Assert.That(calls).IsEqualTo(0);
+            }
+            paths.Remove(malformed);
+        }
+    }
+
+    [Test]
+    [Arguments("Swagger/2.0", "swagger", "2.0")]
+    [Arguments("OpenAPI/3.0", "openapi", "3.0.4")]
+    [Arguments("OpenAPI/3.1", "openapi", "3.1.1")]
+    public async Task HttpPathKeysRejectNonPathLiteralsBeforeAcquisition(string format, string versionField, string version)
+    {
+        var document = new JsonObject
+        {
+            [versionField] = version,
+            ["paths"] = new JsonObject
+            {
+                ["//items/%3F%23%20"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } }
+            }
+        };
+        var selection = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target");
+        var control = ApiOperationDocumentResolver.Resolve(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()), selection);
+        await Assert.That(control.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var paths = document["paths"]!.AsObject();
+        foreach (var invalid in new[] { "/items?query=true", "/items#fragment", "/items/some space",
+            "/before%2{id}/after", "/items/{id}/after%XY", @"/items\detail" })
+        {
+            paths[invalid] = new JsonObject { ["$ref"] = "https://not-acquired.test/path-item" };
+            var calls = 0;
+            var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+                System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()), selection,
+                resolveReference: (_, _) => { calls++; throw new UnauthorizedAccessException(); });
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.path");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/" + invalid.Replace("/", "~1", StringComparison.Ordinal));
+            await Assert.That(calls).IsEqualTo(0);
+            paths.Remove(invalid);
+        }
+    }
+
+    [Test]
     public async Task SwaggerDoesNotInheritOpenApiTemplateHierarchyRestrictions()
     {
         var document = """
@@ -9893,6 +11880,17 @@ public class ApiOperationReferenceTests
             collections = [.. collections, "pathItems"];
         }
         var invalid = new List<(JsonNode? Value, string Path, string Code)>();
+        foreach (var member in new[] { "Schemas", "X-vendor", "unknown/~map" })
+        {
+            invalid.Add((new JsonObject { [member] = new JsonObject() },
+                "$/components/" + member.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal),
+                "document.unknown_member"));
+        }
+        if (format == "OpenAPI/3.0")
+        {
+            invalid.Add((new JsonObject { ["pathItems"] = new JsonObject() },
+                "$/components/pathItems", "document.unknown_member"));
+        }
         foreach (var value in new[] { "null", "[]", "1", "true", "\"bad\"" })
         {
             invalid.Add((JsonNode.Parse(value), "$/components", "document.components"));
@@ -10019,10 +12017,13 @@ public class ApiOperationReferenceTests
         ["apigroups", "users", "apis", "Profile", "versions", "2"];
     private static readonly string[] s_singleDecodeTokens = ["operations", "a~1b%2F"];
     private static readonly string[] s_supportedFormats =
-        ["OpenAPI/3.0", "OpenAPI/3.1", "Swagger/2.0", "OpenRPC/1.4", "AvroProtocol/1.12.0", "Smithy/2.0", "gRPC/proto3", "WSDL/1.1", "WSDL/2.0"];
+        ["OpenAPI/3.0", "OpenAPI/3.1", "Swagger/2.0", "OpenRPC/1.4", "AvroProtocol/1.12.0", "AvroIDL/1.12.0",
+            "Smithy/2.0", "gRPC/proto3", "gRPC/descriptor-set", "WSDL/1.1", "WSDL/2.0", "GraphQL/September2025",
+            "GraphQLIntrospection/September2025", "Thrift"];
     private static readonly ApiOperationSelectorKind[] s_supportedSelectors =
         [ApiOperationSelectorKind.Operation, ApiOperationSelectorKind.JsonPointer, ApiOperationSelectorKind.ServiceOperation,
-            ApiOperationSelectorKind.InterfaceOperation, ApiOperationSelectorKind.InterfaceOperationInputOutput];
+            ApiOperationSelectorKind.InterfaceOperation, ApiOperationSelectorKind.InterfaceOperationInputOutput,
+            ApiOperationSelectorKind.GraphQlField];
 
     [Test]
     public async Task ParsesAnOperationIdReference()
@@ -10112,7 +12113,9 @@ public class ApiOperationReferenceTests
             .Order(StringComparer.Ordinal)
             .SequenceEqual(s_supportedFormats.Order(StringComparer.Ordinal))).IsTrue();
         await Assert.That(ApiOperationDocumentResolver.Capabilities.ContentTypes
-            .SequenceEqual(["application/json", "text/plain", "application/xml", "text/xml"])).IsTrue();
+            .SequenceEqual(["application/json", "application/yaml", "application/x-yaml", "text/yaml",
+                "text/x-yaml", "text/plain", "application/graphql", "application/octet-stream",
+                "application/xml", "text/xml", "application/wsdl+xml"])).IsTrue();
         await Assert.That(result.GrpcOperation).IsNull();
         await Assert.That(ApiOperationDocumentResolver.Capabilities.Selectors.Order()
             .SequenceEqual(s_supportedSelectors.Order())).IsTrue();
@@ -10380,6 +12383,87 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
+    [Arguments("/apigroups/g/apis/a/versions/2")]
+    [Arguments("https://registry.example/catalog/apigroups/g/apis/a/versions/2")]
+    public async Task ProducerFormatsAndResolvesAPointerToAnAnonymousOperation(string entityReference)
+    {
+        string[] tokens = ["webhooks", "caf\u00e9 /~#%2F", "post"];
+        var formatted = ApiOperationReference.FormatJsonPointerReference(entityReference, tokens);
+        await Assert.That(formatted)
+            .IsEqualTo(entityReference + "#/webhooks/caf%C3%A9%20~1~0%23%252F/post");
+        var parsed = ApiOperationReference.Parse(formatted);
+        await Assert.That(parsed.Selector.Tokens.SequenceEqual(tokens)).IsTrue();
+        var result = ApiOperationDocumentResolver.Resolve("OpenAPI/3.1", "application/json",
+            """{"openapi":"3.1.1","webhooks":{"caf\u00e9 /~#%2F":{"post":{"summary":"Original operation"}}}}"""u8.ToArray(),
+            parsed);
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.TryGetProperty("operationId", out _)).IsFalse();
+        await Assert.That(result.Operation.GetProperty("summary").GetString()).IsEqualTo("Original operation");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ServiceFormatterPreservesEscapedSelectorNameTokens(bool documentView)
+    {
+        const string xid = "/apigroups/g/apis/a/versions/2";
+        const string service = "urn:svc/caf\u00e9~";
+        const string operation = "Get #/%2F";
+        var formatted = documentView
+            ? ApiOperationReference.FormatDocumentViewServiceOperationReference(RegistryPath.Parse(xid), service, operation)
+            : ApiOperationReference.FormatServiceOperationReference(xid, service, operation);
+        var prefix = documentView ? "#" + xid + ":" : xid + "#";
+        await Assert.That(formatted).IsEqualTo(prefix + "services/urn%3Asvc~1caf%C3%A9~0/operations/Get%20%23~1%252F");
+        var parsed = ApiOperationReference.Parse(formatted);
+        await Assert.That(parsed.Selector.Kind).IsEqualTo(ApiOperationSelectorKind.ServiceOperation);
+        await Assert.That(parsed.Selector.Tokens.SequenceEqual(["services", service, "operations", operation])).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InterfaceFormatterRetainsExpandedNamesAndOverloadDiscriminators(bool documentView)
+    {
+        const string xid = "/apigroups/g/apis/a/versions/2";
+        const string contract = "{https://api.example/contracts}Port";
+        const string operation = "{https://api.example/contracts}Read";
+        var path = RegistryPath.Parse(xid);
+        string Format(string? input, string? output) => documentView
+            ? ApiOperationReference.FormatDocumentViewInterfaceOperationReference(path, contract, operation, input, output)
+            : ApiOperationReference.FormatInterfaceOperationReference(xid, contract, operation, input, output);
+
+        var parsed = ApiOperationReference.Parse(Format("In", "Out"));
+        await Assert.That(parsed.Selector.Kind).IsEqualTo(ApiOperationSelectorKind.InterfaceOperationInputOutput);
+        await Assert.That(parsed.Selector.Tokens.SequenceEqual(
+            ["interfaces", contract, "operations", operation, "input", "In", "output", "Out"])).IsTrue();
+        await Assert.That(() => Format("In", null)).Throws<ArgumentNullException>();
+        await Assert.That(() => Format(null, "Out")).Throws<ArgumentNullException>();
+    }
+
+    [Test]
+    [Arguments("query", "Query")]
+    [Arguments("mutation", "Mutation")]
+    [Arguments("subscription", "Subscription")]
+    public async Task GraphQlFormatterSelectsTheExactCaseSensitiveRootField(string operationKind, string rootType)
+    {
+        const string xid = "/apigroups/g/apis/a/versions/2";
+        const string field = "ReadStatus";
+        var formatted = ApiOperationReference.FormatGraphQlFieldReference(xid, operationKind, field);
+        await Assert.That(formatted).IsEqualTo(xid + "#operations/" + operationKind + "/" + field);
+        var result = ApiOperationDocumentResolver.Resolve("GraphQL/September2025", "application/graphql",
+            """
+            type Query { ReadStatus: Int }
+            type Mutation { ReadStatus: Int }
+            type Subscription { ReadStatus: Int }
+            """u8.ToArray(), ApiOperationReference.Parse(formatted));
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.GraphQlOperation!.RootType).IsEqualTo(rootType);
+        await Assert.That(result.GraphQlOperation.Field).IsEqualTo(field);
+        await Assert.That(() => ApiOperationReference.FormatGraphQlFieldReference(xid, rootType, field))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
     [Arguments("OpenAPI/3.0", "3.0.4", "operations/Notify")]
     [Arguments("OpenAPI/3.1", "3.1.1", "operations/Notify")]
     [Arguments("OpenAPI/3.0", "3.0.4", "/paths/~1subscribe/post/callbacks/x-notify/%7B$request.query.url%7D/put")]
@@ -10421,6 +12505,136 @@ public class ApiOperationReferenceTests
             "$/webhooks/event/post/callbacks/first/{$request.body#~1url}/put/callbacks/second/https:~1~1client.example~1hook/delete");
         await Assert.That(result.Operation.GetProperty("summary").GetString()).IsEqualTo("Nested callback");
         await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "3.0.4")]
+    [Arguments("OpenAPI/3.1", "3.1.1")]
+    public async Task ReusableCallbackReferencesValidateWithoutAcquisition(string format, string version)
+    {
+        var callback = new JsonObject { ["$ref"] = "https://not-acquired.test/callback" };
+        var document = new JsonObject
+        {
+            ["openapi"] = version,
+            ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}"""),
+            ["components"] = new JsonObject { ["callbacks"] = new JsonObject { ["Unused"] = callback } }
+        };
+        foreach (var (reference, summary, invalidField) in new (JsonNode?, JsonNode?, string?)[]
+        {
+            (JsonValue.Create("https://not-acquired.test/callback"), JsonValue.Create("Annotation"), null),
+            (JsonValue.Create(7), null, "$ref"),
+            (JsonValue.Create("bad%escape"), null, "$ref"),
+            (JsonValue.Create("https://not-acquired.test/callback"), JsonValue.Create(false),
+                format == "OpenAPI/3.1" ? "summary" : null)
+        })
+        {
+            callback["$ref"] = reference;
+            if (summary is null) { callback.Remove("summary"); }
+            else { callback["summary"] = summary; }
+            var calls = 0;
+            var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+                System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+                ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+                resolveReference: (_, _) => { calls++; throw new UnauthorizedAccessException(); });
+            await Assert.That(calls).IsEqualTo(0);
+            if (invalidField is null)
+            {
+                await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+            }
+            else
+            {
+                await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+                await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.callback");
+                await Assert.That(result.Diagnostic.Path).IsEqualTo("$/components/callbacks/Unused/" + invalidField);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "3.0.4")]
+    [Arguments("OpenAPI/3.1", "3.1.1")]
+    public async Task ReusableCallbackPathItemsValidateWithoutAcquisition(string format, string version)
+    {
+        foreach (var (member, value, code, suffix) in new (string, string, string?, string)[]
+        {
+            ("x-opaque", """{"$ref":"https://not-acquired.test/extension"}""", null, ""),
+            ("{$request.query.url}", """{"$ref":"https://not-acquired.test/path-item"}""", null, ""),
+            ("{$request.invalid}", "{}", "document.callback_expression", ""),
+            ("{$request.query.url}", "[]", "document.path_item", ""),
+            ("{$request.query.url}", """{"description":false}""", "document.path_item", "/description")
+        })
+        {
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}"""),
+                ["components"] = new JsonObject
+                {
+                    ["callbacks"] = new JsonObject { ["Unused"] = new JsonObject { [member] = JsonNode.Parse(value) } }
+                }
+            };
+            var calls = 0;
+            var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+                System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+                ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+                resolveReference: (_, _) => { calls++; throw new UnauthorizedAccessException(); });
+            await Assert.That(calls).IsEqualTo(0);
+            await Assert.That(result.Status).IsEqualTo(code is null ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
+            if (code is not null)
+            {
+                await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+                await Assert.That(result.Diagnostic.Path).IsEqualTo("$/components/callbacks/Unused/" + member + suffix);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("OpenAPI/3.0", "3.0.4", false)]
+    [Arguments("OpenAPI/3.1", "3.1.1", false)]
+    [Arguments("OpenAPI/3.0", "3.0.4", true)]
+    [Arguments("OpenAPI/3.1", "3.1.1", true)]
+    public async Task CallbackReferenceMetadataUsesVersionSpecificTypes(string format, string version, bool chained)
+    {
+        const string firstUri = "https://api.example/first.json";
+        const string terminalUri = "https://api.example/terminal.json";
+        const string terminal = """{"{$request.query.url}":{"post":{"operationId":"Notify"}}}""";
+        var metadata = chained ? "summary" : "description";
+        var malformedReference = new JsonObject { ["$ref"] = terminalUri, [metadata] = false };
+        var callback = chained ? new JsonObject { ["$ref"] = firstUri } : malformedReference.DeepClone();
+        var document = new JsonObject
+        {
+            ["openapi"] = version,
+            ["paths"] = new JsonObject
+            {
+                ["/subscribe"] = new JsonObject
+                {
+                    ["post"] = new JsonObject { ["callbacks"] = new JsonObject { ["event"] = callback } }
+                }
+            }
+        };
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Notify"),
+            resolveReference: (uri, _) =>
+            {
+                calls.Add(uri);
+                var json = uri == firstUri ? malformedReference.ToJsonString() : terminal;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(json));
+            });
+        if (format == "OpenAPI/3.1")
+        {
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.callback");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo(chained ? "$/summary" : "$/paths/~1subscribe/post/callbacks/event/description");
+            await Assert.That(calls.SequenceEqual(chained ? [firstUri] : [])).IsTrue();
+        }
+        else
+        {
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+            await Assert.That(result.Operation.GetProperty("operationId").GetString()).IsEqualTo("Notify");
+            await Assert.That(calls.SequenceEqual(chained ? [firstUri, terminalUri] : [terminalUri])).IsTrue();
+        }
     }
 
     [Test]
@@ -10569,7 +12783,7 @@ public class ApiOperationReferenceTests
         var calls = 0;
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.1", "application/json", """
             {"openapi":"3.1.1","paths":{"/s":{"post":{"operationId":"Notify","callbacks":{"c":{"$ref":"./callback.json"}}}}},
-             "components":{"callbacks":{"unused":{"{$invalid}":null}}}}
+             "components":{"callbacks":{"unused":{"{$request.query.url}":{"get":false}}}}}
             """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Notify"),
             new Uri("https://api.example/root.json"), (_, _) =>
             {
@@ -10766,7 +12980,7 @@ public class ApiOperationReferenceTests
     public async Task SwaggerDoesNotInterpretCallbackShapedDataAsOpenApiOperations()
     {
         var document = """
-            {"swagger":"2.0","paths":{"/s":{"post":{"callbacks":{"c":{"url":{"post":{"operationId":"Notify"}}}}}}}}
+            {"swagger":"2.0","paths":{"/s":{"post":{"x-callbacks":{"c":{"url":{"post":{"operationId":"Notify"}}}}}}}}
             """u8.ToArray();
         var reference = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Notify");
         var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json", document, reference);
@@ -10939,6 +13153,7 @@ public class ApiOperationReferenceTests
 
         await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
         await Assert.That(result.Operation.GetProperty("operationId").GetString()).IsEqualTo("GetUser");
+        await Assert.That(result.AvroMessageNamespace).IsNull();
     }
 
     [Test]
@@ -11418,8 +13633,11 @@ public class ApiOperationReferenceTests
                 {
                     calls++;
                     if (uri != expectedUri) { throw new InvalidOperationException("The acquired document URI changed."); }
+                    var target = openRpc
+                        ? """{"path \u00e9":{"name":"GetUser","params":[]}}"""
+                        : """{"path \u00e9":{"get":{"operationId":"GetUser"}}}""";
                     return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                        """{"path \u00e9":{"get":{"operationId":"GetUser"},"name":"GetUser","params":[]}}"""u8.ToArray());
+                        System.Text.Encoding.UTF8.GetBytes(target));
                 });
             await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
             await Assert.That(result.Diagnostic).IsNull();
@@ -11467,9 +13685,11 @@ public class ApiOperationReferenceTests
                 ? JsonNode.Parse("""{"openrpc":"1.4.0","info":{"title":"Users","version":"1"},"methods":[{}]}""")!
                 : JsonNode.Parse("""{"openapi":"3.1.1","paths":{"/users":{}}}""")!;
             var referenceObject = openRpc ? document["methods"]![0]! : document["paths"]!["/users"]!;
-            referenceObject["$ref"] = "#/targets/path%20%C3%A9";
-            document["targets"] = JsonNode.Parse(
-                """{"path \u00e9":{"get":{"operationId":"GetUser"},"name":"GetUser","params":[]}}""");
+            var targets = openRpc ? "x-targets" : "targets";
+            referenceObject["$ref"] = "#/" + targets + "/path%20%C3%A9";
+            document[targets] = openRpc
+                ? JsonNode.Parse("""{"path \u00e9":{"name":"GetUser","params":[]}}""")
+                : JsonNode.Parse("""{"path \u00e9":{"get":{"operationId":"GetUser"}}}""");
             var result = await ApiOperationDocumentResolver.ResolveAsync(
                 openRpc ? "OpenRPC/1.4" : "OpenAPI/3.1", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -11480,7 +13700,7 @@ public class ApiOperationReferenceTests
             await Assert.That(result.Diagnostic).IsNull();
             await Assert.That(result.DocumentUri).IsNull();
             await Assert.That(result.DocumentPath).IsEqualTo(
-                openRpc ? "$/targets/path \u00e9" : "$/targets/path \u00e9/get");
+                openRpc ? "$/x-targets/path \u00e9" : "$/targets/path \u00e9/get");
             await Assert.That(result.Operation.GetProperty(openRpc ? "name" : "operationId").GetString()).IsEqualTo("GetUser");
         }
     }
@@ -11631,7 +13851,7 @@ public class ApiOperationReferenceTests
 
     [Test]
     [Arguments("OpenAPI/3.2", "application/json", ApiOperationResolutionStatus.Unsupported, "format.unsupported")]
-    [Arguments("OpenAPI/3.1", "application/yaml", ApiOperationResolutionStatus.Unsupported, "contenttype.unsupported")]
+    [Arguments("OpenAPI/3.1", "application/octet-stream", ApiOperationResolutionStatus.Unsupported, "contenttype.unsupported")]
     [Arguments("OpenAPI/3.0", "application/json", ApiOperationResolutionStatus.Invalid, "document.openapi_version")]
     public async Task RejectsUnsupportedOrMismatchedApiFormats(string format, string contentType,
         ApiOperationResolutionStatus expected, string diagnosticCode)
@@ -11932,6 +14152,7 @@ public class ApiOperationReferenceTests
         await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
         await Assert.That(result.DocumentPath).IsEqualTo("$/messages/GetUser");
         await Assert.That(result.DocumentUri).IsEqualTo(source);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("com.example");
         await Assert.That(result.Diagnostic).IsNull();
         using var original = JsonDocument.Parse(document);
         await Assert.That(result.Operation.GetRawText())
@@ -11942,6 +14163,27 @@ public class ApiOperationReferenceTests
         await Assert.That(result.Operation.GetProperty("one-way").GetBoolean()).IsFalse();
         await Assert.That(calls).IsEqualTo(0);
         await Assert.That(ApiOperationDocumentResolver.Capabilities.SupportsApiDocumentValidation).IsFalse();
+    }
+
+    [Test]
+    [Arguments("Users", "", "")]
+    [Arguments("Users", "sales.example", "sales.example")]
+    [Arguments("catalog.Users", "ignored.example", "catalog")]
+    public async Task AvroProtocolSelectionExposesTheEffectiveMessageNamespace(
+        string protocol, string declaredNamespace, string expectedNamespace)
+    {
+        var document = """
+            {"protocol":"PROTOCOL","namespace":"NAMESPACE",
+             "types":[{"type":"record","name":"User","fields":[]}],
+             "messages":{"GetUser":{"request":[],"response":"User"}}}
+            """.Replace("PROTOCOL", protocol, StringComparison.Ordinal)
+                .Replace("NAMESPACE", declaredNamespace, StringComparison.Ordinal);
+
+        var result = ResolveAvroProtocol(document);
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo(expectedNamespace);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("User");
     }
 
     [Test]
@@ -11956,6 +14198,7 @@ public class ApiOperationReferenceTests
         await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(result.DocumentPath).IsNull();
         await Assert.That(result.DocumentUri).IsNull();
+        await Assert.That(result.AvroMessageNamespace).IsNull();
     }
 
     [Test]
@@ -12087,6 +14330,10 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""[{"type":"record","name":"A","fields":[{"name":"next","type":"B"}]},{"type":"record","name":"B","fields":[]}]""",
         "avro.unknown_name", "$/types/0/fields/0/type")]
+    [Arguments("""["string"]""", "document.type_declaration", "$/types/0")]
+    [Arguments("""[{"type":"array","items":"int"}]""", "document.type_declaration", "$/types/0")]
+    [Arguments("""[["null","int"]]""", "document.type_declaration", "$/types/0")]
+    [Arguments("""[{"type":"Missing"}]""", "document.type_declaration", "$/types/0")]
     [Arguments("""[{"type":"record","name":"R"}]""", "schema.required", "$/types/0/fields")]
     [Arguments("""[{"type":"error","name":"E","fields":[{"name":"id","type":"Missing"}]}]""", "avro.unknown_name", "$/types/0/fields/0/type")]
     [Arguments("""[{"type":"enum","name":"State","symbols":["bad-name"]}]""", "avro.symbol", "$/types/0/symbols")]
@@ -12252,6 +14499,7 @@ public class ApiOperationReferenceTests
     [Arguments("""{"name":"x","type":["null","string"],"default":"later-branch"}""")]
     [Arguments("""{"name":"x","type":["string","null"],"default":null}""")]
     [Arguments("""{"name":"x","type":["int","long"],"default":2147483648}""")]
+    [Arguments("""{"name":"x","type":["int","double"],"default":1.0}""")]
     [Arguments("""{"name":"x","type":["string",{"type":"array","items":"long"}],"default":[1,2]}""")]
     [Arguments("""{"name":"x","type":"int","default":-2147483648}""")]
     [Arguments("""{"name":"x","type":"int","default":2147483647}""")]
@@ -12280,6 +14528,8 @@ public class ApiOperationReferenceTests
     [Arguments("""{"name":"x","type":"int","default":-2147483649}""")]
     [Arguments("""{"name":"x","type":"long","default":-9223372036854775809}""")]
     [Arguments("""{"name":"x","type":"int","default":1.5}""")]
+    [Arguments("""{"name":"x","type":"int","default":1.0}""")]
+    [Arguments("""{"name":"x","type":"long","default":1e0}""")]
     [Arguments("""{"name":"x","type":"bytes","default":"\u0100"}""")]
     [Arguments("""{"name":"x","type":{"type":"fixed","name":"F","size":2},"default":"a"}""")]
     [Arguments("""{"name":"x","type":{"type":"fixed","name":"F","size":2},"default":"abc"}""")]
@@ -12439,10 +14689,9 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("AvroProtocol/1.12.1", "application/json", "format.unsupported")]
     [Arguments("AvroProtocol/1.11.0", "application/json", "format.unsupported")]
-    [Arguments("avroprotocol/1.12.0", "application/json", "format.unsupported")]
-    [Arguments("AvroIDL/1.12.0", "application/json", "format.unsupported")]
+    [Arguments("AvroIDL/1.12.0", "application/json", "contenttype.unsupported")]
     [Arguments("AvroProtocol/1.12.0", "text/plain", "contenttype.unsupported")]
-    public async Task AvroProtocolDoesNotAdvertiseOtherReleasesOrIdlParsing(string format, string mediaType, string code)
+    public async Task AvroProtocolRejectsUnsupportedReleasesAndWrongMediaTypes(string format, string mediaType, string code)
     {
         var result = ApiOperationDocumentResolver.Resolve(format, mediaType,
             """{"protocol":"Users","messages":{}}"""u8.ToArray(),
@@ -22573,6 +24822,8 @@ public class ApiOperationReferenceTests
     [Arguments("string")]
     [Arguments("operand")]
     [Arguments("quotedOperand")]
+    [Arguments("textNumber")]
+    [Arguments("textOperand")]
     public async Task SmithyJsonNumericTraitSelectorsBoundNumericSpellingsAt256Characters(string location)
     {
         var document = SmithyIdRefTraitDocument("example#Target", "{}");
@@ -22581,12 +24832,18 @@ public class ApiOperationReferenceTests
             var number = "1" + new string('0', length - 1);
             document["shapes"]!["example#Target"]!["traits"] = new JsonObject
             {
-                ["example#Marker"] = location == "number" ? JsonNode.Parse(number) :
-                    JsonValue.Create(location == "string" ? number : "2")
+                ["example#Marker"] = location is "number" or "textNumber" ? JsonNode.Parse(number) :
+                    JsonValue.Create(location is "string" or "textOperand" ? number : "2")
             };
             document["shapes"]!["example#Custom"]!["traits"]!["smithy.api#idRef"]!["selector"] =
-                "[trait|example#Marker > " + (location == "operand" ? "-1" + number[2..] :
-                    location == "quotedOperand" ? "'-1" + number[2..] + "'" : "0") + "]";
+                "[trait|example#Marker " + (location switch
+                {
+                    "textNumber" => "= '" + number + "'",
+                    "textOperand" => "= " + number,
+                    "operand" => "> -1" + number[2..],
+                    "quotedOperand" => "> '-1" + number[2..] + "'",
+                    _ => "> 0"
+                }) + "]";
             var result = ResolveSmithy(document.ToJsonString());
             await Assert.That(result.Status).IsEqualTo(length == 256 ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Indeterminate);
             if (length == 256) { await Assert.That(result.Diagnostic).IsNull(); }
@@ -22731,8 +24988,8 @@ public class ApiOperationReferenceTests
     [Arguments("= \"\"")]
     [Arguments("= 'unterminated")]
     [Arguments("= value,@{id}")]
-    [Arguments("= value,500")]
-    [Arguments("= value,-1")]
+    [Arguments("= value,500e")]
+    [Arguments("= value,-1.0")]
     [Arguments("= value,'bad\\escape'")]
     public async Task SmithyJsonStringTraitSelectorsParseEveryOperandWithoutShortCircuiting(string comparison)
     {
@@ -22747,7 +25004,24 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
-    [Arguments("1")]
+    [Arguments("0", "[trait|example#Marker = 0]", true)]
+    [Arguments("-12", "[trait|example#Marker ^= '-1']", true)]
+    [Arguments("123", "[trait|example#Marker = '0123']", false)]
+    [Arguments("9007199254740993123456789", "[trait|example#Marker = 9007199254740993123456789]", true)]
+    [Arguments("9007199254740993123456790", "[trait|example#Marker = 9007199254740993123456789]", false)]
+    [Arguments("\"123\"", "[trait|example#Marker = no,123]", true)]
+    [Arguments("-12", "[@: -12 = @{trait|example#Marker}]", true)]
+    public async Task SmithyJsonStringTraitSelectorsRenderCanonicalIntegersExactly(string value, string selector, bool matches)
+    {
+        var document = SmithyIdRefTraitDocument("example#Target", "{}");
+        document["shapes"]!["example#Target"]!["traits"] = new JsonObject { ["example#Marker"] = JsonNode.Parse(value) };
+        document["shapes"]!["example#Custom"]!["traits"]!["smithy.api#idRef"]!["selector"] = selector;
+        var result = ResolveSmithy(document.ToJsonString());
+        await Assert.That(result.Status).IsEqualTo(matches ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
+        if (!matches) { await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.trait_id_ref_selector"); }
+    }
+
+    [Test]
     [Arguments("1.0")]
     [Arguments("1e0")]
     [Arguments("-0")]
@@ -23145,11 +25419,11 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
-    [Arguments("= '0',1")]
+    [Arguments("= '0',1.0")]
     [Arguments("= '0' ii")]
     [Arguments("= '0',")]
     [Arguments("= ''")]
-    [Arguments("= 0")]
+    [Arguments("= -0")]
     public async Task SmithyJsonComputedCountTextSelectorsParseAllOperandsWithinSupportedProfile(string comparison)
     {
         var document = SmithyIdRefTraitDocument("example#Target", "{}");
@@ -23472,7 +25746,7 @@ public class ApiOperationReferenceTests
     [Arguments("= CLIENT i i")]
     [Arguments("= CLIENT i,SERVER")]
     [Arguments("= CLIENT i,")]
-    [Arguments("= CLIENT,500 i")]
+    [Arguments("= CLIENT,500e0 i")]
     [Arguments("= CLIENT, i i,")]
     public async Task SmithyJsonAsciiCaseSelectorsKeepMalformedModifiersExplicit(string comparison)
     {
@@ -23636,7 +25910,7 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("[id|(keys)]")]
     [Arguments("[id|(values)]")]
-    [Arguments("[id|name = 1]")]
+    [Arguments("[id|name = 1e0]")]
     [Arguments("[id = 'example#Get' ii]")]
     [Arguments("[ID]")]
     [Arguments("[id|name = Get, '\u00e9' i]")]
@@ -23923,11 +26197,11 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
-    [Arguments("""["match",2]""", "(values) = match")]
+    [Arguments("""["match",2.0]""", "(values) = match")]
     [Arguments("""["match","\u00e9"]""", "(values) = MATCH i")]
     [Arguments("""["match","\u00e9"]""", "(values)|(length) > 0 ii")]
     [Arguments("""[]""", "(values) = match, '\u00e9' i")]
-    [Arguments("""[]""", "(values) = match, 2")]
+    [Arguments("""[]""", "(values) = match, 2.0")]
     [Arguments("""[]""", "(values)|(unknown)")]
     [Arguments("""[]""", "(values) = @{trait|other}")]
     public async Task SmithyJsonProjectionSelectorsKeepUnsupportedElementsAndOperandsExplicit(string payload, string expression)
@@ -24102,7 +26376,7 @@ public class ApiOperationReferenceTests
 
     [Test]
     [Arguments("[trait|(values)|(first)|(first)]")]
-    [Arguments("[trait|(values)|(first) = value, 2]")]
+    [Arguments("[trait|(values)|(first) = value, 2.0]")]
     [Arguments("[trait|Missing|(first)]")]
     [Arguments("[trait|(values)|(first) = value ii]")]
     [Arguments("[trait|(values)|(first) = '\u00e9' i]")]
@@ -24643,7 +26917,7 @@ public class ApiOperationReferenceTests
     [Arguments("[@: '' = abc]")]
     [Arguments("[@: 'abc'|name = abc]")]
     [Arguments("[@: abc]")]
-    [Arguments("[@: 10 = '10']")]
+    [Arguments("[@: 10.0 = '10']")]
     [Arguments("[@: -1 >]")]
     [Arguments("[@: abc = abc && '\u00e9' = E i]")]
     [Arguments("[@: abc = other && '\u00e9' = E i]")]
@@ -24788,7 +27062,7 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
-    [Arguments("""{"right":["match",1]}""", false, ApiOperationResolutionStatus.Unsupported, "smithy.trait_selector")]
+    [Arguments("""{"right":["match",1.0]}""", false, ApiOperationResolutionStatus.Unsupported, "smithy.trait_selector")]
     [Arguments("""{"right":["match","\u00e9"]}""", true, ApiOperationResolutionStatus.Unsupported, "smithy.trait_selector")]
     [Arguments("""{"right":["match","\u00e9"]}""", false, ApiOperationResolutionStatus.Selected, "")]
     public async Task SmithyJsonScopedContextOperandsValidateEveryProjectedStringBeforeAcceptingAMatch(
@@ -25711,7 +27985,7 @@ public class ApiOperationReferenceTests
     [Arguments("1e+ > 0")]
     [Arguments("1foo > 0")]
     [Arguments("1|name > 0")]
-    [Arguments("1 = '1'")]
+    [Arguments("1.0 = '1'")]
     [Arguments("1 ?= true")]
     [Arguments("1 {<} @{trait|example#Custom|(values)}")]
     [Arguments("1 > 0 &&")]
@@ -26946,8 +29220,8 @@ public class ApiOperationReferenceTests
     [Arguments("""{"type":"operation","input":{"target":"example#Input"}}""", ""","example#Input":{"type":"structure","members":{"a":{"target":"example#List"}}},"example#List":{"type":"list"}""", ApiOperationResolutionStatus.Invalid, "document.target")]
     [Arguments("""{"type":"operation","input":{"target":"example#Input"}}""", ""","example#Input":{"type":"structure","members":{"a":{"target":"example#Map"}}},"example#Map":{"type":"map","key":{"target":"smithy.api#Integer"},"value":{"target":"smithy.api#String"}}""", ApiOperationResolutionStatus.Invalid, "document.target_type")]
     [Arguments("""{"type":"operation","input":{"target":"example#Input"}}""", ""","example#Input":{"type":"structure","members":{"a":{"target":"example#Union"}}},"example#Union":{"type":"union","members":{}}""", ApiOperationResolutionStatus.Invalid, "document.members")]
-    [Arguments("""{"type":"operation","mixins":[]}""", "", ApiOperationResolutionStatus.Unsupported, "smithy.assembly")]
-    [Arguments("""{"type":"operation"}""", ""","example#Other":{"type":"apply","traits":{}}""", ApiOperationResolutionStatus.Unsupported, "smithy.assembly")]
+    [Arguments("""{"type":"operation","mixins":[]}""", "", ApiOperationResolutionStatus.Invalid, "smithy.mixin")]
+    [Arguments("""{"type":"operation"}""", ""","example#Other":{"type":"apply","traits":{}}""", ApiOperationResolutionStatus.Indeterminate, "dependency.unresolved")]
     public async Task SmithyJsonCannotSelectPastMissingMalformedOrUnassembledDependencies(
         string operation, string dependencies, ApiOperationResolutionStatus status, string code)
     {
@@ -27324,9 +29598,8 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("Smithy/1.0", "application/json", "format.unsupported")]
     [Arguments("Smithy/2.1", "application/json", "format.unsupported")]
-    [Arguments("smithy/2.0", "application/json", "format.unsupported")]
-    [Arguments("Smithy/2.0", "text/plain", "contenttype.unsupported")]
-    public async Task SmithyJsonDoesNotAdvertiseOtherReleasesOrIdlParsing(string format, string mediaType, string code)
+    [Arguments("Smithy/2.0", "text/xml", "contenttype.unsupported")]
+    public async Task SmithyDoesNotAdvertiseOtherReleasesOrMediaTypes(string format, string mediaType, string code)
     {
         var result = ApiOperationDocumentResolver.Resolve(format, mediaType,
             """{"smithy":"2.0","shapes":{"example#Get":{"type":"operation"}}}"""u8.ToArray(),
@@ -27365,7 +29638,7 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""{"examples":[]}""")]
     [Arguments("""{"examples":[{"name":"notification","params":[]}]}""")]
-    [Arguments("""{"examples":[{"name":"","params":[{"name":"","value":null}],"description":""}]}""")]
+    [Arguments("""{"examples":[{"name":" ","params":[{"name":"n","value":null}],"description":""}]}""")]
     [Arguments("""{"examples":[{"name":"scalars","params":[{"name":"a","value":false},{"name":"b","value":123},{"name":"c","value":"literal"}],"result":{"name":"reply","value":true,"summary":"","description":""}}]}""")]
     [Arguments("""{"examples":[{"name":"containers","params":[{"name":"a","value":[null,1,{}]}],"result":{"name":"reply","value":{"$ref":"https://must-not-load.example/data","method":"NotAnInvocation"}}}]}""")]
     [Arguments("""{"examples":[{"name":"repeat","params":[{"name":"same","value":1},{"name":"same","value":2}]},{"name":"repeat","params":[]}]}""")]
@@ -27482,6 +29755,8 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""{}""")]
     [Arguments("""{"servers":[]}""")]
+    [Arguments("""{"servers":[{"url":""}]}""")]
+    [Arguments("""{"servers":[{"url":"//example.test/rpc"}]}""")]
     [Arguments("""{"info":{"title":"","version":"release not SemVer","contact":{},"license":{}}}""")]
     [Arguments("""
         {"info":{"title":"Users","version":"independent document release",
@@ -27490,7 +29765,7 @@ public class ApiOperationReferenceTests
           "license":{"name":"MIT","url":"https://must-not-load.example/license"}},
          "externalDocs":{"url":"https://must-not-load.example/docs","description":"Reference"},
          "$schema":"https://must-not-load.example/schema",
-         "servers":[{"url":"../{region}","name":"Root server","summary":"Summary","description":"Description",
+         "servers":[{"url":"../${region}","name":"Root server","summary":"Summary","description":"Description",
             "variables":{"region":{"default":"west","enum":["west","east"],"description":"Region"}}}]}
         """)]
     public async Task OpenRpcRootMetadataPreservesMethodSelectionWithoutDefaultOrUrlAcquisition(string metadata)
@@ -27516,6 +29791,98 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
+    [Arguments("support@example.test")]
+    [Arguments("\"quoted local\"@example.test")]
+    [Arguments("\"a..b\"@example.test")]
+    [Arguments("test(comment)@example.test")]
+    [Arguments("(contact) test@example.test")]
+    [Arguments("test@example.test (support contact)")]
+    [Arguments("t\u00E9st@example.test")]
+    [Arguments("te\u0301st@example.test")]
+    [Arguments("test@ex\u00E4mple.test")]
+    [Arguments("test@\u00E9xample.test")]
+    [Arguments("test@e\u0301xample.test")]
+    [Arguments("test@[127.0.0.1]")]
+    [Arguments("test@[IPv6:2001:db8::1]")]
+    public async Task OpenRpcContactEmailValidationAcceptsValidMailboxFormsAndPreservesSelectedOperation(string email)
+    {
+        const string operation = """{"name":"Target","params":[],"summary":"Authored summary","x-authored":"unchanged"}""";
+        var document = new JsonObject
+        {
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject
+            {
+                ["title"] = "API",
+                ["version"] = "1",
+                ["contact"] = new JsonObject { ["email"] = email }
+            },
+            ["methods"] = new JsonArray(JsonNode.Parse(operation))
+        };
+        var calls = 0;
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (_, _) =>
+            {
+                calls++;
+                throw new InvalidOperationException("Inline method selection must not acquire dependencies.");
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Diagnostic).IsNull();
+        await Assert.That(result.DocumentPath).IsEqualTo("$/methods/0");
+        await Assert.That(result.Operation.GetRawText()).IsEqualTo(operation);
+        await Assert.That(result.Operation.GetProperty("summary").GetString()).IsEqualTo("Authored summary");
+        await Assert.That(result.Operation.GetProperty("x-authored").GetString()).IsEqualTo("unchanged");
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("test.example")]
+    [Arguments(".a@example.test")]
+    [Arguments("test.@example.test")]
+    [Arguments("a..b@example.test")]
+    [Arguments("test@-example.test")]
+    [Arguments("test@example..test")]
+    [Arguments("test@@example.test")]
+    [Arguments("@example.test")]
+    [Arguments("\"unterminated@example.test")]
+    [Arguments("test(comment@example.test")]
+    [Arguments("test@[127.0.0.300]")]
+    [Arguments("test@[IPv6:2001:db8::zz]")]
+    public async Task OpenRpcContactEmailValidationRejectsMalformedMailboxesBeforeMethodDependencyAcquisition(string email)
+    {
+        var document = new JsonObject
+        {
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject
+            {
+                ["title"] = "API",
+                ["version"] = "1",
+                ["contact"] = new JsonObject { ["email"] = email }
+            },
+            ["methods"] = new JsonArray(new JsonObject { ["$ref"] = "https://must-not-load.example/method" })
+        };
+        var calls = 0;
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (_, _) =>
+            {
+                calls++;
+                throw new InvalidOperationException("Rejected contact metadata must fail before method acquisition.");
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.email");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$/info/contact/email");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.DocumentPath).IsNull();
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
     [Arguments("schemas")]
     [Arguments("links")]
     [Arguments("errors")]
@@ -27529,10 +29896,19 @@ public class ApiOperationReferenceTests
             {"openrpc":"1.4.0","info":{"title":"API","version":"1"},
               "methods":[{"name":"Target","params":[]}],"components":{}}
             """)!.AsObject();
-        document["components"]![collection] = new JsonObject
+        document["components"]![collection] = collection switch
         {
-            ["unused/~"] = new JsonObject { ["$ref"] = "https://not-acquired.test/missing", ["type"] = 0 },
-            ["empty"] = new JsonObject()
+            "errors" => JsonNode.Parse("""{"Unused":{"code":1e0,"message":"Bad","data":{"$ref":"https://not-acquired.test/data"}},"Other":{"code":1,"message":"Other"}}"""),
+            "contentDescriptors" => JsonNode.Parse("""{"Unused":{"name":"unused","schema":{"$ref":"https://not-acquired.test/schema"}}}"""),
+            "tags" => JsonNode.Parse("""{"Unused":{"name":"unused","x-data":{"$ref":"https://not-acquired.test/tag"}}}"""),
+            "links" => JsonNode.Parse("""{"Unused":{"method":"NotDeclared","params":{"value":{"$ref":"https://not-acquired.test/link"}}}}"""),
+            "examples" => JsonNode.Parse("""{"Unused":{"name":"unused","value":{"$ref":"https://not-acquired.test/example"}}}"""),
+            "examplePairings" => JsonNode.Parse("""{"Unused":{"name":"unused","params":[{"$ref":"https://not-acquired.test/param#%2Fname~1with~0escapes"}],"result":{"name":"result","value":null}}}"""),
+            _ => new JsonObject
+            {
+                ["unused/~"] = new JsonObject { ["$ref"] = "https://not-acquired.test/missing", ["type"] = 0 },
+                ["empty"] = new JsonObject()
+            }
         };
         var calls = 0;
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
@@ -27560,12 +29936,27 @@ public class ApiOperationReferenceTests
     [Arguments("""{"schemas":{"bad/~":[]}}""", "$/components/schemas/bad~1~0", "document.component_value")]
     [Arguments("""{"schemas":{"bad/~":"string"}}""", "$/components/schemas/bad~1~0", "document.component_value")]
     [Arguments("""{"schemas":{"bad/~":1}}""", "$/components/schemas/bad~1~0", "document.component_value")]
+    [Arguments("""{"schemas":{"bad/~":{"properties":{"count":{"type":"int"}}}}}""", "$/components/schemas/bad~1~0/properties/count/type", "schema.type")]
+    [Arguments("""{"schemas":{"bad/~":{"$ref":true}}}""", "$/components/schemas/bad~1~0/$ref", "schema.string")]
     [Arguments("""{"links":{"bad/~":true}}""", "$/components/links/bad~1~0", "document.component_value")]
+    [Arguments("""{"links":{"Broken":{"params":[]}}}""", "$/components/links/Broken/params", "document.link_params")]
     [Arguments("""{"errors":{"bad/~":false}}""", "$/components/errors/bad~1~0", "document.component_value")]
+    [Arguments("""{"errors":{"Broken":{"code":1.5,"message":"Bad"}}}""", "$/components/errors/Broken/code", "document.error_code")]
+    [Arguments("""{"errors":{"Broken":{"code":1}}}""", "$/components/errors/Broken/message", "document.error_message")]
     [Arguments("""{"examples":{"bad/~":null}}""", "$/components/examples/bad~1~0", "document.component_value")]
+    [Arguments("""{"examples":{"Broken":{"name":"x","externalValue":"https://not-acquired.test/example"}}}""", "$/components/examples/Broken/value", "document.example_value")]
     [Arguments("""{"examplePairings":{"bad/~":[]}}""", "$/components/examplePairings/bad~1~0", "document.component_value")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":false}}}""", "$/components/examplePairings/Broken/params", "document.example_params")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":[{"$ref":true}]}}}""", "$/components/examplePairings/Broken/params/0/$ref", "dependency.operation")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":[],"result":{"$ref":"./bad path"}}}}""", "$/components/examplePairings/Broken/result/$ref", "dependency.operation")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":[{"$ref":"./doc#/bad~2key"}]}}}""", "$/components/examplePairings/Broken/params/0/$ref", "dependency.pointer")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":[],"result":{"$ref":"./doc#anchor"}}}}""", "$/components/examplePairings/Broken/result/$ref", "dependency.pointer")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":[],"result":{"$ref":"./doc#/%FF"}}}}""", "$/components/examplePairings/Broken/result/$ref", "dependency.pointer")]
+    [Arguments("""{"examplePairings":{"Broken":{"name":"x","params":[],"result":{"name":"out"}}}}""", "$/components/examplePairings/Broken/result/value", "document.example_value")]
     [Arguments("""{"contentDescriptors":{"bad/~":0}}""", "$/components/contentDescriptors/bad~1~0", "document.component_value")]
+    [Arguments("""{"contentDescriptors":{"Broken":{"name":"x","schema":{"type":"int"}}}}""", "$/components/contentDescriptors/Broken/schema/type", "schema.type")]
     [Arguments("""{"tags":{"bad/~":""}}""", "$/components/tags/bad~1~0", "document.component_value")]
+    [Arguments("""{"tags":{"Broken":{"name":false}}}""", "$/components/tags/Broken/name", "document.tag_name")]
     public async Task OpenRpcMalformedUnusedComponentDeclarationsFailBeforeMethodAcquisition(
         string components, string path, string code)
     {
@@ -27732,6 +30123,11 @@ public class ApiOperationReferenceTests
     [Arguments("""{"servers":null}""", "document.servers", "$/servers")]
     [Arguments("""{"servers":[0]}""", "document.server", "$/servers/0")]
     [Arguments("""{"servers":[{}]}""", "document.server_url", "$/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"https://example.test/a b"}]}""", "document.server_url", "$/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"../bad%XY"}]}""", "document.server_url", "$/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"../rpc#one#two"}]}""", "document.server_url", "$/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"https:\\example.test\\rpc"}]}""", "document.server_url", "$/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"rpc\nnext"}]}""", "document.server_url", "$/servers/0/url")]
     [Arguments("""{"servers":[{"url":"localhost","variables":{"a/b~c":{"default":0}}}]}""", "document.server_default", "$/servers/0/variables/a~1b~0c/default")]
     [Arguments("""{"servers":[{"url":"localhost","variables":{"region":{"default":"west","enum":[false]}}}]}""", "document.server_enum", "$/servers/0/variables/region/enum/0")]
     public async Task OpenRpcMalformedRootMetadataFailsBeforeMethodDependencyAcquisition(
@@ -27760,12 +30156,14 @@ public class ApiOperationReferenceTests
     [Arguments("""{"examples":[null]}""", "document.operation", "/examples/0")]
     [Arguments("""{"examples":[{}]}""", "document.example_pairing_name", "/examples/0/name")]
     [Arguments("""{"examples":[{"name":0,"params":[]}]}""", "document.example_pairing_name", "/examples/0/name")]
+    [Arguments("""{"examples":[{"name":"","params":[]}]}""", "document.example_pairing_name", "/examples/0/name")]
     [Arguments("""{"examples":[{"name":"e"}]}""", "document.example_params", "/examples/0/params")]
     [Arguments("""{"examples":[{"name":"e","params":null}]}""", "document.example_params", "/examples/0/params")]
     [Arguments("""{"examples":[{"name":"e","params":[],"description":false}]}""", "document.annotation", "/examples/0/description")]
     [Arguments("""{"examples":[{"name":"e","params":[false]}]}""", "document.operation", "/examples/0/params/0")]
     [Arguments("""{"examples":[{"name":"e","params":[{}]}]}""", "document.example_name", "/examples/0/params/0/name")]
     [Arguments("""{"examples":[{"name":"e","params":[{"name":null,"value":null}]}]}""", "document.example_name", "/examples/0/params/0/name")]
+    [Arguments("""{"examples":[{"name":"e","params":[{"name":"","value":null}]}]}""", "document.example_name", "/examples/0/params/0/name")]
     [Arguments("""{"examples":[{"name":"e","params":[{"name":"a"}]}]}""", "document.example_value", "/examples/0/params/0/value")]
     [Arguments("""{"examples":[{"name":"e","params":[{"name":"a","externalValue":"https://must-not-load.example/value"}]}]}""", "document.example_value", "/examples/0/params/0/value")]
     [Arguments("""{"examples":[{"name":"e","params":[{"name":"a","value":null,"externalValue":"https://must-not-load.example/value"}]}]}""", "document.example_value_conflict", "/examples/0/params/0/externalValue")]
@@ -27773,6 +30171,7 @@ public class ApiOperationReferenceTests
     [Arguments("""{"examples":[{"name":"e","params":[{"name":"a","value":0,"description":null}]}]}""", "document.annotation", "/examples/0/params/0/description")]
     [Arguments("""{"examples":[{"name":"e","params":[],"result":null}]}""", "document.operation", "/examples/0/result")]
     [Arguments("""{"examples":[{"name":"e","params":[],"result":{}}]}""", "document.example_name", "/examples/0/result/name")]
+    [Arguments("""{"examples":[{"name":"e","params":[],"result":{"name":"","value":null}}]}""", "document.example_name", "/examples/0/result/name")]
     [Arguments("""{"examples":[{"name":"e","params":[],"result":{"name":"r"}}]}""", "document.example_value", "/examples/0/result/value")]
     public async Task OpenRpcMalformedExamplesInLaterMethodsPreventAnEarlierSelection(
         string metadata, string code, string suffix)
@@ -27801,7 +30200,7 @@ public class ApiOperationReferenceTests
         var requests = new List<string>();
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json", """
             {"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[{"$ref":"./nested/method.json"}],
-             "components":{"examplePairings":{"unused":{"name":false}}}}
+             "components":{"examplePairings":{"unused":{"name":"unused","params":[{"$ref":"./must-not-load.json"}]}}}}
             """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
             new Uri("https://api.example/root.json"), (uri, _) =>
             {
@@ -27834,14 +30233,17 @@ public class ApiOperationReferenceTests
     [Arguments("pairing", "denied", ApiOperationResolutionStatus.Denied, "dependency.denied")]
     [Arguments("pairing", "cycle", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")]
     [Arguments("pairing", "malformed", ApiOperationResolutionStatus.Invalid, "document.example_pairing_name")]
+    [Arguments("pairing", "empty", ApiOperationResolutionStatus.Invalid, "document.example_pairing_name")]
     [Arguments("parameter", "unavailable", ApiOperationResolutionStatus.Indeterminate, "dependency.unresolved")]
     [Arguments("parameter", "denied", ApiOperationResolutionStatus.Denied, "dependency.denied")]
     [Arguments("parameter", "cycle", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")]
     [Arguments("parameter", "malformed", ApiOperationResolutionStatus.Invalid, "document.example_name")]
+    [Arguments("parameter", "empty", ApiOperationResolutionStatus.Invalid, "document.example_name")]
     [Arguments("result", "unavailable", ApiOperationResolutionStatus.Indeterminate, "dependency.unresolved")]
     [Arguments("result", "denied", ApiOperationResolutionStatus.Denied, "dependency.denied")]
     [Arguments("result", "cycle", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")]
     [Arguments("result", "malformed", ApiOperationResolutionStatus.Invalid, "document.example_name")]
+    [Arguments("result", "empty", ApiOperationResolutionStatus.Invalid, "document.example_name")]
     public async Task OpenRpcExampleReferenceFailuresRemainExplicit(
         string position, string outcome, ApiOperationResolutionStatus expected, string code)
     {
@@ -27870,11 +30272,18 @@ public class ApiOperationReferenceTests
                 {
                     "cycle" => """{"$ref":"#"}"""u8.ToArray(),
                     "malformed" => "{}"u8.ToArray(),
+                    "empty" => position == "pairing"
+                        ? """{"name":"","params":[]}"""u8.ToArray()
+                        : """{"name":"","value":null}"""u8.ToArray(),
                     _ => (ReadOnlyMemory<byte>?)null
                 });
             });
         await Assert.That(result.Status).IsEqualTo(expected);
         await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        if (outcome == "empty")
+        {
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/name");
+        }
         await Assert.That(calls).IsEqualTo(1);
         await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
     }
@@ -27891,7 +30300,7 @@ public class ApiOperationReferenceTests
         {
             chain["n" + index] = index == depth - 1
                 ? new JsonObject { ["name"] = "literal", ["value"] = null }
-                : new JsonObject { ["$ref"] = "#/chain/n" + (index + 1) };
+                : new JsonObject { ["$ref"] = "#/x-chain/n" + (index + 1) };
         }
         var document = new JsonObject
         {
@@ -27902,10 +30311,10 @@ public class ApiOperationReferenceTests
                 ["examples"] = new JsonArray(new JsonObject
                 {
                     ["name"] = "e", ["params"] = new JsonArray(),
-                    ["result"] = new JsonObject { ["$ref"] = "#/chain/n0" }
+                    ["result"] = new JsonObject { ["$ref"] = "#/x-chain/n0" }
                 })
             }),
-            ["chain"] = chain
+            ["x-chain"] = chain
         };
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -27914,7 +30323,7 @@ public class ApiOperationReferenceTests
         if (expected == ApiOperationResolutionStatus.Selected)
         {
             await Assert.That(result.Operation.GetProperty("examples")[0].GetProperty("result").GetProperty("$ref").GetString())
-                .IsEqualTo("#/chain/n0");
+                .IsEqualTo("#/x-chain/n0");
         }
         else
         {
@@ -27926,7 +30335,7 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""{"name":"Target","params":[]}""")]
     [Arguments("""{"name":"Target","paramStructure":"by-name","params":[{"name":"a","schema":true,"required":true},{"name":"A","schema":false}]}""")]
-    [Arguments("""{"name":"Target","paramStructure":"by-position","params":[{"name":"","schema":{},"required":false}],"deprecated":true}""")]
+    [Arguments("""{"name":"Target","paramStructure":"by-position","params":[{"name":" ","schema":{},"required":false}],"deprecated":true}""")]
     [Arguments("""{"name":"Target","paramStructure":"either","params":[],"result":{"name":"reply","schema":false,"required":true,"deprecated":false,"summary":"","description":""}}""")]
     [Arguments("""{"name":"Target","params":[],"errors":[{"code":1.0,"message":""},{"code":1e100,"message":"Large"},{"code":-32700,"message":"Native","data":{"x":true}}]}""")]
     public async Task OpenRpcContractsPreserveNativeNotificationsDescriptorsAndExactErrorCodes(string method)
@@ -27944,8 +30353,16 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""{"servers":[],"tags":[]}""")]
     [Arguments("""{"servers":[{"url":"../rpc","name":"","summary":"","description":"","variables":{}}]}""")]
-    [Arguments("""{"servers":[{"url":"https://{region}.example/{version}","variables":{"region":{"default":"west","enum":["east","west"],"description":"Region"},"version":{"default":"v1","enum":[]}}}]}""")]
-    [Arguments("""{"servers":[{"url":"{endpoint}","variables":{"endpoint":{"default":"different","enum":["listed","listed"]}}}]}""")]
+    [Arguments("""{"servers":[{"url":"//example.test/rpc?x=a%20b#fragment"}]}""")]
+    [Arguments("""{"servers":[{"url":"../rpc/%C3%A9"}]}""")]
+    [Arguments("""{"servers":[{"url":"https://example.test/rpc"}]}""")]
+    [Arguments("""{"servers":[{"url":"https://${region}.example/rpc","variables":{"region":{"default":"west"}}}]}""")]
+    [Arguments("""{"servers":[{"url":"../%7Brpc%7D/${region}?q=%2f#details","variables":{"region":{"default":"west"}}}]}""")]
+    [Arguments("""{"servers":[{"url":"../rpc%23route/${region}#${section}%23details"}]}""")]
+    [Arguments("""{"servers":[{"url":"../${query.endpoints[0][12]}/${_route}"}]}""")]
+    [Arguments("""{"servers":[{"url":"https://${region}.example/${version}","variables":{"region":{"default":"west","enum":["east","west"],"description":"Region"},"version":{"default":"v1","enum":[]}}}]}""")]
+    [Arguments("""{"servers":[{"url":"${endpoint}","variables":{"endpoint":{"default":"different","enum":["listed","listed"]}}}]}""")]
+    [Arguments("""{"tags":[{"name":" "}]}""")]
     [Arguments("""{"tags":[{"name":"users","description":"","externalDocs":{"url":"https://docs.example/users","description":""}},{"name":"users"}],"externalDocs":{"url":"https://docs.example/method"}}""")]
     public async Task OpenRpcMethodMetadataPreservesNativeServersVariablesAndTagsWithoutInvokingUrls(string metadata)
     {
@@ -27968,6 +30385,8 @@ public class ApiOperationReferenceTests
     [Arguments("""{"servers":[null]}""", "document.server", "/servers/0")]
     [Arguments("""{"servers":[{"$ref":"https://must-not-load.example/server"}]}""", "document.server_url", "/servers/0/url")]
     [Arguments("""{"servers":[{"url":false}]}""", "document.server_url", "/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"https://example.test/a b"}]}""", "document.server_url", "/servers/0/url")]
+    [Arguments("""{"servers":[{"url":"../bad%XY"}]}""", "document.server_url", "/servers/0/url")]
     [Arguments("""{"servers":[{"url":"/rpc","name":0}]}""", "document.annotation", "/servers/0/name")]
     [Arguments("""{"servers":[{"url":"/rpc","summary":null}]}""", "document.annotation", "/servers/0/summary")]
     [Arguments("""{"servers":[{"url":"/rpc","description":[]}]}""", "document.annotation", "/servers/0/description")]
@@ -27981,6 +30400,7 @@ public class ApiOperationReferenceTests
     [Arguments("""{"tags":{}}""", "document.tags", "/tags")]
     [Arguments("""{"tags":[{}]}""", "document.tag_name", "/tags/0/name")]
     [Arguments("""{"tags":[{"name":true}]}""", "document.tag_name", "/tags/0/name")]
+    [Arguments("""{"tags":[{"name":""}]}""", "document.tag_name", "/tags/0/name")]
     [Arguments("""{"tags":[{"name":"t","description":0}]}""", "document.annotation", "/tags/0/description")]
     [Arguments("""{"externalDocs":false}""", "document.external_docs", "/externalDocs")]
     [Arguments("""{"externalDocs":{}}""", "document.external_docs_url", "/externalDocs/url")]
@@ -28008,6 +30428,162 @@ public class ApiOperationReferenceTests
         await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
         await Assert.That(result.Diagnostic.Path).IsEqualTo("$/methods/1" + suffix);
         await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("method", "../invalid%XY")]
+    [Arguments("link", "../invalid%XY")]
+    [Arguments("link-reference", "../invalid%XY")]
+    [Arguments("method", "https://{region}.example/rpc")]
+    [Arguments("link", "../{region}")]
+    [Arguments("link-reference", "../${region}/{path}")]
+    [Arguments("method", "https://${region}.example/rpc#one#two")]
+    [Arguments("link", "../rpc#${region}#two")]
+    [Arguments("link-reference", "../rpc#one${region}#two")]
+    [Arguments("method", "https://${region.example/rpc")]
+    [Arguments("link", "https://{region}.example/}")]
+    [Arguments("link-reference", "https://${{region}}.example/rpc")]
+    [Arguments("method", "https://${}.example/rpc")]
+    [Arguments("method", "https://${region}.example/one two")]
+    [Arguments("link", "../${region}/bad%XY")]
+    [Arguments("link-reference", "../prefix%2${region}")]
+    [Arguments("method", "https://${region}.example/one\\two")]
+    [Arguments("link", "../${query..endpoint}/rpc")]
+    [Arguments("link-reference", "../${query.endpoints[-1]}/rpc")]
+    [Arguments("method", "../${query.endpoints[]}/rpc")]
+    [Arguments("method", "../${query.endpoints[1}/rpc")]
+    [Arguments("method", "../${query.endpoint-}/rpc")]
+    public async Task OpenRpcReferencedServersRejectMalformedUrlsWithoutRetrievingThem(string scope, string url)
+    {
+        var method = new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() };
+        var server = new JsonObject { ["url"] = url };
+        var link = new JsonObject();
+        if (scope != "method") { link["server"] = server; }
+        if (scope == "method") { method["servers"] = new JsonArray(server); }
+        else if (scope == "link") { method["links"] = new JsonArray(link); }
+        else { method["links"] = new JsonArray(new JsonObject { ["$ref"] = "https://allowed.test/link.json" }); }
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
+            """
+            {"openrpc":"1.4.0","info":{"title":"API","version":"1"},
+             "methods":[{"$ref":"https://allowed.test/method.json"}]}
+            """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                calls.Add(uri);
+                var content = uri switch
+                {
+                    "https://allowed.test/method.json" => method,
+                    "https://allowed.test/link.json" when scope == "link-reference" => link,
+                    _ => throw new UnauthorizedAccessException()
+                };
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                    System.Text.Encoding.UTF8.GetBytes(content.ToJsonString()));
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.server_url");
+        var expectedPath = scope switch
+        {
+            "method" => "$/servers/0/url",
+            "link" => "$/links/0/server/url",
+            _ => "$/server/url"
+        };
+        await Assert.That(result.Diagnostic.Path).IsEqualTo(expectedPath);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.DocumentPath).IsNull();
+        string[] expectedCalls = scope == "link-reference"
+            ? ["https://allowed.test/method.json", "https://allowed.test/link.json"]
+            : ["https://allowed.test/method.json"];
+        await Assert.That(calls.SequenceEqual(expectedCalls)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(null, true)]
+    [Arguments("\"1.4.1\"", true)]
+    [Arguments("\"1.5.0\"", false)]
+    [Arguments("\"1.4.01\"", false)]
+    [Arguments("false", false)]
+    public async Task OpenRpcReachedMethodDocumentsHonorAnExplicitFormatVersion(string? version, bool accepted)
+    {
+        var source = "{" + (version is null ? "" : $"\"openrpc\":{version},") +
+            "\"methods\":[{\"name\":\"Target\",\"params\":[]}]}";
+        var calls = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
+            """
+            {"openrpc":"1.4.0","info":{"title":"API","version":"1"},
+             "methods":[{"$ref":"methods.json#/methods/0"}]}
+            """u8.ToArray(), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            documentUri: new Uri("https://allowed.test/api.json"), resolveReference: (uri, _) =>
+            {
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(source));
+            });
+        await Assert.That(calls.SequenceEqual(["https://allowed.test/methods.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(accepted ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
+        if (accepted)
+        {
+            await Assert.That(result.DocumentPath).IsEqualTo("$/methods/0");
+            await Assert.That(result.Operation.GetProperty("name").GetString()).IsEqualTo("Target");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.openrpc_version");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/openrpc");
+        }
+    }
+
+    [Test]
+    [Arguments(1, ApiOperationResolutionStatus.Selected)]
+    [Arguments(220, ApiOperationResolutionStatus.Indeterminate)]
+    public async Task OpenRpcRepeatedReferencedServersShareCumulativeWorkBudget(
+        int occurrences, ApiOperationResolutionStatus expected)
+    {
+        var method = new JsonObject
+        {
+            ["name"] = "Target",
+            ["params"] = new JsonArray(),
+            ["servers"] = new JsonArray(new JsonObject { ["url"] = "${host}" + new string('a', 50_000) })
+        };
+        var native = method.ToJsonString();
+        var methods = new JsonArray();
+        for (var index = 0; index < occurrences; index++)
+        {
+            methods.Add((JsonNode)new JsonObject { ["$ref"] = "https://allowed.test/method.json" });
+        }
+        var document = new JsonObject
+        {
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["methods"] = methods
+        };
+        var calls = 0;
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (uri, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (uri != "https://allowed.test/method.json") { throw new UnauthorizedAccessException(); }
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(native));
+            });
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(calls).IsEqualTo(1);
+        if (expected == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.Operation.GetRawText()).IsEqualTo(native);
+            await Assert.That(result.DocumentPath).IsEqualTo("$");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("limit.work");
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/servers/0/url");
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(result.DocumentPath).IsNull();
+        }
     }
 
     [Test]
@@ -28041,6 +30617,7 @@ public class ApiOperationReferenceTests
     [Arguments("unavailable", ApiOperationResolutionStatus.Indeterminate, "dependency.unresolved")]
     [Arguments("denied", ApiOperationResolutionStatus.Denied, "dependency.denied")]
     [Arguments("malformed", ApiOperationResolutionStatus.Invalid, "document.tag_name")]
+    [Arguments("empty", ApiOperationResolutionStatus.Invalid, "document.tag_name")]
     [Arguments("url", ApiOperationResolutionStatus.Invalid, "document.url")]
     [Arguments("cycle", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")]
     public async Task OpenRpcTagDependencyFailuresCannotProducePartialSelections(
@@ -28057,6 +30634,7 @@ public class ApiOperationReferenceTests
                 return ValueTask.FromResult<ReadOnlyMemory<byte>?>(outcome switch
                 {
                     "malformed" => "{}"u8.ToArray(),
+                    "empty" => """{"name":""}"""u8.ToArray(),
                     "url" => """{"name":"t","externalDocs":{"url":"https://example.test/a b"}}"""u8.ToArray(),
                     "cycle" => """{"$ref":"#"}"""u8.ToArray(),
                     _ => (ReadOnlyMemory<byte>?)null
@@ -28068,6 +30646,10 @@ public class ApiOperationReferenceTests
         {
             await Assert.That(result.Diagnostic.Path).IsEqualTo("$/externalDocs/url");
         }
+        else if (outcome == "empty")
+        {
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/name");
+        }
         await Assert.That(calls).IsEqualTo(1);
         await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
     }
@@ -28075,8 +30657,14 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""{"links":[]}""")]
     [Arguments("""{"links":[{}]}""")]
+    [Arguments("""{"links":[{"name":" "}]}""")]
+    [Arguments("""{"links":[{"name":null}]}""")]
     [Arguments("""{"links":[{"method":"Target","name":{"native":true},"params":{"a":"$request.params.a"},"summary":"","description":""}]}""")]
-    [Arguments("""{"links":[{"method":"Later","server":{"url":"../{region}","variables":{"region":{"default":"west","enum":["east"]}}}}]}""")]
+    [Arguments("""{"links":[{"method":"Target","params":{"port":"${query.ports[0]}","object":{"x":[1,null]},"scalar":false,"empty":null}}]}""")]
+    [Arguments("""{"links":[{"params":{}}]}""")]
+    [Arguments("""{"links":[{"server":{"url":"../rpc/%C3%A9"}}]}""")]
+    [Arguments("""{"links":[{"server":{"url":""}}]}""")]
+    [Arguments("""{"links":[{"method":"Later","server":{"url":"../${region}","variables":{"region":{"default":"west","enum":["east"]}}}}]}""")]
     [Arguments("""{"links":[{"method":"Target"},{"method":"Later"}]}""")]
     public async Task OpenRpcLinksResolveExactNativeMethodNamesWithoutExecutingCalls(string metadata)
     {
@@ -28105,14 +30693,20 @@ public class ApiOperationReferenceTests
     [Test]
     [Arguments("""{"links":{}}""", "document.links", "/links")]
     [Arguments("""{"links":[null]}""", "document.operation", "/links/0")]
+    [Arguments("""{"links":[{"name":""}]}""", "document.link_name", "/links/0/name")]
     [Arguments("""{"links":[{"method":false}]}""", "document.annotation", "/links/0/method")]
     [Arguments("""{"links":[{"method":"target"}]}""", "document.link_method", "/links/0/method")]
     [Arguments("""{"links":[{"method":"Missing"}]}""", "document.link_method", "/links/0/method")]
     [Arguments("""{"links":[{"method":""}]}""", "document.link_method", "/links/0/method")]
     [Arguments("""{"links":[{"summary":[]}]}""", "document.annotation", "/links/0/summary")]
     [Arguments("""{"links":[{"description":false}]}""", "document.annotation", "/links/0/description")]
+    [Arguments("""{"links":[{"params":null}]}""", "document.link_params", "/links/0/params")]
+    [Arguments("""{"links":[{"params":["positional"]}]}""", "document.link_params", "/links/0/params")]
+    [Arguments("""{"links":[{"params":"${query.parameters}"}]}""", "document.link_params", "/links/0/params")]
     [Arguments("""{"links":[{"server":null}]}""", "document.server", "/links/0/server")]
     [Arguments("""{"links":[{"server":{"$ref":"https://must-not-load.example/server"}}]}""", "document.server_url", "/links/0/server/url")]
+    [Arguments("""{"links":[{"server":{"url":"https://example.test/a b"}}]}""", "document.server_url", "/links/0/server/url")]
+    [Arguments("""{"links":[{"server":{"url":"../bad%XY"}}]}""", "document.server_url", "/links/0/server/url")]
     [Arguments("""{"links":[{"server":{"url":"/rpc","variables":{"v":{}}}}]}""", "document.server_default", "/links/0/server/variables/v/default")]
     public async Task OpenRpcInvalidLinksInLaterMethodsPreventAnEarlierMatch(
         string metadata, string code, string suffix)
@@ -28187,6 +30781,7 @@ public class ApiOperationReferenceTests
     [Arguments("denied", ApiOperationResolutionStatus.Denied, "dependency.denied")]
     [Arguments("cycle", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")]
     [Arguments("malformed", ApiOperationResolutionStatus.Invalid, "document.annotation")]
+    [Arguments("empty", ApiOperationResolutionStatus.Invalid, "document.link_name")]
     public async Task OpenRpcLinkDependencyFailuresDoNotBecomeSuccessfulSelections(
         string outcome, ApiOperationResolutionStatus expected, string code)
     {
@@ -28202,11 +30797,16 @@ public class ApiOperationReferenceTests
                 {
                     "cycle" => """{"$ref":"#"}"""u8.ToArray(),
                     "malformed" => """{"method":0}"""u8.ToArray(),
+                    "empty" => """{"name":""}"""u8.ToArray(),
                     _ => (ReadOnlyMemory<byte>?)null
                 });
             });
         await Assert.That(result.Status).IsEqualTo(expected);
         await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        if (outcome == "empty")
+        {
+            await Assert.That(result.Diagnostic.Path).IsEqualTo("$/name");
+        }
         await Assert.That(calls).IsEqualTo(1);
         await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
     }
@@ -28223,13 +30823,18 @@ public class ApiOperationReferenceTests
     [Arguments("""{"name":"Other","params":[],"deprecated":"false"}""", "document.deprecated", "/deprecated")]
     [Arguments("""{"name":"Other","params":[{}]}""", "document.content_name", "/params/0/name")]
     [Arguments("""{"name":"Other","params":[{"name":0,"schema":{}}]}""", "document.content_name", "/params/0/name")]
+    [Arguments("""{"name":"Other","params":[{"name":"","schema":{}}]}""", "document.content_name", "/params/0/name")]
     [Arguments("""{"name":"Other","params":[{"name":"a"}]}""", "document.content_schema", "/params/0/schema")]
     [Arguments("""{"name":"Other","params":[{"name":"a","schema":[]}]}""", "document.content_schema", "/params/0/schema")]
     [Arguments("""{"name":"Other","params":[{"name":"a","schema":null}]}""", "document.content_schema", "/params/0/schema")]
+    [Arguments("""{"name":"Other","params":[{"name":"a","schema":{"properties":{"value":{"type":"int"}}}}]}""", "schema.type", "/params/0/schema/properties/value/type")]
+    [Arguments("""{"name":"Other","params":[],"result":{"name":"r","schema":{"$ref":true}}}""", "schema.string", "/result/schema/$ref")]
+    [Arguments("""{"name":"Other","params":[],"result":{"name":"r","schema":{"minimum":"1"}}}""", "schema.number", "/result/schema/minimum")]
     [Arguments("""{"name":"Other","params":[{"name":"a","schema":{},"required":0}]}""", "document.content_required", "/params/0/required")]
     [Arguments("""{"name":"Other","params":[{"name":"a","schema":{}},{"name":"a","schema":{}}]}""", "document.parameter_duplicate", "/params/1/name")]
     [Arguments("""{"name":"Other","params":[{"name":"a","schema":{}},{"name":"b","schema":{},"required":true}]}""", "document.parameter_order", "/params/1/required")]
     [Arguments("""{"name":"Other","params":[],"result":{}}""", "document.content_name", "/result/name")]
+    [Arguments("""{"name":"Other","params":[],"result":{"name":"","schema":true}}""", "document.content_name", "/result/name")]
     [Arguments("""{"name":"Other","params":[],"result":true}""", "document.operation", "/result")]
     [Arguments("""{"name":"Other","params":[],"result":{"name":"r","schema":"string"}}""", "document.content_schema", "/result/schema")]
     [Arguments("""{"name":"Other","params":[],"result":{"name":"r","schema":{},"deprecated":1}}""", "document.deprecated", "/result/deprecated")]
@@ -28274,7 +30879,7 @@ public class ApiOperationReferenceTests
                         """,
                     "https://api.example/nested/descriptors.json" => """
                         {"required":{"$ref":"./parts/required.json"},
-                         "optional":{"name":"b","schema":false},"reply":{"name":"r","schema":{"$ref":"https://schema.example/not-acquired"}}}
+                         "optional":{"name":"b","schema":false},"reply":{"name":"r","schema":{"$ref":"https://schema.example/not-acquired","type":"ignored-draft-07-sibling"}}}
                         """,
                     "https://api.example/nested/parts/required.json" =>
                         """{"name":"a","schema":true,"required":true}""",
@@ -28293,6 +30898,37 @@ public class ApiOperationReferenceTests
         await Assert.That(requests.SequenceEqual([
             "https://api.example/nested/method.json", "https://api.example/nested/descriptors.json",
             "https://api.example/nested/parts/required.json", "https://api.example/errors.json"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("params")]
+    [Arguments("result")]
+    public async Task OpenRpcEmptyDescriptorNamesFailAfterAuthorizedReferenceResolution(string member)
+    {
+        var method = new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() };
+        var reference = new JsonObject { ["$ref"] = "https://api.example/descriptor.json" };
+        method[member] = member == "result" ? reference : new JsonArray(reference);
+        var document = new JsonObject
+        {
+            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["methods"] = new JsonArray(method)
+        };
+        var requests = new List<string>();
+        var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
+            System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
+            resolveReference: (uri, _) =>
+            {
+                requests.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"name":"","schema":true}"""u8.ToArray());
+            });
+
+        await Assert.That(requests.SequenceEqual(["https://api.example/descriptor.json"])).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.content_name");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$/name");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.DocumentPath).IsNull();
     }
 
     [Test]
@@ -28326,12 +30962,12 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
-    [Arguments("""{"name":"Target","params":[{"$ref":"#/cycle"}]}""")]
-    [Arguments("""{"name":"Target","params":[],"result":{"$ref":"#/cycle"}}""")]
-    [Arguments("""{"name":"Target","params":[],"errors":[{"$ref":"#/cycle"}]}""")]
+    [Arguments("""{"name":"Target","params":[{"$ref":"#/x-cycle"}]}""")]
+    [Arguments("""{"name":"Target","params":[],"result":{"$ref":"#/x-cycle"}}""")]
+    [Arguments("""{"name":"Target","params":[],"errors":[{"$ref":"#/x-cycle"}]}""")]
     public async Task OpenRpcContractReferenceCyclesCannotProduceASelection(string method)
     {
-        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[""" + method + """],"cycle":{"$ref":"#/cycle"}}""";
+        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[""" + method + """],"x-cycle":{"$ref":"#/x-cycle"}}""";
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
         await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
@@ -28340,16 +30976,16 @@ public class ApiOperationReferenceTests
     }
 
     [Test]
-    [Arguments("""{"name":"Target","params":[{"$ref":"#/contract"},{"$ref":"#/contract"}]}""",
+    [Arguments("""{"name":"Target","params":[{"$ref":"#/x-contract"},{"$ref":"#/x-contract"}]}""",
         """{"name":"a","schema":{}}""", "document.parameter_duplicate")]
-    [Arguments("""{"name":"Target","params":[{"name":"a","schema":{}},{"$ref":"#/contract"}]}""",
+    [Arguments("""{"name":"Target","params":[{"name":"a","schema":{}},{"$ref":"#/x-contract"}]}""",
         """{"name":"b","schema":{},"required":true}""", "document.parameter_order")]
-    [Arguments("""{"name":"Target","params":[],"errors":[{"$ref":"#/contract"},{"$ref":"#/contract"}]}""",
+    [Arguments("""{"name":"Target","params":[],"errors":[{"$ref":"#/x-contract"},{"$ref":"#/x-contract"}]}""",
         """{"code":123,"message":"Denied"}""", "document.error_duplicate")]
     public async Task OpenRpcReferenceReuseDoesNotBypassContractUniquenessOrOrdering(
         string method, string contract, string code)
     {
-        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[""" + method + """],"contract":""" + contract + "}";
+        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[""" + method + """],"x-contract":""" + contract + "}";
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document), ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
         await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
@@ -28394,7 +31030,7 @@ public class ApiOperationReferenceTests
         {
             chain["n" + index] = index == depth - 1
                 ? new JsonObject { ["name"] = "value", ["schema"] = true }
-                : new JsonObject { ["$ref"] = "#/chain/n" + (index + 1) };
+                : new JsonObject { ["$ref"] = "#/x-chain/n" + (index + 1) };
         }
         var document = new JsonObject
         {
@@ -28402,9 +31038,9 @@ public class ApiOperationReferenceTests
             ["methods"] = new JsonArray(new JsonObject
             {
                 ["name"] = "Target", ["params"] = new JsonArray(),
-                ["result"] = new JsonObject { ["$ref"] = "#/chain/n0" }
+                ["result"] = new JsonObject { ["$ref"] = "#/x-chain/n0" }
             }),
-            ["chain"] = chain
+            ["x-chain"] = chain
         };
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -28412,7 +31048,7 @@ public class ApiOperationReferenceTests
         await Assert.That(result.Status).IsEqualTo(expected);
         if (expected == ApiOperationResolutionStatus.Selected)
         {
-            await Assert.That(result.Operation.GetProperty("result").GetProperty("$ref").GetString()).IsEqualTo("#/chain/n0");
+            await Assert.That(result.Operation.GetProperty("result").GetProperty("$ref").GetString()).IsEqualTo("#/x-chain/n0");
         }
         else
         {
@@ -28596,7 +31232,7 @@ public class ApiOperationReferenceTests
     {
         var padding = string.Join(",", Enumerable.Repeat("null",
             ApiOperationDocumentResolver.Capabilities.MaxDocumentNodes - 10 + excess));
-        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[{"name":"Target","params":[]}],"padding":[""" + padding + "]}";
+        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[{"name":"Target","params":[]}],"x-padding":[""" + padding + "]}";
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document),
             ApiOperationReference.Parse("/apigroups/users/apis/Profile#operations/Target"));
@@ -28618,7 +31254,7 @@ public class ApiOperationReferenceTests
     [Arguments(63, ApiOperationResolutionStatus.Indeterminate)]
     public async Task ApiResolverCountsRootAndScalarInItsJsonDepthLimit(int arrays, ApiOperationResolutionStatus expected)
     {
-        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[{"name":"Target","params":[]}],"padding":""" +
+        var document = """{"openrpc":"1.4.0","info":{"title":"API","version":"1"},"methods":[{"name":"Target","params":[]}],"x-padding":""" +
             new string('[', arrays) + "null" + new string(']', arrays) + "}";
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document),
@@ -28646,13 +31282,13 @@ public class ApiOperationReferenceTests
         {
             chain["n" + index] = index + 1 == depth
                 ? new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() }
-                : new JsonObject { ["$ref"] = "#/chain/n" + (index + 1) };
+                : new JsonObject { ["$ref"] = "#/x-chain/n" + (index + 1) };
         }
         var document = new JsonObject
         {
             ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
-            ["methods"] = new JsonArray(new JsonObject { ["$ref"] = "#/chain/n0" }),
-            ["chain"] = chain,
+            ["methods"] = new JsonArray(new JsonObject { ["$ref"] = "#/x-chain/n0" }),
+            ["x-chain"] = chain,
         };
         var result = ApiOperationDocumentResolver.Resolve("OpenRPC/1.4", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -28662,7 +31298,7 @@ public class ApiOperationReferenceTests
         if (expected == ApiOperationResolutionStatus.Selected)
         {
             await Assert.That(result.Operation.GetProperty("name").GetString()).IsEqualTo("Target");
-            await Assert.That(result.DocumentPath).IsEqualTo("$/chain/n" + (depth - 1));
+            await Assert.That(result.DocumentPath).IsEqualTo("$/x-chain/n" + (depth - 1));
         }
         else
         {
@@ -28676,7 +31312,7 @@ public class ApiOperationReferenceTests
     [Arguments(1, ApiOperationResolutionStatus.Indeterminate)]
     public async Task ApiResolverEnforcesTheInclusiveDocumentByteLimit(int excess, ApiOperationResolutionStatus expected)
     {
-        const string prefix = "{\"openrpc\":\"1.4.0\",\"info\":{\"title\":\"API\",\"version\":\"1\"},\"methods\":[{\"name\":\"Target\",\"params\":[]}],\"description\":\"";
+        const string prefix = "{\"openrpc\":\"1.4.0\",\"info\":{\"title\":\"API\",\"version\":\"1\"},\"methods\":[{\"name\":\"Target\",\"params\":[]}],\"x-description\":\"";
         const string suffix = "\"}";
         var document = prefix + new string('x', ApiOperationDocumentResolver.Capabilities.MaxDocumentBytes
             - prefix.Length - suffix.Length + excess) + suffix;
@@ -28752,4 +31388,3357 @@ public class ApiOperationReferenceTests
             pending.TrySetResult(null);
         }
     }
+
+    [Test]
+    public async Task AvroIdlProtocolSelectsTheExactNativeMessage()
+    {
+        const string protocol = """
+            protocol Greeter {
+              error Missing { string message; }
+              string Get(string name) throws Missing;
+            }
+            """;
+        var result = ApiOperationDocumentResolver.Resolve("AvroIDL/1.12.0", "text/plain",
+            System.Text.Encoding.UTF8.GetBytes(protocol),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Get"));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("");
+        var operation = result.Operation;
+        var request = operation.GetProperty("request");
+        await Assert.That(request.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(request[0].GetProperty("name").GetString()).IsEqualTo("name");
+        await Assert.That(request[0].GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(operation.GetProperty("response").GetString()).IsEqualTo("string");
+        var errors = operation.GetProperty("errors");
+        await Assert.That(errors.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(errors[0].GetString()).IsEqualTo("Missing");
+
+        var differentlyCased = ApiOperationDocumentResolver.Resolve("AvroIDL/1.12.0", "text/plain",
+            System.Text.Encoding.UTF8.GetBytes(protocol),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/get"));
+        await Assert.That(differentlyCased.Status).IsEqualTo(ApiOperationResolutionStatus.NotFound);
+        await Assert.That(differentlyCased.Diagnostic!.Code).IsEqualTo("selection.not_found");
+        await Assert.That(differentlyCased.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(differentlyCased.AvroMessageNamespace).IsNull();
+    }
+
+    [Test]
+    [Arguments("AvroIDL/1.12.0", "text/plain", "selected")]
+    [Arguments("avroidl/1.12.0", "text/plain", "selected")]
+    [Arguments("AvroIDL/1.11.0", "text/plain", "format.unsupported")]
+    [Arguments("AvroIDL/1.12.1", "text/plain", "format.unsupported")]
+    [Arguments("AvroID/1.12.0", "text/plain", "format.unsupported")]
+    [Arguments("AvroIDL/1.12.0", "application/json", "contenttype.unsupported")]
+    public async Task AvroIdlAdmissionRequiresSupportedFormatAndTextPlainMediaType(
+        string format, string mediaType, string expected)
+    {
+        const string protocol = """
+            protocol Greeter {
+              string Get();
+            }
+            """;
+        var result = ApiOperationDocumentResolver.Resolve(format, mediaType,
+            System.Text.Encoding.UTF8.GetBytes(protocol),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Get"));
+
+        if (expected == "selected")
+        {
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+            await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+            await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        }
+        else
+        {
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(expected);
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+    }
+
+    [Test]
+    public async Task AvroIdlCapabilityIsAdvertisedForSupportedProfile()
+    {
+        await Assert.That(ApiOperationDocumentResolver.Capabilities.Formats.Contains("AvroIDL/1.12.0"))
+            .IsTrue();
+        await Assert.That(ApiOperationDocumentResolver.Capabilities.Formats.Contains("AvroIDL/1.11.0"))
+            .IsFalse();
+        await Assert.That(ApiOperationDocumentResolver.Capabilities.ContentTypes.Contains("text/plain"))
+            .IsTrue();
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolResolvesNamedDeclarationKinds()
+    {
+        const string protocol = """
+            protocol Types {
+              record User { string id; }
+              error Failure { string reason; }
+              enum State { READY, DONE }
+              fixed Digest(16);
+              User Get(State state, Digest digest) throws Failure;
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        var operation = result.Operation;
+        var request = operation.GetProperty("request");
+        await Assert.That(request.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(request[0].GetProperty("name").GetString()).IsEqualTo("state");
+        await Assert.That(request[0].GetProperty("type").GetString()).IsEqualTo("State");
+        await Assert.That(request[1].GetProperty("name").GetString()).IsEqualTo("digest");
+        await Assert.That(request[1].GetProperty("type").GetString()).IsEqualTo("Digest");
+        await Assert.That(operation.GetProperty("response").GetString()).IsEqualTo("User");
+        await Assert.That(operation.GetProperty("errors").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(operation.GetProperty("errors")[0].GetString()).IsEqualTo("Failure");
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolResolvesQualifiedNamesAndFullnameNamespaces()
+    {
+        const string protocol = """
+            @namespace("ignored.default")
+            protocol alt.root.Service {
+              record alt.model.Address { string city; }
+              record alt.model.Person { Address address; }
+              error alt.errors.Failure { string reason; }
+              record Item { string id; }
+              record array.Thing { string id; }
+              record alt.model.`record` { string id; }
+              alt.model.Person Read(Item value, alt.model.Address address) throws alt.errors.Failure;
+              array.Thing? Maybe();
+              alt.model.`record` Echo();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Read");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var operation = result.Operation;
+        await Assert.That(operation.GetProperty("response").GetString()).IsEqualTo("alt.model.Person");
+        await Assert.That(operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("alt.root.Item");
+        await Assert.That(operation.GetProperty("request")[1].GetProperty("type").GetString())
+            .IsEqualTo("alt.model.Address");
+        await Assert.That(operation.GetProperty("errors")[0].GetString()).IsEqualTo("alt.errors.Failure");
+
+        var maybe = ResolveAvroIdl(protocol, "Maybe");
+        await Assert.That(maybe.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(maybe.Operation.GetProperty("response")[0].GetString()).IsEqualTo("null");
+        await Assert.That(maybe.Operation.GetProperty("response")[1].GetString()).IsEqualTo("array.Thing");
+
+        var escaped = ResolveAvroIdl(protocol, "Echo");
+        await Assert.That(escaped.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(escaped.Operation.GetProperty("response").GetString()).IsEqualTo("alt.model.record");
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolAcceptsCommaSeparatedFieldsAndDecimalWithoutScale()
+    {
+        const string protocol = """
+            protocol SharedFields {
+              record Value {
+                /** Shared documentation. */
+                int first,
+                  /** Overrides shared documentation. */
+                  @aliases(["legacy"]) second = 1;
+                decimal(12) amount;
+              }
+              Value Read();
+              decimal(12) Amount();
+              decimal(12, 2) ScaledAmount();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Read");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Read");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Value");
+
+        var amount = ResolveAvroIdl(protocol, "Amount");
+        await Assert.That(amount.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var decimalType = amount.Operation.GetProperty("response");
+        await Assert.That(decimalType.GetProperty("type").GetString()).IsEqualTo("bytes");
+        await Assert.That(decimalType.GetProperty("logicalType").GetString()).IsEqualTo("decimal");
+        await Assert.That(decimalType.GetProperty("precision").GetInt32()).IsEqualTo(12);
+        await Assert.That(decimalType.GetProperty("scale").GetInt32()).IsEqualTo(0);
+
+        var scaledAmount = ResolveAvroIdl(protocol, "ScaledAmount");
+        await Assert.That(scaledAmount.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(scaledAmount.Operation.GetProperty("response").GetProperty("scale").GetInt32())
+            .IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task AvroIdlAcceptsEnumSymbolDocumentation()
+    {
+        const string protocol = """
+            protocol Example {
+              enum State {
+                /** Ready to process. */ READY,
+                /** Processing completed. */ DONE
+              } = DONE;
+              State Get();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("State");
+    }
+
+    [Test]
+    [Arguments("""protocol /** comment */ Example { string Get(); }""")]
+    [Arguments("""protocol Example /** comment */ { record /** comment */ Item /** comment */ { string id; } Item Get(); }""")]
+    [Arguments("""protocol Example { array /** comment */ < /** comment */ string /** comment */ > Get(); }""")]
+    [Arguments("""protocol Example { fixed Digest /** comment */ ( /** comment */ 16 /** comment */ ) /** comment */ ; Digest Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY } /** comment */ = /** comment */ READY /** comment */ ; State Get(); }""")]
+    [Arguments("""protocol Example { error Failure {} void Get() /** comment */ throws /** comment */ Failure /** comment */ ; }""")]
+    [Arguments("""protocol Example { void Get(string value /** comment */ = /** comment */ "one" /** comment */ ) /** comment */ ; }""")]
+    [Arguments("""protocol Example { @/** comment */ example(/** comment */ {"a" /** comment */ : /** comment */ [1 /** comment */ , /** comment */ 2]} /** comment */) string Get(); }""")]
+    public async Task AvroIdlAcceptsInterspersedDocumentationComments(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Diagnostic).IsNull();
+    }
+
+    [Test]
+    public async Task AvroIdlInterspersedDocumentationCommentsPreserveMessageAndFieldMetadata()
+    {
+        const string protocol = """
+            protocol /** ignored */ Example {
+              /** Message documentation. */
+              @/** ignored */ details(/** ignored */ {"steps": [1 /** ignored */, 2]} /** ignored */)
+              array /** ignored */ < /** ignored */ string /** ignored */ > /** ignored */ Get(
+                string /** Parameter documentation. */ @/** ignored */ label("client")
+                input /** ignored */ = /** ignored */ "value" /** ignored */) /** ignored */ ;
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("doc").GetString()).IsEqualTo("Message documentation.");
+        await Assert.That(result.Operation.GetProperty("details").GetProperty("steps")[1].GetInt32()).IsEqualTo(2);
+        var parameter = result.Operation.GetProperty("request")[0];
+        await Assert.That(parameter.GetProperty("doc").GetString()).IsEqualTo("Parameter documentation.");
+        await Assert.That(parameter.GetProperty("label").GetString()).IsEqualTo("client");
+        await Assert.That(parameter.GetProperty("default").GetString()).IsEqualTo("value");
+        await Assert.That(result.Operation.GetProperty("response").GetProperty("items").GetString()).IsEqualTo("string");
+    }
+
+    [Test]
+    [Arguments("""protocol Example { record ns.Item {} ns /** comment */ .Item Get(); }""")]
+    [Arguments("""protocol Example { record ns.Item {} ns. /** comment */ Item Get(); }""")]
+    [Arguments("""protocol Example { @example /** comment */ -label("value") string Get(); }""")]
+    public async Task AvroIdlInterspersedDocumentationCommentsDoNotJoinIdentifierParts(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+    }
+
+    [Test]
+    [Arguments("""protocol NaN { string Get(); }""")]
+    [Arguments("""protocol Example { record Infinity {} string Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY, NaN } string Get(); }""")]
+    [Arguments("""protocol Example { record Item { string Infinity; } string Get(); }""")]
+    [Arguments("""protocol Example { string Get(string NaN); }""")]
+    [Arguments("""protocol Example { string Infinity(); }""")]
+    [Arguments("""protocol Example { @NaN(1) string Get(); }""")]
+    [Arguments("""protocol Example { enum State { `NaN` } = NaN; string Get(); }""")]
+    [Arguments("""protocol Example { record `Infinity` {} Infinity Get(); }""")]
+    [Arguments("""protocol Example { record `NaN` {} NaN Get(); }""")]
+    [Arguments("""protocol Example { @NaN .tags(1) string Get(); }""")]
+    [Arguments("""protocol Example { @NaN/**/.tags(1) string Get(); }""")]
+    [Arguments("""protocol Example { @NaN./**/tags(1) string Get(); }""")]
+    public async Task AvroIdlRejectsBareNonFiniteLiteralIdentifiers(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""protocol `NaN` { record `Infinity` {} `Infinity` Get(string `NaN`); }""")]
+    [Arguments("""protocol NaN.Protocol { record NaN.Infinity {} NaN.Infinity Get(); }""")]
+    [Arguments("""protocol Example { @NaN.tags(1) @metrics.Infinity(2) @Infinity-NaN(3) string Get(); }""")]
+    [Arguments("""protocol Example { enum State { `NaN` } = `NaN`; State Get(); }""")]
+    [Arguments("""protocol NaNValue { @InfinityCount(1) string Get(); }""")]
+    [Arguments("""protocol Example { @NaN.`label`(1) @NaNΩ(2) string Get(); }""")]
+    public async Task AvroIdlAcceptsEscapedAndJoinedNonFiniteLiteralIdentifiers(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Diagnostic).IsNull();
+    }
+
+    [Test]
+    [Arguments("NaN.foo")]
+    [Arguments("Infinity-NaN")]
+    [Arguments("NaN.`label`")]
+    [Arguments("Infinity.Ω")]
+    public async Task AvroIdlRejectsJoinedNonFiniteIdentifiersAsJsonValues(string identifier)
+    {
+        var protocol = $"protocol Example {{ @note({identifier}) string Get(); }}";
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesJoinedNonFiniteIdentifierPartsInAnnotationNames()
+    {
+        const string protocol = """
+            protocol Example {
+              @NaN.tags(1) @metrics.Infinity(2) @Infinity-NaN(3)
+              @NaN.`label`(4) @NaNΩ(5) string Get();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("NaN.tags").GetInt32()).IsEqualTo(1);
+        await Assert.That(result.Operation.GetProperty("metrics.Infinity").GetInt32()).IsEqualTo(2);
+        await Assert.That(result.Operation.GetProperty("Infinity-NaN").GetInt32()).IsEqualTo(3);
+        await Assert.That(result.Operation.GetProperty("NaN.label").GetInt32()).IsEqualTo(4);
+        await Assert.That(result.Operation.GetProperty("NaNΩ").GetInt32()).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task AvroIdlResolvesJoinedNonFiniteIdentifierPartsInNamedTypes()
+    {
+        const string protocol = """
+            protocol NaN.Protocol {
+              record NaN.Infinity {}
+              NaN.Infinity Get();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("NaN.Infinity");
+    }
+
+    [Test]
+    [Arguments("record", false)]
+    [Arguments("record", true)]
+    [Arguments("error", false)]
+    [Arguments("error", true)]
+    [Arguments("enum", false)]
+    [Arguments("enum", true)]
+    [Arguments("fixed", false)]
+    [Arguments("fixed", true)]
+    [Arguments("import", false)]
+    [Arguments("import", true)]
+    public async Task AvroIdlResolvesDeclarationKeywordsAsResponseTypes(string keyword, bool nullable)
+    {
+        var type = nullable ? keyword + "?" : keyword;
+        var protocol = $"protocol Example {{ record {keyword} {{}} {type} Get(); }}";
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var response = result.Operation.GetProperty("response");
+        if (nullable)
+        {
+            await Assert.That(response.GetArrayLength()).IsEqualTo(2);
+            await Assert.That(response[0].GetString()).IsEqualTo("null");
+            await Assert.That(response[1].GetString()).IsEqualTo(keyword);
+        }
+        else
+        {
+            await Assert.That(response.GetString()).IsEqualTo(keyword);
+        }
+    }
+
+    [Test]
+    [Arguments("record")]
+    [Arguments("error")]
+    [Arguments("enum")]
+    [Arguments("fixed")]
+    [Arguments("import")]
+    public async Task AvroIdlResolvesDeclarationKeywordsAsNamespaceParts(string keyword)
+    {
+        var protocol = $"protocol Example {{ record {keyword}.Item {{}} {keyword}.Item Get(); }}";
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo(keyword + ".Item");
+    }
+
+    [Test]
+    public async Task AvroIdlDistinguishesFixedDeclarationsFromMessagesReturningFixed()
+    {
+        const string protocol = """
+            protocol Example {
+              fixed fixed(0x10);
+              fixed Get(null value);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("fixed");
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("type").GetString()).IsEqualTo("null");
+    }
+
+    [Test]
+    [Arguments("idl")]
+    [Arguments("protocol")]
+    [Arguments("schema")]
+    public async Task AvroIdlDistinguishesImportStatementsFromKeywordTypeMessages(string message)
+    {
+        var protocol = $$"""
+            protocol Example {
+              import schema "https://schemas.example/types.avsc";
+              import {{message}}();
+            }
+            """;
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(protocol, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                """{"type":"record","name":"import","fields":[]}"""u8.ToArray());
+        }, message);
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("import");
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AvroIdlRejectsEscapedImportKindBeforeReadingItsInvalidReference()
+    {
+        const string protocol = """protocol Example { import `schema` "\uD800"; string Get(); }""";
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(protocol, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.import_kind");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesMetadataOnMessagesReturningDeclarationKeywordTypes()
+    {
+        const string protocol = """
+            protocol Example {
+              record record {}
+              /** Message documentation. */
+              @tag("message") record /** response-name boundary */ Get();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("record");
+        await Assert.That(result.Operation.GetProperty("tag").GetString()).IsEqualTo("message");
+        await Assert.That(result.Operation.GetProperty("doc").GetString()).IsEqualTo("Message documentation.");
+    }
+
+    [Test]
+    [Arguments("record")]
+    [Arguments("error")]
+    [Arguments("enum")]
+    [Arguments("fixed")]
+    [Arguments("import")]
+    public async Task AvroIdlReportsUnknownDeclarationKeywordResponseTypes(string keyword)
+    {
+        var protocol = $"protocol Example {{ {keyword} Get(); }}";
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.unknown_name");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlDistinguishesVoidResponseAliasFromNamedTypes()
+    {
+        const string protocol = """
+            protocol Example {
+              record void {}
+              record Wrapper { void value; array<void> values; }
+              Wrapper Get(void input, array<void> inputs);
+              void? Maybe();
+              void Send(void value) oneway;
+            }
+            """;
+
+        var get = ResolveAvroIdl(protocol, "Get");
+        await Assert.That(get.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(get.Operation.GetProperty("response").GetString()).IsEqualTo("Wrapper");
+        await Assert.That(get.Operation.GetProperty("request")[0].GetProperty("type").GetString()).IsEqualTo("void");
+        await Assert.That(get.Operation.GetProperty("request")[1].GetProperty("type").GetProperty("items").GetString())
+            .IsEqualTo("void");
+
+        var maybe = ResolveAvroIdl(protocol, "Maybe");
+        await Assert.That(maybe.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(maybe.Operation.GetProperty("response")[0].GetString()).IsEqualTo("null");
+        await Assert.That(maybe.Operation.GetProperty("response")[1].GetString()).IsEqualTo("void");
+
+        var send = ResolveAvroIdl(protocol, "Send");
+        await Assert.That(send.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(send.Operation.GetProperty("response").GetString()).IsEqualTo("null");
+        await Assert.That(send.Operation.GetProperty("request")[0].GetProperty("type").GetString()).IsEqualTo("void");
+        await Assert.That(send.Operation.GetProperty("one-way").GetBoolean()).IsTrue();
+    }
+
+    [Test]
+    [Arguments("array", false)]
+    [Arguments("array", true)]
+    [Arguments("map", false)]
+    [Arguments("map", true)]
+    [Arguments("union", false)]
+    [Arguments("union", true)]
+    [Arguments("decimal", false)]
+    [Arguments("decimal", true)]
+    public async Task AvroIdlDistinguishesTypeConstructorsFromNamedTypes(string keyword, bool namespaced)
+    {
+        var prefix = namespaced ? "catalog." : "";
+        var protocol = $$"""
+            protocol {{prefix}}Example {
+              record {{keyword}} { string id; }
+              {{keyword}}? Get(array<{{keyword}}> values, map<{{keyword}}> lookup,
+                  union { null, {{keyword}} } choice, decimal(6, 2) price);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo(namespaced ? "catalog" : "");
+        var response = result.Operation.GetProperty("response");
+        await Assert.That(response[0].GetString()).IsEqualTo("null");
+        await Assert.That(response[1].GetString()).IsEqualTo(prefix + keyword);
+
+        var request = result.Operation.GetProperty("request");
+        await Assert.That(request[0].GetProperty("type").GetProperty("type").GetString()).IsEqualTo("array");
+        await Assert.That(request[0].GetProperty("type").GetProperty("items").GetString())
+            .IsEqualTo(prefix + keyword);
+        await Assert.That(request[1].GetProperty("type").GetProperty("type").GetString()).IsEqualTo("map");
+        await Assert.That(request[1].GetProperty("type").GetProperty("values").GetString())
+            .IsEqualTo(prefix + keyword);
+        await Assert.That(request[2].GetProperty("type")[0].GetString()).IsEqualTo("null");
+        await Assert.That(request[2].GetProperty("type")[1].GetString()).IsEqualTo(prefix + keyword);
+        var decimalType = request[3].GetProperty("type");
+        await Assert.That(decimalType.GetProperty("type").GetString()).IsEqualTo("bytes");
+        await Assert.That(decimalType.GetProperty("logicalType").GetString()).IsEqualTo("decimal");
+        await Assert.That(decimalType.GetProperty("precision").GetInt32()).IsEqualTo(6);
+        await Assert.That(decimalType.GetProperty("scale").GetInt32()).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("array")]
+    [Arguments("map")]
+    [Arguments("union")]
+    [Arguments("decimal")]
+    public async Task AvroIdlReportsUnknownTypeConstructorKeywordNames(string keyword)
+    {
+        var protocol = $"protocol Example {{ {keyword} Missing(); }}";
+        var result = ResolveAvroIdl(protocol, "Missing");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.unknown_name");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""@namespace("bad-namespace") protocol actual.Service { record Local {} Local Get(); }""", "actual", "actual.Local")]
+    [Arguments("""protocol Example { @namespace("bad-namespace") record actual.Item { Item? parent = null; } actual.Item Get(); }""", "", "actual.Item")]
+    [Arguments("""protocol Example { @namespace("bad-namespace") enum actual.State { READY } actual.State Get(); }""", "", "actual.State")]
+    [Arguments("""protocol Example { @namespace("bad-namespace") fixed actual.Digest(16); actual.Digest Get(); }""", "", "actual.Digest")]
+    public async Task AvroIdlResolvesFullnamesIgnoringOverriddenNamespace(
+        string protocol, string messageNamespace, string response)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo(messageNamespace);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo(response);
+    }
+
+    [Test]
+    public async Task AvroIdlResolvesErrorFullnameIgnoringOverriddenNamespace()
+    {
+        const string protocol = """
+            protocol Example {
+              @namespace("bad-namespace") error actual.Fault {}
+              void Get() throws actual.Fault;
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("null");
+        await Assert.That(result.Operation.GetProperty("errors")[0].GetString()).IsEqualTo("actual.Fault");
+    }
+
+    [Test]
+    [Arguments("""@namespace("bad-namespace") protocol Example { string Get(); }""")]
+    [Arguments("""@namespace(42) protocol actual.Example { string Get(); }""")]
+    [Arguments("""protocol Example { @namespace("bad-namespace") record Item {} string Get(); }""")]
+    [Arguments("""protocol Example { @namespace(42) record actual.Item {} string Get(); }""")]
+    public async Task AvroIdlRejectsInvalidEffectiveOrNonStringNamespace(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.namespace");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""@namespace("bad-namespace") protocol Ω.Service { string Get(); }""", "avro.protocol")]
+    [Arguments("""protocol Example { @namespace("bad-namespace") record Ω.Item {} string Get(); }""", "avro.name")]
+    public async Task AvroIdlChecksFullnamesAfterIgnoringNamespace(string protocol, string code)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlKeepsFullnameNamespacesAcrossIdlImports()
+    {
+        const string root = """
+            protocol client.Entry {
+              import idl "https://schemas.example/qualified.avdl";
+              actual.Item Get();
+            }
+            """;
+        const string imported = """
+            @namespace("bad-protocol-namespace")
+            protocol actual.Service {
+              @namespace("bad-type-namespace") record actual.Item { Item? parent = null; }
+              Item Read();
+            }
+            """;
+        var calls = 0;
+        ApiOperationDocumentDependencyResolver resolver = (reference, _) =>
+        {
+            if (reference != "https://schemas.example/qualified.avdl")
+            {
+                throw new InvalidOperationException(reference);
+            }
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(imported));
+        };
+
+        var local = await ResolveAvroIdlWithReferences(root, null, resolver, "Get");
+        var importedMessage = await ResolveAvroIdlWithReferences(root, null, resolver, "Read");
+
+        await Assert.That(local.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(local.AvroMessageNamespace).IsEqualTo("client");
+        await Assert.That(local.Operation.GetProperty("response").GetString()).IsEqualTo("actual.Item");
+        await Assert.That(importedMessage.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(importedMessage.AvroMessageNamespace).IsEqualTo("actual");
+        await Assert.That(importedMessage.Operation.GetProperty("response").GetString()).IsEqualTo("actual.Item");
+        await Assert.That(calls).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("protocol Ω { string Imported(); }", false)]
+    [Arguments("protocol Ω.Service { string Imported(); }", false)]
+    [Arguments("""protocol Ω { import idl "unexpected.avdl"; string Imported(); }""", false)]
+    [Arguments("protocol Ω { string Imported(); }", true)]
+    [Arguments("protocol Ω.Service { string Imported(); }", true)]
+    [Arguments("""protocol Ω { import idl "unexpected.avdl"; string Imported(); }""", true)]
+    public async Task AvroIdlRejectsInvalidImportedProtocolFullnames(
+        string imported, bool throughSchemaOnly)
+    {
+        var first = throughSchemaOnly ? "wrapper.avdl" : "invalid.avdl";
+        var root = $$"""
+            protocol Root { import idl "https://schemas.example/{{first}}"; string Get(); }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/wrapper.avdl" => """import idl "invalid.avdl";""",
+                "https://schemas.example/invalid.avdl" => imported,
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.protocol");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls.Count).IsEqualTo(throughSchemaOnly ? 2 : 1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AvroIdlResolverChecksImportedProtocolDocumentation(bool throughSchemaOnly)
+    {
+        var target = throughSchemaOnly ? "wrapper.avdl" : "shared.avdl";
+        var root = $"protocol Root {{ import idl \"https://schemas.example/{target}\"; string Get(); }}";
+        var calls = new List<string>();
+        var imported = """@doc(42) protocol Shared { }""";
+        ValueTask<ReadOnlyMemory<byte>?> Resolve(string uri, CancellationToken _)
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/wrapper.avdl" => """import idl "shared.avdl";""",
+                "https://schemas.example/shared.avdl" => imported,
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }
+        var expectedCalls = throughSchemaOnly
+            ? "https://schemas.example/wrapper.avdl|https://schemas.example/shared.avdl"
+            : "https://schemas.example/shared.avdl";
+
+        var rejected = await ResolveAvroIdlWithReferences(root, null, Resolve);
+        await Assert.That(rejected.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(rejected.Diagnostic!.Code).IsEqualTo("schema.string");
+        await Assert.That(rejected.Diagnostic.Path).IsEqualTo("$/doc");
+        await Assert.That(rejected.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls)).IsEqualTo(expectedCalls);
+
+        calls.Clear();
+        imported = """@doc("Protocol documentation") protocol Shared { }""";
+        var selected = await ResolveAvroIdlWithReferences(root, null, Resolve);
+        await Assert.That(selected.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(selected.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(expectedCalls);
+    }
+
+    [Test]
+    [Arguments("protocol Shared { Missing Bad(); }", "avro.unknown_name")]
+    [Arguments("protocol Shared { string Bad() oneway; }", "avro.one_way")]
+    [Arguments("""protocol Shared { void Bad(int value = "wrong"); }""", "avro.default")]
+    [Arguments("protocol Shared { void Bad(union { null, int } value = 1); }", "avro.default")]
+    [Arguments("protocol Shared { record Problem {} void Bad() throws Problem; }", "avro.error")]
+    [Arguments("protocol Shared { string Ω(); }", "avro.message")]
+    public async Task AvroIdlChecksMessagesHiddenBySchemaOnlyImports(string imported, string code)
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/wrapper.avdl";
+              string Bad();
+              string Get();
+            }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/wrapper.avdl" => """import idl "shared.avdl";""",
+                "https://schemas.example/shared.avdl" => imported,
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://schemas.example/wrapper.avdl|https://schemas.example/shared.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlChecksHiddenProtocolMessagesInSeparateScopes()
+    {
+        const string root = """
+            protocol Root {
+              record Request { string rootValue; }
+              import idl "https://schemas.example/wrapper.avdl";
+              string Get();
+            }
+            """;
+        const string inline = """
+            {"protocol":"Inline","messages":{"Inside":{"request":[{"name":"value","type":{
+              "type":"record","name":"Request","fields":[
+                {"name":"optional","type":["null","int"],"default":1}]}}],"response":"null"}}}
+            """;
+        var calls = new List<string>();
+        ApiOperationDocumentDependencyResolver resolver = (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/wrapper.avdl" =>
+                    """import idl "first.avdl"; import idl "second.avdl";""",
+                "https://schemas.example/first.avdl" =>
+                    """protocol First { import protocol "first.avpr"; Request Echo(Request value); }""",
+                "https://schemas.example/second.avdl" =>
+                    """protocol Second { import protocol "second.avpr"; Request Echo(Request value); }""",
+                "https://schemas.example/first.avpr" or "https://schemas.example/second.avpr" => inline,
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        };
+
+        var result = await ResolveAvroIdlWithReferences(root, null, resolver, "Get");
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        await Assert.That(calls.Count).IsEqualTo(5);
+
+        calls.Clear();
+        var hidden = await ResolveAvroIdlWithReferences(root, null, resolver, "Echo");
+        await Assert.That(hidden.Status).IsEqualTo(ApiOperationResolutionStatus.NotFound);
+        await Assert.That(calls.Count).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task AvroIdlChecksHiddenProtocolDefaultsAgainstImportedTypes()
+    {
+        const string root = """
+            protocol Root {
+              record Shared { int value = 7; }
+              import idl "https://schemas.example/wrapper.avdl";
+              string Get();
+            }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/wrapper.avdl" => """import idl "hidden.avdl";""",
+                "https://schemas.example/hidden.avdl" =>
+                    """protocol Hidden { record Own { Shared item = {}; } void Use(Own input = {}); }""",
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        await Assert.That(calls.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("1", ApiOperationResolutionStatus.Selected)]
+    [Arguments("\"wrong\"", ApiOperationResolutionStatus.Invalid)]
+    public async Task AvroIdlUsesHiddenMessageNamespace(string count, ApiOperationResolutionStatus expected)
+    {
+        const string root = """
+            protocol client.Root {
+              record Item { string count; }
+              import idl "https://schemas.example/wrapper.avdl";
+              string Get();
+            }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/wrapper.avdl" => """import idl "hidden.avdl";""",
+                "https://schemas.example/hidden.avdl" =>
+                    $$"""protocol vendor.Hidden { record Item { int count; } void Use(Item value = {"count": {{count}}}); }""",
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == ApiOperationResolutionStatus.Invalid)
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.default");
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+        else
+        {
+            await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        }
+        await Assert.That(calls.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AvroIdlDeduplicatesHiddenProtocolDiamond(bool importDirectly)
+    {
+        var directImport = importDirectly ? """import idl "https://schemas.example/shared.avdl";""" : "";
+        var root = $$"""
+            protocol Root {
+              import idl "https://schemas.example/left.avdl";
+              import idl "https://schemas.example/right.avdl";
+              {{directImport}}
+              string Get();
+            }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/left.avdl" or "https://schemas.example/right.avdl" =>
+                    """import idl "shared.avdl";""",
+                "https://schemas.example/shared.avdl" => "protocol Shared { void Hidden(int value = 2); }",
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "Hidden");
+
+        await Assert.That(result.Status).IsEqualTo(importDirectly
+            ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.NotFound);
+        if (importDirectly)
+        {
+            await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("null");
+        }
+        else
+        {
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://schemas.example/left.avdl|https://schemas.example/shared.avdl|https://schemas.example/right.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlChecksPartiallyVisibleHiddenProtocol()
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/visible.avdl";
+              import idl "https://schemas.example/wrapper.avdl";
+              string Get();
+            }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/visible.avdl" => "protocol Visible { string Already(); }",
+                "https://schemas.example/wrapper.avdl" => """import idl "hidden.avdl";""",
+                "https://schemas.example/hidden.avdl" =>
+                    """protocol Hidden { import idl "visible.avdl"; Missing Bad(); }""",
+                _ => throw new InvalidOperationException(uri)
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "Already");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.unknown_name");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://schemas.example/visible.avdl|https://schemas.example/wrapper.avdl|https://schemas.example/hidden.avdl");
+    }
+
+    [Test]
+    [Arguments("""protocol Example { fixed Digest(16); Digest Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY } State Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY } = READY; State Get(); }""")]
+    [Arguments("""protocol Example { record Item {} Item Get(); }""")]
+    [Arguments("""protocol Example { error Failure {} void Get() throws Failure; }""")]
+    public async Task AvroIdlAcceptsRequiredDeclarationTerminators(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+    }
+
+    [Test]
+    [Arguments("""protocol Example { fixed Digest(16) string Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY } = READY string Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY, } State Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY, /** trailing */ } State Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY }; State Get(); }""")]
+    [Arguments("""protocol Example { record Item {}; string Get(); }""")]
+    [Arguments("""protocol Example { error Failure {}; string Get(); }""")]
+    [Arguments("""protocol Example { string Get(); };""")]
+    public async Task AvroIdlRejectsIncorrectDeclarationTerminators(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""namespace example; protocol Example { string Get(); }""")]
+    [Arguments("""schema string; protocol Example { string Get(); }""")]
+    [Arguments("""record Item {} protocol Example { string Get(); }""")]
+    [Arguments("""protocol Example { string Get(); } record Item {}""")]
+    [Arguments("""schema string; namespace example;""")]
+    [Arguments("""record Item {} namespace example;""")]
+    [Arguments("""record Item {} schema string;""")]
+    [Arguments("""namespace example; record Item {} schema string;""")]
+    public async Task AvroIdlRejectsOutOfOrderRootDeclarations(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlRejectsProtocolAfterTopLevelImport()
+    {
+        const string root = """
+            import idl "https://schemas.example/empty.avdl";
+            protocol Example { string Get(); }
+            """;
+
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>("record Item {}"u8.ToArray());
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("""import idl "https://schemas.example/empty.avdl"; namespace example;""")]
+    [Arguments("""import idl "https://schemas.example/empty.avdl"; schema string;""")]
+    public async Task AvroIdlRejectsNamespaceOrMainSchemaAfterTopLevelImport(string root)
+    {
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>("record Item {}"u8.ToArray());
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("protocol Example { string Get(); }\u001a")]
+    [Arguments("protocol Example { string Get(); }\u001a import idl \"https://schemas.example/ignored.avdl\"; @broken(\"")]
+    public async Task AvroIdlEndOfFileMarkerIgnoresFollowingSource(string root)
+    {
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+        {
+            calls++;
+            throw new InvalidOperationException("Text after the end-of-file marker cannot request an import.");
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AvroIdlEndOfFileMarkerDoesNotFinishAnIncompleteProtocol()
+    {
+        var result = ResolveAvroIdl("protocol Example { string Get(); \u001a }", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlEndOfFileMarkerInsideStringsAndCommentsIsData()
+    {
+        const string root = "protocol Example { // \u001a ignored as a comment\n" +
+            "string Get(string value = \"before\u001aafter\"); }";
+        var result = ResolveAvroIdl(root, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default").GetString())
+            .IsEqualTo("before\u001aafter");
+    }
+
+    [Test]
+    [Arguments("protocol\u00a0Example { string Get(); }")]
+    [Arguments("protocol Example {\vstring Get(); }")]
+    public async Task AvroIdlRejectsWhitespaceOutsideTheIdlGrammar(string root)
+    {
+        var result = ResolveAvroIdl(root, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlAcceptsGrammarWhitespace()
+    {
+        var result = ResolveAvroIdl("protocol\tExample\f{\r\n string Get(); }", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+    }
+
+    [Test]
+    [Arguments("""protocol example . Example { string Get(); }""")]
+    [Arguments("""protocol example. Example { string Get(); }""")]
+    [Arguments("""protocol example/* comment */.Example { string Get(); }""")]
+    [Arguments("""protocol example./* comment */Example { string Get(); }""")]
+    [Arguments("""protocol Example { record example.Thing {} example . Thing Get(); }""")]
+    [Arguments("""@example . note(1) protocol Example { string Get(); }""")]
+    [Arguments("""@example. note(1) protocol Example { string Get(); }""")]
+    [Arguments("""@example - note(1) protocol Example { string Get(); }""")]
+    [Arguments("""@example- note(1) protocol Example { string Get(); }""")]
+    [Arguments("""@example/* comment */.note(1) protocol Example { string Get(); }""")]
+    [Arguments("""@example./* comment */note(1) protocol Example { string Get(); }""")]
+    public async Task AvroIdlRejectsTriviaInsideIdentifiers(string root)
+    {
+        var result = ResolveAvroIdl(root, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlAcceptsContiguousQualifiedAndAnnotationIdentifiers()
+    {
+        const string root = """
+            protocol example.`namespace` {
+              @example.`class`-note(7)
+              string Get();
+            }
+            """;
+        var result = ResolveAvroIdl(root, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("example");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        await Assert.That(result.Operation.GetProperty("example.class-note").GetInt32()).IsEqualTo(7);
+    }
+
+    [Test]
+    [Arguments("""protocol Example { enum State { @label("ready") READY } State Get(); }""")]
+    [Arguments("""protocol Example { enum State { READY, @display.priority(2) DONE } State Get(); }""")]
+    public async Task AvroIdlReportsEnumSymbolAnnotationsAsUnsupported(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.enum_symbol_annotation");
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolResolvesPrimitiveAndLogicalTypes()
+    {
+        const string protocol = """
+            protocol Types {
+              record Temporal {
+                @logicalType("date") int day;
+                @logicalType("timestamp-millis") long instant;
+                @logicalType("uuid") string id;
+              }
+              string Exchange(boolean enabled, int count, long total, float ratio,
+                double score, bytes payload, string label);
+              int GetDate(@logicalType("date") int day);
+              Temporal GetTemporal(Temporal value);
+            }
+            """;
+
+        var primitive = ResolveAvroIdl(protocol, "Exchange");
+        await Assert.That(primitive.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(primitive.DocumentPath).IsEqualTo("$/messages/Exchange");
+        var primitiveRequest = primitive.Operation.GetProperty("request");
+        await Assert.That(primitiveRequest.GetArrayLength()).IsEqualTo(7);
+        await Assert.That(primitiveRequest[0].GetProperty("type").GetString()).IsEqualTo("boolean");
+        await Assert.That(primitiveRequest[1].GetProperty("type").GetString()).IsEqualTo("int");
+        await Assert.That(primitiveRequest[2].GetProperty("type").GetString()).IsEqualTo("long");
+        await Assert.That(primitiveRequest[3].GetProperty("type").GetString()).IsEqualTo("float");
+        await Assert.That(primitiveRequest[4].GetProperty("type").GetString()).IsEqualTo("double");
+        await Assert.That(primitiveRequest[5].GetProperty("type").GetString()).IsEqualTo("bytes");
+        await Assert.That(primitiveRequest[6].GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(primitive.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+
+        var date = ResolveAvroIdl(protocol, "GetDate");
+        await Assert.That(date.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(date.Operation.GetProperty("request")[0].GetProperty("name").GetString())
+            .IsEqualTo("day");
+        var dateType = date.Operation.GetProperty("request")[0].GetProperty("type");
+        await Assert.That(dateType.GetProperty("type").GetString()).IsEqualTo("int");
+        await Assert.That(dateType.GetProperty("logicalType").GetString()).IsEqualTo("date");
+        await Assert.That(date.Operation.GetProperty("response").GetString()).IsEqualTo("int");
+
+        var logical = ResolveAvroIdl(protocol, "GetTemporal");
+        await Assert.That(logical.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(logical.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("Temporal");
+        await Assert.That(logical.Operation.GetProperty("response").GetString()).IsEqualTo("Temporal");
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolResolvesArraysMapsAndUnions()
+    {
+        const string protocol = """
+            protocol Collections {
+              array<int> Batch(array<int> values);
+              map<string> Labels(map<string> labels);
+              union { null, string } Maybe(union { null, string } value);
+              union { int, string } Either(union { int, string } value);
+            }
+            """;
+
+        var batch = ResolveAvroIdl(protocol, "Batch");
+        await Assert.That(batch.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(batch.Operation.GetProperty("request")[0].GetProperty("type")
+            .GetProperty("type").GetString()).IsEqualTo("array");
+        await Assert.That(batch.Operation.GetProperty("request")[0].GetProperty("type")
+            .GetProperty("items").GetString()).IsEqualTo("int");
+        await Assert.That(batch.Operation.GetProperty("response").GetProperty("items").GetString())
+            .IsEqualTo("int");
+
+        var labels = ResolveAvroIdl(protocol, "Labels");
+        await Assert.That(labels.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(labels.Operation.GetProperty("request")[0].GetProperty("type")
+            .GetProperty("type").GetString()).IsEqualTo("map");
+        await Assert.That(labels.Operation.GetProperty("response").GetProperty("values").GetString())
+            .IsEqualTo("string");
+
+        var maybe = ResolveAvroIdl(protocol, "Maybe");
+        await Assert.That(maybe.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(maybe.Operation.GetProperty("request")[0].GetProperty("type").GetArrayLength())
+            .IsEqualTo(2);
+        await Assert.That(maybe.Operation.GetProperty("request")[0].GetProperty("type")[0].GetString())
+            .IsEqualTo("null");
+        await Assert.That(maybe.Operation.GetProperty("response")[1].GetString()).IsEqualTo("string");
+
+        var either = ResolveAvroIdl(protocol, "Either");
+        await Assert.That(either.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(either.Operation.GetProperty("request")[0].GetProperty("type")[0].GetString())
+            .IsEqualTo("int");
+        await Assert.That(either.Operation.GetProperty("request")[0].GetProperty("type")[1].GetString())
+            .IsEqualTo("string");
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolPreservesNestedNullableTypesAndFieldDefaults()
+    {
+        const string protocol = """
+            protocol Collections {
+              array<string?> Echo(array<int?> values, map<long?> mapped,
+                string? present = "text", string? empty = null, string? omitted);
+              map<array<string?>> Nested();
+              union { null, array<int?> } Choice();
+            }
+            """;
+
+        var echo = ResolveAvroIdl(protocol, "Echo");
+        await Assert.That(echo.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var responseItems = echo.Operation.GetProperty("response").GetProperty("items");
+        await Assert.That(responseItems[0].GetString()).IsEqualTo("null");
+        await Assert.That(responseItems[1].GetString()).IsEqualTo("string");
+
+        var request = echo.Operation.GetProperty("request");
+        var arrayItems = request[0].GetProperty("type").GetProperty("items");
+        await Assert.That(arrayItems[0].GetString()).IsEqualTo("null");
+        await Assert.That(arrayItems[1].GetString()).IsEqualTo("int");
+        var mapValues = request[1].GetProperty("type").GetProperty("values");
+        await Assert.That(mapValues[0].GetString()).IsEqualTo("null");
+        await Assert.That(mapValues[1].GetString()).IsEqualTo("long");
+        await Assert.That(request[2].GetProperty("type")[0].GetString()).IsEqualTo("string");
+        await Assert.That(request[2].GetProperty("type")[1].GetString()).IsEqualTo("null");
+        await Assert.That(request[2].GetProperty("default").GetString()).IsEqualTo("text");
+        await Assert.That(request[3].GetProperty("type")[0].GetString()).IsEqualTo("null");
+        await Assert.That(request[3].GetProperty("type")[1].GetString()).IsEqualTo("string");
+        await Assert.That(request[3].GetProperty("default").ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(request[4].GetProperty("type")[0].GetString()).IsEqualTo("null");
+        await Assert.That(request[4].GetProperty("type")[1].GetString()).IsEqualTo("string");
+        await Assert.That(request[4].TryGetProperty("default", out _)).IsFalse();
+
+        var nested = ResolveAvroIdl(protocol, "Nested");
+        await Assert.That(nested.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var nestedItems = nested.Operation.GetProperty("response").GetProperty("values").GetProperty("items");
+        await Assert.That(nestedItems[0].GetString()).IsEqualTo("null");
+        await Assert.That(nestedItems[1].GetString()).IsEqualTo("string");
+
+        var choice = ResolveAvroIdl(protocol, "Choice");
+        await Assert.That(choice.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var choiceItems = choice.Operation.GetProperty("response")[1].GetProperty("items");
+        await Assert.That(choiceItems[0].GetString()).IsEqualTo("null");
+        await Assert.That(choiceItems[1].GetString()).IsEqualTo("int");
+    }
+
+    [Test]
+    public async Task AvroIdlAnnotationsPreserveHyphenatedNamesAndJsonValues()
+    {
+        const string protocol = """
+            protocol Annotations {
+              @my.vendor-note({"tags":["a","b"]})
+              void Send(@java-class("java.util.ArrayList") array<string> values,
+                string @x-note("ok") value);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Send");
+
+        await Assert.That(result.Diagnostic?.Detail).IsNull();
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var operation = result.Operation;
+        var tags = operation.GetProperty("my.vendor-note").GetProperty("tags");
+        await Assert.That(tags.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(tags[0].GetString()).IsEqualTo("a");
+        await Assert.That(tags[1].GetString()).IsEqualTo("b");
+        var request = operation.GetProperty("request");
+        await Assert.That(request[0].GetProperty("type").GetProperty("java-class").GetString())
+            .IsEqualTo("java.util.ArrayList");
+        await Assert.That(request[1].GetProperty("x-note").GetString()).IsEqualTo("ok");
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesUnicodeAnnotationIdentifiersWithoutNormalization()
+    {
+        var protocol = "protocol Example { " +
+            "@\u03b1.`\u2118`-\U00010400(3) @a\u0301_\u00b7(4) @\U0001e4d0(5) " +
+            "@`\U00010400\u0301`(6) " +
+            "string Get(); }";
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("\u03b1.\u2118-\U00010400").GetInt32()).IsEqualTo(3);
+        await Assert.That(result.Operation.GetProperty("a\u0301_\u00b7").GetInt32()).IsEqualTo(4);
+        await Assert.That(result.Operation.GetProperty("\U0001e4d0").GetInt32()).IsEqualTo(5);
+        await Assert.That(result.Operation.GetProperty("\U00010400\u0301").GetInt32()).IsEqualTo(6);
+        await Assert.That(result.Operation.TryGetProperty("\u00e1_\u00b7", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task AvroIdlRetainsLeadingUnderscoresInAvroNames()
+    {
+        const string protocol = """
+            protocol Example {
+              record _Item { string _field; }
+              _Item Get(_Item _value);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("_Item");
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("name").GetString())
+            .IsEqualTo("_value");
+    }
+
+    [Test]
+    [Arguments("\u0301item")]
+    [Arguments("\u00b7item")]
+    [Arguments("\u037aitem")]
+    [Arguments("item\u037a")]
+    [Arguments("\U0001f600item")]
+    [Arguments("\U0002ebf0item")]
+    [Arguments("`\u0301item`")]
+    [Arguments("`item\u037a`")]
+    [Arguments("`\U0002ebf0item`")]
+    public async Task AvroIdlRejectsCharactersOutsideUnicode15IdentifierProperties(string name)
+    {
+        var result = ResolveAvroIdl($"protocol Example {{ @{name}(1) string Get(); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlUnicodeIdentifierLexingDoesNotRelaxAvroFieldNames()
+    {
+        var result = ResolveAvroIdl(
+            "protocol Example { string Get(string \u03b1); }", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.field_name");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesNamespaceAnnotationsOnNonNamedTypes()
+    {
+        const string protocol = """
+            protocol Example {
+              string Get(@namespace("text.meta") string value,
+                         @namespace("list.meta") array<string> items);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var request = result.Operation.GetProperty("request");
+        await Assert.That(request[0].GetProperty("type").GetProperty("namespace").GetString())
+            .IsEqualTo("text.meta");
+        await Assert.That(request[1].GetProperty("type").GetProperty("namespace").GetString())
+            .IsEqualTo("list.meta");
+    }
+
+    [Test]
+    [Arguments("""@protocol("Changed") protocol Example { string Get(); }""")]
+    [Arguments("""@types([]) protocol Example { string Get(); }""")]
+    [Arguments("""protocol Example { @name("Changed") record Item {} string Get(); }""")]
+    [Arguments("""protocol Example { @fields([]) record Item {} string Get(); }""")]
+    [Arguments("""protocol Example { @default("READY") enum State { READY } string Get(); }""")]
+    [Arguments("""protocol Example { @symbols(["OTHER"]) enum State { READY } string Get(); }""")]
+    [Arguments("""protocol Example { @size(1) fixed Digest(16); string Get(); }""")]
+    [Arguments("""protocol Example { @response("long") string Get(); }""")]
+    [Arguments("""protocol Example { @request([]) string Get(int value); }""")]
+    [Arguments("""protocol Example { @errors([]) string Get(); }""")]
+    [Arguments("""protocol Example { @one-way(true) string Get(); }""")]
+    [Arguments("""protocol Example { record Item { string @name("changed") value; } string Get(); }""")]
+    [Arguments("""protocol Example { string Get(string @name("changed") value); }""")]
+    [Arguments("""protocol Example { string Get(string @type("long") value); }""")]
+    [Arguments("""protocol Example { string Get(string @default("changed") value); }""")]
+    [Arguments("""protocol Example { string Get(string @default("changed") value = "original"); }""")]
+    [Arguments("""protocol Example { string Get(@type("long") int value); }""")]
+    [Arguments("""protocol Example { string Get(@items("changed") array<string> value); }""")]
+    [Arguments("""protocol Example { string Get(@values("changed") map<string> value); }""")]
+    public async Task AvroIdlReportsAnnotationsOnStructuralMembersAsUnsupported(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.reserved_property");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""protocol Example { string Get(@logicalType("uuid") date value); }""")]
+    [Arguments("""protocol Example { string Get(@precision(5) decimal(4) value); }""")]
+    [Arguments("""protocol Example { string Get(@scale(1) decimal(4) value); }""")]
+    [Arguments("""protocol Example { string Get(@precision(4.0) decimal(4) value); }""")]
+    [Arguments("""protocol Example { string Get(@precision(4e0) decimal(4) value); }""")]
+    [Arguments("""protocol Example { string Get(@scale(0.0) decimal(4) value); }""")]
+    [Arguments("""protocol Example { string Get(@scale(-0.0) decimal(4) value); }""")]
+    [Arguments("""protocol Example { /** Comment. */ @doc("Changed") string Get(); }""")]
+    public async Task AvroIdlReportsAnnotationsThatChangeIntrinsicTypePropertiesAsUnsupported(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.annotation_conflict");
+    }
+
+    [Test]
+    public async Task AvroIdlRetainsValidSpecialAnnotationsAndIntrinsicProperties()
+    {
+        const string protocol = """
+            protocol Example {
+              @namespace("example.types") @aliases(["Legacy"])
+              record Item { int count; }
+              @note(2) @doc("Call")
+              string Get(example.types.Item @aliases(["old"]) @order("descending") value,
+                         @logicalType("date") date when,
+                         @precision(4) @scale(0) decimal(4) amount);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("note").GetInt32()).IsEqualTo(2);
+        await Assert.That(result.Operation.GetProperty("doc").GetString()).IsEqualTo("Call");
+        var request = result.Operation.GetProperty("request");
+        await Assert.That(request[0].GetProperty("aliases")[0].GetString()).IsEqualTo("old");
+        await Assert.That(request[0].GetProperty("order").GetString()).IsEqualTo("descending");
+        await Assert.That(request[1].GetProperty("type").GetProperty("logicalType").GetString()).IsEqualTo("date");
+        await Assert.That(request[2].GetProperty("type").GetProperty("precision").GetInt32()).IsEqualTo(4);
+        await Assert.That(request[2].GetProperty("type").GetProperty("scale").GetInt32()).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("""@namespace(1) @namespace("example") protocol Example { string Get(); }""", "avroidl.namespace")]
+    [Arguments("""protocol Example { @namespace(1) @namespace("example") record Item {} string Get(); }""", "avroidl.namespace")]
+    [Arguments("""protocol Example { @aliases("bad") @aliases(["Old"]) record Item {} string Get(); }""", "avroidl.aliases")]
+    [Arguments("""protocol Example { string Get(string @aliases("bad") @aliases(["old"]) value); }""", "avroidl.aliases")]
+    [Arguments("""protocol Example { string Get(string @aliases(["old", 3]) value); }""", "avroidl.aliases")]
+    [Arguments("""protocol Example { string Get(string @order("bad") @order("ascending") value); }""", "avroidl.order")]
+    [Arguments("""protocol Example { string Get(string @order("ASCENDING") value); }""", "avroidl.order")]
+    public async Task AvroIdlValidatesEachSpecialAnnotationBeforeApplyingLaterOnes(string protocol, string code)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+    }
+
+    [Test]
+    [Arguments("""@namespace("one") @namespace("two") protocol Example { string Get(); }""")]
+    [Arguments("""protocol Example { @note(1) @note(2) string Get(); }""")]
+    [Arguments("""protocol Example { string Get(string @aliases(["old"]) @aliases(["older"]) value); }""")]
+    public async Task AvroIdlReportsRepeatedAnnotationsAsUnsupported(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.duplicate_property");
+    }
+
+    [Test]
+    [Arguments("""protocol Shared { @response("long") string Other(); }""", "avroidl.reserved_property")]
+    [Arguments("""protocol Shared { enum State { @label("ready") READY } }""", "avroidl.enum_symbol_annotation")]
+    public async Task AvroIdlChecksImportedAnnotationsBeforeSelectingLocalMessage(string imported, string code)
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/shared.avdl";
+              string Get();
+            }
+            """;
+
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(imported)));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""@note(1) namespace example; protocol Example { string Get(); }""")]
+    [Arguments("""@note(1) schema string;""")]
+    [Arguments("""@note(1) import idl "shared.avdl"; protocol Example { string Get(); }""")]
+    [Arguments("""protocol Example { @note(1) import idl "shared.avdl"; string Get(); }""")]
+    public async Task AvroIdlRejectsAnnotationsOnDeclarationsThatCannotCarryThem(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesStructuredParameterDefaults()
+    {
+        const string protocol = """
+            protocol Defaults {
+              record Pair { string id; int count; }
+              void Send(Pair value = {"id":"x","count":1},
+                map<array<int>> labels = {"scores":[1,2]});
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Send");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var request = result.Operation.GetProperty("request");
+        var pair = request[0].GetProperty("default");
+        await Assert.That(pair.GetProperty("id").GetString()).IsEqualTo("x");
+        await Assert.That(pair.GetProperty("count").GetInt32()).IsEqualTo(1);
+        var scores = request[1].GetProperty("default").GetProperty("scores");
+        await Assert.That(scores.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(scores[0].GetInt32()).IsEqualTo(1);
+        await Assert.That(scores[1].GetInt32()).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesMessageParameterDocumentation()
+    {
+        const string protocol = """
+            protocol Example {
+              void Send(
+                /** Before the type. */ string first,
+                string /** Client identifier. */ @aliases(["legacy"]) value = "client",
+                int /** Priority. */ count = 1);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Send");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var request = result.Operation.GetProperty("request");
+        await Assert.That(request.GetArrayLength()).IsEqualTo(3);
+        await Assert.That(request[0].GetProperty("doc").GetString()).IsEqualTo("Before the type.");
+        await Assert.That(request[1].GetProperty("doc").GetString()).IsEqualTo("Client identifier.");
+        await Assert.That(request[1].GetProperty("aliases")[0].GetString()).IsEqualTo("legacy");
+        await Assert.That(request[1].GetProperty("default").GetString()).IsEqualTo("client");
+        await Assert.That(request[2].GetProperty("doc").GetString()).IsEqualTo("Priority.");
+        await Assert.That(request[2].GetProperty("default").GetInt32()).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesEscapedUnicodeAndJsonNumbers()
+    {
+        const string protocol = """
+            protocol Example {
+              string Get(string value = "\uD83D\uDE80",
+                string @label("\uD83D\uDE80") tagged,
+                int minimum = -2147483648,
+                long maximum = 9223372036854775807,
+                double exponent = -1.25e+2);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var request = result.Operation.GetProperty("request");
+        await Assert.That(request[0].GetProperty("default").GetString()).IsEqualTo("\U0001F680");
+        await Assert.That(request[1].GetProperty("label").GetString()).IsEqualTo("\U0001F680");
+        await Assert.That(request[2].GetProperty("default").GetInt32()).IsEqualTo(int.MinValue);
+        await Assert.That(request[3].GetProperty("default").GetInt64()).IsEqualTo(long.MaxValue);
+        await Assert.That(request[4].GetProperty("default").GetDouble()).IsEqualTo(-125d);
+    }
+
+    [Test]
+    public async Task AvroIdlDecodesJavaStringEscapesInDefaultsAndAnnotations()
+    {
+        const string protocol = """
+            protocol Example {
+              @text("it\'s")
+              string Get(string value = "\0\7\40\377\400\777",
+                map<string> mapped = {"\101":"\1\12\123"},
+                string unicode = "\uD83D\uDE80");
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("text").GetString()).IsEqualTo("it's");
+        var request = result.Operation.GetProperty("request");
+        await Assert.That(request[0].GetProperty("default").GetString()).IsEqualTo("\0\u0007 \u00ff 0?7");
+        await Assert.That(request[1].GetProperty("default").GetProperty("A").GetString()).IsEqualTo("\u0001\nS");
+        await Assert.That(request[2].GetProperty("default").GetString()).IsEqualTo("\U0001F680");
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesPermittedRawControlCharactersInStrings()
+    {
+        const string text = "\0\u000b\u001f";
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ string Get(string value = \"{text}\"); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default").GetString()).IsEqualTo(text);
+    }
+
+    [Test]
+    [Arguments("""protocol Example { string Get(string value = "\8"); }""")]
+    [Arguments("""protocol Example { string Get(string value = "\/"); }""")]
+    [Arguments("""protocol Example { string Get(string value = "\u12"); }""")]
+    [Arguments("""protocol Example { string Get(string value = "\uD800"); }""")]
+    public async Task AvroIdlRejectsInvalidStringEscapes(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("\t")]
+    [Arguments("\r")]
+    [Arguments("\n")]
+    [Arguments("\b")]
+    [Arguments("\f")]
+    public async Task AvroIdlRejectsUnescapedStringControlCharacters(string control)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ string Get(string value = \"{control}\"); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+    }
+
+    [Test]
+    [Arguments("0", 0L)]
+    [Arguments("00L", 0L)]
+    [Arguments("010", 8L)]
+    [Arguments("-077", -63L)]
+    [Arguments("0x7f", 127L)]
+    [Arguments("0X7fffffffffffffffL", long.MaxValue)]
+    [Arguments("-0x8000000000000000L", long.MinValue)]
+    [Arguments("9223372036854775807", long.MaxValue)]
+    [Arguments("-9223372036854775808", long.MinValue)]
+    public async Task AvroIdlResolvesIntegerLiteralBasesAndSignedBoundaries(string literal, long expected)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ long Get(long value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default").GetInt64())
+            .IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("9223372036854775808", "9223372036854775808")]
+    [Arguments("-9223372036854775809L", "-9223372036854775809")]
+    [Arguments("0x10000000000000000", "18446744073709551616")]
+    [Arguments("-0X10000000000000000L", "-18446744073709551616")]
+    [Arguments("02000000000000000000000", "18446744073709551616")]
+    [Arguments("-02000000000000000000000L", "-18446744073709551616")]
+    public async Task AvroIdlPreservesLargeIntegerLiteralsInAnnotationsAndFloatingDefaults(
+        string literal, string expected)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ @number({literal}) double Get(double value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Diagnostic).IsNull();
+        await Assert.That(result.Operation.GetProperty("number").GetRawText()).IsEqualTo(expected);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default").GetRawText())
+            .IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("int", "2147483648")]
+    [Arguments("int", "-2147483649")]
+    [Arguments("long", "9223372036854775808")]
+    [Arguments("long", "-0x8000000000000001")]
+    public async Task AvroIdlRejectsOutOfRangeIntegerDefaultsAtTheDeclaredType(string type, string literal)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ string Get({type} value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.default");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("fixed Digest(9223372036854775808); string Get();")]
+    [Arguments("decimal(9223372036854775808) Get();")]
+    public async Task AvroIdlRejectsOversizedIntegerTypeParameters(string declaration)
+    {
+        var result = ResolveAvroIdl($"protocol Example {{ {declaration} }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlResolvesIntegerLiteralsInAnnotationsAndTypeParameters()
+    {
+        const string protocol = """
+            protocol Example {
+              fixed Digest(0x10);
+              @values({"octal": 010, "hex": -0X20L})
+              decimal(0x10, 010) Get(Digest input);
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("values").GetProperty("octal").GetInt32()).IsEqualTo(8);
+        await Assert.That(result.Operation.GetProperty("values").GetProperty("hex").GetInt32()).IsEqualTo(-32);
+        await Assert.That(result.Operation.GetProperty("response").GetProperty("precision").GetInt32()).IsEqualTo(16);
+        await Assert.That(result.Operation.GetProperty("response").GetProperty("scale").GetInt32()).IsEqualTo(8);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("type").GetString()).IsEqualTo("Digest");
+    }
+
+    [Test]
+    public async Task AvroIdlKeepsHyphensBeforeIdentifierLikeNumericLiterals()
+    {
+        const string protocol = """
+            protocol Example {
+              @app-Name(1) @app-Infinity(2) @app-NaN(3)
+              string Get();
+            }
+            """;
+
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("app-Name").GetInt32()).IsEqualTo(1);
+        await Assert.That(result.Operation.GetProperty("app-Infinity").GetInt32()).IsEqualTo(2);
+        await Assert.That(result.Operation.GetProperty("app-NaN").GetInt32()).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments(".5", 0.5d)]
+    [Arguments("1.", 1d)]
+    [Arguments("+2.5e-1", 0.25d)]
+    [Arguments("010F", 10d)]
+    [Arguments("08e1", 80d)]
+    [Arguments("1e2d", 100d)]
+    [Arguments("0x1.8p2", 6d)]
+    [Arguments("-0X1.Ap-1D", -0.8125d)]
+    public async Task AvroIdlResolvesFiniteFloatingPointLiteralForms(string literal, double expected)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ double Get(double value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default").GetDouble())
+            .IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("1.0", "1.0")]
+    [Arguments("1e0", "1.0")]
+    [Arguments("1f", "1.0")]
+    [Arguments("0x1p0", "1.0")]
+    [Arguments("-0.0", "-0.0")]
+    public async Task AvroIdlPreservesFloatingLiteralKindForUnionDefaults(string literal, string expectedJson)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ string Get(union {{ double, int }} value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var value = result.Operation.GetProperty("request")[0].GetProperty("default");
+        await Assert.That(value.GetRawText()).IsEqualTo(expectedJson);
+    }
+
+    [Test]
+    [Arguments("""union { null, string } value = "later" """, false)]
+    [Arguments("""union { string, null } value = null""", false)]
+    [Arguments("""union { int, double } value = 1.0""", false)]
+    [Arguments("""union { int, long } value = 2147483648""", false)]
+    [Arguments("""union { double, int } value = 1.0""", true)]
+    [Arguments("""union { long, int } value = 1""", true)]
+    [Arguments("""union { null, string } value = null""", true)]
+    [Arguments("""string? value = "text" """, true)]
+    [Arguments("""string? value = null""", true)]
+    [Arguments("""array<string?> values = ["text"]""", true)]
+    public async Task AvroIdlUnionDefaultsRespectFirstBranchOnFieldsAndParameters(string declaration, bool valid)
+    {
+        var expected = valid ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid;
+        var parameter = ResolveAvroIdl($"protocol Example {{ string Get({declaration}); }}", "Get");
+        var record = ResolveAvroIdl($"protocol Example {{ record Item {{ {declaration}; }} string Get(); }}", "Get");
+
+        await Assert.That(parameter.Status).IsEqualTo(expected);
+        await Assert.That(record.Status).IsEqualTo(expected);
+        if (!valid)
+        {
+            await Assert.That(parameter.Diagnostic!.Code).IsEqualTo("avro.default");
+            await Assert.That(record.Diagnostic!.Code).IsEqualTo("avro.default");
+        }
+    }
+
+    [Test]
+    [Arguments("""union { First, Second } value = {"name":"later"}""", false)]
+    [Arguments("""union { Second, First } value = {"name":"first"}""", true)]
+    public async Task AvroIdlUnionDefaultsCheckTheBoundFirstNamedBranch(string declaration, bool valid)
+    {
+        var result = ResolveAvroIdl(
+            $$"""
+            protocol Example {
+              record First { int id; }
+              record Second { string name; }
+              string Get({{declaration}});
+            }
+            """, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(
+            valid ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
+        if (!valid) { await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.default"); }
+    }
+
+    [Test]
+    public async Task AvroIdlNestedUnionValueInARecordDefaultUsesAvro112Matching()
+    {
+        var result = ResolveAvroIdl(
+            """
+            protocol Example {
+              record Item { union { null, string } value; }
+              string Get(Item item = {"value":"later"});
+            }
+            """, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default")
+            .GetProperty("value").GetString()).IsEqualTo("later");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AvroIdlUnionDefaultsRetainRulesAcrossImports(bool includeUnnamedSchema)
+    {
+        var extra = includeUnnamedSchema ? """import schema "https://schemas.example/empty.avsc";""" : "";
+        var root = $$"""
+            protocol Root {
+              {{extra}}
+              import schema "https://schemas.example/types.avsc";
+              import protocol "https://schemas.example/protocol.avpr";
+              import idl "https://schemas.example/types.avdl";
+              string Get();
+            }
+            """;
+        const string schema = """
+            {"type":"record","name":"JsonRecord","fields":[
+              {"name":"value","type":["null","string"],"default":"later"}]}
+            """;
+        const string protocol = """
+            {"protocol":"JsonProtocol","messages":{"Imported":{"request":[
+              {"name":"value","type":["null","string"],"default":"later"}],"response":"null"}}}
+            """;
+        const string invalidIdl = """record IdlRecord { union { null, string } value = "later"; }""";
+
+        async ValueTask<ApiOperationResolutionResult> Resolve(string idl)
+            => await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            {
+                var content = uri switch
+                {
+                    "https://schemas.example/empty.avsc" => "\"string\"",
+                    "https://schemas.example/types.avsc" => schema,
+                    "https://schemas.example/protocol.avpr" => protocol,
+                    "https://schemas.example/types.avdl" => idl,
+                    _ => throw new InvalidOperationException(uri)
+                };
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+            }, "Imported");
+
+        var good = await Resolve("""record IdlRecord { union { null, string } value = null; }""");
+        await Assert.That(good.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(good.Operation.GetProperty("request")[0].GetProperty("default").GetString()).IsEqualTo("later");
+
+        var bad = await Resolve(invalidIdl);
+        await Assert.That(bad.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(bad.Diagnostic!.Code).IsEqualTo("avro.default");
+
+        var badMessage = await Resolve(
+            """protocol IdlProtocol { string IdlCall(union { null, string } value = "later"); }""");
+        await Assert.That(badMessage.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(badMessage.Diagnostic!.Code).IsEqualTo("avro.default");
+    }
+
+    [Test]
+    [Arguments("1.0")]
+    [Arguments("1e0")]
+    [Arguments("1f")]
+    [Arguments("0x1p0")]
+    public async Task AvroIdlRejectsFloatingLiteralForIntegerDefaults(string literal)
+    {
+        var result = ResolveAvroIdl($"protocol Example {{ string Get(int value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.default");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlPreservesFloatingLiteralKindInAnnotations()
+    {
+        var result = ResolveAvroIdl("protocol Example { @metadata(1.0) string Get(); }", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("metadata").GetRawText()).IsEqualTo("1.0");
+    }
+
+    [Test]
+    [Arguments("0x1.00000000000008p0", 0x3ff0000000000000L)]
+    [Arguments("0x1.00000000000018p0", 0x3ff0000000000002L)]
+    [Arguments("0x0.00000000000008p-1022", 0L)]
+    [Arguments("0x0.000000000000081p-1022", 1L)]
+    [Arguments("0x0.00000000000018p-1022", 2L)]
+    [Arguments("0x1.fffffffffffffp1023", 0x7fefffffffffffffL)]
+    [Arguments("-0x0p0", long.MinValue)]
+    [Arguments("-0x1p-1074", -9223372036854775807L)]
+    [Arguments("0x1p-9999999999999999999999", 0L)]
+    [Arguments("0x0p9999999999999999999999", 0L)]
+    public async Task AvroIdlRoundsHexadecimalFloatsAtIeeeBoundaries(string literal, long expectedBits)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ double Get(double value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var value = result.Operation.GetProperty("request")[0].GetProperty("default").GetDouble();
+        await Assert.That(BitConverter.DoubleToInt64Bits(value)).IsEqualTo(expectedBits);
+    }
+
+    [Test]
+    public async Task AvroIdlHexadecimalFloatsRoundTripFiniteBitPatterns()
+    {
+        var random = new Random(1392);
+        var bytes = new byte[8];
+        for (var index = 0; index < 512; index++)
+        {
+            random.NextBytes(bytes);
+            var bits = BitConverter.ToUInt64(bytes);
+            var exponent = (int)((bits >> 52) & 0x7ff);
+            if (exponent == 0x7ff) { continue; }
+            var sign = (bits >> 63) == 0 ? "" : "-";
+            var fraction = bits & ((1UL << 52) - 1);
+            var leading = exponent == 0 ? 0 : 1;
+            var power = exponent == 0 ? -1022 : exponent - 1023;
+            var literal = $"{sign}0x{leading}.{fraction:x13}p{power}";
+            var result = ResolveAvroIdl(
+                $"protocol Example {{ double Get(double value = {literal}); }}", "Get");
+
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+            var value = result.Operation.GetProperty("request")[0].GetProperty("default").GetDouble();
+            await Assert.That(unchecked((ulong)BitConverter.DoubleToInt64Bits(value))).IsEqualTo(bits);
+        }
+    }
+
+    [Test]
+    public async Task AvroIdlHexadecimalFloatsRoundRandomMidpointsToEven()
+    {
+        var random = new Random(1393);
+        var bytes = new byte[8];
+        for (var index = 0; index < 256; index++)
+        {
+            random.NextBytes(bytes);
+            var bits = BitConverter.ToUInt64(bytes);
+            var magnitude = bits & ~(1UL << 63);
+            var exponent = (int)(magnitude >> 52);
+            if (exponent == 0x7ff || magnitude == 0x7fefffffffffffffUL) { continue; }
+            var sign = (bits >> 63) == 0 ? "" : "-";
+            var fraction = bits & ((1UL << 52) - 1);
+            var leading = exponent == 0 ? 0 : 1;
+            var power = exponent == 0 ? -1022 : exponent - 1023;
+            var literal = $"{sign}0x{leading}.{fraction:x13}8p{power}";
+            var result = ResolveAvroIdl(
+                $"protocol Example {{ double Get(double value = {literal}); }}", "Get");
+
+            await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+            var value = result.Operation.GetProperty("request")[0].GetProperty("default").GetDouble();
+            var expected = (bits & (1UL << 63)) | (magnitude + (magnitude & 1));
+            await Assert.That(unchecked((ulong)BitConverter.DoubleToInt64Bits(value))).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    [Arguments("0x")]
+    [Arguments("0xg")]
+    [Arguments("08")]
+    [Arguments("-09")]
+    [Arguments("0100000000000000000000008")]
+    [Arguments("+1")]
+    [Arguments("1e")]
+    [Arguments("0x1p")]
+    [Arguments("0x.p1")]
+    [Arguments("0x1.2")]
+    [Arguments("- Infinity")]
+    [Arguments("+ NaN")]
+    public async Task AvroIdlRejectsMalformedNumericLiterals(string literal)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ double Get(double value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("protocol Example { fixed Digest(1.0); string Get(); }")]
+    [Arguments("protocol Example { decimal(2.0) Get(); }")]
+    public async Task AvroIdlRejectsFloatingPointTypeParameters(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+    }
+
+    [Test]
+    [Arguments("NaN")]
+    [Arguments("Infinity")]
+    [Arguments("-Infinity")]
+    [Arguments("+Infinity")]
+    [Arguments("1e9999")]
+    [Arguments("0x1p1024")]
+    [Arguments("0x1.fffffffffffff8p1023")]
+    public async Task AvroIdlReportsNonFiniteLiteralsAsUnsupported(string literal)
+    {
+        var result = ResolveAvroIdl(
+            $"protocol Example {{ double Get(double value = {literal}); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.nonfinite");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""protocol Broken { string Get(string value = "\uD800"); }""")]
+    [Arguments("""protocol Broken { string Get(string value = "\uDC00"); }""")]
+    [Arguments("""protocol Broken { string Get(string value = "\uD800A"); }""")]
+    [Arguments("""protocol Broken { string Get(string value = "\uD800\u0041"); }""")]
+    [Arguments("""protocol Broken { string Get(map<string> value = {"\uD800":"x"}); }""")]
+    [Arguments("""protocol Broken { @label("\uDC00") string Get(); }""")]
+    [Arguments("""protocol Broken { import idl "\uD800"; string Get(); }""")]
+    public async Task AvroIdlResolverReportsInvalidSurrogateEscapes(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.syntax");
+        await Assert.That(result.Diagnostic.Path).IsEqualTo("$");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("""protocol Example { void Get(@custom(1) union { null, string } value); }""")]
+    [Arguments("""protocol Example { record Item { @custom(1) union { null, string } value; } Item Get(); }""")]
+    [Arguments("""protocol Example { void Get(array<@custom(1) union { null, string }> values); }""")]
+    public async Task AvroIdlResolverReportsUnsupportedUnionAnnotations(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Unsupported);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.union_annotation");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlProtocolAcceptsDefaultsDocumentationAnnotationsAndEscapedNames()
+    {
+        const string defaultsAndDocumentation = """
+            @namespace("example.types")
+            /** Documented protocol. */
+            protocol Metadata {
+              // A field with an explicit default.
+              record Defaulted { /** documented field */ int count = 7; }
+              /* The same field without a default. */
+              record Omitted { int count; }
+              Defaulted GetDefaulted(Defaulted value);
+              Omitted GetOmitted(Omitted value);
+            }
+            """;
+
+        var defaulted = ResolveAvroIdl(defaultsAndDocumentation, "GetDefaulted");
+        await Assert.That(defaulted.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(defaulted.DocumentPath).IsEqualTo("$/messages/GetDefaulted");
+        await Assert.That(defaulted.Operation.GetProperty("request")[0].GetProperty("name").GetString())
+            .IsEqualTo("value");
+        await Assert.That(defaulted.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("example.types.Defaulted");
+        await Assert.That(defaulted.Operation.GetProperty("response").GetString()).IsEqualTo("example.types.Defaulted");
+
+        var omitted = ResolveAvroIdl(defaultsAndDocumentation, "GetOmitted");
+        await Assert.That(omitted.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(omitted.DocumentPath).IsEqualTo("$/messages/GetOmitted");
+        await Assert.That(omitted.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("example.types.Omitted");
+
+        const string escaped = """
+            protocol Escaped {
+              record `record` { string `type`; }
+              `record` Read(`record` input);
+            }
+            """;
+        var escapedName = ResolveAvroIdl(escaped, "Read");
+        await Assert.That(escapedName.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(escapedName.DocumentPath).IsEqualTo("$/messages/Read");
+        await Assert.That(escapedName.Operation.GetProperty("request")[0].GetProperty("name").GetString())
+            .IsEqualTo("input");
+        await Assert.That(escapedName.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("record");
+        await Assert.That(escapedName.Operation.GetProperty("response").GetString()).IsEqualTo("record");
+    }
+
+    [Test]
+    public async Task AvroIdlSchemaOnlyDocumentIsNotAnApiRoot()
+    {
+        var result = ResolveAvroIdl("record Standalone { string value; }", "Get");
+
+        await Assert.That(result.Status is ApiOperationResolutionStatus.Invalid or
+            ApiOperationResolutionStatus.Unsupported).IsTrue();
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.Diagnostic!.Code).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Detail.Length).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task AvroIdlOneWayOperationPreservesOneWaySemantics()
+    {
+        var result = ResolveAvroIdl("protocol Events { void Ping() oneway; }", "Ping");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Ping");
+        await Assert.That(result.Operation.GetProperty("request").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("null");
+        await Assert.That(result.Operation.GetProperty("one-way").GetBoolean()).IsTrue();
+    }
+
+    [Test]
+    [Arguments("protocol Events { string Ping() oneway; }")]
+    [Arguments("protocol Events { error Failure { string reason; } void Ping() throws Failure oneway; }")]
+    public async Task AvroIdlOneWayOperationRejectsInvalidResponseOrErrors(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Ping");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.Diagnostic!.Code).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Path).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Detail.Length).IsGreaterThan(0);
+    }
+
+    [Test]
+    [Arguments("protocol Broken { string Get(")]
+    [Arguments("protocol Broken { string Get();")]
+    [Arguments("protocol Broken { string Get() throws ; }")]
+    public async Task AvroIdlRejectsMalformedSyntaxWithPublicDiagnostic(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Path).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Detail.Length).IsGreaterThan(0);
+    }
+
+    [Test]
+    public async Task AvroIdlResolverBoundsTypeNesting()
+    {
+        var type = string.Concat(Enumerable.Repeat("array<", 1_000)) + "int" + new string('>', 1_000);
+        var result = ResolveAvroIdl($"protocol Deep {{ {type} Get(); }}", "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("limit.depth");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("protocol Invalid { Missing Get(); }")]
+    [Arguments("protocol Invalid { record Value { void field; } Value Get(); }")]
+    [Arguments("protocol Invalid { record Value { int count = \"wrong\"; } Value Get(); }")]
+    [Arguments("protocol Invalid { record Value { array<int> values = 1; } Value Get(); }")]
+    public async Task AvroIdlRejectsInvalidTypesAndDefaultsWithPublicDiagnostics(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.Diagnostic!.Code).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Path).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Detail.Length).IsGreaterThan(0);
+    }
+
+    [Test]
+    [Arguments("protocol Duplicate { record Shared { string value; } record Shared { int value; } string Get(); }")]
+    [Arguments("protocol Duplicate { string Get(); string Get(); }")]
+    [Arguments("protocol Duplicate { record Value { string name; string name; } Value Get(); }")]
+    [Arguments("protocol Duplicate { record 9Invalid { string value; } string Get(); }")]
+    public async Task AvroIdlDuplicateDeclarationsAndNamesHavePublicDiagnostics(string protocol)
+    {
+        var result = ResolveAvroIdl(protocol, "Get");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.Diagnostic!.Code).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Path).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic.Detail.Length).IsGreaterThan(0);
+    }
+
+    private static ApiOperationResolutionResult ResolveAvroIdl(string protocol, string message) =>
+        ApiOperationDocumentResolver.Resolve("AvroIDL/1.12.0", "text/plain",
+            System.Text.Encoding.UTF8.GetBytes(protocol),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/" + message));
+
+    [Test]
+    public async Task AvroIdlImportsResolveOnlyThroughCallerCallback()
+    {
+        const string root = """
+            protocol Root {
+              import schema "https://schemas.example/SchemaRecord.avsc";
+              import protocol "https://protocols.example/Shared.avpr";
+              import idl "https://idl.example/IdlTypes.avdl";
+              /** Service endpoint: https://service.example.test/avro */
+              SchemaRecord Get(IdlRecord request);
+            }
+            """;
+        const string schema = """{"type":"record","name":"SchemaRecord","fields":[{"name":"id","type":"string"}]}""";
+        const string protocol = """
+            {"protocol":"Imported","doc":"https://service.example.test/imported-avro",
+             "messages":{"ImportedOnly":{"request":[],"response":"null"}}}
+            """;
+        const string idl = "record IdlRecord { string value; }";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/SchemaRecord.avsc" => schema,
+                "https://protocols.example/Shared.avpr" => protocol,
+                "https://idl.example/IdlTypes.avdl" => idl,
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("IdlRecord");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("SchemaRecord");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://schemas.example/SchemaRecord.avsc|https://protocols.example/Shared.avpr|https://idl.example/IdlTypes.avdl");
+
+        calls.Clear();
+        var importedMessage = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/SchemaRecord.avsc" => schema,
+                "https://protocols.example/Shared.avpr" => protocol,
+                "https://idl.example/IdlTypes.avdl" => idl,
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "ImportedOnly");
+        await Assert.That(importedMessage.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(importedMessage.DocumentPath).IsEqualTo("$/messages/ImportedOnly");
+        await Assert.That(importedMessage.Operation.GetProperty("request").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(importedMessage.Operation.GetProperty("response").GetString()).IsEqualTo("null");
+        await Assert.That(calls.Count).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments("\"string\"", "string")]
+    [Arguments(
+        """{"type":"array","items":{"type":"record","name":"catalog.Widget","fields":[]}}""",
+        "catalog.Widget")]
+    [Arguments(
+        """{"type":"map","values":{"type":"enum","name":"catalog.State","symbols":["READY"]}}""",
+        "catalog.State")]
+    [Arguments(
+        """{"type":"record","name":"catalog.Holder","fields":[{"name":"value","type":["null","string"],"default":null}]}""",
+        "catalog.Holder")]
+    [Arguments(
+        """["null",{"type":"record","name":"catalog.Parent","fields":[{"name":"child","type":{"type":"record","name":"Child","fields":[]}}]},{"type":"fixed","name":"catalog.Token","size":2}]""",
+        "catalog.Child")]
+    [Arguments(
+        """[{"type":"record","name":"catalog.Early","fields":[]},{"type":"array","items":{"type":"record","name":"catalog.Later","fields":[{"name":"early","type":"catalog.Early"}]}}]""",
+        "catalog.Later")]
+    public async Task AvroIdlResolverImportsNamedTypesFromSchemaGraphs(string schema, string type)
+    {
+        var root = """
+            protocol Root { import schema "https://schemas.example/types.avsc"; TYPE Get(TYPE value); }
+            """.Replace("TYPE", type, StringComparison.Ordinal);
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            if (uri != "https://schemas.example/types.avsc") { throw new InvalidOperationException(uri); }
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(schema));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo(type);
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("type").GetString()).IsEqualTo(type);
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://schemas.example/types.avsc");
+    }
+
+    [Test]
+    [Arguments("""["null","null"]""", "avro.union")]
+    [Arguments("""{"type":"array","items":"Missing"}""", "avro.unknown_name")]
+    [Arguments("""{"type":"map","values":{"type":"record","name":"bad-name","fields":[]}}""", "avro.name")]
+    [Arguments("""["catalog.Later",{"type":"record","name":"catalog.Later","fields":[]}]""", "avro.unknown_name")]
+    [Arguments(
+        """[{"type":"record","name":"catalog.R","fields":[]},{"type":"array","items":{"type":"record","name":"catalog.R","fields":[]}}]""",
+        "avro.duplicate_name")]
+    [Arguments("""{"type":"record","name":"R","namespace":null,"fields":[]}""", "schema.string")]
+    public async Task AvroIdlResolverRejectsInvalidImportedSchemaGraphs(string schema, string code)
+    {
+        const string root = """
+            protocol Root { import schema "https://schemas.example/types.avsc"; string Get(); }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(schema)));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlResolverUsesImportedSchemaNamespaceForReferences()
+    {
+        const string root = """
+            @namespace("client")
+            protocol Root {
+              import idl "https://schemas.example/common.avdl";
+              import schema "https://schemas.example/uses.avsc";
+              string Get();
+            }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(
+                uri switch
+                {
+                    "https://schemas.example/common.avdl" => "record Global {}",
+                    "https://schemas.example/uses.avsc" => """{"type":"array","items":"Global"}""",
+                    _ => throw new InvalidOperationException(uri)
+                })));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+    }
+
+    [Test]
+    public async Task AvroIdlResolverReportsAnonymousSchemaGraphDepthExhaustion()
+    {
+        const string root = """
+            protocol Root { import schema "https://schemas.example/Graph.avsc"; string Get(); }
+            """;
+        var depth = ApiOperationDocumentResolver.Capabilities.MaxDocumentDepth;
+        var imported = string.Concat(Enumerable.Repeat("""{"type":"array","items":""", depth - 2))
+            + """{"type":"record","name":"First","fields":[]}"""
+            + new string('}', depth - 2);
+
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(imported)));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("limit.depth");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(result.AvroMessageNamespace).IsNull();
+    }
+
+    [Test]
+    public async Task AvroIdlResolverPreservesImportedMessageNullNamespace()
+    {
+        const string root = """
+            @namespace("client")
+            protocol Root {
+              import protocol "https://schemas.example/shared.avpr";
+              record Global { string id; }
+              Global GetClient();
+            }
+            """;
+        const string imported = """
+            {"protocol":"Shared",
+             "types":[{"type":"record","name":"Global","fields":[{"name":"id","type":"int"}]}],
+             "messages":{"GetGlobal":{"request":[{"name":"value","type":"Global","default":{"id":7}}],
+               "response":"Global"}}}
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(imported)), "GetGlobal");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Global");
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("default").GetProperty("id").GetInt32())
+            .IsEqualTo(7);
+
+        var client = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(imported)), "GetClient");
+        await Assert.That(client.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(client.AvroMessageNamespace).IsEqualTo("client");
+        await Assert.That(client.Operation.GetProperty("response").GetString()).IsEqualTo("client.Global");
+    }
+
+    [Test]
+    public async Task AvroIdlImportedProtocolPreservesInlineUnionTypeNamespaces()
+    {
+        const string root = """
+            @namespace("client")
+            protocol Root { import protocol "https://schemas.example/shared.avpr"; }
+            """;
+        const string imported = """
+            {"protocol":"Shared","namespace":"vendor.types","messages":{
+              "Get":{"request":[{"name":"value","type":["null",
+                {"type":"record","name":"Request","fields":[
+                  {"name":"id","type":["null","string"],"default":null}]}]}],
+                "response":["null",{"type":"array","items":"Request"}]}
+            }}
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                uri == "https://schemas.example/shared.avpr" ? System.Text.Encoding.UTF8.GetBytes(imported) : null));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("vendor.types");
+        var requestType = result.Operation.GetProperty("request")[0].GetProperty("type");
+        await Assert.That(requestType[0].GetString()).IsEqualTo("null");
+        await Assert.That(requestType[1].GetProperty("name").GetString()).IsEqualTo("Request");
+        await Assert.That(requestType[1].GetProperty("namespace").GetString()).IsEqualTo("vendor.types");
+        await Assert.That(requestType[1].GetProperty("fields")[0].GetProperty("type")[1].GetString())
+            .IsEqualTo("string");
+        await Assert.That(result.Operation.GetProperty("response")[1].GetProperty("items").GetString())
+            .IsEqualTo("vendor.types.Request");
+    }
+
+    [Test]
+    public async Task AvroIdlImportsResolveQualifiedSchemaAndIdlNames()
+    {
+        const string root = """
+            protocol Root {
+              import schema "https://schemas.example/user.avsc";
+              import idl "https://schemas.example/item.avdl";
+              customer.models.User Get(vendor.types.Item input);
+            }
+            """;
+        const string schema = """
+            {"type":"record","name":"User","namespace":"customer.models",
+             "fields":[{"name":"id","type":"string"}]}
+            """;
+        const string idl = """
+            namespace vendor.types;
+            schema vendor.types.Item;
+            record Item { string id; }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/user.avsc" => schema,
+                "https://schemas.example/item.avdl" => idl,
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("customer.models.User");
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("vendor.types.Item");
+        await Assert.That(string.Join("|", calls))
+            .IsEqualTo("https://schemas.example/user.avsc|https://schemas.example/item.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlImportUsesFullnameNamespaceForNestedSchemaDefinitions()
+    {
+        const string root = """
+            protocol Root {
+              import schema "https://schemas.example/parent.avsc";
+              acme.domain.Child Get();
+            }
+            """;
+        const string schema = """
+            {"type":"record","name":"acme.domain.Parent","fields":[
+              {"name":"child","type":{"type":"record","name":"Child","fields":[]}}
+            ]}
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/parent.avsc"
+                ? System.Text.Encoding.UTF8.GetBytes(schema) : null));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("acme.domain.Child");
+    }
+
+    [Test]
+    public async Task AvroIdlImportUsesFullnameNamespaceForInlineProtocolTypes()
+    {
+        const string root = """
+            protocol Root {
+              import protocol "https://schemas.example/shared.avpr";
+            }
+            """;
+        const string protocol = """
+            {"protocol":"Shared","namespace":"outer.default","messages":{
+              "Use":{"request":[{"name":"value","type":{
+                "type":"record","name":"acme.domain.Parent","fields":[
+                  {"name":"child","type":{"type":"record","name":"Child","fields":[]}},
+                  {"name":"again","type":"Child"}
+                ]
+              }}],"response":"null"}
+            }}
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/shared.avpr"
+                ? System.Text.Encoding.UTF8.GetBytes(protocol) : null), "Use");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        var fields = result.Operation.GetProperty("request")[0].GetProperty("type").GetProperty("fields");
+        await Assert.That(fields[0].GetProperty("type").GetProperty("name").GetString()).IsEqualTo("Child");
+        await Assert.That(fields[1].GetProperty("type").GetString()).IsEqualTo("acme.domain.Child");
+    }
+
+    [Test]
+    public async Task AvroIdlImportsSchemaOnlyDocumentForNamedTypes()
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/standalone.avdl";
+              ImportedRecord Get(ImportedRecord request);
+            }
+            """;
+        const string imported = "record ImportedRecord { string id; }";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/standalone.avdl"
+                ? System.Text.Encoding.UTF8.GetBytes(imported) : null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        await Assert.That(result.Operation.GetProperty("request")[0].GetProperty("type").GetString())
+            .IsEqualTo("ImportedRecord");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("ImportedRecord");
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://schemas.example/standalone.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlImportedSchemaStopsAtItsEndOfFileMarker()
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/standalone.avdl";
+              Item Get();
+            }
+            """;
+        const string imported = "record Item {} \u001a import idl \"ignored.avdl\";";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            if (uri != "https://schemas.example/standalone.avdl")
+            {
+                throw new InvalidOperationException($"Unexpected import URI: {uri}");
+            }
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(imported));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Item");
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://schemas.example/standalone.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlImportsOrderedSchemaOnlyDocumentWithNestedImport()
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/standalone.avdl";
+              vendor.Payload Get();
+            }
+            """;
+        const string imported = """
+            namespace vendor;
+            schema string;
+            import schema "external.avsc";
+            record Payload { External value; }
+            """;
+        const string external = """{"type":"record","name":"vendor.External","fields":[]}""";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/standalone.avdl" => imported,
+                "https://schemas.example/external.avsc" => external,
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("vendor.Payload");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://schemas.example/standalone.avdl|https://schemas.example/external.avsc");
+    }
+
+    [Test]
+    [Arguments("schema int;")]
+    [Arguments("schema array<string>;")]
+    [Arguments("namespace vendor.types; schema array<map<Item?>>; record Item { string id; }")]
+    public async Task AvroIdlImportsValidateSupportedMainSchemaForms(string imported)
+    {
+        const string root = """
+            protocol Root { import idl "https://schemas.example/standalone.avdl"; string Get(); }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/standalone.avdl"
+                ? System.Text.Encoding.UTF8.GetBytes(imported) : null));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+    }
+
+    [Test]
+    [Arguments("schema Missing;", "avro.unknown_name")]
+    [Arguments("schema array<Missing>;", "avro.unknown_name")]
+    [Arguments("schema union { int, int };", "avro.union")]
+    [Arguments("schema int; schema string;", "avroidl.schema")]
+    public async Task AvroIdlImportsRejectInvalidMainSchemas(string imported, string code)
+    {
+        const string root = """
+            protocol Root { import idl "https://schemas.example/standalone.avdl"; string Get(); }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/standalone.avdl"
+                ? System.Text.Encoding.UTF8.GetBytes(imported) : null));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlValidatesTransitiveImportedMainSchemas()
+    {
+        const string root = """
+            protocol Root { import idl "https://schemas.example/parent.avdl"; string Get(); }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/parent.avdl" => """import idl "child.avdl";""",
+                "https://schemas.example/child.avdl" => "schema array<Missing>;",
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.unknown_name");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls))
+            .IsEqualTo("https://schemas.example/parent.avdl|https://schemas.example/child.avdl");
+    }
+
+    [Test]
+    [Arguments("schema", "shared.avsc")]
+    [Arguments("idl", "shared.avdl")]
+    public async Task AvroIdlDiamondImportsIncludeSharedDeclarationsOnce(string kind, string file)
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/left.avdl";
+              import idl "https://schemas.example/right.avdl";
+              Common Get();
+            }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/left.avdl" =>
+                    $$"""protocol Left { import {{kind}} "{{file}}"; string LeftOnly(); }""",
+                "https://schemas.example/right.avdl" =>
+                    $$"""protocol Right { import {{kind}} "{{file}}"; string RightOnly(); }""",
+                "https://schemas.example/shared.avsc" when kind == "schema" =>
+                    """{"type":"record","name":"Common","fields":[]}""",
+                "https://schemas.example/shared.avdl" when kind == "idl" =>
+                    "protocol Shared { record Common {} string SharedOnly(); }",
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Common");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            $"https://schemas.example/left.avdl|https://schemas.example/{file}|https://schemas.example/right.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlTransitiveMessagesRetainTheirOwnNamespace()
+    {
+        const string root = """
+            protocol Root { import idl "https://schemas.example/middle.avdl"; }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            var content = uri switch
+            {
+                "https://schemas.example/middle.avdl" =>
+                    """@namespace("outer") protocol Middle { import idl "shared.avdl"; }""",
+                "https://schemas.example/shared.avdl" =>
+                    "protocol Shared { record Global {} Global GetGlobal(); }",
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }, "GetGlobal");
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.AvroMessageNamespace).IsEqualTo("");
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Global");
+    }
+
+    [Test]
+    public async Task AvroIdlDistinctImportedDeclarationsStillConflict()
+    {
+        const string root = """
+            protocol Root {
+              import schema "https://schemas.example/one.avsc";
+              import schema "https://schemas.example/two.avsc";
+              string Get();
+            }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                """{"type":"record","name":"Duplicate","fields":[]}"""u8.ToArray()));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.duplicate_name");
+    }
+
+    [Test]
+    public async Task AvroIdlSchemaOnlyImportsExposeTypesButNotProtocolMessages()
+    {
+        const string prefix = """
+            protocol Root {
+              import idl "https://schemas.example/types.avdl";
+            """;
+        const string suffix = "Common Get(); }";
+        var calls = new List<string>();
+        ValueTask<ReadOnlyMemory<byte>?> Resolve(string uri, CancellationToken _)
+        {
+            calls.Add(uri);
+            var content = uri switch
+            {
+                "https://schemas.example/types.avdl" =>
+                    """import idl "shared.avdl"; import idl "other.avdl";""",
+                "https://schemas.example/shared.avdl" =>
+                    "protocol Shared { record Common {} string Ping(); }",
+                "https://schemas.example/other.avdl" => "protocol Other { string Ping(); }",
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        }
+
+        var typesOnly = await ResolveAvroIdlWithReferences(prefix + suffix, null, Resolve);
+        await Assert.That(typesOnly.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(typesOnly.Operation.GetProperty("response").GetString()).IsEqualTo("Common");
+
+        var absentMessage = await ResolveAvroIdlWithReferences(prefix + suffix, null, Resolve, "Ping");
+        await Assert.That(absentMessage.Status).IsEqualTo(ApiOperationResolutionStatus.NotFound);
+
+        calls.Clear();
+        var directImport = await ResolveAvroIdlWithReferences(
+            prefix + """import idl "https://schemas.example/shared.avdl"; """ + suffix, null, Resolve, "Ping");
+        await Assert.That(directImport.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(directImport.Operation.GetProperty("response").GetString()).IsEqualTo("string");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://schemas.example/types.avdl|https://schemas.example/shared.avdl|https://schemas.example/other.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlDistinctImportedMessagesStillConflict()
+    {
+        const string root = """
+            protocol Root {
+              import idl "https://schemas.example/one.avdl";
+              import idl "https://schemas.example/two.avdl";
+            }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+            ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                "protocol Shared { string Get(); }"u8.ToArray()));
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avro.duplicate_message");
+    }
+
+    [Test]
+    [Arguments("""{"protocol":"Shared","messages":{"Broken":{"request":[]}}}""", "schema.required")]
+    [Arguments("""{"protocol":"Shared","messages":{"Broken":{"request":[],"response":"string","one-way":true}}}""",
+        "avro.one_way")]
+    public async Task AvroIdlResolverRejectsMalformedTransitiveProtocolImports(string imported, string code)
+    {
+        const string root = """
+            protocol Root { import idl "https://schemas.example/types.avdl"; string Get(); }
+            """;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            var content = uri switch
+            {
+                "https://schemas.example/types.avdl" => """import protocol "shared.avpr";""",
+                "https://schemas.example/shared.avpr" => imported,
+                _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+            };
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo(code);
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlImportUsesRelativeDocumentBase()
+    {
+        const string root = """
+            protocol Root {
+              import schema "./types/Local.avsc";
+              import schema "../Shared.avsc";
+              Local Get(Local request);
+            }
+            """;
+        const string local = """{"type":"record","name":"Local","fields":[{"name":"id","type":"string"}]}""";
+        const string shared = """{"type":"record","name":"Shared","fields":[{"name":"value","type":"long"}]}""";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root,
+            new Uri("https://registry.example/apis/v1/root.avdl"), (uri, _) =>
+            {
+                calls.Add(uri);
+                var content = uri switch
+                {
+                    "https://registry.example/apis/v1/types/Local.avsc" => local,
+                    "https://registry.example/apis/Shared.avsc" => shared,
+                    _ => throw new InvalidOperationException($"Unexpected import URI: {uri}")
+                };
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+            });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.DocumentUri).IsEqualTo(new Uri("https://registry.example/apis/v1/root.avdl"));
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Local");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "https://registry.example/apis/v1/types/Local.avsc|https://registry.example/apis/Shared.avsc");
+    }
+
+    [Test]
+    public async Task AvroIdlUnresolvedImportReturnsIndeterminate()
+    {
+        const string root = """
+            protocol Root { import schema "https://schemas.example/Missing.avsc"; string Get(); }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("reference.unresolved");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://schemas.example/Missing.avsc");
+    }
+
+    [Test]
+    public async Task AvroIdlDeniedImportReturnsIndeterminateWithoutRetry()
+    {
+        const string root = """
+            protocol Root { import idl "https://private.example/Types.avdl"; string Get(); }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            throw new UnauthorizedAccessException("caller policy denied the import");
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Denied);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.denied");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://private.example/Types.avdl");
+    }
+
+    [Test]
+    [Arguments("import schema \"https://bad host.example/schema.avsc\";")]
+    [Arguments("import idl \"https://schemas.example/%ZZ.avdl\";")]
+    public async Task AvroIdlMalformedImportUriReturnsPublicDiagnostic(string import)
+    {
+        var root = "protocol Root { " + import + " string Get(); }";
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.uri");
+        await Assert.That(result.Diagnostic.Path.Length).IsGreaterThan(0);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("`idl`", "")]
+    [Arguments("`protocol`", """{"protocol":"Dependency"}""")]
+    [Arguments("`schema`", "\"string\"")]
+    public async Task AvroIdlRejectsEscapedImportKindsBeforeResolution(string kind, string dependency)
+    {
+        var root = $"protocol Root {{ import {kind} \"https://schemas.example/Dependency\"; string Get(); }}";
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(dependency));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.import_kind");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task AvroIdlAcceptsInterspersedDocumentationCommentsInImports()
+    {
+        const string root = """
+            protocol Root {
+              import /** comment */ schema /** comment */ "https://schemas.example/known.avsc" /** comment */ ;
+              Known Get();
+            }
+            """;
+        const string dependency = """{"type":"record","name":"Known","fields":[]}""";
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (_, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(dependency));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Known");
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AvroIdlCyclicImportsTerminateWithDiagnostic()
+    {
+        const string root = """
+            protocol Root { import idl "cycle-b.avdl"; string Get(); }
+            """;
+        const string dependency = """
+            protocol Dependency { import idl "cycle-root.avdl"; string Other(); }
+            """;
+        var rootUri = new Uri("https://registry.example/apis/cycle-root.avdl");
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, rootUri, (uri, _) =>
+        {
+            calls.Add(uri);
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri switch
+            {
+                "https://registry.example/apis/cycle-b.avdl" => System.Text.Encoding.UTF8.GetBytes(dependency),
+                _ => null
+            });
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency.cycle");
+        await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://registry.example/apis/cycle-b.avdl");
+    }
+
+    [Test]
+    public async Task AvroIdlRepeatedImportsAreDeduplicatedOrAccountedForConsistently()
+    {
+        const string root = """
+            protocol Root {
+              import schema "https://schemas.example/shared.avsc";
+              import schema "https://schemas.example/./shared.avsc";
+              Shared Get(Shared request);
+            }
+            """;
+        const string shared = """{"type":"record","name":"Shared","fields":[{"name":"id","type":"string"}]}""";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/shared.avsc"
+                ? System.Text.Encoding.UTF8.GetBytes(shared) : null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Shared");
+        await Assert.That(string.Join("|", calls)).IsEqualTo("https://schemas.example/shared.avsc");
+    }
+
+    [Test]
+    public async Task AvroIdlDoesNotUseAmbientFileOrNetworkResolution()
+    {
+        const string root = """
+            protocol Root { import schema "file:///unavailable/avro-idl-schema.avsc"; import schema "https://network.example/avro-idl-schema.avsc"; string Get(); }
+            """;
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            return uri == "file:///unavailable/avro-idl-schema.avsc"
+                ? ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(
+                    """{"type":"record","name":"LocalOnly","fields":[]}"""))
+                : ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("reference.unresolved");
+        await Assert.That(string.Join("|", calls)).IsEqualTo(
+            "file:///unavailable/avro-idl-schema.avsc|https://network.example/avro-idl-schema.avsc");
+    }
+
+    [Test]
+    [Arguments(true, 0)]
+    [Arguments(false, 1)]
+    public async Task AvroIdlImportCancellationIsObserved(bool cancelBeforeResolution, int expectedCalls)
+    {
+        const string root = """
+            protocol Root { import schema "https://schemas.example/First.avsc"; import schema "https://schemas.example/Second.avsc"; string Get(); }
+            """;
+        using var cancellation = new CancellationTokenSource();
+        if (cancelBeforeResolution) { cancellation.Cancel(); }
+        var calls = new List<string>();
+        var callbackCancelled = false;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+            await ResolveAvroIdlWithReferences(root, null, (uri, token) =>
+            {
+                calls.Add(uri);
+                if (!callbackCancelled)
+                {
+                    callbackCancelled = true;
+                    cancellation.Cancel();
+                }
+                token.ThrowIfCancellationRequested();
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }, cancellationToken: cancellation.Token));
+
+        await Assert.That(calls.Count).IsEqualTo(expectedCalls);
+        if (expectedCalls == 1)
+        {
+            await Assert.That(calls[0]).IsEqualTo("https://schemas.example/First.avsc");
+        }
+    }
+
+    [Test]
+    [Arguments(0, ApiOperationResolutionStatus.Selected, "")]
+    [Arguments(1, ApiOperationResolutionStatus.Indeterminate, "limit.bytes")]
+    public async Task AvroIdlImportByteBudgetIncludesDependencies(
+        int byteDelta, ApiOperationResolutionStatus expectedStatus, string expectedCode)
+    {
+        const string root = """
+            protocol Root { import idl "https://schemas.example/Payload.avdl"; Payload Get(Payload request); }
+            """;
+        const string importedBase = "record Payload { string id; }";
+        var maxBytes = ApiOperationDocumentResolver.Capabilities.MaxDocumentBytes;
+        var imported = System.Text.Encoding.UTF8.GetBytes(importedBase.PadRight(maxBytes + byteDelta));
+        var calls = 0;
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls++;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == "https://schemas.example/Payload.avdl"
+                ? imported : null);
+        });
+
+        await Assert.That(result.Status).IsEqualTo(expectedStatus);
+        if (expectedStatus == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.Operation.GetProperty("response").GetString()).IsEqualTo("Payload");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(expectedCode);
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+        await Assert.That(calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AvroIdlAggregateByteBudgetIncludesRootAndDependencies()
+    {
+        const int importCount = 4;
+        var imports = string.Join("\n", Enumerable.Range(0, importCount)
+            .Select(index => $"""import schema "https://schemas.example/Type{index}.avsc";"""));
+        var root = $"protocol Root {{\n{imports}\nType0 Get(Type0 request); }}";
+        var rootBytes = System.Text.Encoding.UTF8.GetBytes(root);
+        var dependencyBudget = ApiOperationDocumentResolver.Capabilities.MaxTotalDocumentBytes - rootBytes.Length;
+        var baseSize = (int)(dependencyBudget / importCount);
+        var remainder = (int)(dependencyBudget % importCount);
+        var dependencies = Enumerable.Range(0, importCount)
+            .Select(index =>
+            {
+                var schema = $$"""{"type":"record","name":"Type{{index}}","fields":[]}""";
+                return System.Text.Encoding.UTF8.GetBytes(
+                    schema.PadRight(baseSize + (index < remainder ? 1 : 0)));
+            }).ToArray();
+        var calls = new List<string>();
+
+        async Task<ApiOperationResolutionResult> Resolve(bool exceedAggregateLimit)
+        {
+            calls.Clear();
+            return await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            {
+                calls.Add(uri);
+                var index = int.Parse(uri[(uri.LastIndexOf("Type", StringComparison.Ordinal) + 4)..]
+                    .Replace(".avsc", "", StringComparison.Ordinal),
+                    System.Globalization.CultureInfo.InvariantCulture);
+                var bytes = dependencies[index];
+                if (exceedAggregateLimit && index == importCount - 1)
+                {
+                    bytes = System.Text.Encoding.UTF8.GetBytes(
+                        System.Text.Encoding.UTF8.GetString(bytes) + " ");
+                }
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(bytes);
+            });
+        }
+
+        var atLimit = await Resolve(exceedAggregateLimit: false);
+        await Assert.That(atLimit.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(atLimit.DocumentPath).IsEqualTo("$/messages/Get");
+        await Assert.That(atLimit.Operation.GetProperty("response").GetString()).IsEqualTo("Type0");
+        await Assert.That(calls.Count).IsEqualTo(importCount);
+
+        var overLimit = await Resolve(exceedAggregateLimit: true);
+        await Assert.That(overLimit.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(overLimit.Diagnostic!.Code).IsEqualTo("limit.total_bytes");
+        await Assert.That(overLimit.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls.Count).IsEqualTo(importCount);
+    }
+
+    [Test]
+    [Arguments(32, ApiOperationResolutionStatus.Selected, "")]
+    [Arguments(33, ApiOperationResolutionStatus.Indeterminate, "limit.references")]
+    public async Task AvroIdlImportReferenceCountBudgetBoundary(
+        int importCount, ApiOperationResolutionStatus expectedStatus, string expectedCode)
+    {
+        var imports = string.Join("\n", Enumerable.Range(0, importCount)
+            .Select(index => $"""import schema "https://schemas.example/Type{index}.avsc";"""));
+        var root = $"protocol Root {{\n{imports}\nstring Get(); }}";
+        var calls = new List<string>();
+        var result = await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+        {
+            calls.Add(uri);
+            var typeName = uri[(uri.LastIndexOf('/') + 1)..].Replace(".avsc", "", StringComparison.Ordinal);
+            var content = $$"""{"type":"record","name":"{{typeName}}","fields":[]}""";
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(expectedStatus);
+        if (expectedStatus == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(expectedCode);
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+        await Assert.That(calls.Count).IsEqualTo(Math.Min(importCount,
+            ApiOperationDocumentResolver.Capabilities.MaxReferencedDocuments));
+        await Assert.That(calls.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(calls.Count);
+    }
+
+
+    [Test]
+    [Arguments(32, ApiOperationResolutionStatus.Selected, "")]
+    [Arguments(33, ApiOperationResolutionStatus.Indeterminate, "limit.references")]
+    public async Task AvroIdlImportReferenceBudgetBoundary(
+        int depth, ApiOperationResolutionStatus expectedStatus, string expectedCode)
+    {
+        const string root = """
+            protocol Root { import idl "chain/0.avdl"; string Get(); }
+            """;
+        var calls = new List<string>();
+        var rootUri = new Uri("https://registry.example/apis/root.avdl");
+        var result = await ResolveAvroIdlWithReferences(root, rootUri, (uri, _) =>
+        {
+            calls.Add(uri);
+            var indexText = uri[(uri.LastIndexOf('/') + 1)..].Replace(".avdl", "", StringComparison.Ordinal);
+            var index = int.Parse(indexText, System.Globalization.CultureInfo.InvariantCulture);
+            var content = index + 1 < depth
+                ? $$"""protocol P{{index}} { import idl "{{index + 1}}.avdl"; string M{{index}}(); }"""
+                : $$"""protocol P{{index}} { string M{{index}}(); }""";
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(content));
+        });
+
+        await Assert.That(result.Status).IsEqualTo(expectedStatus);
+        if (expectedStatus == ApiOperationResolutionStatus.Selected)
+        {
+            await Assert.That(result.DocumentPath).IsEqualTo("$/messages/Get");
+        }
+        else
+        {
+            await Assert.That(result.Diagnostic!.Code).IsEqualTo(expectedCode);
+            await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
+        await Assert.That(calls.Count).IsEqualTo(Math.Min(depth,
+            ApiOperationDocumentResolver.Capabilities.MaxReferencedDocuments));
+        await Assert.That(calls.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(calls.Count);
+    }
+
+    [Test]
+    public async Task AvroIdlImportNodeBudgetBoundary()
+    {
+        const string ordinary = "protocol Root { string Get(); }";
+        var accepted = await ResolveAvroIdlWithReferences(ordinary, null,
+            (_, _) => throw new InvalidOperationException("The document has no imports."));
+        await Assert.That(accepted.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+
+        var fields = string.Join(" ", Enumerable.Range(0, 34_000).Select(index => $"int f{index:x};"));
+        var nodeHeavy = $"protocol Nodes {{ record Payload {{ {fields} }} Payload Get(); }}";
+        var rejected = await ResolveAvroIdlWithReferences(nodeHeavy, null,
+            (_, _) => throw new InvalidOperationException("The document has no imports."));
+        await Assert.That(rejected.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(rejected.Diagnostic!.Code).IsEqualTo("limit.nodes");
+        await Assert.That(rejected.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    public async Task AvroIdlResolverBoundsExpandedFieldTypesBeforeImport()
+    {
+        const int annotationValues = 200;
+        var metadata = string.Join(",", Enumerable.Repeat("0", annotationValues));
+        var fieldCount = ApiOperationDocumentResolver.Capabilities.MaxDocumentNodes / (annotationValues + 3) + 1;
+        var calls = 0;
+
+        async Task<ApiOperationResolutionResult> Resolve(int count)
+        {
+            calls = 0;
+            var fields = string.Join(", ", Enumerable.Range(0, count).Select(index => $"field{index}"));
+            var root = $$"""
+                protocol Root {
+                  record Payload { @meta([{{metadata}}]) string {{fields}}; }
+                  import idl "https://schemas.example/late.avdl";
+                  Payload Get();
+                }
+                """;
+            return await ResolveAvroIdlWithReferences(root, null, (uri, _) =>
+            {
+                if (uri != "https://schemas.example/late.avdl") { throw new InvalidOperationException(uri); }
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("record Imported {}"u8.ToArray());
+            });
+        }
+
+        var accepted = await Resolve(2);
+        await Assert.That(accepted.Status).IsEqualTo(ApiOperationResolutionStatus.Selected);
+        await Assert.That(accepted.Operation.GetProperty("response").GetString()).IsEqualTo("Payload");
+        await Assert.That(calls).IsEqualTo(1);
+
+        var rejected = await Resolve(fieldCount);
+        await Assert.That(rejected.Status).IsEqualTo(ApiOperationResolutionStatus.Indeterminate);
+        await Assert.That(rejected.Diagnostic!.Code).IsEqualTo("limit.nodes");
+        await Assert.That(rejected.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    private static ValueTask<ApiOperationResolutionResult> ResolveAvroIdlWithReferences(
+        string source, Uri? documentUri, ApiOperationDocumentDependencyResolver? resolveReference,
+        string message = "Get", CancellationToken cancellationToken = default) =>
+        ApiOperationDocumentResolver.ResolveAsync("AvroIDL/1.12.0", "text/plain",
+            System.Text.Encoding.UTF8.GetBytes(source),
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/" + message),
+            documentUri, resolveReference, cancellationToken);
 }

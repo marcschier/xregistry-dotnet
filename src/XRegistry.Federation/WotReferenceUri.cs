@@ -4,7 +4,21 @@
 namespace XRegistry.Federation;
 
 /// <summary>A WoT reference after resolution against its captured effective base URI.</summary>
-public sealed record WotReferenceUri(Uri DocumentUri, string? Fragment, bool IsDocumentLocal);
+public sealed record WotReferenceUri(Uri DocumentUri, string? Fragment, bool IsDocumentLocal)
+{
+    /// <summary>Compares the resolved document identity, including any IPv6 scope, and the fragment.</summary>
+    public bool Equals(WotReferenceUri? other) =>
+        other is not null && IsDocumentLocal == other.IsDocumentLocal && Fragment == other.Fragment &&
+        (DocumentUri is { IsAbsoluteUri: true } && other.DocumentUri is { IsAbsoluteUri: true }
+            ? DocumentUriReference.DocumentIdentityComparer.Equals(DocumentUri, other.DocumentUri)
+            : Equals(DocumentUri, other.DocumentUri));
+
+    /// <inheritdoc />
+    public override int GetHashCode() =>
+        HashCode.Combine(DocumentUri is { IsAbsoluteUri: true }
+            ? DocumentUriReference.DocumentIdentityComparer.GetHashCode(DocumentUri)
+            : DocumentUri?.GetHashCode() ?? 0, Fragment, IsDocumentLocal);
+}
 
 /// <summary>Resolves WoT URI-references and classifies references to the containing document.</summary>
 public static class WotReferenceUriResolver
@@ -20,13 +34,44 @@ public static class WotReferenceUriResolver
         ArgumentNullException.ThrowIfNull(reference);
         ArgumentNullException.ThrowIfNull(effectiveBaseUri);
         ArgumentNullException.ThrowIfNull(containingDocumentUri);
+        if (!effectiveBaseUri.IsAbsoluteUri || !containingDocumentUri.IsAbsoluteUri)
+        {
+            throw FederationJson.Invalid("WoT reference bases and containing document URIs must be absolute.");
+        }
 
         FederationJson.UriReference(reference);
-        var baseUri = FederationJson.AbsoluteUri(effectiveBaseUri.AbsoluteUri);
-        var containingUri = FederationJson.AbsoluteUri(containingDocumentUri.AbsoluteUri);
-        if (!Uri.TryCreate(baseUri, reference, out var resolved))
+        var baseUri = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(effectiveBaseUri));
+        var containingUri = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(containingDocumentUri));
+        Uri? explicitTarget = null;
+        if (reference.StartsWith("//", StringComparison.Ordinal))
+        {
+            if (!Uri.TryCreate(baseUri.Scheme + ":" + reference, UriKind.Absolute, out explicitTarget))
+            {
+                throw FederationJson.Invalid("A WoT authority reference could not be resolved.");
+            }
+        }
+        else if (!reference.StartsWith('/') && Uri.TryCreate(reference, UriKind.Absolute, out var absoluteTarget))
+        {
+            explicitTarget = absoluteTarget;
+        }
+        if (explicitTarget is not null)
+        {
+            _ = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(explicitTarget));
+        }
+        RequireUnambiguousIpv4Host(containingDocumentUri);
+        RequireUnambiguousIpv4Host(explicitTarget is null ? effectiveBaseUri.OriginalString : reference,
+            explicitTarget ?? effectiveBaseUri);
+        if (!DocumentUriReference.TryResolve(baseUri, reference, out var resolved))
         {
             throw FederationJson.Invalid("A WoT URI-reference could not be resolved against its captured absolute base.");
+        }
+        var expectedHost = explicitTarget ?? baseUri;
+        if ((DocumentUriReference.HasIpv6Scope(expectedHost) ||
+             explicitTarget is not null && DocumentUriReference.HasIpv6Scope(resolved)) &&
+            !string.Equals(expectedHost.IdnHost, resolved.IdnHost, StringComparison.Ordinal))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The URI resolver could not retain the IPv6 scope of the reference authority.");
         }
 
         return ResolveTarget(resolved, containingUri);
@@ -40,25 +85,32 @@ public static class WotReferenceUriResolver
     {
         ArgumentNullException.ThrowIfNull(resolvedTarget);
         ArgumentNullException.ThrowIfNull(containingDocumentUri);
-        if (!resolvedTarget.IsAbsoluteUri)
+        if (!resolvedTarget.IsAbsoluteUri || !containingDocumentUri.IsAbsoluteUri)
         {
-            throw FederationJson.Invalid("A resolved WoT reference target must be absolute.");
+            throw FederationJson.Invalid("A resolved WoT reference target and containing document URI must be absolute.");
         }
 
-        var absolute = FederationJson.AbsoluteUri(resolvedTarget.AbsoluteUri);
-        var containingUri = FederationJson.AbsoluteUri(containingDocumentUri.AbsoluteUri);
+        var absolute = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(resolvedTarget));
+        var containingUri = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(containingDocumentUri));
+        RequireUnambiguousIpv4Host(resolvedTarget);
+        RequireUnambiguousIpv4Host(containingDocumentUri);
         var fragment = absolute.Fragment.Length == 0 ? null : absolute.Fragment;
-        var documentText = fragment is null
-            ? absolute.AbsoluteUri
-            : absolute.AbsoluteUri[..^fragment.Length];
-        var documentUri = FederationJson.AbsoluteUri(documentText);
-        var containingFragment = containingUri.Fragment;
-        if (containingFragment.Length != 0)
-        {
-            containingUri = FederationJson.AbsoluteUri(containingUri.AbsoluteUri[..^containingFragment.Length]);
-        }
+        var documentUri = FederationJson.WithoutFragment(absolute);
+        containingUri = FederationJson.WithoutFragment(containingUri);
 
-        return new(documentUri, fragment, documentUri == containingUri);
+        return new(documentUri, fragment,
+            DocumentUriReference.DocumentIdentityComparer.Equals(documentUri, containingUri));
     }
 
+    internal static void RequireUnambiguousIpv4Host(Uri uri) =>
+        RequireUnambiguousIpv4Host(uri.OriginalString, uri);
+
+    private static void RequireUnambiguousIpv4Host(string authored, Uri uri)
+    {
+        if (DocumentUriReference.ReinterpretsIpv4Host(authored, uri))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The URI resolver cannot preserve the authored numeric host identity.");
+        }
+    }
 }

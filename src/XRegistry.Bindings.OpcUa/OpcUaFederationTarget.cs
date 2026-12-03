@@ -91,8 +91,9 @@ public sealed class OpcUaFederationTarget
                 "registryroot must identify a non-null node in namespace zero or by namespace URI.");
         }
 
-        var applicationUri = OptionalAbsoluteUri(parameters, "applicationuri");
-        var transportProfileUri = OptionalAbsoluteUri(parameters, "transportprofileuri");
+        advertisement.ValidateBinding();
+        var applicationUri = parameters.TryGetProperty("applicationuri", out var application) ? application.GetString() : null;
+        var transportProfileUri = parameters.TryGetProperty("transportprofileuri", out var transport) ? transport.GetString() : null;
         return new(advertisement.Endpoint, root, rootText, applicationUri, transportProfileUri);
     }
 
@@ -181,20 +182,6 @@ public sealed class OpcUaFederationTarget
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "The requested OPC UA transport profile is not supported.");
         }
-    }
-
-    private static string? OptionalAbsoluteUri(JsonElement parameters, string name)
-    {
-        if (!parameters.TryGetProperty(name, out var value))
-        {
-            return null;
-        }
-        if (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()) ||
-            !Uri.TryCreate(value.GetString(), UriKind.Absolute, out var uri) || !uri.IsAbsoluteUri)
-        {
-            throw Invalid($"The OPC UA {name} parameter must be an absolute URI.");
-        }
-        return value.GetString();
     }
 
     private static FederationException Invalid(string message) =>

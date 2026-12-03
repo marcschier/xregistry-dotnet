@@ -459,7 +459,8 @@ public class OpcUaTrustedProviderLeaseTests
         {
             var variable = new NodeId(parent.IdentifierAsString + ":" + name, 1);
             values.Add(variable, new(JsonSerializer.SerializeToElement(value), type));
-            AddReference(parent, new(variable, new QualifiedName(name, 1), NodeClass.Variable));
+            AddReference(parent, new(variable, new QualifiedName(name, 1), NodeClass.Variable,
+                VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty));
         }
 
         private void AddFile(string name, string json)
@@ -482,6 +483,8 @@ public class OpcUaTrustedProviderLeaseTests
         public ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken) =>
             new(node == Root);
         public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
+            CancellationToken cancellationToken) => new(actualType == declaredType);
+        public ValueTask<bool> IsReferenceTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
             CancellationToken cancellationToken) => new(actualType == declaredType);
         public ValueTask<OpcUaBrowsePage> BrowseAsync(NodeId node, CancellationToken cancellationToken) =>
             new(pages[node]);

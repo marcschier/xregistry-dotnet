@@ -11,9 +11,21 @@ public static class BuiltInRegistryModels
 {
     /// <summary>Compiles a trusted built-in server preset, explicitly opting Registry descriptions into catalog publication rules.</summary>
     /// <remarks>Other model kinds retain <see cref="Compile"/> semantics. Packaged source bytes are never changed.</remarks>
-    public static RegistryModel CompileForServer(RegistryModelKind kind) => kind == RegistryModelKind.Registry
-        ? CompileSource(RegistryJson.Parse(CatalogServerSource().ToJsonString()), SourceUri(kind))
-        : Compile(kind);
+    public static RegistryModel CompileForServer(RegistryModelKind kind) => kind switch
+    {
+        RegistryModelKind.Registry => CompileSource(RegistryJson.Parse(CatalogServerSource().ToJsonString()), SourceUri(kind)),
+        RegistryModelKind.Descriptor => CompileDescriptorForServer(),
+        _ => Compile(kind)
+    };
+
+    private static RegistryModel CompileDescriptorForServer()
+    {
+        using var packaged = LoadSource(RegistryModelKind.Descriptor);
+        var source = JsonNode.Parse(packaged.RootElement.GetRawText())!.AsObject();
+        source["groups"]!["descriptorgroups"]!["resources"]!["descriptors"]!["modelcompatiblewith"] =
+            RegistryDomainRules.DescriptorModelUri;
+        return CompileSource(RegistryJson.Parse(source.ToJsonString()), SourceUri(RegistryModelKind.Descriptor));
+    }
 
     /// <summary>Compiles the composite server preset with catalog publication rules, preserving packaged includes and Resource imports.</summary>
     public static RegistryModel CompileAllForServer()
@@ -31,8 +43,7 @@ public static class BuiltInRegistryModels
     public static RegistryModel Compile(RegistryModelKind kind)
     {
         using var source = LoadSource(kind);
-        return CompileSource(WithHttpProtocolBranches(
-            RegistryJson.FromElement(source.RootElement), HttpSelectorOverlayName(kind)), SourceUri(kind));
+        return CompileSource(RegistryJson.FromElement(source.RootElement), SourceUri(kind));
     }
 
     /// <summary>Opens an independently owned stream containing the original model-source bytes.</summary>
@@ -55,6 +66,7 @@ public static class BuiltInRegistryModels
             RegistryModelKind.Publication => "publication",
             RegistryModelKind.Wot => "wot",
             RegistryModelKind.Media => "media-endpoints",
+            RegistryModelKind.Descriptor => "descriptor",
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown built-in model.")
         };
 
@@ -122,6 +134,7 @@ public static class BuiltInRegistryModels
             RegistryModelKind.Publication => "workingdrafts/models/publication",
             RegistryModelKind.Wot => "workingdrafts/models/wot",
             RegistryModelKind.Media => "workingdrafts/models/media-endpoints",
+            RegistryModelKind.Descriptor => "workingdrafts/models/descriptor",
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         return new Uri("https://xregistry.invalid/spec/" + path + "/model.json");
@@ -137,7 +150,7 @@ public static class BuiltInRegistryModels
                     "media-endpoints-options",
                 "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/sources/endpoint-model.source.json" =>
                     "media-endpoints-endpoint-source",
-                // The Endpoint snapshot's relative Message include must resolve to its matching snapshot.
+                // Both Media includes select the same corrected Message model.
                 "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/sources/message-model.source.json" or
                 "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/message/model.json" =>
                     "media-endpoints-message-source",
@@ -145,23 +158,19 @@ public static class BuiltInRegistryModels
             };
             if (mediaDependency is not null)
             {
-                using var stream = OpenPackagedSource(mediaDependency);
+                var sourceName = mediaDependency == "media-endpoints-message-source"
+                    ? "message"
+                    : mediaDependency;
+                using var stream = OpenPackagedSource(sourceName);
                 using var source = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 128 });
-                var overlay = mediaDependency switch
-                {
-                    "media-endpoints-endpoint-source" => "http-media-endpoint-source",
-                    "media-endpoints-message-source" => "http-media-message-source",
-                    _ => null
-                };
-                return WithHttpProtocolBranches(RegistryJson.FromElement(source.RootElement), overlay);
+                return RegistryJson.FromElement(source.RootElement);
             }
             foreach (var kind in Enum.GetValues<RegistryModelKind>())
             {
                 if (documentUri == SourceUri(kind))
                 {
                     using var source = LoadSource(kind);
-                    return WithHttpProtocolBranches(
-                        RegistryJson.FromElement(source.RootElement), HttpSelectorOverlayName(kind));
+                    return RegistryJson.FromElement(source.RootElement);
                 }
             }
 
@@ -169,54 +178,4 @@ public static class BuiltInRegistryModels
                 "The requested include is not an explicitly packaged model source."));
         }
     }
-
-    private static RegistryJson WithHttpProtocolBranches(RegistryJson source, string? overlayName)
-    {
-        if (overlayName is null)
-        {
-            return source;
-        }
-
-        using var overlayStream = OpenPackagedSource(overlayName);
-        using var overlayDocument = JsonDocument.Parse(overlayStream, new JsonDocumentOptions { MaxDepth = 128 });
-        var root = JsonNode.Parse(source.RootElement.GetRawText())!.AsObject();
-        var overlay = JsonNode.Parse(overlayDocument.RootElement.GetRawText())!.AsObject();
-        var groups = root["groups"] as JsonObject;
-        var overlayGroups = overlay["groups"] as JsonObject;
-        var changed = AddHttpProtocolBranches(
-            groups?["endpoints"]?["attributes"]?["protocol"],
-            overlayGroups?["endpoints"]?["attributes"]?["protocol"]);
-        changed |= AddHttpProtocolBranches(
-            groups?["messagegroups"]?["resources"]?["messages"]?["attributes"]?["protocol"],
-            overlayGroups?["messagegroups"]?["resources"]?["messages"]?["attributes"]?["protocol"]);
-        return changed ? RegistryJson.Parse(root.ToJsonString()) : source;
-    }
-
-    private static bool AddHttpProtocolBranches(JsonNode? protocol, JsonNode? overlayProtocol)
-    {
-        if (protocol?["ifvalues"] is not JsonObject values || values["HTTP"] is not JsonObject http ||
-            overlayProtocol?["ifvalues"] is not JsonObject overlayValues)
-        {
-            return false;
-        }
-
-        var changed = false;
-        foreach (var selector in overlayValues.Select(static pair => pair.Key)
-            .Where(static selector => selector is "HTTP/1.1" or "HTTP/2" or "HTTP/3"))
-        {
-            if (!values.ContainsKey(selector))
-            {
-                values[selector] = http.DeepClone();
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    private static string? HttpSelectorOverlayName(RegistryModelKind kind) => kind switch
-    {
-        RegistryModelKind.Endpoint => "http-endpoint-model",
-        RegistryModelKind.Message => "http-message-model",
-        _ => null
-    };
 }

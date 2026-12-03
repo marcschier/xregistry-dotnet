@@ -80,6 +80,23 @@ public class WotVersionResolverTests
     }
 
     [Test]
+    public async Task UnknownStickyStateDoesNotSelectTheHighestSemVer()
+    {
+        var resource = ResourceWithDefault(WotReferenceTargetKind.ThingModel, "1.0.0", false,
+            ("1.0.0", "sha256:a"), ("2.0.0", "sha256:b")) with { DefaultVersionSticky = null };
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel);
+
+        var failure = await Assert.That(() => WotVersionResolver.SelectVersionId(resource, request))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected unavailable sticky state.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("unavailable");
+        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { VersionIdPin = "1.0.0" }))
+            .IsEqualTo("1.0.0");
+        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { DigestPin = "sha256:b" }))
+            .IsEqualTo("2.0.0");
+    }
+
+    [Test]
     public async Task StickyDefaultMustSatisfyTheDerivedFloor()
     {
         var resource = ResourceWithDefault(WotReferenceTargetKind.ThingModel, "1.0.0", true,
@@ -360,26 +377,134 @@ public class WotVersionResolverTests
     }
 
     [Test]
-    [Arguments(127)]
-    [Arguments(128)]
-    [Arguments(129)]
-    public async Task FloorLengthIncludesTheCoreIdBoundary(int length)
+    [Arguments(127, false)]
+    [Arguments(128, false)]
+    [Arguments(129, false)]
+    [Arguments(130, false)]
+    [Arguments(129, true)]
+    public async Task FloorLengthIsNotConstrainedByTheCoreIdLimit(int length, bool sticky)
     {
         var floor = "1.0.0-" + new string('a', length - 6);
-        var resource = Resource(("1.0.0", "sha256:a"));
+        var resource = ResourceWithDefault(WotReferenceTargetKind.ThingModel, "1.0.0", sticky,
+            ("1.0.0", "sha256:a"));
         var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
             minimumVersion: floor, minimumVersionKind: WotMinimumVersionKind.ThingModel);
-        if (length <= 128)
-        {
-            var selected = WotVersionResolver.Resolve(resource, request);
-            await Assert.That(selected.VersionId).IsEqualTo("1.0.0");
-        }
-        else
-        {
-            var failure = await Assert.That(() => WotVersionResolver.Resolve(resource, request))
-                .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an overlong floor failure.");
-            await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-version");
-        }
+
+        var selected = WotVersionResolver.Resolve(resource, request);
+
+        await Assert.That(selected.VersionId).IsEqualTo("1.0.0");
+    }
+
+    [Test]
+    public async Task LongImplicitTypeLinkFloorCanSelectARelease()
+    {
+        var floor = "1.0.0-" + new string('a', 123);
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
+            referencingThingDescriptionModelVersion: floor);
+
+        var selected = WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a")), request);
+
+        await Assert.That(selected.VersionId).IsEqualTo("1.0.0");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LongImplicitTypeLinkFloorStillOverridesTheLowerExplicitFloor(bool sticky)
+    {
+        var floor = "1.0.0-" + new string('z', 123);
+        var resource = ResourceWithDefault(WotReferenceTargetKind.ThingModel, "1.0.0-beta", sticky,
+            ("1.0.0-beta", "sha256:a"));
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
+            minimumVersion: "1.0.0-alpha", minimumVersionKind: WotMinimumVersionKind.ThingModel,
+            referencingThingDescriptionModelVersion: floor);
+
+        var failure = await Assert.That(() => WotVersionResolver.Resolve(resource, request))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an unsatisfied floor.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("unsatisfied");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LongThingDescriptionFloorRetainsTheMajorCap(bool sticky)
+    {
+        var floor = "1.0.0-" + new string('a', 123);
+        var resource = ResourceWithDefault(WotReferenceTargetKind.ThingDescription, "1.0.0", sticky,
+            ("1.0.0", "sha256:a"), ("2.0.0", "sha256:b"));
+        var request = Request(WotReferenceTargetKind.ThingDescription, WotReferenceOperator.ThingDescription,
+            minimumVersion: floor, minimumVersionKind: WotMinimumVersionKind.ThingDescription);
+
+        var selected = WotVersionResolver.Resolve(resource, request);
+
+        await Assert.That(selected.VersionId).IsEqualTo("1.0.0");
+    }
+
+    [Test]
+    public async Task LongLocalFloorUsesTheContainingAuthoredVersion()
+    {
+        var floor = "1.0.0-" + new string('a', 123);
+        var containing = new WotVersionCandidate("1.0.0", "sha256:local", "registry-a", "1.0.0");
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
+            minimumVersion: floor, minimumVersionKind: WotMinimumVersionKind.ThingModel,
+            isDocumentLocal: true, containingRevision: containing);
+
+        var selected = WotVersionResolver.Resolve(null, request);
+
+        await Assert.That(selected.VersionId).IsEqualTo("1.0.0");
+        await Assert.That(selected.ContentDigest).IsEqualTo("sha256:local");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HugeSemVerMajorFloorIsUnsatisfiedRatherThanInvalid(bool implicitFloor)
+    {
+        var floor = new string('9', 5000) + ".0.0";
+        var request = implicitFloor
+            ? Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModelTypeLink,
+                referencingThingDescriptionModelVersion: floor)
+            : Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
+                minimumVersion: floor, minimumVersionKind: WotMinimumVersionKind.ThingModel);
+
+        var failure = await Assert.That(() =>
+                WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a")), request))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an unsatisfied floor.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("unsatisfied");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LongMalformedAndGeneratedFloorsRemainInvalid(bool generated)
+    {
+        var floor = generated
+            ? "0.0.0-" + new string('9', 123)
+            : "1.0.0-" + new string('a', 123) + "~";
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
+            minimumVersion: floor, minimumVersionKind: WotMinimumVersionKind.ThingModel);
+
+        var failure = await Assert.That(() =>
+                WotVersionResolver.Resolve(Resource(("1.0.0", "sha256:a")), request))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an invalid floor.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-version");
+    }
+
+    [Test]
+    public async Task CoreVersionIdsRemainLengthLimitedWhenFloorsAreNot()
+    {
+        var versionId = "1.0.0-" + new string('a', 123);
+        var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel,
+            versionIdPin: versionId);
+
+        var failure = await Assert.That(() =>
+                WotVersionResolver.Resolve(Resource((versionId, "sha256:a")), request))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an invalid Version id.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-version");
     }
 
     [Test]

@@ -85,6 +85,52 @@ internal static class MappingUriFixture
         }
     }
 
+    internal static Dictionary<string, byte[]> Inline(IReadOnlyDictionary<string, byte[]> original,
+        Func<string, bool> inline, Action<JsonObject>? transform = null)
+    {
+        var result = original.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        result["registry.json"] = Encode(Visit("registry.json"));
+        return result;
+
+        JsonObject Visit(string path)
+        {
+            var node = JsonNode.Parse(original[path])!.AsObject();
+            foreach (var name in ReferenceFields)
+            {
+                if (node[name] is JsonArray values)
+                {
+                    foreach (var value in values) { Replace(value!.AsObject()); }
+                }
+            }
+            if (node["meta"] is JsonObject meta) { Replace(meta); }
+            transform?.Invoke(node);
+            return node;
+        }
+
+        void Replace(JsonObject reference)
+        {
+            var path = reference["href"]!.GetValue<string>();
+            var target = Visit(path);
+            if (inline(path))
+            {
+                reference.Remove("href");
+                reference.Remove("size");
+                reference.Remove("sha256");
+                reference["inline"] = target;
+                result.Remove(path);
+            }
+            else
+            {
+                var bytes = Encode(target);
+                result[path] = bytes;
+                reference["size"] = bytes.Length;
+                reference["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            }
+        }
+
+        static byte[] Encode(JsonObject value) => Encoding.UTF8.GetBytes(value.ToJsonString());
+    }
+
     private static string Map(string value, bool escaped)
     {
         value = value.Replace("/documents/main", "/documents/group:one", StringComparison.Ordinal)

@@ -11,29 +11,35 @@ public class EndpointDefinitionProtocolTests
 {
     [Test]
     [Arguments("HTTP/1.0")]
+    [Arguments("HTTP/1.1")]
+    [Arguments("HTTP/2")]
     [Arguments("HTTP/2.0")]
+    [Arguments("hTtP/2")]
+    [Arguments("HTTP/3")]
     [Arguments("HTTP/4")]
     public async Task UnassignedHttpEndpointVersionsRemainExtensionsWithoutHttpDefaults(string protocol)
     {
         const string options = """{"method":"two words","endpoints":[{"uri":"ftp://extension.example.test/events"}]}""";
         var result = EndpointDefinition.Materialize(Input(protocol, options));
         await Assert.That(result.Protocol).IsEqualTo(protocol);
+        await Assert.That(result.Authored.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
         await Assert.That(result.Resolved.RootElement.GetProperty("protocoloptions").GetRawText()).IsEqualTo(options);
         await Assert.That(result.GetProtocolOption("apikeyin").ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(result.GetProtocolOption("plainscheme").ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(result.DeferredChecks.Any(check =>
             check.Code == "protocol_contract" && check.Path == "/protocol")).IsTrue();
+        var unspecified = EndpointDefinition.Materialize(Input(protocol, "{}"));
+        await Assert.That(unspecified.GetProtocolOption("method").ValueKind).IsEqualTo(JsonValueKind.Undefined);
     }
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
+    [Arguments("hTtP")]
     public async Task HttpSelectorsApplyDefaultsWithoutRewritingAuthoredSelectorsOrOptions(string protocol)
     {
         var result = EndpointDefinition.Materialize(Input(protocol, "{}"));
-        await Assert.That(result.Protocol).IsEqualTo(protocol);
+        await Assert.That(result.Protocol).IsEqualTo("HTTP");
         await Assert.That(result.Authored.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
         await Assert.That(result.Resolved.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
         await Assert.That(result.GetProtocolOption("method").GetString()).IsEqualTo("POST");
@@ -57,9 +63,7 @@ public class EndpointDefinitionProtocolTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsValidateEndpointOptionsWithExactDiagnostics(string protocol)
     {
         (string Options, string Path)[] cases =

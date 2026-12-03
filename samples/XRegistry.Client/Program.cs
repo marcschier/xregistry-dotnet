@@ -72,6 +72,10 @@ static async Task<int> RunAsync(string[] arguments)
                         !RuntimeFeature.IsDynamicCodeCompiled && compiledMethods == 0);
                     writer.WriteNumber("jitCompiledMethods", compiledMethods);
                     writer.WriteString("architecture", RuntimeInformation.ProcessArchitecture.ToString());
+                    writer.WriteString("os", OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsLinux() ? "linux" : "other");
+                    writer.WriteString("processArchitecture", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
+                    writer.WriteString("osArchitecture", RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant());
+                    writer.WriteNumber("runtimeMajor", Environment.Version.Major);
                     writer.WriteEndObject();
                 }
                 return 0;

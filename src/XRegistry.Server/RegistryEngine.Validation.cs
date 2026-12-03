@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace XRegistry.Server;
@@ -14,15 +15,17 @@ public sealed partial class RegistryEngine
     {
         private readonly List<ValidationResource> _validationResources = [];
         private readonly List<Uri> _documentReferences = [];
+        private readonly Dictionary<string, Dictionary<string, bool>> _compatibilityDecisions =
+            new(StringComparer.OrdinalIgnoreCase);
+        private CapabilityProfile? _compatibilityDecisionProfile;
+        private long _compatibilityWork;
         private bool _requireEmptyBody;
 
         private async ValueTask ValidateResourcesAsync()
         {
             var offeredFormats = _engine._options.ResourceValidator?.Formats ?? [];
             var resourceChecks = _engine._options.ResourceValidator is null ? 0 : _validationResources.Count(resource =>
-                ResourceDefinition(RegistryPath.Parse(resource.Entity.Key)).ValidateFormat &&
-                resource.Versions.Any(version => version.Metadata.RootElement.TryGetProperty("format", out _) &&
-                    !IsOpaqueOpenUsd(ResourceDefinition(RegistryPath.Parse(resource.Entity.Key)), version.Metadata.RootElement)));
+                HasLocallyValidatableVersion(resource, ResourceDefinition(RegistryPath.Parse(resource.Entity.Key))));
             if (resourceChecks > _engine.Limits.MaxSchemaSteps)
             {
                 throw ServerErrors.Create("operation_limit", _operation.Path.EscapedPath, "The schema work budget cannot fund every Resource validation.");
@@ -38,18 +41,17 @@ public sealed partial class RegistryEngine
                 var definition = ResourceDefinition(path);
                 var hasOpaque = resource.Versions.Any(version => IsOpaqueOpenUsd(definition, version.Metadata.RootElement));
                 IReadOnlyDictionary<string, RegistryVersionValidation>? results = null;
-                if (definition.ValidateFormat && _engine._options.ResourceValidator is { } validator &&
-                    resource.Versions.Any(version => !IsOpaqueOpenUsd(definition, version.Metadata.RootElement) &&
-                        version.Metadata.RootElement.TryGetProperty("format", out var format) &&
-                        (_capabilities.Formats.Contains(format.GetString()!) ||
-                            !offeredFormats.Contains(format.GetString()!, StringComparer.OrdinalIgnoreCase))))
+                if (_engine._options.ResourceValidator is { } validator &&
+                    HasLocallyValidatableVersion(resource, definition))
                 {
                     var versions = new List<RegistryVersionCandidate>();
                     foreach (var version in resource.Versions)
                     {
                         Work();
                         if (IsOpaqueOpenUsd(definition, version.Metadata.RootElement)) { continue; }
-                        var external = ServerJson.Text(version.Entity.Attributes, definition.Singular + "url");
+                        var external = definition.HasDocument
+                            ? ServerJson.Text(version.Entity.Attributes, definition.Singular + "url")
+                            : null;
                         var bytes = !definition.HasDocument || external is not null ? [] : await ReadDocumentAsync(version.Entity).ConfigureAwait(false);
                         versions.Add(new(Id(version.Entity), version.Metadata, new(bytes),
                             external is null ? null : DocumentReference(version.Entity.Key, external)));
@@ -62,38 +64,77 @@ public sealed partial class RegistryEngine
                         EnabledFormats = _capabilities.Formats,
                         EnabledCompatibilities = _capabilities.Compatibilities
                     };
-                    results = await _engine.ExternalCallAsync(ct => validator.ValidateAsync(context, ct), path.EscapedPath, _ct).ConfigureAwait(false);
-
-                    if (results.Count != versions.Count || versions.Any(version => !results.ContainsKey(version.VersionId)))
+                    const string invalidResults = "The resource validator did not return exactly one non-null result per candidate Version.";
+                    var supplied = await _engine.ExternalCallAsync(ct => validator.ValidateAsync(context, ct), path.EscapedPath, _ct).ConfigureAwait(false);
+                    if (supplied is null || supplied.Count != versions.Count)
                     {
-                        throw new InvalidOperationException("The resource validator did not return exactly one result per candidate Version.");
+                        throw new InvalidOperationException(invalidResults);
                     }
+
+                    var validated = new Dictionary<string, RegistryVersionValidation>(versions.Count, StringComparer.Ordinal);
+                    foreach (var (versionId, outcome) in supplied)
+                    {
+                        _ct.ThrowIfCancellationRequested();
+                        if (versionId is null || outcome is null || validated.Count >= versions.Count ||
+                            !validated.TryAdd(versionId, outcome))
+                        {
+                            throw new InvalidOperationException(invalidResults);
+                        }
+                    }
+
+                    foreach (var version in versions)
+                    {
+                        _ct.ThrowIfCancellationRequested();
+                        if (!validated.ContainsKey(version.VersionId))
+                        {
+                            throw new InvalidOperationException(invalidResults);
+                        }
+                    }
+
+                    results = validated;
                 }
 
                 foreach (var candidate in resource.Versions)
                 {
+                    _ct.ThrowIfCancellationRequested();
                     var entity = candidate.Entity;
-                    var hasFormat = candidate.Metadata.RootElement.TryGetProperty("format", out _);
+                    var hasFormat = candidate.Metadata.RootElement.TryGetProperty("format", out var format);
+                    var formatName = hasFormat ? format.GetString()! : null;
                     var compatibility = resource.Meta.RootElement.TryGetProperty("compatibility", out _);
-                    var external = candidate.Metadata.RootElement.TryGetProperty(definition.Singular + "url", out _);
+                    var external = HasExternalDocument(definition, candidate.Metadata.RootElement);
                     var opaque = IsOpaqueOpenUsd(definition, candidate.Metadata.RootElement);
                     var outcome = results?.GetValueOrDefault(Id(entity)) ??
-                        new RegistryVersionValidation(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported);
-                    if (hasFormat && !_capabilities.Formats.Contains(candidate.Metadata.RootElement.GetProperty("format").GetString()!) &&
-                        (offeredFormats.Contains(candidate.Metadata.RootElement.GetProperty("format").GetString()!, StringComparer.OrdinalIgnoreCase) ||
-                            outcome.Format is not (RegistryValidationStatus.Unsupported or RegistryValidationStatus.Indeterminate)))
+                        new RegistryVersionValidation(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
+                            external ? "reference.external: The externally stored Document has not been fetched." : null);
+                    if (opaque)
                     {
                         outcome = new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
-                            "The Version format is not enabled.", "The Version format is not enabled.");
+                            "The OpenUSD opaque artifact format does not permit format validation.",
+                            "Compatibility cannot be validated for an opaque OpenUSD artifact.");
                     }
-                    else if (hasFormat && compatibility && !_capabilities.Compatibility(
-                        candidate.Metadata.RootElement.GetProperty("format").GetString()!,
-                        resource.Meta.RootElement.GetProperty("compatibility").GetString()!))
+                    else if (hasFormat && !_capabilities.Formats.Contains(formatName!))
+                    {
+                        outcome = offeredFormats.Contains(formatName!, StringComparer.OrdinalIgnoreCase)
+                            ? new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
+                                "The Version format is not enabled.", "The Version format is not enabled.")
+                            : new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
+                                external ? "reference.external: The externally stored Document has not been fetched." :
+                                    "format.unsupported: The format is not supported.",
+                                "The Version format is not supported.");
+                    }
+                    else if (external)
+                    {
+                        outcome = new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
+                            "reference.external: The externally stored Document has not been fetched.");
+                    }
+                    else if (hasFormat && compatibility && definition.ValidateCompatibility && !hasOpaque &&
+                        outcome.Format == RegistryValidationStatus.Valid && !CompatibilityEnabled(
+                        formatName!, resource.Meta.RootElement.GetProperty("compatibility").GetString()!))
                     {
                         outcome = outcome with { Compatibility = RegistryValidationStatus.Unsupported, CompatibilityReason = "The compatibility mode is not enabled for this format." };
                     }
                     var before = (JsonObject)entity.Attributes.DeepClone();
-                    if (hasOpaque && compatibility)
+                    if (hasOpaque && compatibility && !opaque)
                     {
                         outcome = outcome with
                         {
@@ -101,11 +142,11 @@ public sealed partial class RegistryEngine
                             CompatibilityReason = "Opaque artifacts are not included in structural format or compatibility validation."
                         };
                     }
-                    var formatValid = ApplyValidation(entity, "format", definition.ValidateFormat && hasFormat && !opaque, outcome.Format,
+                    var formatValid = ApplyValidation(entity, "format", definition.ValidateFormat && hasFormat, outcome.Format,
                         outcome.FormatReason, definition.StrictValidation, external, resource.Meta);
-                    ApplyValidation(entity, "compatibility", definition.ValidateCompatibility && hasFormat && compatibility && !opaque,
+                    ApplyValidation(entity, "compatibility", definition.ValidateCompatibility && hasFormat && compatibility,
                         formatValid ? outcome.Compatibility : RegistryValidationStatus.Unsupported,
-                        formatValid ? outcome.CompatibilityReason : "The Version's format has not been validated.",
+                        formatValid || opaque ? outcome.CompatibilityReason : "The Version's format has not been validated.",
                         definition.StrictValidation, external, resource.Meta);
                     if (!entity.Deleted && !ServerJson.Equal(before, entity.Attributes))
                     {
@@ -113,7 +154,71 @@ public sealed partial class RegistryEngine
                     }
                 }
             }
+        }
 
+        private bool HasLocallyValidatableVersion(ValidationResource resource, RegistryResourceDefinition definition)
+        {
+            if (!definition.ValidateFormat)
+            {
+                return false;
+            }
+
+            foreach (var version in resource.Versions)
+            {
+                _ct.ThrowIfCancellationRequested();
+                if (!IsOpaqueOpenUsd(definition, version.Metadata.RootElement) &&
+                    version.Metadata.RootElement.TryGetProperty("format", out var format) &&
+                    !HasExternalDocument(definition, version.Metadata.RootElement) &&
+                    _capabilities.Formats.Contains(format.GetString()!))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasExternalDocument(RegistryResourceDefinition definition, JsonElement metadata) =>
+            definition.HasDocument && metadata.TryGetProperty(definition.Singular + "url", out _);
+
+        private bool CompatibilityEnabled(string format, string mode)
+        {
+            _ct.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_compatibilityDecisionProfile, _capabilities))
+            {
+                _compatibilityDecisions.Clear();
+                _compatibilityDecisionProfile = _capabilities;
+            }
+
+            if (!_compatibilityDecisions.TryGetValue(format, out var modes))
+            {
+                modes = new(StringComparer.OrdinalIgnoreCase);
+                _compatibilityDecisions.Add(format, modes);
+            }
+
+            if (!modes.TryGetValue(mode, out var enabled))
+            {
+                enabled = _capabilities.Compatibility(format, mode, SpendCompatibilityWork, _ct);
+                modes.Add(mode, enabled);
+            }
+
+            return enabled;
+        }
+
+        private void SpendCompatibilityWork(long count)
+        {
+            _ct.ThrowIfCancellationRequested();
+            if (count > _engine.Limits.MaxEntityOperations - _compatibilityWork)
+            {
+                throw ServerErrors.Create("operation_limit", _operation.Path.EscapedPath,
+                    "The compatibility capability work budget is exhausted.");
+            }
+
+            _compatibilityWork += count;
+        }
+
+        private async ValueTask ValidateObligationsAsync()
+        {
             foreach (var entity in _entities.Values.Where(static entity => entity.Obligations.Count != 0).ToArray())
             {
                 var external = entity.Obligations.Where(static obligation => obligation.Kind != "matchversions").ToArray();
@@ -124,8 +229,16 @@ public sealed partial class RegistryEngine
 
                 var validator = _engine._options.ObligationValidator ??
                     throw ServerErrors.Create("obligation_policy_required", entity.Key, "The host has no validator for external metadata obligations.");
-                await RunPolicyAsync(ct => validator.ValidateAsync(new(RegistryPath.Parse(entity.Key),
-                    ServerJson.Own(entity.Attributes, _engine.Limits.Json), _model, _engine.PublicRoot, _context.Caller,
+                var path = RegistryPath.Parse(entity.Key);
+                var attributes = entity.Attributes;
+                if (path.Kind == RegistryPathKind.Version)
+                {
+                    attributes = (JsonObject)attributes.DeepClone();
+                    attributes["isdefault"] = ServerJson.Text(Require(ResourceKey(path)).Attributes, "defaultversionid")
+                        == path.VersionId!.Value;
+                }
+                await RunPolicyAsync(ct => validator.ValidateAsync(new(path,
+                    ServerJson.Own(attributes, _engine.Limits.Json), _model, _engine.PublicRoot, _context.Caller,
                     external, _engine.Limits), ct)).ConfigureAwait(false);
             }
         }

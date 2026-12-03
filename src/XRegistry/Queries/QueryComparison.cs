@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
-using System.Numerics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -17,6 +16,13 @@ internal static class QueryComparison
         {
             ["stamp"] = RegistryModel.Compile(RegistryJson.Parse("""{"attributes":{"stamp":{"type":"timestamp"}}}""")).Attributes["stamp"]
         };
+
+    internal static int CompareIds(string left, string right, RegistryQueryBudget budget)
+    {
+        budget.Spend(left.Length + right.Length + 1);
+        var comparison = s_stringComparer.Compare(left, right, StringComparisonOptions);
+        return comparison != 0 ? comparison : StringComparer.OrdinalIgnoreCase.Compare(left, right);
+    }
 
     internal static bool Matches(IReadOnlyList<JsonNode?> values, RegistryValueType? type, string operation,
         string? literal, RegistryJsonLimits limits, RegistryQueryBudget budget)
@@ -64,9 +70,15 @@ internal static class QueryComparison
             return;
         }
 
-        if (type is RegistryValueType.Object or RegistryValueType.Array or RegistryValueType.Map or RegistryValueType.Binary)
+        if (type is RegistryValueType.Object or RegistryValueType.Array or RegistryValueType.Map)
         {
             throw Diagnostics.Error("bad_filter", "", "Only scalar attributes support non-null literal comparisons.");
+        }
+
+        if (type == RegistryValueType.Binary &&
+            (operation is not ("=" or "!=" or "<>") || !ScalarValues.IsCanonicalBase64(literal)))
+        {
+            throw Diagnostics.Error("bad_filter", "", "Binary filters require equality or inequality and canonical Base64.");
         }
 
         if (type == RegistryValueType.Boolean && literal is not ("true" or "false"))
@@ -92,6 +104,10 @@ internal static class QueryComparison
     internal static int Compare(JsonNode? left, JsonNode? right, RegistryValueType? type, RegistryJsonLimits limits, RegistryQueryBudget budget)
     {
         budget.Spend();
+        if (type == RegistryValueType.Binary)
+        {
+            throw Diagnostics.Error("bad_sort", "", "Sorting binary attributes is not supported.");
+        }
         if (left is null || right is null)
         {
             return left is null ? right is null ? 0 : -1 : 1;
@@ -122,7 +138,7 @@ internal static class QueryComparison
         var a = left.GetValue<string>();
         var b = right.GetValue<string>();
         budget.Spend(a.Length + b.Length);
-        return type == RegistryValueType.Timestamp ? CompareTimestamps(a, b) : s_stringComparer.Compare(a, b, StringComparisonOptions);
+        return type == RegistryValueType.Timestamp ? ScalarValues.CompareTimestamps(a, b) : s_stringComparer.Compare(a, b, StringComparisonOptions);
     }
 
     private static int CompareLiteral(JsonNode value, RegistryValueType? type, string literal, string operation,
@@ -142,10 +158,15 @@ internal static class QueryComparison
                 return value.GetValue<bool>().CompareTo(literal == "true");
             case JsonValueKind.String:
                 var text = value.GetValue<string>();
+                if (type == RegistryValueType.Binary)
+                {
+                    budget.Spend(text.Length + literal.Length);
+                    return string.Equals(text, literal, StringComparison.Ordinal) ? 0 : 1;
+                }
                 if (type == RegistryValueType.Timestamp)
                 {
                     budget.Spend(text.Length + literal.Length);
-                    return CompareTimestamps(text, Timestamp(literal, limits));
+                    return ScalarValues.CompareTimestamps(text, Timestamp(literal, limits));
                 }
 
                 if (operation is "=" or "!=" or "<>")
@@ -247,32 +268,8 @@ internal static class QueryComparison
         }
     }
 
-    private static int CompareNumbers(RegistryNumber left, RegistryNumber right, RegistryQueryBudget budget)
-    {
-        var sign = left.Significand.Sign.CompareTo(right.Significand.Sign);
-        if (sign != 0 || left.Significand.IsZero)
-        {
-            return sign;
-        }
-
-        var a = BigInteger.Abs(left.Significand).ToString(CultureInfo.InvariantCulture);
-        var b = BigInteger.Abs(right.Significand).ToString(CultureInfo.InvariantCulture);
-        budget.Spend(a.Length + b.Length);
-        var magnitude = ((long)a.Length + left.Exponent).CompareTo((long)b.Length + right.Exponent);
-        if (magnitude == 0)
-        {
-            for (var index = 0; index < Math.Max(a.Length, b.Length); index++)
-            {
-                magnitude = (index < a.Length ? a[index] : '0').CompareTo(index < b.Length ? b[index] : '0');
-                if (magnitude != 0)
-                {
-                    break;
-                }
-            }
-        }
-
-        return magnitude * left.Significand.Sign;
-    }
+    private static int CompareNumbers(RegistryNumber left, RegistryNumber right, RegistryQueryBudget budget) =>
+        left.CompareNumeric(right, budget.Spend);
 
     private static string Timestamp(string text, RegistryJsonLimits limits)
     {
@@ -297,13 +294,6 @@ internal static class QueryComparison
         {
             return CultureInfo.InvariantCulture.CompareInfo;
         }
-    }
-
-    private static int CompareTimestamps(string left, string right)
-    {
-        var seconds = string.CompareOrdinal(left[..19], right[..19]);
-        return seconds != 0 ? seconds : string.CompareOrdinal(
-            left[19..^1].TrimEnd('0').TrimEnd('.'), right[19..^1].TrimEnd('0').TrimEnd('.'));
     }
 
     private static int Rank(JsonValueKind kind) => kind switch

@@ -10,27 +10,44 @@ namespace XRegistry.Server;
 
 internal static class ServerJson
 {
-    internal static JsonObject Object(RegistryJson value) => JsonNode.Parse(value.RootElement.GetRawText()) as JsonObject
-        ?? throw ServerErrors.Create("bad_request", "", "The metadata body must be an object.");
+    internal static JsonObject Object(RegistryJson value) => value.RootElement.ValueKind == JsonValueKind.Object
+        ? JsonObject.Create(value.RootElement)!
+        : throw ServerErrors.Create("bad_request", "", "The metadata body must be an object.");
 
     internal static RegistryJson Own(JsonNode node, RegistryJsonLimits limits) => RegistryJson.Parse(Encode(node, limits.MaxBytes), limits);
 
-    internal static byte[] Encode(JsonNode node, int limit)
-    {
-        using var stream = new LimitedMemoryStream(limit);
-        using (var writer = new Utf8JsonWriter(stream))
-        {
-            node.WriteTo(writer);
-        }
+    internal static byte[] Encode(JsonNode node, int limit) => Encode(node, default, limit);
 
-        return stream.ToArray();
+    internal static byte[] Encode(JsonElement element, int limit) => Encode(null, element, limit);
+
+    private static byte[] Encode(JsonNode? node, JsonElement element, int limit)
+    {
+        var buffer = new BoundedJsonBufferWriter(limit);
+        using var writer = new Utf8JsonWriter(buffer);
+        try
+        {
+            if (node is null) { element.WriteTo(writer); }
+            else { node.WriteTo(writer); }
+            writer.Flush();
+            return buffer.WrittenSpan.ToArray();
+        }
+        catch (RegistryException exception) when (exception.Diagnostic.Code == "byte_limit")
+        {
+            throw ServerErrors.Create("too_large", "", "The prepared JSON exceeds its byte budget.");
+        }
+        finally
+        {
+            writer.Reset();
+        }
     }
 
     internal static JsonNode Integer(BigInteger value) => JsonNode.Parse(value.ToString(CultureInfo.InvariantCulture))!;
 
-    internal static BigInteger Unsigned(JsonNode value, string path)
+    internal static BigInteger Unsigned(JsonNode value, string path) =>
+        Unsigned(RegistryJson.Parse(value.ToJsonString()).RootElement, path);
+
+    internal static BigInteger Unsigned(JsonElement element, string path)
     {
-        var element = RegistryJson.Parse(value.ToJsonString()).RootElement;
         if (element.ValueKind != JsonValueKind.Number)
         {
             throw ServerErrors.Create("invalid_attribute", path, "An unsigned integer is required.");
@@ -47,12 +64,8 @@ internal static class ServerJson
 
     internal static string? Text(JsonObject obj, string name) => obj[name]?.GetValue<string>();
     internal static bool Boolean(JsonObject obj, string name) => obj[name]?.GetValue<bool>() ?? false;
-    internal static int CompareTimestamps(string first, string second)
-    {
-        var comparison = string.CompareOrdinal(first[..19], second[..19]);
-        return comparison != 0 ? comparison : string.CompareOrdinal(
-            first[19..^1].TrimEnd('0').TrimEnd('.'), second[19..^1].TrimEnd('0').TrimEnd('.'));
-    }
+    internal static int CompareTimestamps(string first, string second) =>
+        ScalarValues.CompareTimestamps(first, second);
     internal static bool SameTimestamp(JsonNode? left, JsonNode? right)
     {
         if (left is not JsonValue a || right is not JsonValue b ||
@@ -123,28 +136,5 @@ internal static class ServerJson
         }
 
         return result;
-    }
-
-    private sealed class LimitedMemoryStream(int limit) : MemoryStream
-    {
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            Check(count);
-            base.Write(buffer, offset, count);
-        }
-
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            Check(buffer.Length);
-            base.Write(buffer);
-        }
-
-        private void Check(int count)
-        {
-            if (count > limit - Length)
-            {
-                throw ServerErrors.Create("too_large", "", "The prepared JSON exceeds its byte budget.");
-            }
-        }
     }
 }

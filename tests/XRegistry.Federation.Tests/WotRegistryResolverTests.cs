@@ -8,11 +8,712 @@ using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
+using XRegistry.Publication.Server;
+using XRegistry.Storage.File;
 
 namespace XRegistry.Federation.Tests;
 
 public class WotRegistryResolverTests
 {
+    [Test]
+    public async Task HostCompletionBoundsTheCombinedEncodedOutput()
+    {
+        var partial = RegistryJson.Parse("""
+            { "title": "Pump", "security": "public", "securityDefinitions": { "public": { "scheme": "nosec" } },
+              "properties": { "level": { "type": "number" } } }
+            """);
+        var host = RegistryJson.Parse("""
+            {"properties":{"level":{"forms":[{"href":"https://device.example/level"}]}}}
+            """);
+        const string expected = """
+            {"title":"Pump","security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},"properties":{"level":{"type":"number","forms":[{"href":"https://device.example/level"}]}}}
+            """;
+
+        var completed = WotThingDescriptionCompletion.Complete(partial, host, new(new(maxResultBytes: expected.Length)));
+        await Assert.That(completed.RootElement.GetRawText()).IsEqualTo(expected);
+        var failure = await Assert.That(() => WotThingDescriptionCompletion.Complete(
+            partial, host, new(new(maxResultBytes: expected.Length - 1)))).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+    }
+
+    [Test]
+    public async Task HostCompletionRejectsOversizeBeforeValidatingCompletedSecurity()
+    {
+        var partial = RegistryJson.Parse("""{"title":"Pump","security":"unknown"}""");
+        var host = RegistryJson.Parse("""{"securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        var failure = await Assert.That(() => WotThingDescriptionCompletion.Complete(
+            partial, host, new(new(maxResultBytes: 64)))).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+    }
+
+    [Test]
+    [Arguments("zone", "channel", null)]
+    [Arguments("unit", "channel", "must not replace 'unit'")]
+    [Arguments("zone", "port", "must not replace 'port'")]
+    public async Task HostCompletionAddsUriVariablesToAuthoredMaps(string thingVariable, string localVariable, string? error)
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
+             "uriVariables":{"unit":{"type":"string"}},
+             "properties":{"level":{"uriVariables":{"port":{"type":"integer"}}}}}
+            """);
+        var host = RegistryJson.Parse($$$$"""
+            {"uriVariables":{"{{{{thingVariable}}}}":{"type":"integer"}},
+             "properties":{"level":{"uriVariables":{"{{{{localVariable}}}}":{"type":"boolean"}},
+              "forms":[{"href":"https://device.example/{unit}/{port}{?zone,channel}"}]}}}
+            """);
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is not null)
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+            return;
+        }
+
+        var completed = Complete().RootElement;
+        var shared = completed.GetProperty("uriVariables");
+        var local = completed.GetProperty("properties").GetProperty("level").GetProperty("uriVariables");
+        await Assert.That(shared.GetProperty("unit").GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(shared.GetProperty("zone").GetProperty("type").GetString()).IsEqualTo("integer");
+        await Assert.That(local.GetProperty("port").GetProperty("type").GetString()).IsEqualTo("integer");
+        await Assert.That(local.GetProperty("channel").GetProperty("type").GetString()).IsEqualTo("boolean");
+    }
+
+    [Test]
+    [Arguments(false, "problem", null)]
+    [Arguments(true, "problem", null)]
+    [Arguments(true, "existing", "must not replace")]
+    public async Task HostCompletionSuppliesNewResponseSchemaWithoutReplacingAuthoredSchemas(
+        bool hasAuthoredMap, string schemaName, string? error)
+    {
+        var source = JsonNode.Parse("""
+            {"title":"Pump","security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
+             "schemaDefinitions":{"existing":{"type":"number"}},"properties":{"level":{"type":"number"}}}
+            """)!.AsObject();
+        if (!hasAuthoredMap) { source.Remove("schemaDefinitions"); }
+        var partial = RegistryJson.Parse(source.ToJsonString());
+        var host = RegistryJson.Parse($$$$"""
+            {"schemaDefinitions":{"{{{{schemaName}}}}":{"type":"string"}},
+             "properties":{"level":{"forms":[{"href":"https://device.example/level",
+              "additionalResponses":[{"schema":"{{{{schemaName}}}}"}]}]}}}
+            """);
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is not null)
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+            return;
+        }
+
+        var completed = Complete().RootElement;
+        var schemas = completed.GetProperty("schemaDefinitions");
+        await Assert.That(schemas.GetProperty("problem").GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(schemas.TryGetProperty("existing", out var existing)).IsEqualTo(hasAuthoredMap);
+        if (hasAuthoredMap)
+        {
+            await Assert.That(existing.GetProperty("type").GetString()).IsEqualTo("number");
+        }
+        var response = completed.GetProperty("properties").GetProperty("level").GetProperty("forms")[0]
+            .GetProperty("additionalResponses")[0];
+        await Assert.That(response.GetProperty("schema").GetString()).IsEqualTo("problem");
+    }
+
+    [Test]
+    [Arguments("""{"response":{"contentType":"text/plain"},"additionalResponses":[{"schema":"problem","success":false}]}""", null)]
+    [Arguments("""{"response":{}}""", "response must be an object with a contentType")]
+    [Arguments("""{"response":{"contentType":"text/*"}}""", "concrete media type")]
+    [Arguments("""{"additionalResponses":{"schema":"problem"}}""", "array of objects")]
+    [Arguments("""{"additionalResponses":[{"schema":"Problem"}]}""", "name an entry in schemaDefinitions")]
+    [Arguments("""{"additionalResponses":[{"success":"true"}]}""", "must be Boolean")]
+    public async Task HostCompletionChecksResponseMediaAndNamedSchemas(string fields, string? error)
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
+             "schemaDefinitions":{"problem":{"type":"object"}},"properties":{"level":{"type":"number"}}}
+            """);
+        var host = JsonNode.Parse("""{"properties":{"level":{"forms":[]}}}""")!;
+        var form = JsonNode.Parse(fields)!.AsObject();
+        form["href"] = "/level";
+        host["properties"]!["level"]!["forms"]!.AsArray().Add((JsonNode)form);
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, RegistryJson.Parse(host.ToJsonString()));
+        if (error is not null)
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+            return;
+        }
+        var completed = Complete().RootElement.GetProperty("properties").GetProperty("level").GetProperty("forms")[0];
+        await Assert.That(completed.GetProperty("response").GetProperty("contentType").GetString()).IsEqualTo("text/plain");
+        var additional = completed.GetProperty("additionalResponses")[0];
+        await Assert.That(additional.GetProperty("schema").GetString()).IsEqualTo("problem");
+        await Assert.That(additional.GetProperty("success").GetBoolean()).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{"model":"1.0"}""", """{"instance":"build-1"}""", null)]
+    [Arguments("""{"model":"1.0"}""", null, "requires a string instance")]
+    [Arguments("""{"instance":"original"}""", """{"instance":"new"}""", "must not replace")]
+    [Arguments("""{"model":"1.0"}""", """{"model":"2.0"}""", "may only add version.instance")]
+    [Arguments("""{"model":"1.0"}""", """{"instance":42}""", "requires a string instance")]
+    public async Task HostCompletionAddsOnlyTheMissingInstanceVersion(string authored, string? supplied, string? error)
+    {
+        var partial = RegistryJson.Parse($$"""{"title":"Pump","version":{{authored}} }""");
+        var suppliedVersion = supplied is null ? "" : ",\"version\":" + supplied;
+        var host = RegistryJson.Parse($$$"""
+            {"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}{{{suppliedVersion}}} }
+            """);
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is not null)
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+            return;
+        }
+        var version = Complete().RootElement.GetProperty("version");
+        await Assert.That(version.GetProperty("model").GetString()).IsEqualTo("1.0");
+        await Assert.That(version.GetProperty("instance").GetString()).IsEqualTo("build-1");
+    }
+
+    [Test]
+    [Arguments("""{"title":"Pump","id":"urn:example:pump#sensor"}""", null)]
+    [Arguments("""{"title":"Pump","id":"https://caf\u00e9.example/pompe#d\u00e9bit"}""", null)]
+    [Arguments("""{"title":"Pump"}""", null)]
+    [Arguments("""{"title":42}""", "string title")]
+    [Arguments("""{"id":"urn:example:pump"}""", "string title")]
+    [Arguments("""{"title":"Pump","id":"pumps/first"}""", "absolute URI")]
+    [Arguments("""{"title":"Pump","id":"pompes/d\u00e9bit"}""", "absolute URI")]
+    [Arguments("""{"title":"Pump","id":null}""", "absolute URI")]
+    public async Task HostCompletionChecksTitleAndAnOptionalAbsoluteIdentity(string source, string? error)
+    {
+        var partial = RegistryJson.Parse(source);
+        var host = RegistryJson.Parse("""{"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is not null)
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+            return;
+        }
+        var result = Complete().RootElement;
+        await Assert.That(result.GetProperty("title").GetString()).IsEqualTo("Pump");
+        var expected = partial.RootElement.TryGetProperty("id", out var id) ? id.GetString() : null;
+        await Assert.That(result.TryGetProperty("id", out var actual) ? actual.GetString() : null).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("""[{"href":"../manual#setup","anchor":"#pump","rel":"service-doc","hreflang":["en","fr"],"type":"text/html"},{"href":"urn:model:1","rel":"type"},{"href":"urn:model:2","rel":"type"},{"href":"https://device.example/caf\u00e9","hreflang":"fr"}]""", null)]
+    [Arguments("""[{"href":"../caf\u00e9"}]""", null)]
+    [Arguments("""[{"href":"//caf\u00e9.example/manual?variant=\ue000"}]""", null)]
+    [Arguments("""[{"href":"caf\u00e9:manual"}]""", "link href must be a URI or IRI reference")]
+    [Arguments("""[{"href":"/manual#\ue000"}]""", "link href must be a URI or IRI reference")]
+    [Arguments("""[{"href":"/caf\u00e9%zz"}]""", "link href must be a URI or IRI reference")]
+    [Arguments("""{"href":"/manual"}""", "array of Link objects")]
+    [Arguments("""[null]""", "link must be an object")]
+    [Arguments("""[{"rel":"icon"}]""", "link href must be a URI or IRI reference")]
+    [Arguments("""[{"href":"https://device.example/{id}"}]""", "link href must be a URI or IRI reference")]
+    [Arguments("""[{"href":"/manual","anchor":"bad path"}]""", "link anchor must be a URI or IRI reference")]
+    [Arguments("""[{"href":"/manual","rel":["service-doc"]}]""", "link rel must be a string")]
+    [Arguments("""[{"href":"/manual","type":"text/html; charset=utf-8"}]""", null)]
+    [Arguments("""[{"href":"/manual","type":"text/*"}]""", "link type must be a concrete media type")]
+    [Arguments("""[{"href":"/manual","type":"text/html; charset=utf-8; Charset=ascii"}]""",
+        "link type requires distinct, valued media type parameters")]
+    [Arguments("""[{"href":"/icon","rel":"icon","sizes":"16x16  32x64"}]""", null)]
+    [Arguments("""[{"href":"/icon","rel":"icon","sizes":"   "}]""", "sizes member requires one or more dimensions")]
+    [Arguments("""[{"href":"/icon","rel":"icon","sizes":"16x16 32x0"}]""", "sizes member requires positive dimensions")]
+    [Arguments("""[{"href":"/icon","rel":"icon","sizes":"16x16,32x32"}]""", "sizes member requires positive dimensions")]
+    [Arguments("""[{"href":"/manual","rel":"service-doc","sizes":"16x16"}]""", "sizes member applies only to icon links")]
+    [Arguments("""[{"href":"/manual","hreflang":["en",42]}]""", "hreflang must be a string or an array of strings")]
+    [Arguments("""[{"href":"/manual","hreflang":"en_US"}]""", "link hreflang language tag must be well-formed BCP 47")]
+    [Arguments("""[{"href":"/manual","hreflang":["zh-Hant-TW","i-klingon","de-DE-u-co-phonebk-x-demo"]}]""", null)]
+    public async Task HostCompletionChecksAuthoredWebLinks(string links, string? error)
+    {
+        var partial = RegistryJson.Parse($$$"""{"title":"Pump","links":{{{links}}}}""");
+        var host = RegistryJson.Parse("""{"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        var budget = new FederationReadBudget();
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host, budget);
+        if (error is null)
+        {
+            var completed = Complete().RootElement.GetProperty("links");
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(completed.GetRawText()), JsonNode.Parse(links))).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("""{"created":"2024-02-29T04:05:06.123456789+02:00","modified":"2024-03-01T04:05:06Z","support":"mailto:operator@example.test","profile":["https://example.test/profile","/profil\u00e9"]}""", null)]
+    [Arguments("""{"profile":"https://example.test/profile"}""", null)]
+    [Arguments("""{"@context":["https://www.w3.org/2022/wot/td/v1.1",{"@language":"de-AT","ex":"https://example.test/"}],"@type":"ex:Pump"}""", null)]
+    [Arguments("""{"@context":{"@language":null,"ex":"https://example.test/"}}""", null)]
+    [Arguments("""{"@context":["https://www.w3.org/2022/wot/td/v1.1",{"@base":"./caf\u00e9","@direction":"rtl","@version":11e-1}]}""", null)]
+    [Arguments("""{"@context":{"@base":null,"@direction":null}}""", null)]
+    [Arguments("""{"@context":{"@base":"","@direction":"ltr","@version":1.1}}""", null)]
+    [Arguments("""{"@context":{"@import":"./context.jsonld","@propagate":false,"@protected":true}}""", null)]
+    [Arguments("""{"@context":{"@import":null}}""", "context @import must be an IRI reference")]
+    [Arguments("""{"@context":{"@import":"./bad%zz"}}""", "context @import must be an IRI reference")]
+    [Arguments("""{"@context":{"@propagate":"false"}}""", "context @propagate must be Boolean")]
+    [Arguments("""{"@context":{"@protected":null}}""", "context @protected must be Boolean")]
+    [Arguments("""{"@context":{"@base":"../bad%zz"}}""", "context @base must be an IRI reference or null")]
+    [Arguments("""{"@context":{"@direction":"auto"}}""", "context @direction must be ltr, rtl, or null")]
+    [Arguments("""{"@context":{"@version":"1.1"}}""", "context @version must be the number 1.1")]
+    [Arguments("""{"@context":{"@version":1.10000000000000000000000000000001}}""", "context @version must be the number 1.1")]
+    [Arguments("""{"@context":["https://www.w3.org/2022/wot/td/v1.1",false]}""", "context entry must be an object or URI or IRI reference")]
+    [Arguments("""{"@context":["/bad%zz"]}""", "context entry must be an object or URI or IRI reference")]
+    [Arguments("""{"@context":{"@language":"en_US"}}""", "context @language language tag must be well-formed BCP 47")]
+    [Arguments("""{"@type":["ex:Pump","https://example.test/Equipment"]}""", null)]
+    [Arguments("""{"@type":{"@id":"ex:Pump"}}""", "@type must be a nonempty string")]
+    [Arguments("""{"actions":{"start":{"@type":["ex:Start",false],"forms":[{"href":"/start"}]}}}""", "@type must be a nonempty string")]
+    [Arguments("""{"schemaDefinitions":{"measure":{"type":"number","@type":null}}}""", "@type must be a nonempty string")]
+    [Arguments("""{"created":"2023-02-29T04:05:06Z"}""", "created must be an RFC 3339 timestamp")]
+    [Arguments("""{"modified":"2024-03-01T04:05:06"}""", "modified must be an RFC 3339 timestamp")]
+    [Arguments("""{"support":"/bad%zz"}""", "support must contain a URI or IRI reference")]
+    [Arguments("""{"profile":["https://example.test/profile",false]}""", "profile must contain a URI or IRI reference")]
+    public async Task HostCompletionChecksAuthoredThingMetadataWithoutRewritingIt(string fields, string? error)
+    {
+        var source = JsonNode.Parse(fields)!.AsObject();
+        source["title"] = "Pump";
+        var partial = RegistryJson.Parse(source.ToJsonString());
+        var host = RegistryJson.Parse("""{"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        var budget = new FederationReadBudget();
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host, budget);
+        if (error is null)
+        {
+            var completed = Complete().RootElement;
+            foreach (var member in partial.RootElement.EnumerateObject())
+            {
+                await Assert.That(completed.GetProperty(member.Name).GetRawText()).IsEqualTo(member.Value.GetRawText());
+            }
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("""{"titles":{"es-419":"Bomba","en-GB-oed":"Pump","x-demo":"Test"}}""", null)]
+    [Arguments("""{"titles":[]}""", "titles member must be a language map")]
+    [Arguments("""{"titles":{"en":null}}""", "titles language map must contain string values")]
+    [Arguments("""{"descriptions":{"de-1901-1901":"Pumpe"}}""", "descriptions language tag must be well-formed BCP 47")]
+    [Arguments("""{"schemaDefinitions":{"value":{"descriptions":{"en-a-foo-A-bar":"Value"}}}}""",
+        "descriptions language tag must be well-formed BCP 47")]
+    [Arguments("""{"events":{"error":{"forms":[{"href":"https://device.example/error"}],"title":10}}}""",
+        "title or description must be a string")]
+    public async Task HostCompletionChecksLocalizedPresentation(string fields, string? error)
+    {
+        var source = JsonNode.Parse(fields)!.AsObject();
+        source["title"] = "Pump";
+        var partial = RegistryJson.Parse(source.ToJsonString());
+        var host = RegistryJson.Parse("""{"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is null)
+        {
+            var completed = Complete().RootElement.GetProperty("titles");
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(completed.GetRawText()), source["titles"])).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+    }
+
+    [Test]
+    [Arguments("""{"schemaDefinitions":{"message":{"type":"array","items":[{"type":"object","properties":{"topic":{"type":"string"}}},{"oneOf":[{"type":"integer"},{"type":"null"}]}]}}}""", null)]
+    [Arguments("""{"schemaDefinitions":{"n":{"type":"integer","minimum":-1.0,"multipleOf":2e0},"s":{"type":"string","minLength":1e1},"v":{"type":"number","multipleOf":1e-400}}}""", null)]
+    [Arguments("""{"schemaDefinitions":[]}""", "schemaDefinitions member must be a map")]
+    [Arguments("""{"schemaDefinitions":{"unused":false}}""", "DataSchema must be an object")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"array","minItems":-1}}}""", "minItems must be an unsigned integer")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"array","minItems":4294967295,"maxItems":4.294967295e9},"s":{"type":"string","maxLength":4294967295.0}}}""", null)]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"array","maxItems":4294967296}}}""", "maxItems must be an unsigned integer in the 32-bit range")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"string","minLength":4.294967296e9}}}""", "minLength must be an unsigned integer in the 32-bit range")]
+    [Arguments("""{"schemaDefinitions":{"s":{"type":"string","maxLength":1.5}}}""", "maxLength must be an unsigned integer")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"object","required":["id",null]}}}""", "required must be an array of strings")]
+    [Arguments("""{"schemaDefinitions":{"a":{"enum":"id"}}}""", "enum must be an array")]
+    [Arguments("""{"schemaDefinitions":{"a":{"readOnly":"true"}}}""", "readOnly must be Boolean")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"number","exclusiveMaximum":"2"}}}""", "exclusiveMaximum must be a number")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"integer","minimum":-0.5}}}""", "Integer DataSchema minimum must be an integer")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"integer","multipleOf":0.5}}}""", "Integer DataSchema multipleOf must be an integer")]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"number","multipleOf":-1e-400}}}""", "multipleOf must be a positive number")]
+    [Arguments("""{"schemaDefinitions":{"message":{"type":"array","items":[{"oneOf":[{"type":["string","null"]}]}]}}}""", "DataSchema has an invalid type")]
+    [Arguments("""{"properties":{"state":{"forms":[{"href":"https://device.example/state"}],"type":"object","properties":[]}}}""",
+        "DataSchema properties member must be a map")]
+    [Arguments("""{"actions":{"run":{"forms":[{"href":"https://device.example/run"}],"input":{"type":"array","items":null}}}}""",
+        "DataSchema must be an object")]
+    [Arguments("""{"schemaDefinitions":{"message":{"type":"array","items":{"type":"number","minimum":9007199254740993,"maximum":9007199254740992}}}}""",
+        "minimum and maximum define an inverted or empty range")]
+    [Arguments("""{"schemaDefinitions":{"n":{"type":"number","exclusiveMinimum":0.1,"maximum":1e-1}}}""",
+        "exclusiveMinimum and maximum define an inverted or empty range")]
+    [Arguments("""{"schemaDefinitions":{"n":{"type":"number","minimum":0.1,"maximum":1e-1}}}""", null)]
+    [Arguments("""{"schemaDefinitions":{"a":{"type":"array","minItems":2,"maxItems":1}}}""",
+        "minItems and maxItems define an inverted or empty range")]
+    [Arguments("""{"schemaDefinitions":{"s":{"type":"string","minLength":1,"maxLength":0}}}""",
+        "minLength and maxLength define an inverted or empty range")]
+    public async Task HostCompletionChecksNestedDataSchemaStructure(string fields, string? error)
+    {
+        var source = JsonNode.Parse(fields)!.AsObject();
+        source["title"] = "Pump";
+        var partial = RegistryJson.Parse(source.ToJsonString());
+        var host = RegistryJson.Parse("""{"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is null)
+        {
+            var completed = Complete().RootElement.GetProperty("schemaDefinitions");
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(completed.GetRawText()), source["schemaDefinitions"])).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+    }
+
+    [Test]
+    [Arguments("properties", """{"observable":false}""", null)]
+    [Arguments("properties", """{"observable":"true"}""", "observable must be Boolean")]
+    [Arguments("actions", """{"safe":true,"idempotent":false,"input":{"type":"object"},"output":{}}""", null)]
+    [Arguments("actions", """{"safe":0}""", "safe must be Boolean")]
+    [Arguments("actions", """{"synchronous":null}""", "synchronous must be Boolean")]
+    [Arguments("actions", """{"output":true}""", "output must be a DataSchema object")]
+    [Arguments("events", """{"data":{"type":"array"},"dataResponse":{},"cancellation":{}}""", null)]
+    [Arguments("events", """{"subscription":[]}""", "subscription must be a DataSchema object")]
+    [Arguments("events", """{"dataResponse":null}""", "dataResponse must be a DataSchema object")]
+    public async Task HostCompletionChecksAffordanceMetadata(string category, string fields, string? error)
+    {
+        var affordance = JsonNode.Parse(fields)!.AsObject();
+        affordance["forms"] = JsonNode.Parse("""[{"href":"https://device.example/"}]""");
+        var partial = RegistryJson.Parse($$$$"""{"title":"Pump","{{{{category}}}}":{"operation":{{{{affordance}}}}}}""");
+        var host = RegistryJson.Parse("""{"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}}}""");
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host);
+        if (error is null)
+        {
+            var completed = Complete().RootElement.GetProperty(category).GetProperty("operation");
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(completed.GetRawText()), affordance)).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+    }
+
+    [Test]
+    [Arguments("""{"scheme":"digest","in":"header","qop":"auth-int"}""", null)]
+    [Arguments("""{"scheme":"apikey","in":"query","name":"key"}""", null)]
+    [Arguments("""{"scheme":"vendor","in":"vendor-location"}""", null)]
+    [Arguments("""{"scheme":"vendor","@type":"ex:VendorAuth"}""", null)]
+    [Arguments("""{"scheme":"vendor","proxy":"https://proxy.example/","description":"Forwarded","descriptions":{"de":"Weitergeleitet"}}""", null)]
+    [Arguments("""{"scheme":"basic","proxy":"https://proxy.example/%zz"}""", "security scheme proxy must contain a URI or IRI reference")]
+    [Arguments("""{"scheme":"nosec","description":false}""", "description must be a string")]
+    [Arguments("""{"scheme":"vendor","descriptions":{"en":null}}""", "descriptions language map must contain string values")]
+    [Arguments("""{"scheme":"bearer","@type":["ex:Auth",17]}""", "@type must be a nonempty string")]
+    [Arguments("""{"scheme":"bearer","alg":"Vendor-Algorithm","format":"vendor-token","authorization":"/authorize"}""", null)]
+    [Arguments("""{"scheme":"psk","identity":"device-01"}""", null)]
+    [Arguments("""{"scheme":"basic","in":"uri","name":"key"}""", "basic security scheme has an invalid credential placement")]
+    [Arguments("""{"scheme":"bearer","in":null}""", "bearer security scheme has an invalid credential placement")]
+    [Arguments("""{"scheme":"apikey","in":"fragment"}""", "apikey security scheme has an invalid credential placement")]
+    [Arguments("""{"scheme":"digest","qop":"unknown"}""", "qop must be auth or auth-int")]
+    [Arguments("""{"scheme":"apikey","name":17}""", "apikey security scheme name must be a string")]
+    [Arguments("""{"scheme":"bearer","format":null}""", "bearer security scheme format must be a string")]
+    [Arguments("""{"scheme":"bearer","alg":[]}""", "bearer security scheme alg must be a string")]
+    [Arguments("""{"scheme":"bearer","authorization":"/bad%zz"}""", "bearer authorization endpoint must be a URI reference")]
+    [Arguments("""{"scheme":"psk","identity":false}""", "psk security scheme identity must be a string")]
+    public async Task HostCompletionChecksStandardCredentialPlacement(string scheme, string? error)
+    {
+        var partial = RegistryJson.Parse("""{"title":"Pump","forms":[{"href":"https://device.example/","op":"readallproperties"}]}""");
+        var host = RegistryJson.Parse($$$"""{"security":"access","securityDefinitions":{"access":{{{scheme}}}}}""");
+        var budget = new FederationReadBudget();
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host, budget);
+        if (error is null)
+        {
+            var completed = Complete().RootElement.GetProperty("securityDefinitions").GetProperty("access");
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(completed.GetRawText()), JsonNode.Parse(scheme))).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("""{"flow":"code","authorization":"https://auth.example/authorize","token":"/token","refresh":"/refresh"}""", null)]
+    [Arguments("""{"flow":"client","token":"https://auth.example/token"}""", null)]
+    [Arguments("""{"flow":"client","token":"../jeton/s\u00e9curit\u00e9"}""", null)]
+    [Arguments("""{"flow":"client","token":"/token","scopes":"read"}""", null)]
+    [Arguments("""{"flow":"client","token":"/token","scopes":["read","write"]}""", null)]
+    [Arguments("""{"flow":"client","token":"/token","scopes":["read",null]}""", "OAuth2 security scheme scopes member")]
+    [Arguments("""{"flow":"vendor-flow"}""", null)]
+    [Arguments("""{"token":"/token"}""", "requires a flow")]
+    [Arguments("""{"flow":"code","token":"/token"}""", "requires authorization and token endpoints")]
+    [Arguments("""{"flow":"client"}""", "requires a token endpoint")]
+    [Arguments("""{"flow":"client","authorization":null,"token":"/token"}""", "must omit authorization")]
+    [Arguments("""{"flow":"code","authorization":"not a URI","token":"/token"}""", "authorization endpoint must be a URI")]
+    [Arguments("""{"flow":"client","token":null}""", "token endpoint must be a URI")]
+    [Arguments("""{"flow":"client","token":"/token","refresh":42}""", "refresh endpoint must be a URI")]
+    [Arguments("""{"flow":"client","token":"../s\u00e9curit\u00e9%zz"}""", "token endpoint must be a URI")]
+    public async Task HostCompletionChecksOAuth2FlowEndpoints(string fields, string? error)
+    {
+        var partial = RegistryJson.Parse("""{"title":"Pump","base":"https://device.example/"}""");
+        var oauth = JsonNode.Parse(fields)!.AsObject();
+        oauth["scheme"] = "oauth2";
+        var host = RegistryJson.Parse($$$"""{"security":"access","securityDefinitions":{"access":{{{oauth}}}}}""");
+        var budget = new FederationReadBudget();
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host, budget);
+        if (error is null)
+        {
+            var definition = Complete().RootElement.GetProperty("securityDefinitions").GetProperty("access");
+            await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(definition.GetRawText()), oauth)).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("""{"scheme":"combo","allOf":["a","b"]}""", null)]
+    [Arguments("""{"scheme":"combo","allOf":["nested","a"]}""", "dependency cycle")]
+    [Arguments("""{"scheme":"combo","allOf":["a","missing"]}""", "declared security definition")]
+    [Arguments("""{"scheme":"combo","allOf":["a","a"]}""", "distinct dependencies")]
+    [Arguments("""{"scheme":"combo","allOf":["a","b"],"oneOf":["a","b"]}""", "one list")]
+    public async Task HostCompletionChecksNestedComboSecurityDependencies(string combo, string? error)
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","forms":[{"href":"https://device.example/","op":"readallproperties","security":"nested"}]}
+            """);
+        var host = RegistryJson.Parse($$$$"""
+            {"security":"nested","securityDefinitions":{
+              "a":{"scheme":"basic"},"b":{"scheme":"bearer"},
+              "nested":{"scheme":"combo","oneOf":["selected","b"]},"selected":{{{{combo}}}} }}
+            """);
+        var budget = new FederationReadBudget();
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host, budget);
+        if (error is null)
+        {
+            var completed = Complete().RootElement;
+            await Assert.That(completed.GetProperty("forms")[0].GetProperty("security").GetString()).IsEqualTo("nested");
+            await Assert.That(completed.GetProperty("securityDefinitions").GetProperty("selected")
+                .GetProperty("allOf")[1].GetString()).IsEqualTo("b");
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("""{"href":"/{channel:2}{?shared*,token}"}""", "channel", null)]
+    [Arguments("""{"href":"../d\u00e9bit","security":"public"}""", "channel", null)]
+    [Arguments("""{"href":"../d\u00e9bit/{channel}","security":"public"}""", "channel", null)]
+    [Arguments("""{"href":"../d\u00e9bit%zz","security":"public"}""", "channel", "form href must be a URI reference or URI template")]
+    [Arguments("""{"href":"/{channel:2}{?shared*,token}","security":"public"}""", "channel", "matching uriVariables")]
+    [Arguments("""{"href":"/{channel}{?shared}"}""", "channel", "must include the variables")]
+    [Arguments("""{"href":"/{channel}{?missing,token}","uriVariables":{"missing":{}}}""", "channel", "matching uriVariables")]
+    [Arguments("""{"href":"/{?shared,token}"}""", "token", "both data and security")]
+    public async Task HostCompletionChecksEffectiveFormTemplateVariables(string form, string localVariable, string? error)
+    {
+        var partial = RegistryJson.Parse($$$$"""
+            {"title":"Pump","uriVariables":{"shared":{"type":"string"}},
+             "properties":{"level":{"uriVariables":{"{{{{localVariable}}}}":{"type":"integer"}},"forms":[{{{{form}}}}]}}}
+            """);
+        var host = RegistryJson.Parse("""
+            {"security":"auth","securityDefinitions":{
+              "public":{"scheme":"nosec"},"key":{"scheme":"apikey","in":"uri","name":"token"},
+              "auth":{"scheme":"combo","allOf":["public","key"]}}}
+            """);
+        var budget = new FederationReadBudget();
+        RegistryJson Complete() => WotThingDescriptionCompletion.Complete(partial, host, budget);
+        if (error is null)
+        {
+            var href = Complete().RootElement.GetProperty("properties").GetProperty("level")
+                .GetProperty("forms")[0].GetProperty("href");
+            await Assert.That(href.GetString()).IsEqualTo(RegistryJson.Parse(form).RootElement.GetProperty("href").GetString());
+        }
+        else
+        {
+            var failure = await Assert.That(Complete).Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains(error);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task HostCompletesAStandalonePartialDescriptionWithoutReplacingAuthoredMetadata()
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","properties":{"level":{"type":"number","minimum":2}},
+             "actions":{"reset":{"forms":[{"href":"https://device.example/reset"}]}}}
+            """);
+        var host = RegistryJson.Parse("""
+            {"base":"https://device.example/pump/","security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
+             "properties":{"level":{"uriVariables":{"channel":{"oneOf":[{"type":"string"},{"type":"integer"}]}},
+              "forms":[{"href":"{channel}/level","security":["public"],
+              "contentType":"application/example+json; profile=\"sensor\"","contentCoding":"gzip","subprotocol":"vendor-observe"}]}}}
+            """);
+        var budget = new FederationReadBudget();
+        var completed = WotThingDescriptionCompletion.Complete(partial, host, budget).RootElement;
+        var level = completed.GetProperty("properties").GetProperty("level");
+        await Assert.That(level.GetProperty("forms")[0].GetProperty("href").GetString())
+            .IsEqualTo("{channel}/level");
+        await Assert.That(completed.GetProperty("base").GetString()).IsEqualTo("https://device.example/pump/");
+        await Assert.That(level.GetProperty("uriVariables").GetProperty("channel").GetProperty("oneOf")[1]
+            .GetProperty("type").GetString()).IsEqualTo("integer");
+        var form = level.GetProperty("forms")[0];
+        await Assert.That(form.GetProperty("contentType").GetString()).IsEqualTo("application/example+json; profile=\"sensor\"");
+        await Assert.That(form.GetProperty("contentCoding").GetString()).IsEqualTo("gzip");
+        await Assert.That(form.GetProperty("subprotocol").GetString()).IsEqualTo("vendor-observe");
+        await Assert.That(level.GetProperty("minimum").GetInt32()).IsEqualTo(2);
+        await Assert.That(completed.GetProperty("actions").GetProperty("reset").GetProperty("forms")[0]
+            .GetProperty("href").GetString()).IsEqualTo("https://device.example/reset");
+        await Assert.That(completed.GetProperty("securityDefinitions").GetProperty("public").GetProperty("scheme").GetString())
+            .IsEqualTo("nosec");
+        await Assert.That(partial.RootElement.TryGetProperty("security", out _)).IsFalse();
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HostCompletionCanAddButNotReplaceNamedSecurityDefinitions(bool overwrite)
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","security":"authored","securityDefinitions":{"authored":{"scheme":"basic"}},
+             "properties":{"level":{}}}
+            """);
+        var host = RegistryJson.Parse(overwrite ? """
+            {"securityDefinitions":{"authored":{"scheme":"nosec"}}}
+            """ : """
+            {"securityDefinitions":{"reader":{"scheme":"bearer"}},
+             "properties":{"level":{"forms":[{"href":"/level","security":"reader"}]}}}
+            """);
+        if (overwrite)
+        {
+            var failure = await Assert.That(() => WotThingDescriptionCompletion.Complete(partial, host))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Message).Contains("must not replace");
+        }
+        else
+        {
+            var completed = WotThingDescriptionCompletion.Complete(partial, host).RootElement;
+            await Assert.That(completed.GetProperty("security").GetString()).IsEqualTo("authored");
+            await Assert.That(completed.GetProperty("securityDefinitions").GetProperty("authored").GetProperty("scheme").GetString())
+                .IsEqualTo("basic");
+            await Assert.That(completed.GetProperty("securityDefinitions").GetProperty("reader").GetProperty("scheme").GetString())
+                .IsEqualTo("bearer");
+        }
+    }
+
+    [Test]
+    [Arguments("""{"properties":{"missing":{"forms":[{"href":"/x"}]}}}""", "existing affordance")]
+    [Arguments("""{"actions":{"reset":{"forms":[{"href":"/x"}]}}}""", "must not replace")]
+    [Arguments("""{"properties":{"level":{"forms":[]}}}""", "nonempty array")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"not a URI"}]}}}""", "URI reference or URI template")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","security":"unknown"}]}}}""", "declared security definition")]
+    [Arguments("""{"forms":[{"href":"/level"}]}""", "requires an explicit op")]
+    [Arguments("""{"forms":[{"href":"/level","op":"readproperty"}]}""", "not defined for its Thing or affordance owner")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","op":["readproperty","invokeaction"]}]}}}""", "not defined for its Thing or affordance owner")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","op":[]}]}}}""", "nonempty array")]
+    [Arguments("""{"base":"https://device.example/#fragment"}""", "without a fragment")]
+    [Arguments("""{"base":"relative/path"}""", "absolute URI")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","contentType":"application/*"}]}}}""", "concrete media type")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","contentType":"application/json; charset=utf-8; CHARSET=ascii"}]}}}""", "distinct, valued")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","contentCoding":false}]}}}""", "contentCoding")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","subprotocol":[]}]}}}""", "subprotocol")]
+    [Arguments("""{"properties":{"level":{"forms":[{"href":"/level","scopes":{"read":true}}]}}}""", "form scopes member")]
+    [Arguments("""{"uriVariables":[]}""", "map of DataSchemas")]
+    [Arguments("""{"uriVariables":{"channel":{"type":"array"}}}""", "non-scalar DataSchema")]
+    [Arguments("""{"properties":{"level":{"uriVariables":{"channel":{"oneOf":[{"type":"string"},{"type":"object"}]}}}}}""",
+        "non-scalar DataSchema")]
+    [Arguments("""{"uriVariables":{"channel":{"oneOf":[]}}}""", "oneOf must be a nonempty array")]
+    public async Task HostCompletionRejectsInvalidOrOverwritingCommunicationMetadata(string fields, string error)
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
+             "properties":{"level":{"type":"number"}},"actions":{"reset":{"forms":[{"href":"/reset"}]}}}
+            """);
+        var failure = await Assert.That(() => WotThingDescriptionCompletion.Complete(partial, RegistryJson.Parse(fields)))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Message).Contains(error);
+    }
+
+    [Test]
+    [Arguments("\"read\"")]
+    [Arguments("""["read","device:observe"]""")]
+    public async Task HostCompletionPreservesFormScopeRepresentations(string scopes)
+    {
+        var partial = RegistryJson.Parse("""
+            {"title":"Pump","security":"access","securityDefinitions":{"access":{"scheme":"oauth2","flow":"client",
+             "token":"/token","scopes":["read","device:observe"]}},"properties":{"level":{"type":"number"}}}
+            """);
+        var host = RegistryJson.Parse($$$$"""{"properties":{"level":{"forms":[{"href":"/level","scopes":{{{{scopes}}}}}]}}}""");
+        var result = WotThingDescriptionCompletion.Complete(partial, host).RootElement;
+        var retained = result.GetProperty("properties").GetProperty("level").GetProperty("forms")[0].GetProperty("scopes");
+        await Assert.That(retained.GetRawText()).IsEqualTo(scopes);
+    }
+
+    [Test]
+    public async Task ThingModelPlaceholdersPreserveTypesAndDoNotInterpretReplacementText()
+    {
+        var template = RegistryJson.Parse("""
+            {"title":"Thermostat {{zone}}-{{unit}}","version":"{{version}}","properties":{
+              "temperature":{"observable":"{{observable}}","maximum":"{{limit}}",
+                "forms":[{"href":"https://device.example/{id}/{{unit}}"}]}}}
+            """);
+        var values = RegistryJson.Parse("""
+            {"zone":"{{unexpanded}}","unit":4,"version":{"instance":"1.0.1"},"observable":true,
+             "limit":47.70000000000000000001}
+            """);
+        var budget = new FederationReadBudget();
+        var result = WotThingModelTemplate.SubstitutePlaceholders(template, values, budget).RootElement;
+        var temperature = result.GetProperty("properties").GetProperty("temperature");
+        await Assert.That(result.GetProperty("title").GetString()).IsEqualTo("Thermostat {{unexpanded}}-4");
+        await Assert.That(result.GetProperty("version").GetProperty("instance").GetString()).IsEqualTo("1.0.1");
+        await Assert.That(temperature.GetProperty("observable").GetBoolean()).IsTrue();
+        await Assert.That(temperature.GetProperty("maximum").GetRawText()).IsEqualTo("47.70000000000000000001");
+        await Assert.That(temperature.GetProperty("forms")[0].GetProperty("href").GetString())
+            .IsEqualTo("https://device.example/{id}/4");
+        await Assert.That(template.RootElement.GetProperty("version").GetString()).IsEqualTo("{{version}}");
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("""{"value":"{{missing}}"}""", "no supplied instance value")]
+    [Arguments("""{"value":"{{}}"}""", "nonempty printable ASCII")]
+    [Arguments("""{"value":"{{unclosed"}""", "nonempty printable ASCII")]
+    [Arguments("""{"value":"prefix {{object}}"}""", "entire string")]
+    [Arguments("""{"{{object}}":1}""", "cannot appear in a member name")]
+    public async Task ThingModelPlaceholdersRejectMissingOrUnrepresentableSubstitutions(string source, string error)
+    {
+        var template = RegistryJson.Parse(source);
+        var values = RegistryJson.Parse("""{"object":{"version":1}}""");
+        var failure = await Assert.That(() => WotThingModelTemplate.SubstitutePlaceholders(template, values))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Message).Contains(error);
+    }
+
+    [Test]
+    public async Task ThingModelPlaceholderResultCannotExceedItsByteBudget()
+    {
+        var template = RegistryJson.Parse("""{"a":"{{id}}-{{id}}"}""");
+        var values = RegistryJson.Parse("""{"id":"abc"}""");
+        var budget = new FederationReadBudget(new FederationReadLimits(maxResultBytes: 14));
+        var failure = await Assert.That(() => WotThingModelTemplate.SubstitutePlaceholders(template, values, budget))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+    }
+
     [Test]
     [Arguments(false, false)]
     [Arguments(false, true)]
@@ -201,7 +902,7 @@ public class WotRegistryResolverTests
         var index = await WotCapturedUriIdentityIndex.CaptureAsync(
             [new(source, occurrence.Reference.Target.DocumentUri, WotCapturedUriIdentityKind.DocumentView,
                 source.Resource + "/versions/2.0.0")]);
-        var required = local ? 2L : 3L;
+        var required = local ? 2L : 4L + occurrence.Reference.Target.DocumentUri.OriginalString.Length;
         var budget = new FederationReadBudget(new FederationReadLimits(maxWork: required + delta));
         budget.ChargeWork();
         if (delta < 0)
@@ -502,7 +1203,7 @@ public class WotRegistryResolverTests
         var index = await WotCapturedUriIdentityIndex.CaptureAsync(
             [new(source, reference.Target.DocumentUri, WotCapturedUriIdentityKind.DocumentView,
                 source.Resource + "/versions/2.0.0")]);
-        var required = local ? 2L : 3L;
+        var required = local ? 2L : 4L + reference.Target.DocumentUri.OriginalString.Length;
         var budget = new FederationReadBudget(new FederationReadLimits(maxWork: required + delta));
         budget.ChargeWork();
         if (delta < 0)
@@ -733,6 +1434,22 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("#/a", "#/z")]
+    [Arguments("#/items/0", "#/items/2")]
+    public async Task FragmentWorkBudgetAccountsForTheMembersTraversed(string first, string last)
+    {
+        var source = new Source { SecondBytes = """{"a":1,"z":1,"items":[1,1,1]}"""u8.ToArray() };
+        var selected = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var measured = new FederationReadBudget();
+        await Assert.That((await WotRegistryResolver.SelectFragmentAsync(selected, first, measured)).Value.GetInt32())
+            .IsEqualTo(1);
+        var failure = await Assert.That(async () => await WotRegistryResolver.SelectFragmentAsync(selected, last,
+            new(new FederationReadLimits(maxWork: measured.Work)))).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That((await WotRegistryResolver.SelectFragmentAsync(selected, last)).Value.GetInt32()).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments(-1)]
     [Arguments(0)]
     [Arguments(1)]
@@ -743,7 +1460,8 @@ public class WotRegistryResolverTests
         var index = await WotCapturedUriIdentityIndex.CaptureAsync(
             [new(source, reference.Target.DocumentUri, WotCapturedUriIdentityKind.DocumentView,
                 source.Resource + "/versions/2.0.0")]);
-        var budget = new FederationReadBudget(new FederationReadLimits(maxWork: 2 + delta));
+        var required = 3L + reference.Target.DocumentUri.OriginalString.Length;
+        var budget = new FederationReadBudget(new FederationReadLimits(maxWork: required + delta));
         if (delta < 0)
         {
             var failure = await Assert.That(() => index.ClassifyOrdinaryReference(reference, budget))
@@ -753,7 +1471,7 @@ public class WotRegistryResolverTests
         else
         {
             await Assert.That(index.ClassifyOrdinaryReference(reference, budget)?.VersionId).IsEqualTo("2.0.0");
-            await Assert.That(budget.Work).IsEqualTo(2L);
+            await Assert.That(budget.Work).IsEqualTo(required);
         }
         await Assert.That(budget.Requests).IsEqualTo(0L);
     }
@@ -1045,6 +1763,31 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ProjectionPointerWorkIsReservedBeforeInputAndTokenProcessing(bool exhaustDuringToken)
+    {
+        var source = new Source { SecondBytes = Encoding.UTF8.GetBytes("""{"properties":{"a":{}}}""") };
+        var acquired = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var reads = source.Reads.Count;
+        var name = new string('x', 2048);
+        var pointer = "/properties/" + name;
+        var workLimit = exhaustDuringToken ? (long)pointer.Length + name.Length - 1 : pointer.Length - 1;
+        var budget = new FederationReadBudget(new(maxWork: workLimit));
+
+        var failure = await Assert.That(async () =>
+                await WotRegistryResolver.SelectProjectionAffordanceAsync(acquired, acquired.Kind, pointer, budget))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected bounded projection pointer work.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(budget.Work).IsEqualTo(exhaustDuringToken ? (long)pointer.Length : 0L);
+        await Assert.That(budget.BytesRead).IsEqualTo(exhaustDuringToken ? (long)pointer.Length : 0L);
+        await Assert.That(budget.ObjectsRead).IsEqualTo(exhaustDuringToken ? 1L : 0L);
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+        await Assert.That(source.Reads.Count).IsEqualTo(reads);
+    }
+
+    [Test]
     [Arguments(false, "1.0.0")]
     [Arguments(true, "1.0.0")]
     [Arguments(false, "2.0.0-alpha")]
@@ -1069,8 +1812,13 @@ public class WotRegistryResolverTests
                 };
             }
         };
-        var query = WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;vendor=%not-interpreted");
-        var result = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query);
+        var sourceUri = WotCloudEventSourceQuery.EncodeSource("urn:factory:line?vendor=%25not-interpreted#",
+            Source.Identity);
+        var envelope = RegistryJson.Parse($$"""
+            {"specversion":"1.0","id":"observation-1","type":"com.example.pressure.v1","source":"{{sourceUri}}","subject":"#"}
+            """);
+        var fragment = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(source, source.Collection, envelope);
+        var result = fragment.ContainingDocument;
         var bytes = defaultId == "1.0.0" ? Source.First : Source.Second;
         await Assert.That(result.Kind).IsEqualTo(WotReferenceTargetKind.ThingDescription);
         await Assert.That(result.ResourceXid).IsEqualTo(source.Resource);
@@ -1085,8 +1833,9 @@ public class WotRegistryResolverTests
         await stored.CopyToAsync(copied);
         await Assert.That(copied.ToArray().SequenceEqual(bytes)).IsTrue();
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
-        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/" + defaultId);
-        await Assert.That(source.Reads.Count).IsEqualTo(4);
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/" + defaultId);
+        await Assert.That(source.Reads.Count).IsEqualTo(5);
     }
 
     [Test]
@@ -1115,7 +1864,8 @@ public class WotRegistryResolverTests
                 };
             }
         };
-        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, version));
+        var sourceUri = WotCloudEventSourceQuery.EncodeSource("../line?site=north#", Source.Identity, version);
+        var query = WotCloudEventSourceQuery.ParseSource(sourceUri);
         var result = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query);
         await Assert.That(result.Version.VersionId).IsEqualTo(version);
         await Assert.That(result.Version.ContentDigest).IsEqualTo(Digest(version == "1.0.0" ? Source.First : Source.Second));
@@ -1143,8 +1893,335 @@ public class WotRegistryResolverTests
         await Assert.That(result.Value.GetProperty("type").GetString()).IsEqualTo(expectedType);
         await Assert.That(result.ContainingDocument.Version.VersionId).IsEqualTo(selectedVersion);
         await Assert.That(result.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(selectedBytes));
-        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/" + selectedVersion);
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/" + selectedVersion);
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("#/events/pressure~1bar")]
+    [Arguments("#")]
+    public async Task PreparedCloudEventAddressRoundTripsAnExactPublishedViewThroughStructuredJson(string subject)
+    {
+        var firstView = """{"events":{"pressure/bar":{"marker":"default"}}}"""u8.ToArray();
+        var publishedView = """{"events":{"pressure/bar":{"marker":"selected"}}}"""u8.ToArray();
+        var source = new Source(true) { FirstBytes = firstView, SecondBytes = publishedView };
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=2.0.0"));
+        var readCount = source.Reads.Count;
+        var address = await WotRegistryResolver.PrepareCloudEventAddressAsync(published, "../line?site=north#", subject);
+        await Assert.That(source.Reads.Count).IsEqualTo(readCount);
+
+        var contract = RegistryDomainRules.FingerprintDescriptorWotPayloadContract(
+            RegistryJson.Parse("""{"envelope":"scalar","type":"integer","meaning":"pressure reading"}"""));
+        var type = RegistryDomainRules.AssignDescriptorWotEventType("com.example.pressure", contract, [contract]);
+        var envelope = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
+            published, "../line?site=north#", subject, "observation-1", type.Type, RegistryJson.Parse("42"));
+        var wire = RegistryJson.Parse(envelope.RootElement.GetRawText()).RootElement;
+        await Assert.That(wire.GetProperty("specversion").GetString()).IsEqualTo("1.0");
+        await Assert.That(wire.GetProperty("id").GetString()).IsEqualTo("observation-1");
+        await Assert.That(wire.GetProperty("type").GetString()).IsEqualTo("com.example.pressure.v1");
+        await Assert.That(wire.GetProperty("datacontenttype").GetString()).IsEqualTo("application/json");
+        await Assert.That(wire.GetProperty("data").GetInt32()).IsEqualTo(42);
+        await Assert.That(wire.GetProperty("subject").GetString()).IsEqualTo(address.Subject);
+        await Assert.That(wire.GetProperty("source").GetString())
+            .IsEqualTo(address.Source);
+        await Assert.That(address.Source).IsEqualTo("../line?wotid=urn:test:device:v1;wotversion=2.0.0;site=north#");
+        var resolved = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(source, source.Collection, envelope);
+        var affordance = subject == "#" ? resolved.Value.GetProperty("events").GetProperty("pressure/bar") : resolved.Value;
+        await Assert.That(affordance.GetProperty("marker").GetString()).IsEqualTo("selected");
+        await Assert.That(resolved.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(publishedView));
+        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/2.0.0");
+    }
+
+    [Test]
+    [Arguments("specversion", "\"2.0\"")]
+    [Arguments("id", "\"\"")]
+    [Arguments("id", "\"bad\\nidentifier\"")]
+    [Arguments("type", "\"com.example.pressure.v01\"")]
+    [Arguments("subject", "\"/events/reading\"")]
+    [Arguments("subject", "null")]
+    public async Task StructuredCloudEventRejectsInvalidRoutingAttributesBeforeOpeningAnyView(string name, string value)
+    {
+        var source = new Source(true);
+        var envelope = JsonNode.Parse("""
+            {"specversion":"1.0","id":"observation-1","type":"com.example.pressure.v1",
+             "source":"https://events.example/line?wotid=urn:test:device:v1;wotversion=2.0.0",
+             "subject":"#/events/reading"}
+            """)!;
+        envelope[name] = JsonNode.Parse(value);
+        await Assert.That(async () => await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(source,
+            source.Collection, RegistryJson.Parse(envelope.ToJsonString()))).Throws<FederationException>();
+        await Assert.That(source.Reads).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("#events")]
+    [Arguments("#/events/%ZZ")]
+    [Arguments("#/events/%C3")]
+    [Arguments("#/events/bad~2escape")]
+    public async Task StructuredCloudEventRejectsMalformedPointerSyntaxBeforeReadingTheRegistry(string fragment)
+    {
+        var source = new Source(true);
+        var envelope = RegistryJson.Parse($$"""
+            {"specversion":"1.0","id":"observation-1","type":"com.example.pressure.v1",
+             "source":"urn:test:events?wotid=urn:test:device:v1;wotversion=2.0.0","subject":"{{fragment}}"}
+            """);
+        var error = await Assert.That(async () => await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(
+            source, source.Collection, envelope)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid-fragment");
+        await Assert.That(source.Reads).IsEmpty();
+    }
+
+    [Test]
+    public async Task StructuredCloudEventRequiresTheStandardSourceQueryBeforeOpeningAnyView()
+    {
+        var source = new Source(true);
+        var envelope = RegistryJson.Parse("""
+            {"specversion":"1.0","id":"observation-1","type":"com.example.pressure.v1",
+             "source":"https://events.example/line?vendor=first;wotid=urn:test:device:v1",
+             "subject":"#"}
+            """);
+        await Assert.That(async () => await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(
+            source, source.Collection, envelope)).Throws<RegistryException>();
+        await Assert.That(source.Reads).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("#/events/missing", "not-found")]
+    [Arguments("/events/available", "invalid-fragment")]
+    public async Task CloudEventAddressPreparationRejectsSubjectsOutsideThePublishedView(string subject, string expected)
+    {
+        var source = new Source(true) { FirstBytes = """{"events":{"available":{}}}"""u8.ToArray() };
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=1.0.0"));
+        var failure = await Assert.That(async () =>
+            await WotRegistryResolver.PrepareCloudEventAddressAsync(published, "urn:test:events", subject))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task CloudEventAddressPreparationRejectsThingModels()
+    {
+        var source = new Source();
+        var model = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var failure = await Assert.That(async () =>
+            await WotRegistryResolver.PrepareCloudEventAddressAsync(model, "urn:test:events", "#"))
+            .Throws<ArgumentException>();
+        await Assert.That(failure!.ParamName).IsEqualTo("publishedView");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StructuredCloudEventDistinguishesAbsentDataFromJsonNull(bool explicitNull)
+    {
+        var source = new Source(true);
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=1.0.0"));
+        var result = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
+            published, "urn:test:events", "#", "observation", "test.pressure.v1", explicitNull ? RegistryJson.Parse("null") : null);
+        var envelope = result.RootElement;
+        await Assert.That(envelope.TryGetProperty("data", out var data)).IsEqualTo(explicitNull);
+        await Assert.That(envelope.TryGetProperty("datacontenttype", out _)).IsEqualTo(explicitNull);
+        if (explicitNull) { await Assert.That(data.ValueKind).IsEqualTo(JsonValueKind.Null); }
+    }
+
+    [Test]
+    [Arguments("""{"members":{"pressure":{"type":"number"}}}""")]
+    [Arguments("""{"members":{"pressure":{"type":"number"},"quality":{"type":"string","optional":true},"source":{"type":"string","optional":true}}}""")]
+    [Arguments("""{"members":{"pressure":{"type":"integer"},"quality":{"type":"string","optional":true}}}""")]
+    [Arguments("""{"members":{"pressure":{"type":"number","meaning":"gauge"},"quality":{"type":"string","optional":true}}}""")]
+    [Arguments("""{"envelope":"array","members":{"pressure":{"type":"number"},"quality":{"type":"string","optional":true}}}""")]
+    public async Task DurableContractRevisionChangesIndependentlyOfPublishedViewAndEventData(string changedContract)
+    {
+        const string family = "example.pressure";
+        const string initialSchema = "https://schemas.example/pressure/1";
+        const string movedSchema = "https://schemas.example/moved/pressure";
+        var source = new Source(true);
+        var firstView = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=1.0.0"));
+        var secondView = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=2.0.0"));
+        var directory = Directory.CreateTempSubdirectory("xregistry-wot-contract-event-");
+        try
+        {
+            var contract = RegistryJson.Parse("""{"members":{"pressure":{"type":"number"},"quality":{"type":"string","optional":true}}}""");
+            string originalType;
+            using (var files = LocalFileStore.Initialize(directory.FullName))
+            using (var persistence = new LocalRegistryPersistence(files))
+            {
+                var store = new WotPayloadContractRevisionStore(persistence);
+                var assignment = await store.AssignAsync(family, contract);
+                var original = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
+                    firstView, "urn:test:events", "#", "1", assignment.Type,
+                    RegistryJson.Parse("""{"pressure":42,"quality":"good"}"""), initialSchema);
+                originalType = original.RootElement.GetProperty("type").GetString()!;
+                await Assert.That(originalType).IsEqualTo(family + ".v1");
+                await Assert.That(original.RootElement.GetProperty("dataschema").GetString()).IsEqualTo(initialSchema);
+                await Assert.That(SourceVersion(original)).IsEqualTo("1.0.0");
+            }
+
+            using var reopenedFiles = LocalFileStore.Open(directory.FullName);
+            using var reopenedPersistence = new LocalRegistryPersistence(reopenedFiles);
+            var reopened = new WotPayloadContractRevisionStore(reopenedPersistence);
+            var retained = await reopened.AssignAsync(family, contract);
+            var moved = await WotRegistryResolver.PrepareStructuredCloudEventAsync(secondView, "urn:test:events",
+                "#", "2", retained.Type, RegistryJson.Parse("""{"pressure":43}"""), movedSchema);
+            await Assert.That(retained.IsNew).IsFalse();
+            await Assert.That(moved.RootElement.GetProperty("type").GetString()).IsEqualTo(originalType);
+            await Assert.That(moved.RootElement.GetProperty("dataschema").GetString()).IsEqualTo(movedSchema);
+            await Assert.That(moved.RootElement.GetProperty("data").TryGetProperty("quality", out _)).IsFalse();
+            await Assert.That(SourceVersion(moved)).IsEqualTo("2.0.0");
+
+            var changedDefinition = RegistryJson.Parse(changedContract);
+            var changed = await reopened.AssignAsync(family, changedDefinition);
+            var revisedData = changedDefinition.RootElement.TryGetProperty("envelope", out _)
+                ? RegistryJson.Parse("""[43,"good"]""") : RegistryJson.Parse("""{"pressure":43}""");
+            var revised = await WotRegistryResolver.PrepareStructuredCloudEventAsync(secondView, "urn:test:events",
+                "#", "3", changed.Type, revisedData, movedSchema);
+            await Assert.That(changed.IsNew).IsTrue();
+            await Assert.That(revised.RootElement.GetProperty("type").GetString()).IsEqualTo(family + ".v2");
+            await Assert.That(SourceVersion(revised)).IsEqualTo("2.0.0");
+            await Assert.That((await reopened.AssignAsync(family, contract)).Type).IsEqualTo(originalType);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+        static string? SourceVersion(RegistryJson envelope) =>
+            WotCloudEventSourceQuery.ParseSource(envelope.RootElement.GetProperty("source").GetString()!).VersionId;
+    }
+
+    [Test]
+    public async Task StructuredCloudEventRejectsRelativeDataSchema()
+    {
+        var source = new Source(true);
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=1.0.0"));
+        var failure = await Assert.That(async () => await WotRegistryResolver.PrepareStructuredCloudEventAsync(
+            published, "urn:test:events", "#", "observation", "test.pressure.v1", dataSchema: "../schema.json"))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid-event-schema");
+    }
+
+    [Test]
+    [Arguments("", "test.pressure.v1", "invalid-event-id")]
+    [Arguments("a\u0001b", "test.pressure.v1", "invalid-event-id")]
+    [Arguments("x", "test.pressure.v01", "invalid-event-type")]
+    [Arguments("x", "test.pressure", "invalid-event-type")]
+    public async Task StructuredCloudEventRejectsInvalidIdOrPayloadContractType(string id, string type, string expected)
+    {
+        var source = new Source(true);
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=1.0.0"));
+        var failure = await Assert.That(async () =>
+            await WotRegistryResolver.PrepareStructuredCloudEventAsync(published, "urn:test:events", "#", id, type))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task StructuredCloudEventDoesNotReturnAnEnvelopeBeyondTheResultBudget()
+    {
+        var source = new Source(true);
+        var published = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+            WotCloudEventSourceQuery.Parse("wotid=urn:test:device:v1;wotversion=1.0.0"));
+        var budget = new FederationReadBudget(new FederationReadLimits(maxResultBytes: 128));
+        var failure = await Assert.That(async () => await WotRegistryResolver.PrepareStructuredCloudEventAsync(
+            published, "urn:test:events", "#", "observation", "test.pressure.v1", budget: budget)).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+    }
+
+    [Test]
+    [Arguments(null, "1.0.0", "default")]
+    [Arguments("2.0.0", "2.0.0", "pinned")]
+    public async Task CloudEventsRootSubjectSelectsTheWholePublishedView(
+        string? pin, string selectedVersion, string expectedRevision)
+    {
+        var firstView = Encoding.UTF8.GetBytes("""{"id":"urn:test:device:v1","revision":"default"}""");
+        var secondView = Encoding.UTF8.GetBytes("""{"id":"urn:test:device:v1","revision":"pinned"}""");
+        var source = new Source(true) { FirstBytes = firstView, SecondBytes = secondView };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, pin));
+        var selectedBytes = pin is null ? firstView : secondView;
+
+        var result = await WotRegistryResolver.AcquireCloudEventSubjectAsync(source, source.Collection, query, "#");
+
+        await Assert.That(result.Value.ValueKind).IsEqualTo(JsonValueKind.Object);
+        await Assert.That(result.Value.GetProperty("id").GetString()).IsEqualTo(Source.Identity);
+        await Assert.That(result.Value.GetProperty("revision").GetString()).IsEqualTo(expectedRevision);
+        await Assert.That(result.ContainingDocument.Version.VersionId).IsEqualTo(selectedVersion);
+        await Assert.That(result.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(selectedBytes));
+        await Assert.That(result.ContainingDocument.Context).IsEqualTo(source.Context);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/" + selectedVersion);
+    }
+
+    [Test]
+    [Arguments("#/events/pressure~1bar", "slash")]
+    [Arguments("#/events/heat~0rise", "tilde")]
+    [Arguments("#/events/%C3%A9", "unicode")]
+    [Arguments("#/events/%252F", "percent")]
+    [Arguments("#%2Fevents%2Fa+b", "plus")]
+    [Arguments("#/events/%7E01", "tilde-once")]
+    public async Task CloudEventsSubjectDecodesPointersAgainstThePinnedPublishedView(string subject, string expected)
+    {
+        var firstView = Encoding.UTF8.GetBytes(
+            """{"id":"urn:test:device:v1","events":{"pressure/bar":{"marker":"stale"}}}""");
+        var secondView = Encoding.UTF8.GetBytes(
+            """{"id":"urn:test:device:v1","events":{"pressure/bar":{"marker":"slash"},"heat~rise":{"marker":"tilde"},"\u00e9":{"marker":"unicode"},"%2F":{"marker":"percent"},"a+b":{"marker":"plus"},"~1":{"marker":"tilde-once"}}}""");
+        var source = new Source(true) { FirstBytes = firstView, SecondBytes = secondView };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, "2.0.0"));
+
+        var result = await WotRegistryResolver.AcquireCloudEventSubjectAsync(source, source.Collection, query, subject);
+
+        await Assert.That(result.Value.GetProperty("marker").GetString()).IsEqualTo(expected);
+        await Assert.That(result.ContainingDocument.Version.VersionId).IsEqualTo("2.0.0");
+        await Assert.That(result.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(secondView));
+        await Assert.That(result.ContainingDocument.Context).IsEqualTo(source.Context);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/2.0.0");
+    }
+
+    [Test]
+    public async Task CloudEventsSubjectCanSelectAnExplicitNullValue()
+    {
+        var view = Encoding.UTF8.GetBytes(
+            """{"id":"urn:test:device:v1","events":{"alarm":{"data":{"const":null}}}}""");
+        var source = new Source(true) { FirstBytes = view, SecondBytes = view };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity));
+
+        var result = await WotRegistryResolver.AcquireCloudEventSubjectAsync(
+            source, source.Collection, query, "#/events/alarm/data/const");
+
+        await Assert.That(result.Value.ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(result.ContainingDocument.Version.VersionId).IsEqualTo("1.0.0");
+        await Assert.That(result.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(view));
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("#events/alarm")]
+    [Arguments("#/events/alarm~")]
+    [Arguments("#/events/alarm~2")]
+    [Arguments("#/events/%C3%28")]
+    [Arguments("#/events/%")]
+    public async Task CloudEventsSubjectRejectsMalformedEncodedPointersAfterVersionSelection(string subject)
+    {
+        var view = Encoding.UTF8.GetBytes("""{"id":"urn:test:device:v1","events":{"alarm":{}}}""");
+        var source = new Source(true) { FirstBytes = view, SecondBytes = view };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, "2.0.0"));
+
+        var failure = await Assert.That(async () =>
+            await WotRegistryResolver.AcquireCloudEventSubjectAsync(source, source.Collection, query, subject))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected invalid subject syntax.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-fragment");
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/2.0.0");
     }
 
     [Test]
@@ -1161,7 +2238,8 @@ public class WotRegistryResolverTests
 
         await Assert.That(failure.Diagnostic.Code).IsEqualTo(expectedCode);
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
-        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/1.0.0");
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/1.0.0");
     }
 
     [Test]
@@ -1414,6 +2492,42 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(false, FederationErrorCode.NotFound, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(true, FederationErrorCode.Unavailable, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(false, FederationErrorCode.PolicyDenied, FederationErrorCode.PolicyDenied)]
+    [Arguments(true, FederationErrorCode.PolicyDenied, FederationErrorCode.PolicyDenied)]
+    public async Task CapturedIdentityRecheckRejectsLostEvidenceButPreservesPolicyDenial(
+        bool exact, FederationErrorCode sourceCode, FederationErrorCode expected)
+    {
+        var source = new Source();
+        var version = source.Resource + "/versions/1.0.0";
+        var rechecked = exact ? version : source.Resource + "/meta";
+        var matchingReads = 0;
+        source.Change = (request, _) =>
+        {
+            if (request.Target == rechecked && ++matchingReads == 2)
+            {
+                throw new FederationException(sourceCode, "The selected identity evidence could not be read.");
+            }
+        };
+        var association = exact
+            ? new WotCapturedUriAssociation(source, new("https://example.test/first.json"),
+                WotCapturedUriIdentityKind.DocumentView, version)
+            : new WotCapturedUriAssociation(source, new(Source.Identity),
+                WotCapturedUriIdentityKind.WotId, source.Resource);
+        var failure = await Assert.That(async () => await WotCapturedUriIdentityIndex.CaptureAsync([association]))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(expected);
+        if (expected != sourceCode)
+        {
+            await Assert.That((failure.InnerException as FederationException)?.Code).IsEqualTo(sourceCode);
+        }
+        await Assert.That(source.Reads.Select(read => read.Target).SequenceEqual(
+            exact ? [version, version] : [rechecked, version, rechecked])).IsTrue();
+        await Assert.That(source.Reads.All(read => read.Operation == FederationOperation.Entity)).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CapturedAssociationReadsPropagateCancellationAndSourceErrors(bool cancel)
@@ -1650,20 +2764,18 @@ public class WotRegistryResolverTests
     }
 
     [Test]
-    [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]
     [Arguments(3)]
     [Arguments(4)]
     [Arguments(5)]
-    public async Task CloudEventsRejectsAliasesAndInconsistentVersionOrDefaultMetadata(int change)
+    public async Task CloudEventsRejectsInconsistentVersionOrDefaultMetadata(int change)
     {
         var source = new Source(true);
         source.Change = (request, metadata) =>
         {
             if (request.Target == source.Resource + "/meta")
             {
-                if (change == 0) { metadata["entity"]!["xref"] = source.Collection + "/other"; }
                 if (change == 3) { metadata["entity"]!["defaultversionsticky"] = null; }
             }
             if (request.Target == source.Resource + "/versions")
@@ -1675,8 +2787,85 @@ public class WotRegistryResolverTests
             }
         };
         var failure = await CloudEventFailure(source);
-        await Assert.That(failure.Code).IsEqualTo(change == 0
-            ? FederationErrorCode.UnsupportedOperation : FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CloudEventsIgnoresUnresolvableAliasesAlongsideTheMatchingResource(bool secondHop)
+    {
+        var source = new Source(true);
+        var alias = source.Collection + "/alias";
+        var target = source.Collection + "/target";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = alias };
+            }
+            if (request.Target == alias + "/meta") { metadata["entity"]!["xref"] = target; }
+            if (request.Target == target + "/meta")
+            {
+                if (!secondHop) { throw new FederationException(FederationErrorCode.NotFound, "Missing alias target."); }
+                metadata["entity"]!["xref"] = source.Resource;
+            }
+        };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity));
+        var result = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query);
+
+        await Assert.That(result.ResourceXid).IsEqualTo(source.Resource);
+        await Assert.That(result.Version.VersionId).IsEqualTo("1.0.0");
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/1.0.0");
+    }
+
+    [Test]
+    [Arguments(null, "1.0.0")]
+    [Arguments("2.0.0", "2.0.0")]
+    public async Task CloudEventsSelectsOneHopAliasUsingTheTargetsCoreVersion(string? pin, string selectedVersion)
+    {
+        var source = new Source(true);
+        var alias = source.Collection + "/alias";
+        const string target = "/thingdescriptiongroups/other/thingdescriptions/actual";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!.AsObject().Remove("assigned");
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = alias };
+            }
+            if (request.Target == alias + "/meta") { metadata["entity"]!["xref"] = target; }
+            if (request.Target == target + "/meta") { metadata["entity"]!["defaultversionsticky"] = true; }
+        };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, pin));
+        var result = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query);
+
+        await Assert.That(result.ResourceXid).IsEqualTo(alias);
+        await Assert.That(result.Version.VersionId).IsEqualTo(selectedVersion);
+        await Assert.That(source.Reads.Where(read => read.Operation == FederationOperation.Document)
+            .Select(read => read.Target).SequenceEqual([target + "/versions/" + selectedVersion])).IsTrue();
+        await Assert.That(source.Reads.TakeLast(2).Select(read => read.Target)
+            .SequenceEqual([alias + "/meta", target + "/meta"])).IsTrue();
+    }
+
+    [Test]
+    public async Task CloudEventsReportsAmbiguousAliasAndTargetWithoutAcquiringAView()
+    {
+        var source = new Source(true);
+        var alias = source.Collection + "/alias";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = alias };
+            }
+            if (request.Target == alias + "/meta") { metadata["entity"]!["xref"] = source.Resource; }
+        };
+        var failure = await CloudEventFailure(source);
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.Ambiguous);
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
     }
 
@@ -1745,6 +2934,41 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(null, false)]
+    [Arguments("1.0.0", false)]
+    [Arguments(null, true)]
+    public async Task CloudEventsChecksMutableDefaultAfterAcquisitionOnlyWhenUnpinned(string? pin, bool immutable)
+    {
+        var source = new Source(true);
+        if (immutable) { source.Context = new("test", "urn:test:authorized", "revision", true); }
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/meta" &&
+                source.Reads.Any(read => read.Operation == FederationOperation.Document))
+            {
+                metadata["entity"]!["defaultversionid"] = "2.0.0";
+            }
+        };
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, pin));
+        if (pin is null && !immutable)
+        {
+            var failure = await Assert.That(async () =>
+                await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query))
+                .Throws<FederationException>() ?? throw new InvalidOperationException("Expected a changing Core default to reject.");
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/meta");
+        }
+        else
+        {
+            var resolved = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query);
+            await Assert.That(resolved.Version.VersionId).IsEqualTo("1.0.0");
+            await Assert.That(source.Reads.Last().Operation).IsEqualTo(FederationOperation.Document);
+        }
+        await Assert.That(source.Reads.Where(read => read.Operation == FederationOperation.Document)
+            .Select(read => read.Target).SequenceEqual([source.Resource + "/versions/1.0.0"])).IsTrue();
+    }
+
+    [Test]
     public async Task CloudEventsExternalDescriptorsAreNotFetched()
     {
         var source = new Source(true) { External = true };
@@ -1809,7 +3033,7 @@ public class WotRegistryResolverTests
         var failure = await CloudEventFailure(source, shared);
         await Assert.That(result.Version.ContentDigest).IsEqualTo(Digest(Source.First));
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
-        await Assert.That(source.Reads.Count).IsEqualTo(4);
+        await Assert.That(source.Reads.Count).IsEqualTo(5);
         await Assert.That(shared.Requests).IsEqualTo(observed.Requests);
     }
 
@@ -1882,7 +3106,8 @@ public class WotRegistryResolverTests
         await Assert.That(result.Version.CompatibilityLine).IsEqualTo("urn:test:line:" + selected);
         await Assert.That(result.Version.ContentDigest).IsEqualTo(Digest(Source.Second));
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
-        await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/" + selected);
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/" + selected);
     }
 
     [Test]
@@ -1928,6 +3153,46 @@ public class WotRegistryResolverTests
         "\u00e9":"unicode","#":"hash","01":"object-key","a b":"space","-":"dash"},
         "items":[{"x":1},false,null],"empty":[]}
         """);
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task FragmentDecodeReservesWorkForTheCompleteEncodedInput(int delta)
+    {
+        const string fragment = "#/%C3%A9~1x";
+        var requiredWork = (long)fragment.Length - 1;
+        var budget = new FederationReadBudget(new(maxWork: requiredWork + delta));
+
+        if (delta < 0)
+        {
+            var failure = await Assert.That(() =>
+                    WotRegistryResolver.DecodeFragment(fragment, budget, CancellationToken.None))
+                .Throws<FederationException>() ?? throw new InvalidOperationException("Expected bounded fragment decoding.");
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+            await Assert.That(budget.Work).IsEqualTo(0L);
+        }
+        else
+        {
+            var pointer = WotRegistryResolver.DecodeFragment(fragment, budget, CancellationToken.None);
+            await Assert.That(pointer).IsEqualTo("/\u00e9~1x");
+            await Assert.That(budget.Work).IsEqualTo(requiredWork);
+        }
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task FragmentDecodeObservesCancellationBeforeReservingWork()
+    {
+        var budget = new FederationReadBudget();
+
+        await Assert.That(() =>
+                WotRegistryResolver.DecodeFragment("#/" + new string('x', 2048), budget, new CancellationToken(true)))
+            .Throws<OperationCanceledException>();
+
+        await Assert.That(budget.Work).IsEqualTo(0L);
+        await Assert.That(budget.Requests).IsEqualTo(0L);
+    }
 
     [Test]
     [Arguments("#/properties/a~1b/~0name", "42")]
@@ -2184,7 +3449,7 @@ public class WotRegistryResolverTests
         await Assert.That(budget.BytesRead).IsEqualTo(bytesBefore);
         await Assert.That(budget.Requests).IsEqualTo(requestsBefore);
         await Assert.That(budget.ObjectsRead).IsEqualTo(objectsBefore);
-        await Assert.That(budget.Work).IsEqualTo(workBefore + 4);
+        await Assert.That(budget.Work).IsEqualTo(workBefore + LocalModelWork);
         await Assert.That(tree.Reads.Count).IsEqualTo(readsBefore);
     }
 
@@ -2282,6 +3547,9 @@ public class WotRegistryResolverTests
 
         await Assert.That(result.Value.GetProperty("type").GetString()).IsEqualTo("string");
         await Assert.That(result.ContainingDocument.Version.WotId).IsEqualTo(Source.Identity);
+        await Assert.That(result.ContainingDocument.ResourceXid).IsEqualTo(source.Resource);
+        await Assert.That(source.Reads.Skip(reads).Any(read =>
+            read.Target.StartsWith(source.Collection + "/successor", StringComparison.Ordinal))).IsFalse();
         await Assert.That(result.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(bytes));
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(2);
         await Assert.That(source.Reads.Count).IsGreaterThan(reads);
@@ -2289,9 +3557,97 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("http://[fe80::1%251]/api/model.json", true)]
+    [Arguments("http://[fe80::1%252]/api/model.json", false)]
+    [Arguments("http://[fe80::1]/api/model.json", false)]
+    public async Task DirectWotIdLookupDoesNotDropIpv6Scope(string targetUri, bool matches)
+    {
+        const string scopedWotId = "http://[fe80::1%251]/api/model.json";
+        var source = new Source();
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var target = new Source(groupXid: "/thingmodelgroups/other")
+            { Context = new("test", "urn:test:other") };
+        target.Change = (request, metadata) =>
+        {
+            if (request.Target == target.Resource + "/versions")
+            {
+                foreach (var version in metadata["entities"]!.AsObject())
+                {
+                    version.Value!["wotid"] = scopedWotId;
+                }
+            }
+            else if (request.Target.StartsWith(target.Resource + "/versions/", StringComparison.Ordinal))
+            {
+                metadata["entity"]!["wotid"] = scopedWotId;
+            }
+        };
+        var containingUri = new Uri("https://example.test/consumer.json");
+        var budget = new FederationReadBudget();
+
+        if (matches)
+        {
+            var result = await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing,
+                targetUri + "#/revision", containingUri, containingUri, target.Request, budget);
+            await Assert.That(result.ContainingDocument.Version.WotId).IsEqualTo(scopedWotId);
+            await Assert.That(result.Value.GetInt32()).IsEqualTo(2);
+            await Assert.That(target.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        }
+        else
+        {
+            var failure = await Assert.That(async () =>
+                    await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing,
+                        targetUri + "#/revision", containingUri, containingUri, target.Request, budget))
+                .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a scoped wotid miss.");
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo("not-found");
+            await Assert.That(target.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+        }
+    }
+
+    [Test]
+    public async Task JsonLdScopedBaseCannotSelectAnUnscopedWotId()
+    {
+        var source = new Source
+        {
+            SecondBytes = Encoding.UTF8.GetBytes("""
+                {"@context":{"@base":"http://[fe80::1%251]/api/model.json"},"ref":"#/revision"}
+                """)
+        };
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var target = new Source(groupXid: "/thingmodelgroups/other")
+            { Context = new("test", "urn:test:other") };
+        target.Change = (request, metadata) =>
+        {
+            if (request.Target == target.Resource + "/versions")
+            {
+                foreach (var version in metadata["entities"]!.AsObject())
+                {
+                    version.Value!["wotid"] = "http://[fe80::1]/api/model.json";
+                }
+            }
+            else if (request.Target.StartsWith(target.Resource + "/versions/", StringComparison.Ordinal))
+            {
+                metadata["entity"]!["wotid"] = "http://[fe80::1]/api/model.json";
+            }
+        };
+
+        var failure = await Assert.That(async () =>
+                await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing,
+                    "", "ref", "#/revision", new Uri("https://example.test/consumer.json"),
+                    new Dictionary<Uri, FederationDocument>(), target.Request))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected scoped JSON-LD base rejection.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(target.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task CapturedExactVersionUriPinsTheMappedResourceAndAppliesFragment()
     {
-        var bytes = Encoding.UTF8.GetBytes("""{"properties":{"status":{"type":"string"}}}""");
+        var bytes = """
+            {"@context":{"ref":"https://www.w3.org/2019/wot/tm#ref","floor":"https://www.w3.org/2019/wot/tm#minVersion"},
+             "ref":"https://example.test/models/model-2.json#/properties/status","floor":"99.0.0",
+             "properties":{"status":{"type":"string"}}}
+            """u8.ToArray();
         var source = new Source { FirstBytes = bytes, SecondBytes = bytes };
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         source.Change = (request, metadata) =>
@@ -2299,6 +3655,7 @@ public class WotRegistryResolverTests
             if (request.Target == source.Resource + "/meta")
             {
                 metadata["entity"]!.AsObject().Remove("defaultversionid");
+                metadata["entity"]!.AsObject().Remove("defaultversionsticky");
             }
         };
         var mapped = new WotCapturedResourceIdentity(source, "/thingmodelgroups/tenant",
@@ -2319,6 +3676,60 @@ public class WotRegistryResolverTests
         await Assert.That(result.ContainingDocument.ResourceXid).IsEqualTo(source.Resource);
         await Assert.That(result.ContainingDocument.Version.VersionId).IsEqualTo("2.0.0");
         await Assert.That(source.Reads.Last().Target).IsEqualTo(source.Resource + "/versions/2.0.0");
+
+        var consumerUri = new Uri("https://example.test/models/consumer.json");
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var inventory = await WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync(containing.Document,
+            consumerUri, containing.Kind, contexts, identities);
+        var dependency = inventory.Dependencies.Single();
+        await Assert.That(dependency.Target.VersionId).IsEqualTo("2.0.0");
+        var expanded = await WotRegistryResolver.ResolveCapturedDependencyAsync(containing, dependency.Reference,
+            consumerUri, contexts, identities);
+        await Assert.That(expanded.ContainingDocument.Version.ContentDigest).IsEqualTo(result.ContainingDocument.Version.ContentDigest);
+        await Assert.That(expanded.ContainingDocument.Version.VersionId).IsEqualTo("2.0.0");
+        await Assert.That(expanded.Value.GetProperty("type").GetString()).IsEqualTo("string");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CapturedAliasIdentityDoesNotFallBackToAnotherResource(bool secondHop)
+    {
+        var source = new Source();
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var alias = source.Collection + "/alias";
+        var target = source.Collection + "/target";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = alias };
+            }
+            if (request.Target == alias + "/meta") { metadata["entity"]!["xref"] = target; }
+            if (request.Target == target + "/meta")
+            {
+                if (!secondHop) { throw new FederationException(FederationErrorCode.NotFound, "Missing alias target."); }
+                metadata["entity"]!["xref"] = source.Resource;
+            }
+        };
+        var uri = new Uri("https://example.test/models/alias");
+        var mapped = new WotCapturedResourceIdentity(source, "/thingmodelgroups/tenant",
+            source.Collection, alias, "thingmodel", Source.Identity);
+        var identities = new WotCapturedUriIdentityIndex(
+        [
+            new WotCapturedUriIdentity(uri, WotCapturedUriIdentityKind.DocumentView, mapped)
+        ]);
+        var firstRead = source.Reads.Count;
+        var containingUri = new Uri("https://example.test/models/containing");
+        var failure = await Assert.That(async () =>
+                await WotRegistryResolver.ResolveCapturedReferenceAsync(containing, uri.AbsoluteUri,
+                    containingUri, containingUri, identities, source.Request))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected the pinned alias to remain unavailable.");
+
+        await Assert.That(failure.Code).IsEqualTo(secondHop
+            ? FederationErrorCode.UnsupportedOperation : FederationErrorCode.NotFound);
+        await Assert.That(source.Reads.Skip(firstRead).Any(read => read.Target == source.Resource + "/meta")).IsFalse();
+        await Assert.That(source.Reads.Skip(firstRead).Any(read => read.Operation == FederationOperation.Document)).IsFalse();
     }
 
     [Test]
@@ -2403,6 +3814,236 @@ public class WotRegistryResolverTests
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.Ambiguous);
         await Assert.That(source.Reads.Count).IsEqualTo(reads);
         await Assert.That(secondSource.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CapturedUriIndexDistinguishesIpv6ScopesAndUnscopedDocuments()
+    {
+        var first = new Source { Context = new("test", "urn:test:first") };
+        var second = new Source(groupXid: "/thingmodelgroups/second")
+            { Context = new("test", "urn:test:second") };
+        var unscoped = new Source(groupXid: "/thingmodelgroups/unscoped")
+            { Context = new("test", "urn:test:unscoped") };
+        var entries = new[]
+        {
+            (Uri: "http://[fe80::1%251]/api/model.json", Source: first),
+            (Uri: "http://[fe80::1%252]/api/model.json", Source: second),
+            (Uri: "http://[fe80::1]/api/model.json", Source: unscoped)
+        };
+        var identities = entries.Select(entry => new WotCapturedUriIdentity(new Uri(entry.Uri),
+            WotCapturedUriIdentityKind.DocumentView,
+            new(entry.Source, entry.Source.Collection[..entry.Source.Collection.LastIndexOf('/')],
+                entry.Source.Collection, entry.Source.Resource, "thingmodel", Source.Identity))).ToArray();
+        var index = new WotCapturedUriIdentityIndex(identities);
+
+        foreach (var entry in entries)
+        {
+            await Assert.That(ReferenceEquals(index.Resolve(new Uri(entry.Uri)).Source, entry.Source)).IsTrue();
+        }
+        var missing = await Assert.That(() => index.Resolve(new Uri("http://[fe80::1%253]/api/model.json")))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected a missing scoped identity.");
+        await Assert.That(missing.Code).IsEqualTo(FederationErrorCode.NotFound);
+        await Assert.That(first.Reads.Count + second.Reads.Count + unscoped.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("http://[fe80::1%251]/api/model.json", false, true)]
+    [Arguments("http://[fe80::1%252]/api/model.json", false, false)]
+    [Arguments("http://[fe80::1]/api/model.json", false, false)]
+    [Arguments("http://[fe80::1%251]/api/model.json", true, false)]
+    public async Task CapturedWotIdAssociationsRequireTheSameFragmentFreeScopedIdentity(
+        string associationUri, bool storedFragment, bool matches)
+    {
+        var source = new Source();
+        const string wotId = "http://[fe80::1%251]/api/model.json";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/versions/1.0.0")
+            {
+                metadata["entity"]!["wotid"] = storedFragment ? wotId + "#part" : wotId;
+            }
+        };
+        var association = new WotCapturedUriAssociation(source, new Uri(associationUri),
+            WotCapturedUriIdentityKind.WotId, source.Resource);
+
+        if (matches)
+        {
+            var index = await WotCapturedUriIdentityIndex.CaptureAsync([association]);
+            var target = index.Resolve(new Uri(associationUri));
+            await Assert.That(ReferenceEquals(target.Source, source)).IsTrue();
+            await Assert.That(target.WotId).IsEqualTo(wotId);
+        }
+        else
+        {
+            var failure = await Assert.That(async () =>
+                    await WotCapturedUriIdentityIndex.CaptureAsync([association]))
+                .Throws<FederationException>() ?? throw new InvalidOperationException("Expected a wotid association mismatch.");
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("http://127.1/api/model.json")]
+    [Arguments("http://2130706433/api/model.json")]
+    [Arguments("http://0x7f000001/api/model.json")]
+    [Arguments("http://0177.0.0.1/api/model.json")]
+    public async Task CapturedIdentitiesRejectReinterpretedNumericHostsAtAdmissionAndLookup(string authored)
+    {
+        var source = new Source();
+        var target = new WotCapturedResourceIdentity(source, "/thingmodelgroups/tenant",
+            source.Collection, source.Resource, "thingmodel", Source.Identity);
+        var numeric = new Uri(authored);
+        var admission = await Assert.That(() =>
+                new WotCapturedUriIdentity(numeric, WotCapturedUriIdentityKind.DocumentView, target))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected numeric identity rejection.");
+        var association = await Assert.That(() =>
+                new WotCapturedUriAssociation(source, numeric, WotCapturedUriIdentityKind.DocumentView, source.Resource))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected numeric association rejection.");
+        var index = new WotCapturedUriIdentityIndex(
+        [
+            new(new Uri("http://127.0.0.1/api/model.json"), WotCapturedUriIdentityKind.DocumentView, target)
+        ]);
+        var lookup = await Assert.That(() => index.Resolve(numeric))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected numeric lookup rejection.");
+
+        await Assert.That(admission.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(association.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(lookup.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(source.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CapturedWotIdAssociationDoesNotEquateANumericRegisteredNameWithIpv4()
+    {
+        var source = new Source();
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/versions/1.0.0")
+            {
+                metadata["entity"]!["wotid"] = "http://127.1/api/model.json";
+            }
+        };
+        var association = new WotCapturedUriAssociation(source, new Uri("http://127.0.0.1/api/model.json"),
+            WotCapturedUriIdentityKind.WotId, source.Resource);
+
+        var failure = await Assert.That(async () => await WotCapturedUriIdentityIndex.CaptureAsync([association]))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected stored wotid rejection.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+    }
+
+    [Test]
+    public async Task CapturedIpv4IdentityLookupReservesWorkBeforeComparingTargets()
+    {
+        var source = new Source();
+        var target = new WotCapturedResourceIdentity(source, "/thingmodelgroups/tenant",
+            source.Collection, source.Resource, "thingmodel", Source.Identity);
+        var canonical = new Uri("http://127.0.0.1/api/model.json");
+        var index = new WotCapturedUriIdentityIndex(
+        [
+            new(canonical, WotCapturedUriIdentityKind.DocumentView, target)
+        ]);
+        var required = 2L * canonical.OriginalString.Length + 2;
+        var exact = new FederationReadBudget(new(maxWork: required));
+
+        await Assert.That(ReferenceEquals(index.Resolve(canonical, exact), target)).IsTrue();
+        await Assert.That(exact.Work).IsEqualTo((long)required);
+        var adjacent = new FederationReadBudget(new(maxWork: required - 1));
+        var adjacentFailure = await Assert.That(() => index.Resolve(canonical, adjacent))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected adjacent lookup work exhaustion.");
+        await Assert.That(adjacentFailure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(adjacent.Work).IsEqualTo(required - 1);
+        var below = new FederationReadBudget(new(maxWork: canonical.OriginalString.Length - 1));
+        var failure = await Assert.That(() => index.Resolve(canonical, below))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected URI work exhaustion.");
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(below.Work).IsEqualTo(0L);
+        await Assert.That(source.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CapturedReferenceDoesNotSelectCanonicalIpv4ForANumericRegisteredName()
+    {
+        var source = new Source();
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var target = new Source(groupXid: "/thingmodelgroups/other")
+            { Context = new("test", "urn:test:other") };
+        var mapped = new WotCapturedResourceIdentity(target, "/thingmodelgroups/other",
+            target.Collection, target.Resource, "thingmodel", Source.Identity);
+        var identities = new WotCapturedUriIdentityIndex(
+        [
+            new(new Uri("http://127.0.0.1/api/model.json"), WotCapturedUriIdentityKind.DocumentView, mapped)
+        ]);
+        var reads = source.Reads.Count;
+
+        var failure = await Assert.That(async () =>
+                await WotRegistryResolver.ResolveCapturedReferenceAsync(containing,
+                    "http://127.1/api/model.json#/revision",
+                    new Uri("http://example.test/consumer.json"), new Uri("http://example.test/consumer.json"),
+                    identities, source.Request))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected numeric reference rejection.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(source.Reads.Count).IsEqualTo(reads);
+        await Assert.That(target.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NumericRegisteredNameReferenceCannotSelectTheContainingOrAnExternalIpv4Document(bool local)
+    {
+        var source = new Source();
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var target = new Source(groupXid: "/thingmodelgroups/other")
+            { Context = new("test", "urn:test:other") };
+        var containingReads = source.Reads.Count;
+        var containingUri = new Uri(local
+            ? "http://127.0.0.1/api/model.json" : "http://example.test/consumer.json");
+        var baseUri = new Uri("http://example.test/consumer.json");
+
+        var failure = await Assert.That(async () =>
+        {
+            if (local)
+            {
+                await WotRegistryResolver.ResolveLocalReferenceAsync(containing,
+                    "http://127.1/api/model.json#/revision", baseUri, containingUri, source.Request);
+            }
+            else
+            {
+                await WotRegistryResolver.ResolveReferenceAsync(target, target.Collection, containing,
+                    "http://127.1/api/model.json#/revision", baseUri, containingUri, target.Request);
+            }
+        }).Throws<FederationException>() ?? throw new InvalidOperationException("Expected numeric reference rejection.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(source.Reads.Count).IsEqualTo(containingReads);
+        await Assert.That(target.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CapturedReferenceDoesNotTreatAnUnscopedContainingDocumentAsTheScopedTarget()
+    {
+        var source = new Source();
+        var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+        var target = new Source(groupXid: "/thingmodelgroups/other")
+            { Context = new("test", "urn:test:other") };
+        var targetUri = new Uri("http://[fe80::1%251]/api/root.json");
+        var mapped = new WotCapturedResourceIdentity(target, "/thingmodelgroups/other",
+            target.Collection, target.Resource, "thingmodel", Source.Identity);
+        var identities = new WotCapturedUriIdentityIndex(
+            [new(targetUri, WotCapturedUriIdentityKind.DocumentView, mapped)]);
+        var reads = source.Reads.Count;
+
+        var result = await WotRegistryResolver.ResolveCapturedReferenceAsync(containing, "#/revision",
+            targetUri, new Uri("http://[fe80::1]/api/root.json"), identities, source.Request);
+
+        await Assert.That(result.Value.GetInt32()).IsEqualTo(2);
+        await Assert.That(result.ContainingDocument.ResourceXid).IsEqualTo(target.Resource);
+        await Assert.That(source.Reads.Count).IsEqualTo(reads);
+        await Assert.That(target.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
     }
 
     [Test]
@@ -2554,27 +4195,97 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CapturedXidIdentityDistinguishesGroupAndResourceCase(bool group)
+    {
+        var source = new Source();
+        var first = CapturedIdentity(source, "v1");
+        var groupXid = group ? "/thingmodelgroups/Tenant" : "/thingmodelgroups/tenant";
+        var collection = groupXid + "/thingmodels";
+        var resource = collection + (group ? "/assigned" : "/Assigned");
+        var other = new WotCapturedResourceIdentity(source, groupXid, collection, resource,
+            "thingmodel", Source.Identity, "v1");
+        var index = new WotCapturedUriIdentityIndex(
+        [
+            first, new(new Uri(Source.Identity), WotCapturedUriIdentityKind.DocumentView, other)
+        ]);
+
+        var failure = await Assert.That(() => index.Resolve(new Uri(Source.Identity)))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected distinct captured identities.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.Ambiguous);
+        await Assert.That(source.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task CapturedIdentityEnumerationAndLookupShareInclusiveWorkBudgets()
     {
         var source = new Source();
         var identity = CapturedIdentity(source);
-        var captureBudget = new FederationReadBudget(new(maxWork: 3));
+        var uriWork = 1L + identity.Uri.OriginalString.Length;
+        var captureWork = 3L + 2L * (1 + Source.Identity.Length + uriWork);
+        var captureBudget = new FederationReadBudget(new(maxWork: captureWork));
         var index = new WotCapturedUriIdentityIndex([identity, identity], captureBudget);
-        await Assert.That(captureBudget.Work).IsEqualTo(3);
+        await Assert.That(captureBudget.Work).IsEqualTo(captureWork);
         var captureFailure = await Assert.That(() => new WotCapturedUriIdentityIndex(
             Enumerable.Repeat(identity, int.MaxValue), new(new(maxWork: 2))))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected bounded enumeration.");
         await Assert.That(captureFailure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
 
-        var lookupBudget = new FederationReadBudget(new(maxWork: 3));
+        var lookupBudget = new FederationReadBudget(new(maxWork: 3 + uriWork));
         lookupBudget.ChargeWork();
         await Assert.That(ReferenceEquals(index.Resolve(identity.Uri, lookupBudget), identity.Target)).IsTrue();
-        await Assert.That(lookupBudget.Work).IsEqualTo(3);
-        var exhausted = new FederationReadBudget(new(maxWork: 2));
+        await Assert.That(lookupBudget.Work).IsEqualTo(3 + uriWork);
+        var exhausted = new FederationReadBudget(new(maxWork: 2 + uriWork));
         exhausted.ChargeWork();
         var lookupFailure = await Assert.That(() => index.Resolve(identity.Uri, exhausted))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected a shared traversal limit.");
         await Assert.That(lookupFailure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(source.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CapturedExactDocumentLookupDoesNotScanUnrelatedBasesOrUseAnotherSource()
+    {
+        var source = new Source();
+        var other = new Source();
+        var first = new WotCapturedResourceIdentity(source, "/thingmodelgroups/tenant", source.Collection,
+            source.Resource, "thingmodel", Source.Identity, "1.0.0");
+        var second = new WotCapturedResourceIdentity(source, "/thingmodelgroups/tenant", source.Collection,
+            source.Resource, "thingmodel", Source.Identity, "2.0.0");
+        var unrelated = Enumerable.Range(0, 256).Select(index => new WotCapturedUriIdentity(
+            new Uri("https://example.test/unrelated/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            WotCapturedUriIdentityKind.DocumentBase, first));
+        var index = new WotCapturedUriIdentityIndex(unrelated.Append(
+            new(new("https://example.test/selected"), WotCapturedUriIdentityKind.DocumentBase, second)));
+        var xid = source.Resource + "/versions/2.0.0";
+        var budget = new FederationReadBudget(new(maxWork: 1L + 8L * xid.Length));
+        await Assert.That(index.GetExactDocumentVersion(source, xid, budget, CancellationToken.None)).IsEqualTo(second);
+        var missing = await Assert.That(() =>
+            index.GetExactDocumentVersion(other, xid, new FederationReadBudget(), CancellationToken.None))
+            .Throws<FederationException>();
+        await Assert.That(missing!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(source.Reads.Count + other.Reads.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CapturedUriLookupDoesNotScanUnrelatedIdentities()
+    {
+        var source = new Source();
+        var target = CapturedIdentity(source);
+        var unrelated = Enumerable.Range(0, 256).Select(index => new WotCapturedUriIdentity(
+            new Uri("https://example.test/unrelated/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            WotCapturedUriIdentityKind.DocumentView, target.Target));
+        var index = new WotCapturedUriIdentityIndex(unrelated.Append(target));
+        var lookupWork = 2L + target.Uri.OriginalString.Length;
+        var budget = new FederationReadBudget(new(maxWork: lookupWork));
+        await Assert.That(index.Resolve(target.Uri, budget)).IsEqualTo(target.Target);
+        await Assert.That(budget.Work).IsEqualTo(lookupWork);
+        var absent = new Uri("https://example.test/absent");
+        var missing = await Assert.That(() => index.Resolve(absent,
+            new(new(maxWork: 1L + absent.OriginalString.Length)))).Throws<FederationException>();
+        await Assert.That(missing!.Code).IsEqualTo(FederationErrorCode.NotFound);
         await Assert.That(source.Reads.Count).IsEqualTo(0);
     }
 
@@ -2590,7 +4301,7 @@ public class WotRegistryResolverTests
         var index = new WotCapturedUriIdentityIndex([CapturedIdentity(first), CapturedIdentity(second)]);
         var budget = new FederationReadBudget(limit switch
         {
-            0 => new(maxWork: 2),
+            0 => new(maxWork: 3L + Source.Identity.Length),
             1 => new(maxObjectBytes: 1),
             _ => new(maxJsonDepth: 1)
         });
@@ -2985,7 +4696,7 @@ public class WotRegistryResolverTests
         {
             0 => new FederationReadLimits(maxObjectBytes: bytes.Length + delta),
             1 => new FederationReadLimits(maxResultBytes: bytes.Length + delta),
-            2 => new FederationReadLimits(maxWork: 4 + delta),
+            2 => new FederationReadLimits(maxWork: LocalModelWork + delta),
             _ => new FederationReadLimits(maxJsonDepth: 2 + delta)
         };
         var budget = new FederationReadBudget(limits);
@@ -3001,7 +4712,7 @@ public class WotRegistryResolverTests
         {
             var result = await WotRegistryResolver.ResolveLocalAsync(containing, request, budget);
             await Assert.That(ReferenceEquals(result, containing)).IsTrue();
-            await Assert.That(budget.Work).IsEqualTo(4L);
+            await Assert.That(budget.Work).IsEqualTo(LocalModelWork);
         }
         await Assert.That(budget.Requests).IsEqualTo(0L);
         await Assert.That(budget.BytesRead).IsEqualTo(0L);
@@ -3013,7 +4724,7 @@ public class WotRegistryResolverTests
         var source = new Source { SecondBytes = LocalBytes("""{"model":"2.0.0"}""") };
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         var request = source.Request with { IsDocumentLocal = true };
-        var budget = new FederationReadBudget(new(maxWork: 4));
+        var budget = new FederationReadBudget(new(maxWork: LocalModelWork));
         var first = await WotRegistryResolver.ResolveLocalAsync(containing, request, budget);
         await Assert.That(ReferenceEquals(first, containing)).IsTrue();
         var failure = await Assert.That(async () =>
@@ -3061,6 +4772,9 @@ public class WotRegistryResolverTests
         }
     }
 
+    // Four JSON values plus the ordinal comparison of the authored and captured identities.
+    private static long LocalModelWork => 4L + 1 + 2L * Source.Identity.Length;
+
     private static byte[] LocalBytes(string? version) => Encoding.UTF8.GetBytes(
         "{\"id\":\"" + Source.Identity + "\"" + (version is null ? "" : ",\"version\":" + version) + "}");
 
@@ -3106,6 +4820,94 @@ public class WotRegistryResolverTests
         await Assert.That(source.Reads.Where(read => read.Operation == FederationOperation.Document)
             .Select(read => read.Target).SequenceEqual([source.Resource + "/versions/" + result.Version.VersionId])).IsTrue();
         await Assert.That(source.Reads.All(read => read.Target.StartsWith(source.Collection, StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MissingStickyMetadataDoesNotSelectAnUnpinnedVersion(bool description)
+    {
+        var source = new Source(description);
+        OmitStickyMetadata(source);
+
+        var failure = await FederationFailure(source, source.Request);
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(failure.Diagnostic).IsEqualTo("defaultversionsticky");
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MissingStickyMetadataPreservesFloorErrors(bool ambiguous)
+    {
+        var source = new Source();
+        OmitStickyMetadata(source);
+        var request = ambiguous ? source.Request with
+        {
+            Operator = WotReferenceOperator.ThingModelTypeLink,
+            ReferencingThingDescriptionModelVersion = "1.0.0",
+            ThingModelTypeLinkCount = 2,
+            AllThingModelTypeLinksHaveMinimumVersion = false
+        } : source.Request with { MinimumVersion = "not-a-version" };
+
+        var failure = await Assert.That(async () =>
+            await WotRegistryResolver.ResolveAsync(source, source.Collection, request)).Throws<RegistryException>()
+            ?? throw new InvalidOperationException("Expected a floor error.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo(ambiguous ? "ambiguous-floor" : "invalid-version");
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MissingStickyMetadataAllowsVersionAndDigestPins(bool digestPin)
+    {
+        var source = new Source { SecondBytes = Source.First };
+        OmitStickyMetadata(source);
+        var request = digestPin
+            ? source.Request with { DigestPin = Digest(Source.First), MinimumVersion = "not-a-version" }
+            : source.Request with { VersionIdPin = "1.0.0", MinimumVersion = "not-a-version" };
+
+        var result = await WotRegistryResolver.ResolveAsync(source, source.Collection, request);
+
+        await Assert.That(result.Version.VersionId).IsEqualTo(digestPin ? "2.0.0" : "1.0.0");
+        await Assert.That(result.Version.ContentDigest).IsEqualTo(Digest(Source.First));
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document))
+            .IsEqualTo(digestPin ? 2 : 1);
+    }
+
+    [Test]
+    [Arguments(null, "1.0.0")]
+    [Arguments("2.0.0", "2.0.0")]
+    public async Task MissingStickyMetadataAllowsCloudEventDefaultAndVersion(string? pin, string expected)
+    {
+        var source = new Source(true);
+        OmitStickyMetadata(source);
+        var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, pin));
+
+        var result = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection, query);
+
+        await Assert.That(result.Version.VersionId).IsEqualTo(expected);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        await Assert.That(source.Reads.Last(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/" + expected);
+    }
+
+    [Test]
+    public async Task MissingStickyMetadataPreservesConflictingPinError()
+    {
+        var source = new Source();
+        OmitStickyMetadata(source);
+
+        var failure = await Assert.That(async () => await WotRegistryResolver.ResolveAsync(source, source.Collection,
+            source.Request with { VersionIdPin = "1.0.0", DigestPin = Digest(Source.First) }))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a pin error.");
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-pin");
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
     }
 
     [Test]
@@ -3215,6 +5017,96 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("Standard", "Consortium", "Vendor", false, "assigned")]
+    [Arguments("Standard", null, "Vendor", false, null)]
+    [Arguments("Standard", null, "Vendor", true, "competitor")]
+    [Arguments("Vendor", null, "Community", true, "assigned")]
+    [Arguments("Community", null, "Future", true, "assigned")]
+    [Arguments("Experimental", null, "Future", false, null)]
+    [Arguments(null, null, "Experimental", false, "competitor")]
+    public async Task PreferredThingModelRanksTrustedWritersAndLeavesUnbrokenTiesAmbiguous(
+        string? maturity, string? standardsBody, string competitorMaturity, bool trustCanonical, string? winner)
+    {
+        const string canonical = "https://canonical.example/model";
+        var source = new Source();
+        var competitor = source.Collection + "/competitor";
+        var excluded = source.Collection + "/excluded";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["competitor"] = new JsonObject { ["xid"] = competitor };
+                metadata["entities"]!["excluded"] = new JsonObject { ["xid"] = excluded };
+            }
+            if (request.Target == source.Resource + "/meta" && metadata["entity"] is JsonObject assigned)
+            {
+                if (maturity is not null) { assigned["maturity"] = maturity; }
+                if (standardsBody is not null) { assigned["standardsbody"] = standardsBody; }
+            }
+            if (request.Target == competitor + "/meta")
+            {
+                metadata["entity"]!["maturity"] = competitorMaturity;
+                metadata["entity"]!["canonicalurl"] = canonical;
+            }
+        };
+        var canonicalChecks = 0;
+        ValueTask<WotResolvedDocument> Resolve() => WotRegistryResolver.ResolvePreferredThingModelAsync(source,
+            source.Collection, source.Request, (context, xid) => context == source.Context && xid != excluded,
+            url =>
+            {
+                canonicalChecks++;
+                return trustCanonical && url == canonical;
+            });
+        if (winner is null)
+        {
+            var failure = await Assert.That(async () => await Resolve()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
+            await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+        }
+        else
+        {
+            var expected = source.Collection + "/" + winner;
+            var resolved = await Resolve();
+            await Assert.That(resolved.ResourceXid).IsEqualTo(expected);
+            await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
+                .IsEqualTo(expected + "/versions/2.0.0");
+        }
+        await Assert.That(source.Reads.Any(read => read.Target.StartsWith(excluded, StringComparison.Ordinal))).IsFalse();
+        if (maturity is "Community" or "Vendor")
+        {
+            await Assert.That(canonicalChecks).IsEqualTo(0);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PreferredThingModelDoesNotFollowTrustedAliasToUntrustedWriter(bool allowAlias)
+    {
+        var source = new Source();
+        var untrusted = source.Collection + "/other";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/meta" && allowAlias)
+            {
+                metadata["entity"] = new JsonObject { ["xid"] = request.Target, ["xref"] = untrusted };
+            }
+            if (request.Target == untrusted + "/meta" || request.Target == source.Resource + "/meta" && !allowAlias)
+            {
+                metadata["entity"]!["maturity"] = "Standard";
+                metadata["entity"]!["standardsbody"] = "Claimed authority";
+            }
+        };
+        var failure = await Assert.That(async () => await WotRegistryResolver.ResolvePreferredThingModelAsync(
+            source, source.Collection, source.Request, (_, xid) => allowAlias && xid == source.Resource))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("not-found");
+        string[] expectedReads = allowAlias ? [source.Collection, source.Resource + "/meta"] : [source.Collection];
+        await Assert.That(source.Reads.Select(read => read.Target).Order(StringComparer.Ordinal)
+            .SequenceEqual(expectedReads.Order(StringComparer.Ordinal))).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task EmptyOrDifferentlyCasedIdentitiesAreNotFound(bool empty)
@@ -3269,6 +5161,66 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(false, "rank")]
+    [Arguments(false, "pin")]
+    [Arguments(false, "digest")]
+    [Arguments(true, "event")]
+    public async Task DeclaredExternalWoTVersionsCannotBeResolvedFromSubstitutedBytes(bool description, string selection)
+    {
+        var source = new Source(description);
+        var selected = description || selection == "digest" ? "1.0.0" : "2.0.0";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/versions")
+            {
+                var name = description ? "thingdescriptionurl" : "thingmodelurl";
+                metadata["entities"]![selected]![name] = "https://external.example/document";
+            }
+        };
+        var failure = selection == "event"
+            ? await CloudEventFailure(source)
+            : await FederationFailure(source, selection switch
+            {
+                "pin" => source.Request with { VersionIdPin = selected },
+                "digest" => source.Request with { DigestPin = Digest(Source.First) },
+                _ => source.Request
+            });
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(source.Reads.Where(request => request.Operation == FederationOperation.Document)
+            .Select(request => request.Target).SequenceEqual([source.Resource + "/versions/" + selected])).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WoTResolutionKeepsExternalFormObservedDuringDefaultIdentityLookup(bool selectDefault)
+    {
+        var source = new Source();
+        var defaultPath = source.Resource + "/versions/1.0.0";
+        const string externalUrl = "https://external.example/document";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == defaultPath)
+            {
+                metadata["entity"]!["thingmodelurl"] = externalUrl;
+            }
+        };
+        if (selectDefault)
+        {
+            var failure = await FederationFailure(source, source.Request with { VersionIdPin = "1.0.0" });
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var resolved = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+            await Assert.That(resolved.Version.VersionId).IsEqualTo("2.0.0");
+        }
+        await Assert.That(source.Reads.Where(request => request.Operation == FederationOperation.Document)
+            .Select(request => request.Target)
+            .SequenceEqual([selectDefault ? defaultPath : source.Resource + "/versions/2.0.0"])).IsTrue();
+    }
+
+    [Test]
     public async Task MetadataPolicyDenialCannotBecomeAScopedMiss()
     {
         var source = new Source();
@@ -3306,9 +5258,105 @@ public class WotRegistryResolverTests
                 }
             };
         }
-        var failure = await FederationFailure(source, source.Request);
-        await Assert.That(failure.Code).IsEqualTo(alias
-            ? FederationErrorCode.UnsupportedOperation : FederationErrorCode.InvalidPackage);
+        if (alias)
+        {
+            var failure = await Assert.That(async () =>
+                    await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request))
+                .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected no retrievable Resource.");
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo("not-found");
+        }
+        else
+        {
+            var failure = await FederationFailure(source, source.Request);
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(FederationErrorCode.NotFound, false, false)]
+    [Arguments(FederationErrorCode.PolicyDenied, false, false)]
+    [Arguments(FederationErrorCode.Unavailable, false, false)]
+    [Arguments(FederationErrorCode.LimitExceeded, false, false)]
+    [Arguments(FederationErrorCode.NotFound, true, false)]
+    [Arguments(FederationErrorCode.NotFound, false, true)]
+    [Arguments(FederationErrorCode.PolicyDenied, false, true)]
+    [Arguments(FederationErrorCode.Unavailable, false, true)]
+    [Arguments(FederationErrorCode.LimitExceeded, false, true)]
+    [Arguments(FederationErrorCode.NotFound, true, true)]
+    public async Task WoTLookupSkipsOnlyAnUnchangedMissingAliasTarget(
+        FederationErrorCode failureCode, bool changeContext, bool cloudEvent)
+    {
+        var source = new Source(cloudEvent);
+        var alias = source.Collection + "/alias";
+        var target = source.Collection + "/missing";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = alias };
+            }
+            if (request.Target == alias + "/meta") { metadata["entity"]!["xref"] = target; }
+            if (request.Target == target + "/meta")
+            {
+                if (changeContext) { source.Context = new("test", "urn:test:changed"); }
+                throw new FederationException(failureCode, "The alias target read failed.");
+            }
+        };
+        if (failureCode == FederationErrorCode.NotFound && !changeContext)
+        {
+            var result = cloudEvent
+                ? await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+                    WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity)))
+                : await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
+            await Assert.That(result.ResourceXid).IsEqualTo(source.Resource);
+            await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
+        }
+        else
+        {
+            var failure = cloudEvent ? await CloudEventFailure(source) : await FederationFailure(source, source.Request);
+            await Assert.That(failure.Code).IsEqualTo(changeContext
+                ? FederationErrorCode.InconsistentSnapshot : failureCode);
+            await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WoTLookupDoesNotSuppressCancellationWhenAnAliasTargetIsMissing(bool cloudEvent)
+    {
+        var source = new Source(cloudEvent);
+        var alias = source.Collection + "/alias";
+        var target = source.Collection + "/missing";
+        using var cancellation = new CancellationTokenSource();
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = alias };
+            }
+            if (request.Target == alias + "/meta") { metadata["entity"]!["xref"] = target; }
+            if (request.Target == target + "/meta")
+            {
+                cancellation.Cancel();
+                throw new FederationException(FederationErrorCode.NotFound, "Missing alias target.");
+            }
+        };
+        await Assert.That(async () =>
+        {
+            if (cloudEvent)
+            {
+                await WotRegistryResolver.AcquireCloudEventSourceAsync(source, source.Collection,
+                    WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity)),
+                    cancellationToken: cancellation.Token);
+            }
+            else
+            {
+                await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request,
+                    cancellationToken: cancellation.Token);
+            }
+        }).Throws<OperationCanceledException>();
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(0);
     }
 
@@ -3400,6 +5448,65 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("unchanged", true)]
+    [Arguments("unchanged", false)]
+    [Arguments("retargeted", false)]
+    [Arguments("target-default", false)]
+    [Arguments("target-missing", false)]
+    public async Task WoTAliasRechecksMutableSelectionAfterReadingTheDocument(string change, bool immutable)
+    {
+        var source = new Source();
+        if (immutable) { source.Context = new("test", "urn:test:authorized", "revision", true); }
+        var aliasXid = source.Collection + "/alias";
+        var targetXid = source.Collection + "/other";
+        var aliasMeta = aliasXid + "/meta";
+        var targetMeta = targetXid + "/meta";
+        var documentPath = targetXid + "/versions/1.0.0";
+        source.Change = (request, metadata) =>
+        {
+            var readDocument = source.Reads.Any(read => read.Operation == FederationOperation.Document);
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!.AsObject().Clear();
+                metadata["entities"]!["alias"] = new JsonObject { ["xid"] = aliasXid };
+            }
+            if (request.Target == aliasMeta)
+            {
+                metadata["entity"]!["xref"] = readDocument && change == "retargeted" ? source.Resource : targetXid;
+            }
+            if (request.Target == targetMeta && readDocument)
+            {
+                if (change == "target-missing")
+                {
+                    throw new FederationException(FederationErrorCode.NotFound, "The selected target disappeared.");
+                }
+                if (change == "target-default") { metadata["entity"]!["defaultversionid"] = "2.0.0"; }
+            }
+        };
+        var request = source.Request with { VersionIdPin = "1.0.0" };
+        if (change == "unchanged")
+        {
+            var resolved = await WotRegistryResolver.ResolveAsync(source, source.Collection, request);
+            await Assert.That(resolved.ResourceXid).IsEqualTo(aliasXid);
+            await Assert.That(resolved.DocumentResourceXid).IsEqualTo(targetXid);
+        }
+        else
+        {
+            var failure = await FederationFailure(source, request);
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            if (change == "target-missing")
+            {
+                await Assert.That((failure.InnerException as FederationException)?.Code).IsEqualTo(FederationErrorCode.NotFound);
+            }
+        }
+        await Assert.That(source.Reads.Where(read => read.Operation == FederationOperation.Document)
+            .Select(read => read.Target).SequenceEqual([documentPath])).IsTrue();
+        var afterDocument = source.Reads.SkipWhile(read => read.Operation != FederationOperation.Document).Skip(1);
+        await Assert.That(afterDocument.Select(read => read.Target)
+            .SequenceEqual(immutable ? [] : new[] { aliasMeta, targetMeta })).IsTrue();
+    }
+
+    [Test]
     [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]
@@ -3476,6 +5583,8 @@ public class WotRegistryResolverTests
         var failure = await FederationFailure(limited, limited.Request, budget);
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(objects ? budget.ObjectsRead : budget.Requests).IsEqualTo(4L);
+        await Assert.That(limited.Reads.Count).IsEqualTo(4);
+        await Assert.That(limited.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
     }
 
     [Test]
@@ -3586,6 +5695,15 @@ public class WotRegistryResolverTests
         await Assert.That(async () => await WotRegistryResolver.ResolveAsync(source, source.Collection, request, budget))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected an explicit source failure.");
 
+    private static void OmitStickyMetadata(Source source) =>
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/meta")
+            {
+                metadata["entity"]!.AsObject().Remove("defaultversionsticky");
+            }
+        };
+
     private static string Digest(byte[] bytes) => "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     private static RegistryModel LoadModel()
@@ -3647,7 +5765,7 @@ public class WotRegistryResolverTests
         var meta = Entity(resource + "/meta", idName, "assigned");
         meta["readonly"] = false;
         meta["defaultversionid"] = defaultVersionId;
-        meta["defaultversionsticky"] = false;
+        meta["defaultversionsticky"] = defaultVersionId == "1.0.0";
         var metaReference = Put("meta.json", new JsonObject { ["kind"] = "meta", ["entity"] = meta });
         var resourceReference = Put("resource.json", new JsonObject
         {

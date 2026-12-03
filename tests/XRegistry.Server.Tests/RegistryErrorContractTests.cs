@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using static XRegistry.Server.Tests.EngineTests;
@@ -62,11 +63,11 @@ public class RegistryErrorContractTests
             await Send(engine, RegistryAction.Read, "/", null, new KeyValuePair<string, string?>("inline", expression)));
 
         await AssertDiagnostic(failure, "bad_inline", "/", detail,
-            JsonSerializer.Serialize(new Dictionary<string, string>
+            new JsonObject
             {
                 ["value"] = expression,
                 ["error_detail"] = detail.TrimEnd('.')
-            }));
+            }.ToJsonString());
     }
 
     [Test]

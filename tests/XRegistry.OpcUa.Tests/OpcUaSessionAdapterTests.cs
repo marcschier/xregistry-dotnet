@@ -1402,6 +1402,110 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    [Arguments("ok")]
+    [Arguments("sign-only")]
+    [Arguments("other-application")]
+    [Arguments("decoy-only")]
+    [Arguments("session-changed")]
+    [Arguments("bad-call")]
+    [Arguments("qualified-good-call")]
+    public async Task DeploymentUsesQualifiedComponentsOnTheVerifiedEncryptedSession(string scenario)
+    {
+        const string application = "urn:test:verified";
+        const ushort qualified = 2;
+        var (adapter, proxy) = CreateAdapter();
+        proxy.Endpoint = new EndpointDescription
+        {
+            SecurityMode = scenario == "sign-only" ? MessageSecurityMode.Sign : MessageSecurityMode.SignAndEncrypt,
+            Server = new ApplicationDescription { ApplicationUri = scenario == "other-application" ? "urn:test:other" : application }
+        };
+        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:test:registry", OpcUaDeploymentRequest.NamespaceUri];
+        var root = new NodeId("Registry", 1);
+        var component = new NodeId("deployment", qualified);
+        var type = new NodeId("deployment-type", qualified);
+        var method = new NodeId("deployment-commit", qualified);
+        proxy.BrowseResultFactory = browse =>
+        {
+            if (browse.NodeId == root)
+            {
+                proxy.ReadValue = new Variant(new QualifiedName("FederationDeploymentType", qualified));
+                var match = new ReferenceDescription
+                {
+                    BrowseName = new QualifiedName("Deployment", qualified), NodeClass = NodeClass.Object,
+                    NodeId = new ExpandedNodeId(component), TypeDefinition = new ExpandedNodeId(type)
+                };
+                var decoy = new ReferenceDescription
+                {
+                    BrowseName = new QualifiedName("Deployment", 1), NodeClass = NodeClass.Object,
+                    NodeId = new ExpandedNodeId(new NodeId("decoy", 1))
+                };
+                return new BrowseResult { References = scenario == "decoy-only" ? [decoy] : [decoy, match] };
+            }
+            if (browse.NodeId == type && browse.BrowseDirection == BrowseDirection.Inverse &&
+                browse.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
+            {
+                return new BrowseResult { References = [new ReferenceDescription
+                {
+                    NodeClass = NodeClass.ObjectType, NodeId = new ExpandedNodeId(ObjectTypeIds.BaseObjectType)
+                }] };
+            }
+            if (browse.NodeId == component && browse.ReferenceTypeId == ReferenceTypeIds.HasComponent)
+            {
+                return new BrowseResult { References = [new ReferenceDescription
+                {
+                    BrowseName = new QualifiedName("Commit", qualified), NodeClass = NodeClass.Method, NodeId = new ExpandedNodeId(method)
+                }] };
+            }
+            throw new InvalidDataException("Unexpected OPC UA deployment browse.");
+        };
+        var target = RegistryPath.Parse("/gs/g/rs/r/versions/v1");
+        var stage = new HttpsDeploymentReply.Stage("stage", target, DeploymentMode.Create, null, 0, 1, DateTimeOffset.UtcNow);
+        var request = new DeploymentRequest.Commit(stage.Id, "opaque", RegistryJson.Parse("{}").RootElement);
+        var output = OpcUaDeploymentReply.Encode(new HttpsDeploymentReply.Committed(true, target, 1, null), new());
+        proxy.MethodOutputs = _ => [new Variant(StatusCodes.Good), new Variant(output.Result)];
+        if (scenario == "bad-call") { proxy.CallStatus = StatusCodes.BadUserAccessDenied; }
+        if (scenario == "qualified-good-call") { proxy.CallStatus = StatusCodes.GoodClamped; }
+        var recorded = 0;
+        ValueTask<HttpsDeploymentReply> Send() => adapter.CallDeploymentAsync(root, proxy.SessionId, application, request, new(), 1, stage, _ =>
+        {
+            if (proxy.MethodCalls.Count != 0) { throw new InvalidOperationException("The Call preceded the journal callback."); }
+            recorded++;
+            if (scenario == "session-changed") { proxy.SessionId = new NodeId("replacement", 0); }
+            return ValueTask.CompletedTask;
+        }, CancellationToken.None);
+        if (scenario == "ok")
+        {
+            await Assert.That(await Send() is HttpsDeploymentReply.Committed { Created: true, Epoch: 1 }).IsTrue();
+        }
+        else if (scenario is "bad-call" or "qualified-good-call")
+        {
+            var failure = await Assert.That(async () => await Send()).Throws<NativeDeploymentCommitUnknownException>();
+            await Assert.That(failure!.Stage.Id).IsEqualTo(stage.Id);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Send()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(scenario switch
+            {
+                "decoy-only" => FederationErrorCode.NotFound,
+                "session-changed" => FederationErrorCode.Unavailable,
+                _ => FederationErrorCode.PolicyDenied
+            });
+        }
+        await Assert.That(recorded).IsEqualTo(scenario is "ok" or "bad-call" or "qualified-good-call" or "session-changed" ? 1 : 0);
+        if (scenario is "ok" or "bad-call" or "qualified-good-call")
+        {
+            var call = proxy.MethodCalls.Single();
+            await Assert.That(call.ObjectId).IsEqualTo(component);
+            await Assert.That(call.MethodId).IsEqualTo(method);
+        }
+        else
+        {
+            await Assert.That(proxy.MethodCalls.Count).IsEqualTo(0);
+        }
+    }
+
+    [Test]
     public async Task NamedRegistryMutationRefreshesNamespaceMappingBeforeReconnectionCall()
     {
         var (adapter, proxy) = CreateAdapter();
@@ -2614,6 +2718,107 @@ public class OpcUaSessionAdapterTests
             }
         }
     }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BrowseRetainsVariableReferenceAndTypeDefinition(bool omitReferenceType)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        proxy.BrowseResultFactory = _ => new BrowseResult
+        {
+            References = [new ReferenceDescription
+            {
+                NodeId = new ExpandedNodeId(new NodeId("variable", 1)),
+                BrowseName = new QualifiedName("SpecVersion", 1),
+                NodeClass = NodeClass.Variable,
+                ReferenceTypeId = omitReferenceType ? NodeId.Null : ReferenceTypeIds.HasProperty,
+                TypeDefinition = new ExpandedNodeId(VariableTypeIds.PropertyType)
+            }]
+        };
+
+        var page = await adapter.BrowseAsync(new NodeId("Registry", 1), CancellationToken.None);
+
+        await Assert.That(page.References.Count).IsEqualTo(1);
+        await Assert.That(page.References[0].ReferenceType)
+            .IsEqualTo(omitReferenceType ? (NodeId?)null : ReferenceTypeIds.HasProperty);
+        await Assert.That(page.References[0].TypeDefinition).IsEqualTo((NodeId?)VariableTypeIds.PropertyType);
+        await Assert.That(proxy.BrowseRequests.Single().ReferenceTypeId)
+            .IsEqualTo(ReferenceTypeIds.HierarchicalReferences);
+        await Assert.That(proxy.BrowseRequests.Single().ResultMask).IsEqualTo((uint)BrowseResultMask.All);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ReferenceTypeDiscoveryTraversesCompleteSubtypeChain(bool propertySubtype)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        var custom = new NodeId("Custom", 1);
+        var intermediate = new NodeId("Intermediate", 1);
+        proxy.BrowseResultFactory = request => new BrowseResult
+        {
+            References = request.NodeId == custom
+                ? [ReferenceTypeReference(intermediate)]
+                : request.NodeId == intermediate
+                    ? [ReferenceTypeReference(propertySubtype ? ReferenceTypeIds.HasProperty : ReferenceTypeIds.References)]
+                    : []
+        };
+
+        var result = await adapter.IsReferenceTypeOrSubtypeAsync(
+            custom, ReferenceTypeIds.HasProperty, CancellationToken.None);
+
+        await Assert.That(result).IsEqualTo(propertySubtype);
+        await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(propertySubtype ? 2 : 3);
+        await Assert.That(proxy.BrowseRequests.All(request =>
+            request.ReferenceTypeId == ReferenceTypeIds.HasSubtype &&
+            request.BrowseDirection == BrowseDirection.Inverse)).IsTrue();
+    }
+
+    [Test]
+    [Arguments("missing")]
+    [Arguments("competing")]
+    [Arguments("cycle")]
+    [Arguments("wrong-class")]
+    [Arguments("depth")]
+    public async Task ReferenceTypeDiscoveryRejectsIncompleteOrMalformedHierarchies(string shape)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        var custom = new NodeId("Custom0", 1);
+        var depth = 0;
+        proxy.BrowseResultFactory = _ => new BrowseResult
+        {
+            References = shape switch
+            {
+                "missing" => [],
+                "competing" => [ReferenceTypeReference(ReferenceTypeIds.HasProperty),
+                    ReferenceTypeReference(ReferenceTypeIds.HasComponent)],
+                "cycle" => [ReferenceTypeReference(custom)],
+                "wrong-class" => [new ReferenceDescription
+                {
+                    NodeId = new ExpandedNodeId(ReferenceTypeIds.HasProperty),
+                    NodeClass = NodeClass.ObjectType
+                }],
+                _ => [ReferenceTypeReference(new NodeId($"Custom{++depth}", 1))]
+            }
+        };
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsReferenceTypeOrSubtypeAsync(custom, ReferenceTypeIds.HasProperty, CancellationToken.None));
+
+        await Assert.That(error!.Code).IsEqualTo(shape == "depth"
+            ? FederationErrorCode.LimitExceeded : FederationErrorCode.InvalidPackage);
+        if (shape == "depth") await Assert.That(depth).IsEqualTo(32);
+    }
+
+    private static ReferenceDescription ReferenceTypeReference(NodeId node) => new()
+    {
+        NodeId = new ExpandedNodeId(node),
+        NodeClass = NodeClass.ReferenceType
+    };
 
     private static ReferenceDescription TypeReference(NodeId node) => new()
     {

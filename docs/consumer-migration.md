@@ -19,8 +19,31 @@ complete xRegistry conformance.
 | WoT Registry acquisition | `XRegistry.Federation.WotRegistryResolver.ResolveAsync` | Resolves a parsed, nonlocal reference within one authorized source and Group Resource collection. Requires a captured WoT model with supported profile controls, rejects competing Resources, and returns exact bytes with their computed SHA-256 digest, effective line and Registry origin. |
 | WoT containing-revision resolution | `XRegistry.Federation.WotRegistryResolver.ResolveLocalAsync` | Resolves a parsed local reference against an already acquired `WotResolvedDocument`. Uses its retained bytes and kind. SemVer floors check the authored version; incremental requirements check the captured revision number and line. It cannot select another Registry Version. |
 | WoT JSON Pointer selection | `XRegistry.Federation.WotRegistryResolver.SelectFragmentAsync` | Applies an RFC 6901 URI-fragment pointer to the acquired document after Version or local-revision selection. Returns the selected JSON value with the containing document's full-byte digest and origin. |
-| CloudEvents WoT source query | `XRegistry.Models.WotCloudEventSourceQuery.Parse` and `Encode` | Parses the raw query without `?` or a fragment and produces canonical standardized parameters from decoded values. Preserves uninterpreted additional query text when parsing. The caller validates the complete source URI-reference; this helper does not select a TD or establish a resolved view. |
+| CloudEvents WoT source | `XRegistry.Models.WotCloudEventSourceQuery.ParseSource` and `EncodeSource` | Reads or writes the standardized parameters in an absolute or relative source URI-reference. The encoder keeps the path, any additional query parameters, and the fragment as authored. Use `Parse` and `Encode` for raw queries. These helpers do not select a TD or establish a resolved view. |
+| CloudEvents WoT producer addressing | `XRegistry.Federation.WotRegistryResolver.PrepareCloudEventAddressAsync` | Creates `source` with the exact selected Version and checks that `subject` identifies a value in those bytes. Supply a publication Version that already contains the resolved Thing Description. The helper does not publish the view or determine the event payload contract. |
+| CloudEvents WoT structured JSON | `XRegistry.Federation.WotRegistryResolver.PrepareStructuredCloudEventAsync` | Prepares an `application/cloudevents+json` envelope with the checked address, a caller-assigned ID, and a versioned payload type. An optional `dataschema` must be an absolute URI. The helper does not fetch it or use it to assign the type. A null argument omits `data`; a JSON null document emits explicit null. |
+| CloudEvents WoT payload-contract revisions | `XRegistry.Models.RegistryDomainRules.FingerprintDescriptorWotPayloadContract` and `AssignDescriptorWotEventType` | Hash a JSON declaration of the payload contract, then reuse a known type or assign the next revision. Declare the envelope and members, including their types, optionality, and meaning. Leave out event values and Thing Description Versions. Append new fingerprints atomically before sending. |
+| CloudEvents WoT retained revisions | `XRegistry.Publication.Server.WotPayloadContractRevisionStore.AssignAsync` | Commits a new type revision before returning it, or returns the existing revision for the same declared contract. Reuse the same durable persistence for one publisher's namespace. Each type family can retain up to 2,048 revisions. If a commit outcome is unknown, repeat the same assignment to reconcile it before sending. |
+| CloudEvents WoT resolved-view publication | `XRegistry.Server.RegistryEngine.PublishResolvedWotDescriptionAsync` | Stores already resolved bytes in a new Thing Description Version using the Registry's configured profile. The same commit retains the Document, its WoT identity, media type, and format. Later writes cannot replace or remove the view, including through pruning. Bookkeeping edits remain available. Retain authored sources separately. |
+| WoT captured closure change detection | `XRegistry.Federation.WotRegistryResolver.FingerprintCapturedDependencyGraph` and `XRegistry.Server.RegistryEngine.PublishResolvedWotDescriptionIfChangedAsync` | Fingerprint the captured inputs, then pass the digest and resolved view bytes to the server. It compares both against the last producer publication, not the current Core default. Identical inputs return the retained Version; a change publishes a new one. Retry a concurrency conflict with a fresh stream. The fingerprint does not establish that the graph includes every composition input. |
+| WoT publication from a captured model | `XRegistry.Federation.WotRegistryResolver.PublishCapturedThingDescriptionAsync` | Derives and completes one Thing Description using the concrete Thing's absolute identifier, not the model's identifier. Pass whole-affordance pointers to omit declared optional affordances; leave those out of the completion data. The helper validates through the caller and publishes only when the view or closure changes. It supports the partial derivation subset and never fetches or rewrites source Documents. |
+
+If you supply an authored SemVer `version.instance` when completing a Thing
+Description, use a new value when the resolved view or captured closure changes.
+The publisher rejects reuse of an existing Version ID, even if only the closure
+changed. Existing event addresses still select the Version they name.
+With an Incremental Registry, the publisher uses that Registry's numeric
+revision allocator instead of assigning SemVer IDs.
+The captured-model publisher checks write access before deriving and validating
+the view. If access is withdrawn during validation, the Registry rejects publication.
+Cancellation stops waiting for validation. A late validation result cannot
+publish the view.
+If the destination model changes during validation, the publisher reports a
+concurrency conflict instead of writing or reusing a Version under the new model.
+Before reusing a Version, the server verifies its stored bytes. If they differ,
+it reports an integrity error without publishing a replacement.
 | CloudEvents WoT subject selection | `XRegistry.Federation.WotRegistryResolver.AcquireCloudEventSubjectAsync` | Selects the exact `wotversion` or captured Core default in one authorized TD Resource collection, then applies the subject pointer to that Version's Document bytes. The selected Version must contain the published resolved TD view; this method does not compose authored sources or resolve live dependencies. Both operations share one finite read budget. |
+| Structured CloudEvents input | `XRegistry.Federation.WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync` | Checks the CloudEvents version, ID, revisioned WoT type, source query, and subject pointer syntax before reading the caller-authorized Registry collection. It does not open the event's source URI or validate the payload contract. |
 | WoT incremental assignment calculation | `XRegistry.Models.WotIncrementalVersionAllocator.Assign` | Calculates a new integer revision from explicit durable high-water state. It does not publish, persist a counter, activate an incremental endpoint or implement compatibility-line selection. |
 | WoT incremental publication | `XRegistry.Models.WotRegistryProfiles.Compile(WotVersionProfile.Incremental)` with `RegistryEngine` | Provisions a separate fixed-profile model. Publication commits the counter with Documents, metadata and Core state; revision bytes and compatibility lines cannot change. |
 | Generic operation dispatch | `RegistryEngine.ExecuteAsync(RegistryOperation, RegistryOperationContext, CancellationToken)` in `XRegistry.Server` | The engine owns model, lifecycle, versions, validation and atomic change preparation. |
@@ -28,17 +51,19 @@ complete xRegistry conformance.
 | HTTP serving | `XRegistry.AspNetCore.MapXRegistry` | Maps a concrete `RegistryEngine`; it does not start or secure a host. |
 | Transactional persistence | Application-owned `IRegistryPersistence`, or `LocalRegistryPersistence` over `LocalFileStore` | Storage generations are not entity epochs or remote Registry revisions. |
 | Schema-source validation | `XRegistry.Validation` | Supported schema formats and policies, not OPC UA NodeSets/sessions/projection. |
-| API Registry and operation references | `XRegistry.Models` (`RegistryModelKind.Api`) and `XRegistry.Validation` (`ApiOperationReference`, `ApiOperationDocumentResolver`) | The model describes versioned API definitions. The parser accepts operation, service, interface, GraphQL and JSON Pointer selectors. Document resolution supports OpenAPI 3.0/3.1 and Swagger 2.0 JSON operations by `operationId` or JSON Pointer, OpenRPC 1.4 JSON methods by exact `name`, Avro Protocol 1.12.0 JSON messages by exact member name, assembled Smithy 2 JSON AST operations by absolute shape ID, gRPC Proto3 source methods by exact package-qualified service and RPC name, WSDL 1.1 XML operations by expanded port type QName and local operation name with explicitly resolved imports, and WSDL 2.0 operations by expanded interface/operation QNames with explicit imports/includes under the declared pattern policy. WSDL 1.1 overloads can use effective input/output names. JSON and WSDL selectors do not validate the full API document; other language resolvers remain unsupported. |
+| API Registry and operation references | `XRegistry.Models` (`RegistryModelKind.Api`), `XRegistry.Validation` (`ApiOperationReference`, `ApiOperationDocumentResolver`) and `XRegistry.Federation` (`ApiRegistryDocumentAcquirer`) | The parser accepts operation, service, interface, GraphQL and JSON Pointer selectors. The resolver supports OpenAPI 3.0/3.1 and Swagger 2.0, OpenRPC 1.4, Avro Protocol and IDL 1.12.0, assembled Smithy 2 JSON AST, gRPC Proto3 source and binary descriptor sets, WSDL 1.1/2.0, and bounded GraphQL September 2025 SDL and introspection. It selects declared and inherited methods in a subset of Thrift 0.25.0 and retains their native parameter and exception metadata. See [validation profiles](validation.md) for selectors, dependency policies, and unsupported constructs. Operation selection does not establish full API document validation. |
 | Federation read acquisition | `IFederationReadSource` / `HttpFederationReadSource` | A read-source seam, not a write dispatcher or immutable live snapshot. |
-| OPC UA access and federation reads | `XRegistry.Bindings.OpcUa` | Uses OPC UA Client Stack 2.0.1 to discover endpoints, apply caller policy, open a Session, remap the portable root through `NamespaceArray`, and verify Registry type and Core version. `OpcUaRegistryReadSource` maps Registry, Group, Resource, Meta, Version and collection views, and reads local FileType Documents or returns external-reference descriptors. `OpcUaRegistryWriter` updates Properties and calls Methods, including Resource Document replacement. Callers supply Group, Resource and ResourceVersions ObjectType mappings. Fake-Session tests cover reader, source and writer behavior; in-process server tests cover Session establishment, XREG-Events subscription management, writes, methods and document transfer. Two-server tests cover trusted external Resource and Version resolution. Core API views and NodeSet projection remain unimplemented. Endpoint security policy is caller-selected. Generic packages remain free of OPC UA types. |
+| OPC UA access and federation reads | `XRegistry.Bindings.OpcUa` | Uses OPC UA Client Stack 2.0.1 to discover endpoints, apply caller policy, open a Session, remap the portable root through `NamespaceArray` and verify Registry type and Core version. `OpcUaRegistryReadSource` maps Registry, Group, Resource, Meta, Version and collection views, and reads local FileType Documents or returns external-reference descriptors. `OpcUaRegistryWriter` updates Properties and calls Methods, including Resource Document replacement. Callers supply Group, Resource and ResourceVersions ObjectType mappings. Fake-Session tests cover reader, source and writer behavior. In-process server tests cover Session establishment, XREG-Events subscription management, writes, methods and document transfer. Two-server tests cover trusted external Resource and Version resolution. Core API views and NodeSet projection remain unimplemented. Optional typed native document methods and Session-bound native snapshots are also unimplemented. Endpoint security policy is caller-selected. Generic packages remain free of OPC UA types. |
 
 Draft-07 schema validation now ignores `$ref` sibling keywords, including
 `$id` and nested reference declarations. The referenced target still receives
 schema checks; ignored siblings remain unchanged in captured Document bytes.
 Modern dialects retain sibling validation. JSON Schema references decode
 fragments once before choosing pointer or anchor resolution, so encoded anchor
-names no longer enter the pointer path. Malformed URI spellings and invalid
-UTF-8 fail before acquisition; callbacks receive fragment-free references.
+names no longer enter the pointer path. Raw whitespace and backslashes fail
+before acquisition, as do malformed percent escapes and invalid UTF-8 in
+fragments. Callbacks receive fragment-free references. Generic authority
+validation and platform-dependent resolution remain unverified.
 
 Keywords absent from the selected JSON Schema dialect now remain annotation
 content instead of being interpreted under another draft's rules. Draft-07
@@ -312,15 +337,15 @@ invalid. These rules follow the
 and [Proto3](https://protobuf.dev/reference/protobuf/proto3-spec/#proto-file)
 file grammars and their package declarations. Package discovery consumes the
 same finite work budget as declaration validation.
-An explicit `packed` option requires a repeated numeric, boolean or enum field
-whether its value is `true` or `false`. Setting `packed=false` on a singular,
-string, bytes, message, map or oneof field therefore reports `Invalid` with
-`protobuf.packed`; omitting the option does not impose that restriction.
+Setting `packed=true` requires a repeated numeric, boolean or enum field.
+On other fields it reports `Invalid` with `protobuf.packed`. An explicit
+`packed=false` does not enable packed encoding and is accepted, as in protoc
+33.5.
 The [publisher's option guidance](https://protobuf.dev/programming-guides/proto3/#options)
 defines packed and unpacked encoding for repeated basic numeric fields.
-An explicit `lazy` or `unverified_lazy` option requires a resolved message-type field, whether
-its value is `true` or `false`. Scalar, enum and map fields report `Invalid`
-with `protobuf.lazy`; omitted options impose no such restriction. Imported
+Enabling `lazy` or `unverified_lazy` requires a resolved message-type field,
+including map fields represented as messages. Scalar and enum fields report
+`Invalid` with `protobuf.lazy` only when either option is `true`. Imported
 message fields retain their normal type-visibility checks. The publisher's
 descriptor schema defines these message-parsing hints. Each accepts a native
 boolean and may appear once per field; the two options remain independent.
@@ -409,8 +434,11 @@ a gRPC transport.
 The opt-in `BuiltInRegistryResourceValidator` also advertises this profile.
 Successful source checks produce `formatvalidated: true`; invalid source
 rejects publication without adding a Version or event. Compatibility retains
-the conservative exact-byte identity policy: changed source is unchecked in
-non-strict mode and rejected in strict mode, even when only whitespace changes.
+an exact-byte identity policy for source without imports: changed source is
+unchecked in non-strict mode and rejected in strict mode, even when only
+whitespace changes. When an ancestor is compared, identical source with imports
+is also unchecked because the adapter does not retain the imported content for
+each Version. The format check can still succeed using the caller's resolver.
 
 `ApiOperationDocumentResolver` accepts `gRPC/proto3` as UTF-8 `text/plain`.
 Its service locator selects an RPC declared in the entry source by exact
@@ -433,6 +461,111 @@ imports in dependency documents. Raw whitespace, controls and malformed percent
 escapes report `Invalid` with `dependency.uri`; valid percent-encoded paths remain
 available to the caller's authorization callback.
 
+`ApiOperationDocumentResolver` matches supported format identifiers without
+regard to case. Its capabilities list uses canonical spellings, while selectors
+and operation names retain their specified case sensitivity. Acquired API Version
+metadata keeps its authored format spelling.
+
+For `GraphQL/September2025`, the document validator checks a bounded SDL subset
+of schema, object, scalar, enum, input-object, interface and union definitions.
+Input objects are accepted in arguments and nested input fields, but not as
+output types. Interfaces and unions are output types. Union members must be
+defined objects. Interface implementations are checked for inherited
+interfaces, fields, argument types, output subtypes and field deprecation. The
+resolver selects an exact query, mutation or subscription root field from
+`text/plain` or `application/graphql` and returns its authored field definition,
+including any description, alongside its declared types and argument order in
+`GraphQlOperation`. Descriptions on supported definitions can use quoted or
+block strings. Scalar, list and input-object defaults are checked against their
+declared types. Cycles in input-object default expansion are rejected. Non-null
+custom-scalar values remain unsupported. The validator accepts `@deprecated`
+on fields, arguments, input fields and enum values. Non-null inputs require a
+default before they can be deprecated. Input objects marked `@oneOf` require
+nullable fields without defaults, and their object defaults must supply exactly
+one non-null field. Subscription selections retain
+`IsStreaming`. Declared text charsets use the runtime's strict decoder.
+Unavailable or ambiguous charsets do not produce a selection.
+For `GraphQLIntrospection/September2025`, the resolver selects an exact
+root field from a UTF-8 `application/json` response. It checks the schema
+inventory, including that every reported built-in scalar is referenced and
+every referenced scalar is declared. Root type metadata, when supplied, must
+describe the declared Object. It also checks type chains, interface
+implementation lists, and OneOf and deprecation constraints before selection.
+Standard introspection enum members and field arguments cannot be deprecated.
+It shares the SDL validator's
+checks for interface fields, input cycles, and default values. `FieldDefinition`
+retains the original introspection field JSON. Full SDL and custom scalar
+default coercion remain unsupported. See
+[the GraphQL policy](validation.md#graphql-sdl-validation-and-operation-selection).
+
+`ApiOperationReference.Parse` checks the URI-fragment syntax before decoding
+UTF-8 and JSON Pointer escapes. It rejects raw characters outside that syntax,
+malformed percent escapes and invalid UTF-8. For document-view references, it
+separates the Registry pointer at the first literal colon before decoding it.
+The pointer's `/apigroups/` prefix can itself be percent-encoded. Parsing does
+not resolve or authorize the referenced Registry entity. A non-document-view
+reference must start with an absolute URL or a Core Resource or Version XID;
+the parser preserves that prefix without decoding it.
+For an OpenAPI or Swagger operation without an `operationId`, use
+`ApiOperationReference.FormatJsonPointerReference` with the API entity
+reference and the decoded pointer tokens. It applies JSON Pointer escaping
+before URI encoding and does not retrieve the API Document.
+For a document-view reference, use `FormatDocumentViewJsonPointerReference`
+with the included API Resource or Version path. It encodes colons in entity
+identifiers, leaving the literal colon as the separator.
+For an `operations/<name>` selector, use `FormatNamedOperationReference`
+or `FormatDocumentViewNamedOperationReference`. Pass the original name,
+not a pre-encoded fragment.
+For a `services/<service>/operations/<operation>` selector, use
+`FormatServiceOperationReference` or `FormatDocumentViewServiceOperationReference`.
+For gRPC, pass the fully qualified service name without a leading dot when
+the `.proto` file declares a package.
+For WSDL, use `FormatInterfaceOperationReference` or
+`FormatDocumentViewInterfaceOperationReference`. Pass expanded XML names
+where the profile requires them. For a WSDL 1.1 overload, pass both input
+and output names, using `!` for an absent input or output.
+For GraphQL, use `FormatGraphQlFieldReference` or
+`FormatDocumentViewGraphQlFieldReference` with `query`, `mutation`, or
+`subscription` and the case-sensitive root field name.
+
+`ApiRegistryDocumentAcquirer.AcquireDocumentViewAsync` takes the decoded
+`RegistryEntityPointer` and a caller-authorized `CapturedRegistryReadSource`.
+The pointer must identify an included API Resource or exact Version in that
+capture. A Resource selects its recorded Core default, including one local
+same-type alias. An exact Version does not fall back. The result retains the
+associated Document, format, digest and source context for operation selection
+with `ApiOperationDocumentResolver`. A missing target or Document reports
+`not-found`. Document and navigation URLs are not followed. Pointer evaluation
+and acquisition use the supplied read budget and cancellation token. This path
+does not support live document-view sources or authorize API dependencies.
+For Thrift, pass the captured Document origin to `ResolveWithContentTypesAsync`
+and supply each authorized include's media type and effective retrieval URI.
+Nested includes and inherited method provenance then use the effective URI,
+not the original include request or the Registry Version path.
+
+For source-owned bytes, acquisition requires any supplied Document base and
+retrieval origin to be absolute. An invalid value rejects acquisition even
+when the other value is valid. If no base was supplied, a retained absolute
+origin can supply it.
+Acquisition checks the selected Version's `contenttype`, if present, before
+requesting the Document. The acquired Document's media type must be valid if
+supplied, even when the selected Version metadata omits `contenttype`.
+API acquisition checks the remaining object budget before requesting
+metadata or Document bytes and again before calling an external resolver.
+When an external descriptor supplies a size and digest, the declared size
+must fit the remaining read budget before the resolver is called. Returned
+bytes must fit the acquisition budget and match that size before the reader
+checks the resolver's reported origin or computes the digest.
+
+For a mutable source, `AcquireAsync` and `AcquireDefaultAsync` recheck the
+selected Version's metadata after reading the Document, whether the bytes
+come from the source or a caller-authorized resolver. Changed or unavailable
+metadata reports `InconsistentSnapshot`. Default acquisition also rechecks
+the Resource's default and any alias used to select it. If that metadata
+disappears or the selection changes, the reader reports `InconsistentSnapshot`
+without retrying or selecting another Version. Authorization denials remain
+denials. These checks do not provide an atomic snapshot.
+
 `ApiOperationDocumentResolver.Capabilities` advertises finite parser and retrieval
 budgets: 1 MiB per document, 4 MiB total, 100,000 parsed JSON values or source
 tokens, document nesting and reference-chain limits of 64, at most 32 external
@@ -444,6 +577,11 @@ reports `Denied`. A required dependency failure prevents selection even if an
 earlier method matched. Caller cancellation propagates; deadline expiry reports
 `Indeterminate`. Resolution never invokes an API.
 
+For reproducible resolution, publish references to explicit dependency versions.
+An API `versionid` identifies the entry Document. It does not freeze a document
+hosted outside the Registry or its unversioned dependencies. The dependency
+callback chooses the content returned for each reference.
+
 `WSDL/1.1` selection accepts `application/xml` and `text/xml`.
 The interface token uses `{namespace}local`, percent-encoded as URI-fragment
 data, not an XML prefix. An overloaded local operation name requires both
@@ -453,7 +591,12 @@ and its one-way, notification, request-response or solicit-response pattern.
 DTD processing is prohibited. WSDL imports resolve against each containing
 Document and inherited `xml:base` through the explicit dependency callback.
 Unavailable or denied imports prevent selection, and shared dependencies are
-acquired once. Imported schemas remain unvalidated schema data.
+acquired once. WSDL message parts must have distinct names within their
+message and any supplied `element` or `type` must be a QName. Selection does
+not resolve those QNames to schema declarations.
+For a two-way operation, a supplied `parameterOrder` must name distinct parts
+of its input or output message. The resolver preserves the authored order
+without inferring an RPC return value or validating the binding signature.
 See [the bounded WSDL policy](validation.md#wsdl-11-operation-selection).
 
 `WSDL/2.0` selection uses expanded interface and operation QNames.
@@ -503,15 +646,39 @@ fragments, XPath `xpointer()` expressions, other type systems,
 custom patterns and unimplemented XSD constructs remain unsupported; see
 [WSDL 2.0 selection](validation.md#wsdl-20-operation-selection).
 
-API dependency references reject raw whitespace and control characters before
-base-URI lookup or acquisition. The document portion also rejects malformed
-percent escapes and backslashes instead of letting `System.Uri` repair them.
+OpenAPI, Swagger and OpenRPC dependency references reject raw whitespace and
+control characters before base-URI lookup or acquisition. The document portion
+checks generic authority syntax and rejects malformed percent escapes and
+backslashes instead of letting `System.Uri` repair them.
+Explicit `http` and `https` references also require an authority with a
+nonempty host. A network-path reference inherits that requirement when its
+containing-document base uses either scheme.
+Fragments use RFC 3986 URI-fragment syntax and must decode once to valid JSON
+Pointers before the resolver requests an external document.
+Brackets, backslashes, additional `#` characters and non-ASCII characters
+must be percent-encoded. After the document portion and whitespace checks pass,
+dependency resolution reports `Invalid` with `dependency.pointer` for a
+malformed fragment. Declaration validation can reject the reference earlier.
 Valid network-path references such as `//other.example/shared.json` inherit the
 referring document's scheme; absolute paths such as `/shared.json` retain its
 origin. Both require a base URI and are never inferred to be filesystem URLs.
-Percent-encoded paths and UTF-8 JSON Pointer fragments retain their existing
-resolution behavior. The caller still owns acquisition policy; these syntax
-checks do not authorize a scheme or an origin.
+Without a base, either form reports `Indeterminate` with `dependency.base_uri`.
+Percent-encoded paths and percent-encoded UTF-8 JSON Pointer fragments retain
+their existing resolution behavior. After any required base is available, a
+valid document reference that `System.Uri` cannot represent or resolve reports
+`Indeterminate` with `dependency.unresolved` before acquisition. Fragment-only
+references select from the containing document without constructing a platform
+URI or acquiring another document. The callback receives the resolved,
+fragment-free document URI, including user information and any IPv6 zone carried
+through from the base. The caller owns acquisition policy. Syntax checks do not
+authorize a scheme, origin or credentials.
+Missing and denied dependency diagnostics omit the URI and the callback's
+denial message.
+
+For API metadata fields checked as URI references, explicit `http` and `https`
+schemes require an authority with a nonempty host. A scheme-relative metadata
+reference remains unresolved and uses generic URI-reference syntax. Admission
+does not derive its scheme or fetch its target.
 
 For OpenAPI JSON, the root `openapi` value must identify the selected `3.0` or
 `3.1` feature set with a numeric patch component. Patch numbers are not bounded
@@ -522,18 +689,22 @@ including when selection uses a JSON Pointer.
 Present HTTP `info` declarations must be objects with string `title` and
 `version` fields. Optional descriptions and Terms of Service are strings;
 OpenAPI 3.1 also checks `summary`. Contact declarations are objects with string
-`name`, `url` and `email` fields when present. License declarations require a
+`name`, `url` and `email` fields when present. Contact email must be a single
+mailbox address, not a display name with an address. License declarations require a
 string `name`, accept an optional string `url`, and in OpenAPI 3.1 accept a
-string `identifier` mutually exclusive with `url`. Older formats do not inherit
-these 3.1 fields. Contact and license addresses, and OpenAPI Terms of Service,
+string `identifier` mutually exclusive with `url`. The identifier must use
+SPDX expression syntax; the check does not consult the SPDX license or
+exception lists or resolve custom licenses. Info, Contact and License Objects
+permit only fields defined by the selected version and lowercase `x-`
+extensions. Contact and license addresses, and OpenAPI Terms of Service,
 receive URI-reference syntax checks; Swagger Terms of Service may remain prose.
-These checks precede selection and dependency acquisition. Empty strings,
-non-SemVer document versions and extension contents remain authored data.
+These checks precede selection and dependency acquisition. Empty titles and
+other valid metadata, including non-SemVer versions and extension values, are
+preserved as authored.
 Metadata addresses are not fetched or copied into the selected operation, and
 retrieved Path Item fragments do not become complete API documents subject to
 root Info admission. This is declaration admission, not complete document
-validation: required root `info` presence, email-address syntax and SPDX
-expression semantics remain unverified.
+validation: required root `info` presence remains unverified.
 OpenAPI and Swagger `paths` entries must start with `/`; `x-` entries are
 specification extensions. Operation-ID selection ignores extension payloads,
 including apparent operations or references inside them. Under `paths`, a JSON
@@ -552,8 +723,12 @@ declaration order does not permit a partial result or dependency acquisition.
 Literal path text remains case-sensitive, and concrete paths may coexist with
 templates. Distinct ambiguous hierarchies such as `/{entity}/me` and
 `/books/{id}` remain permitted; the resolver does not choose runtime URL
-matching precedence. This checks the Paths Object identity rule, not the
-complete path-template or parameter-declaration grammar.
+matching precedence. Swagger and OpenAPI require nonempty, balanced,
+non-nested expressions in path keys. Literal parts must use URI path
+characters and complete percent escapes; raw query and fragment delimiters
+are not part of a path. Percent-encoded braces remain literal, and extension
+keys and webhook names are not path templates. This does not establish
+complete path-template or parameter-declaration validation.
 Swagger 2.0 does not declare the same prohibition, so that format does not
 inherit this OpenAPI rule.
 HTTP method recognition also follows the selected format. OpenAPI 3.0 and 3.1
@@ -616,13 +791,16 @@ fields, not version-dependent Reference Object siblings. Checks apply to named
 traversal, retrieved Path Items, callback ancestors and the selected inline
 pointer path. OpenAPI 3.1 webhooks follow the same rules; root reusable Path
 Items receive metadata checks even when unused, without retrieving references.
-Unrelated operations retain pointer locality. Valid declarations remain
-unchanged, and pointers still do not traverse Path Item references. Swagger's
-non-native summary/description fields remain uninterpreted. These checks do
-not define precedence for fields duplicated across a Path Item reference.
+Checked Path Items accept only fields defined by the selected format and
+lowercase `x-` extensions. For example, Swagger does not define `summary`,
+`description`, `servers`, or `trace` on a Path Item. Unrelated paths retain
+pointer locality, and pointers still do not traverse Path Item references.
+These checks do not define precedence for fields duplicated across a Path
+Item reference.
 OpenAPI Request Body Objects require a `content` map; an empty map remains
 permitted. Optional `description` and `required` fields must be strings and
-booleans, respectively. Content entries receive the shared Media Type Object
+booleans, respectively. Other fields must be lowercase `x-` extensions.
+Content entries receive the shared Media Type Object
 and Example Object checks, including OpenAPI 3.1 boolean schemas. Reference
 Objects require string URI references; OpenAPI 3.1 checks optional string
 summary and description, while OpenAPI 3.0 ignores reference siblings.
@@ -634,12 +812,13 @@ prevent partial selection; unused reusable references remain inactive.
 OpenAPI 3.0 request bodies are interpreted for POST, PUT and PATCH. Bodies on
 GET, HEAD, DELETE, OPTIONS and TRACE are ignored without retrieval, including
 through referenced operations and callback ancestors. OpenAPI 3.1 permits
-request bodies on every supported method; Swagger's non-native `requestBody`
-field remains uninterpreted. Selection preserves authored declarations without
-injecting defaults or replacing references. These checks do not evaluate body
-schemas or send requests.
+request bodies on every supported method. Swagger rejects `requestBody` as
+an undeclared operation field; `x-requestBody` remains opaque. Selection
+preserves authored declarations without injecting defaults or replacing
+references. These checks do not evaluate body schemas or send requests.
 Request-body encoding entries receive Encoding Object checks only for
-multipart and `application/x-www-form-urlencoded` media. Active `contentType`
+multipart and `application/x-www-form-urlencoded` media. These objects
+accept only declared fields and lowercase `x-` extensions. Active `contentType`
 values require comma-separated media types or ranges; quoted parameter commas
 remain inside their media type. Serialization fields use query styles and
 boolean flags. OpenAPI 3.0 interprets those fields only for URL-encoded bodies;
@@ -679,11 +858,12 @@ Swagger operation and Path Item parameter lists now receive native Parameter
 declaration and bounded Reference Object checks. Parameters require a string
 name and one of the `query`, `header`, `path`, `formData` or `body` locations.
 Path parameters require `required: true`; body parameters require a Schema
-Object. Other locations use primitive or array types, with `file` permitted
-only in `formData`. Nested array items share the Swagger Header type and
-format checks. `multi` collection format and boolean `allowEmptyValue` are
-restricted to query or form parameters. Unlike OpenAPI, Swagger does not exempt
-the reserved header parameter names from validation.
+Object. Parameter Objects accept only fields declared for their location
+and lowercase `x-` extensions. Non-body parameters use primitive or array
+types, with `file` permitted only in `formData`. Nested array items share the
+Swagger Header type and format checks. `multi` collection format and boolean
+`allowEmptyValue` are restricted to query or form parameters. Unlike OpenAPI,
+Swagger does not exempt the reserved header parameter names from validation.
 Swagger parameter names and locations define uniqueness within each list,
 including resolved references. Operation declarations override inherited
 parameters with the same pair; empty lists do not remove inherited parameters.
@@ -716,8 +896,9 @@ Present operation `responses` declarations must be nonempty response maps.
 Keys are `default`, HTTP status codes from 100 through 599, or, for OpenAPI,
 the uppercase ranges `1XX` through `5XX`. Specification extensions remain
 opaque and do not satisfy the requirement for a response entry. Inline Response
-Objects require a string `description`; their format-specific structured fields
-must be objects. Empty descriptions, default-only maps and unregistered status
+Objects require a string `description` and accept only format-specific fields
+and lowercase `x-` extensions. Structured fields must be objects. Empty
+descriptions, default-only maps and unregistered status
 codes within the HTTP range remain permitted. Selection retains explicit codes
 and overlapping ranges without applying runtime precedence.
 Response Reference Objects require string URI references. OpenAPI 3.1 checks
@@ -739,8 +920,10 @@ Swagger response headers use native Header Objects rather than OpenAPI's
 `number`, `integer`, `boolean` or `array`; arrays require an Items Object,
 including nested arrays. Present `description` and `format` fields must be
 strings, and `collectionFormat` is limited to `csv`, `ssv`, `tsv` or `pipes`.
-Items receive the same type, format and collection checks. Unlike OpenAPI,
-Swagger does not exempt a header named `Content-Type` from these checks.
+Items receive the same type, format and collection checks. Header and nested
+Items Objects accept only declared fields and lowercase `x-` extensions.
+For example, `description` is a Header field but not an Items field. Unlike
+OpenAPI, Swagger does not exempt `Content-Type` from these checks.
 Inline headers, unused reusable responses and retrieved response or Path Item
 targets receive declaration checks. Selection preserves authored declarations
 without inserting defaults or acquiring extension values.
@@ -790,7 +973,9 @@ the default or nested array value that fails its type check. These checks reach
 unused reusable declarations and retrieved targets, while pointers retain
 operation locality. Selection neither inserts default values nor evaluates
 them against numeric bounds, patterns, enums or other constraints.
-OpenAPI response `content` entries must be Media Type Objects. Present `schema`
+OpenAPI response `content` entries must be Media Type Objects. Media Type and
+Example Objects accept only declared fields and lowercase `x-` extensions.
+Present `schema`
 values must be objects, with boolean schemas also permitted in OpenAPI 3.1.
 Present `examples` and `encoding` values must be objects; `example` accepts any
 JSON value but cannot coexist with `examples`, even when its value is null.
@@ -829,6 +1014,8 @@ Objects. Inline headers require exactly one `schema` or `content`; a content
 map contains one concrete media type and receives the shared Media Type Object
 checks. Schemas must be objects, with booleans also permitted in OpenAPI 3.1.
 Headers cannot declare `name`, `in`, `allowEmptyValue` or `allowReserved`.
+Header and Parameter Objects accept only declared fields and lowercase `x-`
+extensions; native ignored-header rules still apply.
 Present metadata receives its declared string or boolean type checks, and
 `style` permits only `simple`. Singular and plural examples are mutually
 exclusive; example declarations receive the shared Example Object checks.
@@ -843,9 +1030,11 @@ operations retain authored headers without injected defaults or resolved copies.
 These checks do not evaluate header schemas, serialize headers or compare
 example values with the selected serialization strategy.
 Response links and root reusable links require Link or Reference Objects.
-Response link names follow the component-name character rules. Inline links
-require exactly one string `operationId` or URI-reference `operationRef`;
-optional descriptions are strings and parameters are objects whose values
+Response link names follow the component-name character rules. OpenAPI 3.1
+requires exactly one string `operationId` or URI-reference `operationRef`;
+OpenAPI 3.0 permits neither, in which case there is no target to resolve.
+Link Objects accept only declared fields and lowercase `x-` extensions.
+Optional descriptions are strings and parameters are objects whose values
 remain arbitrary JSON. Request bodies also retain arbitrary JSON values.
 Present servers receive the same URL-template, variable and metadata checks
 as other Server Objects. Reference declarations require string URI references;
@@ -1006,11 +1195,138 @@ These checks do not retrieve credentials or authorize requests.
 For OpenAPI 3.1, an authored root `jsonSchemaDialect` must be a string
 containing a URI, not a relative URI reference. Invalid JSON types, relative
 values and malformed URI syntax report `Invalid document.schema_dialect` at
-`$/jsonSchemaDialect` before selection or dependency acquisition. Valid custom
-dialect URIs remain metadata and are not retrieved. An absent declaration does
-not add fields to the selected operation. This check neither evaluates schemas
-under that dialect nor changes a Schema Object's authored `$schema` override;
-complete API document validation remains unsupported.
+`$/jsonSchemaDialect` before selection or dependency acquisition. The same
+check applies to a reached dependency that declares an OpenAPI 3.1 version.
+When a reached description declares an OpenAPI or Swagger version alongside
+description-level fields, that version must match the selected profile.
+An entry or reached description cannot declare both `openapi` and `swagger`.
+An unversioned fragment uses the OpenAPI base dialect unless its Schema Object
+declares `$schema`; a fragment's `jsonSchemaDialect` does not set the default.
+Valid custom dialect URIs remain metadata and are not retrieved. HTTP and HTTPS dialect
+URIs require an authority with a nonempty host. An absent declaration does not
+add fields to the selected operation. This check neither evaluates schemas
+under that dialect nor changes a Schema Object's authored `$schema` override.
+Reached HTTP Schema Objects also reject a malformed `$schema` in OpenAPI 3.1
+or a `$schema` declaration in a concrete OpenAPI 3.0 or Swagger 2.0 Schema
+Object. These checks also apply to reusable schema declarations without
+following references from unused schemas. For reached or reusable OpenAPI 3.1
+Schema Objects using the OAS base or JSON Schema 2020-12 dialect, the selector
+allows a nested `$schema` only where a valid `$id` identifies an embedded
+resource. It also checks URI-reference syntax for `$ref`, `$dynamicRef`, and
+`$id` at declared schema positions. An `$id` cannot include a nonempty fragment.
+`$anchor` and `$dynamicAnchor` must be valid JSON Schema 2020-12 plain names.
+Both keywords share one name space within the reached schema resource.
+An embedded resource starts a separate scope; `$id: "#"` does not.
+Reference fragments must decode as UTF-8; JSON Pointer fragments must also
+use valid tilde escapes after one percent-decoding pass.
+The same traversal checks `type`, `required`, and `dependentRequired`,
+numeric constraints, and the declared types of standard annotations without
+evaluating them against an instance.
+Under the OAS base dialect it also checks `discriminator`, `xml`, and
+`externalDocs` annotations without fetching their targets.
+The selector follows subschema keywords, not examples or extension fields.
+It checks the reserved `dependencies` forms as schema positions or lists of
+distinct property names.
+It checks the reserved `$recursiveAnchor` and `$recursiveRef` spellings
+without evaluating them. A root `$vocabulary` declaration must map absolute
+URIs to booleans; it does not activate or fetch vocabularies.
+Within a schema resource with an explicit `$id`, fragment-only `$ref` and
+`$dynamicRef` plain names must identify a declared anchor in that resource,
+and JSON Pointers must reach an object or boolean at a declared schema position
+in that resource. Objects in examples and extension fields are not schema targets.
+Without an explicit `$id`, fragment-only JSON Pointers are checked against
+the containing Document, including an acquired unversioned response fragment.
+Pointers within the selected operation's attached schema must likewise
+identify declared schema positions.
+In a versioned OpenAPI Document, pointers under
+`/components/schemas/` must identify a component or a declared subschema, not
+example or extension data. Checks start at the owning component's root so
+nested targets retain its dialect and `$id` scope.
+The selector follows references to other components without revisiting cycles.
+It also checks an absolute reference's fragment when its URI matches a
+reached resource's `$id` in the same traversal. Resource identity uses the
+same URI comparison rules as standalone JSON Schema validation; equivalent
+IDs cannot identify two reached resources. Schema components in the entry
+Document share one resource index, including their embedded resources. Schemas
+reached from an operation in that Document can use those indexed IDs.
+The same index includes schemas reached in already acquired dependencies.
+An earlier reference is checked when a later reached schema declares the
+referenced ID. A duplicate ID in different Documents is rejected even when
+both declarations occupy the same JSON Pointer in their own Document.
+Relative IDs and references use the
+nearest explicit HTTP or HTTPS resource base, or the containing Document's
+effective retrieval URI when there is no explicit `$id`. Unknown identifiers
+are not fetched. A JSON Pointer reference naming the containing Document's
+retrieval URI also checks the target in that Document when no reached
+schema resource has that ID. In the entry Document and in an already acquired
+versioned OpenAPI Document, pointers into `/components/schemas/` must still
+target a declared schema position.
+For `$dynamicRef`, these checks establish only the initial target. The
+selector does not resolve document-wide plain names, evaluate dynamic scope,
+retrieve external schema targets, or interpret core keywords under unknown
+dialects.
+To acquire OpenAPI 3.1 schema dependencies explicitly, use
+`ResolveWithOpenApi31SchemasAsync` with a caller-provided content resolver.
+The resolver receives Document URIs without fragments. The selector checks
+anchor and pointer targets, uses effective retrieval URIs for relative
+references, and applies the same operation deadline and dependency budget.
+A dependency whose URI cannot be represented without rewriting an escaped
+dot segment is not sent to the callback. Dependency URIs with user information
+and relative HTTP authority references without a host are not dispatched.
+In an acquired schema dependency, a JSON Pointer must target a declared
+schema position, not an object in example or extension data. A reference
+to a reached resource with an unrecognized dialect reports `Unsupported`
+without reacquiring that resource or interpreting its keywords.
+This also applies to an opaque schema attached to the selected operation or
+referenced by it, including schemas that inherit `jsonSchemaDialect`. An
+unused opaque subschema does not prevent resolution. Ordinary operation
+selection can retain these schemas without interpreting their dialect.
+This opt-in path does not fetch dialect URIs, evaluate instances or dynamic
+scope, or validate an entire external OpenAPI description. In an acquired
+OpenAPI description it validates the schema components and supports pointers
+under `/components/schemas/`, not pointers into other parts of the description.
+For the two legacy formats, nonempty schema reference fragments must decode
+to JSON Pointers even when the target is not retrieved. The selector ignores siblings of `$ref`
+and checks bounded, fragment-only chains from reached declarations, including
+references within an already acquired Response or Parameter document. It
+traverses the formats' schema-valued keywords, accepts structural recursion,
+and does not interpret examples or extension fields as schemas. Ordinary
+operation resolution does not retrieve external schemas. To check reached
+external schemas in OpenAPI 3.0 or Swagger 2.0, use
+`ResolveWithLegacySchemasAsync` and supply the content-aware dependency
+callback. It uses each document's effective retrieval URI as its base and
+shares the operation's limits. Denied or missing dependencies are reported.
+An absolute self-reference to that effective URI uses the retained Document
+instead of calling the resolver again. Within a content-aware resolution,
+an effective Document URI cannot also be returned as an alias for a different
+URI. The resolver reports `dependency.inconsistent` in either discovery order.
+An OpenAPI, Swagger, or OpenRPC entry document and each dependency returned
+by the content-aware callback must declare a well-formed media type. Parameter
+names cannot repeat, regardless of case. The resolver rejects these errors
+before parsing the bytes.
+This opt-in path also checks the allowed Schema Object keywords and their
+basic value shapes for the selected format. For example, Swagger 2.0
+allows a list of types, but OpenAPI 3.0 requires a single type. JSON Schema
+keywords outside the selected dialect, such as `$defs`, are rejected.
+Swagger 2.0 allows `type: file` at the response schema root, including a root
+reached through a reference, but not in a type list, a subschema, or a body schema.
+Defaults must match the type declared in the same Schema Object. OpenAPI 3.0
+honors explicit nullability, while Swagger 2.0 accepts a match against any member
+of a type list. An OpenAPI 3.0 schema cannot be both read-only and write-only.
+Swagger 2.0 exclusive-bound flags require the corresponding bound.
+The Swagger 2.0 check requires a declaration in `properties` and an entry in
+`required`. The schema and its resolved `allOf` members can supply these
+separately. The OpenAPI 3.0 check requires a string property name and mapping values
+that are schema component names or URI references.
+The resolver does not follow discriminator mapping targets.
+The opt-in check validates XML Object fields, rejects `wrapped` when a
+schema's declared types exclude arrays, and requires an absolute namespace
+URI in OpenAPI 3.0. Swagger 2.0 enums must contain distinct JSON
+values; object member order and numeric spelling do not make values distinct.
+Schema `externalDocs` requires a URL. OpenAPI 3.0 accepts relative references,
+but Swagger 2.0 requires an absolute URI. Documentation is not fetched.
+The resolver never fetches a dialect URI and does not establish complete
+schema compatibility, instance validity, or API document validity.
 Root and reached HTTP operation `externalDocs` values must be objects with a
 string `url` and, when present, a string `description`. An External
 Documentation Object is not a Reference Object: a `$ref` alone cannot replace
@@ -1020,9 +1336,10 @@ before named or pointer selection; operation checks retain the traversal
 boundaries above. These checks do not resolve documentation addresses.
 Root HTTP `tags` declarations are optional arrays of Tag Objects with required
 string names and optional string descriptions and External Documentation
-Objects. Names must be unique by ordinal comparison; an empty name is still a
-string and cannot appear twice. These root checks precede selection and
-dependency retrieval. Operation tag lists remain separate: repeated names are
+Objects. Tag and External Documentation Objects accept only declared fields
+and lowercase `x-` extensions. Tag names must be unique by ordinal comparison;
+an empty name is still a string and cannot appear twice. These checks precede
+selection and dependency retrieval. Operation tag lists remain separate: repeated names are
 permitted, and a name used by an operation need not have a root declaration.
 Selection preserves operation tags without adding root metadata or fetching
 tag documentation; extension contents remain opaque.
@@ -1047,11 +1364,15 @@ unused. Types follow the selected format: Swagger supports `basic`, `apiKey`
 and `oauth2`; OpenAPI supports `apiKey`, `http`, `oauth2` and `openIdConnect`,
 with `mutualTLS` added in 3.1. Optional descriptions must be strings. API keys
 require string names and format-specific locations; HTTP schemes require a
-string scheme, with string `bearerFormat` when present for case-insensitive
-`bearer`. OpenID discovery addresses must be strings, not retrieval requests.
+string scheme. Only case-insensitive `bearer` permits the string
+`bearerFormat`. Security Scheme Objects accept only fields declared for their
+type and lowercase `x-` extensions. OpenID discovery addresses must be
+strings, not retrieval requests.
 Swagger OAuth declarations require a recognized flow, its required URL fields
-and a scopes object. OpenAPI OAuth declarations require a flows object; known
-flow entries must be objects with their required URL fields and scopes.
+and a scopes object. OpenAPI OAuth declarations require a flows object with
+declared flow names or lowercase `x-` extensions. Named flow entries must be
+objects with their required URL fields and scopes.
+Each flow accepts only its own declared fields and lowercase `x-` extensions.
 Scope descriptions are strings; Swagger scopes retain opaque `x-` extensions,
 whereas OpenAPI scopes treat every key as a scope name. Empty flow and scope
 maps remain permitted. OpenAPI Reference Objects are not resolved by this
@@ -1110,13 +1431,16 @@ not reject an otherwise valid declaration for violating them.
 Checks follow named traversal through references, callbacks and 3.1 webhooks.
 Pointers check only their containing Path Items, callback ancestors and selected
 operation, in addition to root declarations. Empty server arrays, duplicate enum
-values and opaque extensions remain authored data. Selection neither substitutes
+values and opaque extensions remain authored data. Server and Server Variable
+Objects reject undeclared fields other than lowercase `x-` extensions.
+Selection neither substitutes
 server variables nor copies inherited servers into operations, and server
 addresses are never sent to the dependency resolver. Swagger does not inherit
 OpenAPI's `servers` field.
 Server URL templates require balanced, non-nested braces and an exact variable
 declaration for every placeholder. Admission substitutes declared defaults once
 and checks URI-reference syntax without normalizing or returning the result.
+An expanded HTTP or HTTPS address requires an authority with a nonempty host.
 Default values are literal substitutions, not templates to expand recursively;
 unused variable defaults need not form URLs. Repeated placeholders and encoded
 braces remain distinct. The expanded value is limited to 32,768 characters,
@@ -1157,10 +1481,14 @@ declarations, runtime values and the resulting callback URL are not evaluated.
 An `x-` key within a Callback Object is an extension and is not
 searched, whereas an `x-` name in the operation's `callbacks` map names a callback.
 Unused callback definitions in `components` are not operation occurrences.
+Their references, expression keys and immediate Path Item declarations are
+checked without fetching targets or traversing unused operations.
 Repeated use of a callback definition creates separate occurrences; duplicate
 matching IDs are ambiguous.
 
 Callback operation traversal and each reference chain permit at most 64 edges.
+Before following a Callback reference, OpenAPI 3.1 checks that any `summary`
+or `description` is a string. OpenAPI 3.0 ignores those reference siblings.
 Cycles, excessive depth and exhausted cumulative work report `Indeterminate`
 instead of returning an earlier partial match. Missing or policy-denied callback
 dependencies prevent selection. Inline nested methods can be selected with
@@ -1168,7 +1496,9 @@ dependencies prevent selection. Inline nested methods can be selected with
 webhook pointer; each further callback adds another four tokens. Percent-encode
 URI-fragment data before use, including braces and `#`, and escape `/` and `~`
 inside pointer tokens. Pointers never cross a Callback, Path Item or operation
-reference. Swagger does not interpret callback-shaped data as OpenAPI operations.
+reference. Reached Operation Objects accept only fields defined by the
+selected format and lowercase `x-` extensions. Swagger does not interpret
+callback-shaped extension data as OpenAPI operations.
 Pointers can also select inline reusable definitions:
 `/components/pathItems/{name}/{method}` in OpenAPI 3.1, and
 `/components/callbacks/{name}/{expression}/{method}` in OpenAPI 3.0 and 3.1.
@@ -1176,12 +1506,18 @@ These methods can contain further inline callbacks. A pointer selects the
 specified definition even if it is unused; operation-ID lookup still searches
 only API occurrences reachable through paths, webhooks and callbacks. Reusable
 definitions do not add candidates merely by existing in `components`.
-Full OpenAPI validation and YAML parsing remain unsupported.
+Operation selection accepts YAML for the supported OpenAPI and Swagger profiles.
+The YAML reader detects UTF-8, UTF-16, and UTF-32 from the byte-order mark
+or the initial bytes and rejects malformed Unicode before parsing.
+It does not establish full OpenAPI document validation or Schema Object dialect
+compatibility.
 
 OpenAPI component containers are checked before named or pointer selection.
 A present `components` value must be an object; its standard collections must
-be object maps with ASCII letter/digit/dot/hyphen/underscore names. Entries must
-be objects, except that OpenAPI 3.1 `schemas` also permits booleans. The 3.1
+be object maps with ASCII letter/digit/dot/hyphen/underscore names. The outer
+object permits only collections defined by the selected version and `x-`
+extensions. Entries must be objects, except that OpenAPI 3.1 `schemas` also
+permits booleans. The 3.1
 `pathItems` collection follows the same map/name rules. Malformed containers
 cannot produce an earlier partial match or dispatch dependency retrieval.
 This follows the Components Object declarations in
@@ -1198,31 +1534,46 @@ inactive under the same parsing budgets. This follows the reusable declarations
 in the [Swagger 2.0 specification](https://swagger.io/specification/v2/);
 full Swagger document and schema validation remains unsupported.
 
-For `OpenRPC/1.4`, selection checks every resolved Method Object before returning
-a match. Each method requires a `params` array, including notifications with no
-parameters. An omitted `result` remains absent; the resolver does not invent a
-response descriptor. `paramStructure`, when supplied, must be `by-name`,
-`by-position` or `either`. Method and content-descriptor annotations have their
-declared string or boolean types.
+For `OpenRPC/1.4`, the root `openrpc` value must be a semantic version with
+major and minor components `1.4`. Valid prerelease and build identifiers are
+accepted. The same version check applies to a reached document that declares
+`openrpc` alongside `methods` or `components`. Unversioned fragments remain
+eligible. The [OpenRPC 1.4.1 schema](https://raw.githubusercontent.com/open-rpc/spec/v1.4.1/spec/1.4/schema.json)
+uses a pattern that admits patch numbers with leading zeroes and rejects those
+identifiers. Selection follows the specification's
+[semantic-version rule](https://spec.open-rpc.org/#versions), not that pattern.
 
-Method names are case-sensitive and must be unique across the resolved
-`methods` array. A duplicate requested name reports `Ambiguous`; duplicates
-of other names report `Invalid`, even when the requested method exists or is
-absent. Repeated references create separate method occurrences, so retrieval
-caching does not waive uniqueness. Unused component definitions do not create
-method occurrences.
+Selection checks every resolved Method Object before returning a match. Each
+method requires a `params` array, including notifications with no parameters.
+An omitted `result` remains absent; the resolver does not invent a response
+descriptor. `paramStructure`, when supplied, must be `by-name`, `by-position`
+or `either`. Method and content-descriptor annotations have their declared
+string or boolean types.
+
+Method names must be nonempty and unique across the resolved `methods` array.
+Name comparisons are case-sensitive. A duplicate requested name reports
+`Ambiguous`; duplicates of other names report `Invalid`, even when the requested
+method exists or is absent. Repeated references create separate method
+occurrences, so retrieval caching does not waive uniqueness. Unused component
+definitions do not create method occurrences.
 
 The root `components` declaration must be an object. Its seven standard
 collections must be object maps, with object entries except that `schemas`
 also accepts booleans. Malformed declarations fail before Method-reference
-acquisition. Empty collections are accepted. Unused component contents and
-extension values do not activate references or undergo method-contract
-validation, but all their bytes and JSON values consume the operation-wide
-budgets. This follows the
+acquisition. Empty collections are accepted. Reusable objects receive the same
+structural checks as their method counterparts. Error-code uniqueness applies
+within a method, not across the component map. Component and descriptor schemas
+receive bounded Draft-07 structural checks. An unused link does not require
+its target method to resolve. Example references in an unused pairing are
+checked for URI and JSON Pointer syntax without resolving the target.
+Extension values remain opaque. No unused component
+activates a reference, but all their bytes and JSON values consume the
+operation-wide budgets. This follows the
 [OpenRPC Components declaration](https://spec.open-rpc.org/#components);
 it does not establish complete component or JSON Schema validation.
 
-Parameters require distinct exact names and an object or boolean `schema`.
+Parameters require nonempty names, distinct under case-sensitive comparison,
+and an object or boolean `schema`.
 Required parameters must precede optional parameters; an omitted `required`
 flag means optional. Results use the same content-descriptor shape. Errors
 require an integer `code` and string `message`, with distinct codes within the
@@ -1233,13 +1584,13 @@ Content Descriptor and Error references use the containing document's base URI
 and the same bounded, caller-authorized retrieval as Method references. Missing,
 denied or cyclic dependencies prevent selection, including in a later method.
 The returned Method Object preserves its native references; resolution does not
-inline them. Descriptor schema objects, including their `$ref` values, remain
-opaque schema data and do not trigger retrieval. This checks method contracts,
-not every schema keyword or document metadata field.
+inline them. Resolved descriptor schemas receive bounded Draft-07 structural
+checks, including `$ref` syntax. Schema references are not followed, and
+selection does not validate instances against schemas.
 `SupportsApiDocumentValidation` remains false.
 
 Supplied root metadata is checked before any Method dependency is acquired.
-Root servers use the same structural rules as method servers; root
+Root servers use the same checks as method servers. Root
 `externalDocs` requires a URL string and an optional description string, and
 `$schema`, when present, must be a string. None of these URLs triggers retrieval.
 The required `info` must be an object with string `title` and `version` fields.
@@ -1255,23 +1606,45 @@ These checks follow the URL fields in the
 [OpenRPC 1.4 specification](https://spec.open-rpc.org/#external-documentation-object).
 Malformed URLs report `Invalid` with `document.url` at the authored field;
 whitespace, control characters and malformed percent escapes are rejected
-without normalizing the input. URL reachability, email syntax and server-template
-validity remain outside these checks. Root server defaults are not inserted into
-the selected native Method Object. These checks do not establish full-document
-validity.
+without normalizing the input. URL reachability and template evaluation
+remain outside these checks. Root server defaults are not inserted into the
+selected native Method Object.
+
+Contact email uses the platform mailbox parser with additional checks for
+trailing or repeated dots in unquoted local parts, domain labels and IP-address
+literals.
+Quoted local parts, comments and internationalized addresses can be retained.
+An address string that these checks reject reports `Invalid` with
+`document.email` at `$/info/contact/email`. The resolver does not contact the
+mailbox. Complete email syntax validation and mailbox reachability remain open.
+These checks do not establish full-document validity.
 
 Supplied method servers require a URL string; optional names and descriptions
-retain their string types. Server-variable entries require string defaults and,
-when present, arrays of string enum values. Selection preserves template text
-without substituting variables, inserting a default server or opening a
-connection. This structural check does not validate the complete URL-template
-language. The publisher does not require distinct enum values or state a
-default-membership rule here; selection does not add either restriction.
+retain their string types. Server URLs without braces receive
+URI-reference syntax checks, including IPv6 and IPvFuture authorities and
+digit-only ports of any length. An explicit HTTP or HTTPS scheme requires an
+authority with a nonempty host. Empty strings and relative references are
+accepted. A rejected URL reports `Invalid` with `document.server_url` at the
+URL field. The
+[Server Object](https://spec.open-rpc.org/#server-object) permits relative URLs,
+unlike the schema's `uri` format.
+Strings containing template braces require balanced, nonempty `${...}`
+substitutions. OpenAPI-style `{...}` placeholders are not OpenRPC runtime
+expressions. Literal parts must use URI characters and complete percent
+escapes and may contain at most one raw fragment delimiter (`#`).
+Expressions use JSON Template Language names, dotted paths, and
+decimal array indices.
+Server-variable entries require string defaults and, when present, arrays of
+string enum values.
+Selection preserves template text without substituting variables, inserting a
+default server or opening a connection. The publisher does not require distinct
+enum values or state a default-membership rule here; selection does not add
+either restriction.
 Method tags can use caller-authorized references, with the same containing-source
-base and failure behavior as descriptor references. Resolved tags require name
-strings and valid description types. Method and tag `externalDocs` values
-require objects with URL strings and optional descriptions; documentation URLs
-are syntax-checked but not retrieved.
+base and failure behavior as descriptor references. Resolved tags require
+nonempty name strings and valid description types. Method and tag `externalDocs`
+values require objects with URL strings and optional descriptions; documentation
+URLs are syntax-checked but not retrieved.
 Malformed metadata in a later method prevents an earlier selection.
 
 OpenRPC links are resolved as declarations, not executed. A supplied `method`
@@ -1280,23 +1653,31 @@ matching is case-sensitive and does not use a URL or operation selector.
 Links can target later methods or form cycles without recursive invocation.
 A missing or ambiguous linked method invalidates selection, even if a different
 method matched the caller's selector. Link Object references use the containing
-source's base URI and caller policy. Returned methods retain their original
-link references, names and parameter values; runtime expressions in link
-parameters remain data.
+source's base URI and caller policy. A supplied Link `params` value must be an
+object map. Returned methods retain their original link references, names
+and parameter values; runtime expressions in link parameters remain data.
 
-Link server overrides reuse the method-server structural checks. Link summary
-and description values must be strings. A link can omit `method`; selection
+Link server overrides reuse the method-server checks. Link summary
+and description values must be strings. A supplied string-valued link `name`
+cannot be empty. The [OpenRPC 1.4.1 schema](https://raw.githubusercontent.com/open-rpc/spec/v1.4.1/spec/1.4/schema.json)
+does not constrain that member's type. A link can omit `method`; selection
 does not infer a target from its name, parameters or server. This does not
 validate parameter expressions against the target schema or execute a linked
 method.
 
-OpenRPC example pairings require a name string and a `params` array. Supplied
-parameter and result examples require name strings and embedded `value` members;
-JSON null is a value, not an absent member. Pairing descriptions and example
-summaries/descriptions retain their string types. An omitted example result
-remains absent as a notification example. `value` and `externalValue` cannot
-coexist; this profile requires the publisher's embedded literal form and never
-retrieves external example values.
+OpenRPC example pairings require a nonempty name string and a `params` array.
+Supplied parameter and result examples require nonempty name strings and
+embedded `value` members. JSON null is a value, not an absent member. Pairing
+descriptions and example summaries/descriptions retain their string types. An
+omitted example result remains absent as a notification example. The
+[OpenRPC 1.4.1 schema](https://raw.githubusercontent.com/open-rpc/spec/v1.4.1/spec/1.4/schema.json)
+requires `value` and describes `value` and `externalValue` as mutually
+exclusive, but does not define `externalValue` as a property or forbid
+additional properties.
+[Earlier OpenRPC text](https://github.com/open-rpc/spec/blob/v1.4.1/spec/1.3/spec.md#example-object)
+describes `externalValue` as an alternative. The selector requires `value`,
+rejects `externalValue` alongside it and never retrieves external examples.
+The discrepancy remains unresolved.
 
 Pairing and Example references use their actual containing document's base URI
 and the shared caller-controlled retrieval budgets. Required reference failures
@@ -1309,7 +1690,12 @@ For `AvroProtocol/1.12.0`, `#operations/GetUser` selects the exact `GetUser`
 member of `messages`. An absent or empty `messages` object has no selectable
 operations; an Avro data schema without a protocol declaration is rejected.
 The returned object preserves the native request, response, declared errors and
-one-way flag. A one-way message requires a null response and no declared errors.
+one-way flag. Each declared error names an error type; inline error schemas
+are not accepted in the `errors` array. A one-way message requires a null
+response and no declared errors.
+`AvroMessageNamespace` gives the message's enclosing namespace. An empty string
+denotes Avro's null namespace. The value is null for other formats and failed
+selections. A named schema can introduce a different namespace for its contents.
 Protocol names follow Avro fullname syntax; a qualified
 name supplies its own namespace. A `types` array contains named record, error,
 enum or fixed declarations with unique effective fullnames. Qualified type names
@@ -1369,8 +1755,69 @@ profile supplies native logical values or rewrites authored annotations.
 Named types remain in the caller's original protocol;
 selection does not inline them or synthesize the implicit system-error branch.
 Avro JSON metadata, including a member named `$ref`, never triggers dependency
-acquisition. This does not add Avro IDL parsing, complete logical-type support
-or full protocol qualification. `SupportsApiDocumentValidation` remains false.
+acquisition. Complete logical-type support and full protocol qualification
+remain open. `SupportsApiDocumentValidation` remains false.
+
+For `AvroIDL/1.12.0`, `text/plain` protocol documents are parsed into a
+protocol-shaped intermediate representation for the same schema and message
+checks. Operation selection uses the exact protocol message name. `idl`,
+`protocol` and `schema` imports are acquired only through the caller's
+dependency resolver. Relative imports require an absolute document URI.
+Relative imports resolve against the containing IDL document's directory
+before the callback runs. An import that keeps its authority retains user
+information and any IPv6 zone identifier in the resolver URI.
+Imported schema graphs are checked in source declaration order, while the
+intermediate protocol's `types` array contains named declarations. A shared
+import contributes each declaration once.
+
+IDL identifier parts use Unicode 15.0.0 `XID_Start` and `XID_Continue`,
+including supplementary characters. A leading underscore remains accepted.
+Backtick-escaped parts use the same rules. Custom annotation names preserve
+authored code points without normalization. Avro schema, message and field
+names still follow the ASCII Avro naming rules. Characters added after Unicode
+15.0 are not recognized as identifier characters. Identifier scanning
+consumes the shared work budget.
+
+A protocol's imports belong inside its body. A schema-only import may start
+with an optional namespace followed by an optional main schema, then its
+imports and named schemas. Resolution happens during parsing, so a callback
+can run before a later syntax error is reported. Fixed declarations and enum
+defaults require semicolons. Record, error and protocol declarations, and
+enums without a default, do not accept them. An unquoted `U+001A` ends the
+file at a token boundary. Later source is ignored, but an unfinished
+declaration is invalid.
+
+Repeated annotations, annotations on structural members or union types,
+conflicts with generated properties and enum symbol annotations return
+`Unsupported`. A `logicalType`, `precision` or `scale` annotation matching
+the generated value is accepted. A floating value such as `4.0` conflicts with
+a generated integer precision or scale. This result identifies a representation
+the parser does not support, not necessarily invalid IDL.
+
+IDL literals accept decimal, octal and hexadecimal integers, finite decimal
+and hexadecimal floating-point values, and string escapes for Unicode, octal
+values, quotes, backslashes, `\n`, `\r`, `\b`, `\f` and `\t`. Integer
+literals in custom annotations and finite floating-point defaults can exceed
+the signed 64-bit range. The generated JSON retains their exact integer values.
+Defaults for `int` and `long` must fit their declared ranges. A generated
+number is limited to 1,024 characters, including its sign. The result is
+`Indeterminate` when that limit or the available conversion work is exceeded.
+Floating literals retain their floating JSON form, so `1.0` is not an integer
+default. `NaN`, infinities and floating-point literal overflow return
+`Unsupported` because protocol JSON cannot represent them as numeric values.
+
+An IDL union-typed field or parameter default must match the first branch. The
+`?` shorthand orders `null` according to the default. Imported Avro Protocol
+and Schema JSON retain the Avro 1.12 first-matching-branch rule.
+
+An imported message retains its defining protocol's namespace, even when that
+namespace differs from the root protocol. Use `AvroMessageNamespace` to interpret
+the selected message's unqualified type references. The selected JSON alone does
+not carry that enclosing namespace. `DocumentPath` points into the intermediate
+representation, not to a location in the IDL source. Direct IDL validation uses
+the same checks. This supports IDL message selection and validation, but does not
+establish complete grammar coverage, full API document validation or evolution
+comparison.
 
 For `Smithy/2.0` with `application/json`, `#operations/example%23Get` selects
 the exact `example#Get` operation shape in a
@@ -1588,10 +2035,11 @@ String predicates support `=`, `!=`, `^=`, `$=` and `*=` with ordinal,
 case-sensitive matching and comma-separated alternatives. Strings retain their
 decoded text; Booleans compare as `true` or `false`. Present nulls and
 aggregates compare as empty strings, but absent attributes never match any of
-these operators, including `!=`. Quoted numeric text is compared literally;
-numeric JSON values and unquoted numeric operands report `Unsupported` because
-numeric-to-string rendering is not implemented. Empty quoted operands remain
-unsupported. The `i` modifier enables
+these operators, including `!=`. Quoted numeric text is compared literally.
+For these five operators, canonical integer JSON values and unquoted operands
+compare as exact decimal text, up to 256 source characters. Fractional and
+exponent spellings, and negative zero, remain unsupported as numeric text.
+Empty quoted operands remain unsupported. The `i` modifier enables
 case-insensitive string comparison when every operand and the selected value
 contain only ASCII characters. Non-ASCII case folding remains unsupported,
 including an operand after an earlier match or on an absent attribute. Trait
@@ -2105,9 +2553,13 @@ The `xmlNamespace` annotation requires an object on data roots or members.
 Its required `uri` must be a nonempty, well-formed URI reference. Absolute URIs
 and relative references are accepted without retrieval, base resolution or
 normalization; XML Namespaces deprecates relative references but does not forbid
-them. Raw whitespace and control characters are rejected before URI parsing;
-percent-encoded values remain unchanged. Relative fragments follow the RFC 3986
-fragment grammar rather than `System.Uri`'s narrower relative-reference handling.
+them. Explicit HTTP and HTTPS namespace URIs require an authority with a
+nonempty host. Raw whitespace and control characters are rejected before URI
+parsing; percent-encoded values remain unchanged. Authority checks accept IPv6 and
+IPvFuture literals, empty ports and ports containing only ASCII digits of any
+length. They reject zone identifiers and other port text. Relative fragments
+follow the RFC 3986 fragment grammar rather than `System.Uri`'s narrower
+relative-reference handling.
 An optional `prefix` must be a nonempty Smithy XML identifier, without a colon.
 An operation cannot carry this annotation. Service annotations remain outside
 the selected data closure.
@@ -2214,8 +2666,22 @@ itself. It requires complete lookup and Version collections, keeps every read in
 the selected source context, and shares one finite `FederationReadBudget`.
 Unpinned and Version-pinned requests acquire document bytes only for the selected
 Version. A digest pin hashes candidate bytes and selects the highest matching
-Version, ignoring advisory digest fields. Denied, unavailable or inconsistent
+Version, ignoring advisory digest fields. The resolver checks the remaining
+object budget before each Document read and charges hash work for all
+candidates it reads. The result byte limit applies to the selected Document,
+not to other candidates inspected for digest matching. If the Version collection or the
+default-Version identity lookup declares a `thingmodelurl` or
+`thingdescriptionurl`, the resolver rejects local bytes for that Version and
+does not follow the URL. Denied, unavailable or inconsistent
 reads fail without trying another Version or source.
+Alias resolution rechecks the alias and target Meta before reading the
+Document. For a mutable source, it rechecks both again before returning the
+bytes. A change or disappearance reports `InconsistentSnapshot`; the rechecks
+do not establish an atomic snapshot.
+For unpinned CloudEvents reads on a mutable source, the resolver also
+rechecks the selected Core default before returning the Document. If the
+default changed, the read reports `InconsistentSnapshot` instead of retrying.
+An explicit `wotversion` does not use this default check.
 
 `ResolveCapturedReferenceAsync` resolves external document URIs through an
 explicit `WotCapturedUriIdentityIndex` of caller-authorized Registry views.
@@ -2261,8 +2727,8 @@ These observations do not make a mutable source an immutable snapshot.
 The caller still supplies the URI associations recorded by the captured view
 and document descriptors. The builder does not infer a document URI from a
 source locator, follow external descriptors or consult closure bindings.
-Automatic association extraction and independent closure validation remain
-unfinished.
+Automatic extraction of every document-view association and complete
+required-extension validation remain unfinished.
 
 `WotJsonLdBaseResolver.DiscoverOrdinaryReferencesAsync` discovers ordinary
 `tm:ref` and `td:ref` members from captured JSON-LD bytes. It interprets member
@@ -2316,7 +2782,7 @@ selecting a Version or reading another source. Missing and ambiguous matches
 remain errors. Source drift, cancellation and the cumulative lookup budget apply.
 Projection selectors must first be associated with their manifest entries,
 rather than classified as ordinary `tm:ref` dependencies. Combined occurrence
-admission and rejection of prohibited closure bindings remain unfinished.
+admission and required-extension support remain unfinished.
 
 `ClassifyDependencyLink` applies the target-kind rules for literal `tm:extends`,
 `tm:submodel`, `td:extends`, `td:subthing` and TD `type` relations. It receives
@@ -2338,6 +2804,14 @@ type, not a filename. Source and context bytes remain unchanged. This method
 does not perform complete projection admission, verify captured target kinds,
 check source requirements or digest pins, associate selectors with entries,
 compose affordances or validate closure bindings.
+The captured inventory applies one result byte limit across ordinary and
+link references, projection sources and selector target pointers. Source
+field meanings, version-floor and compatibility-line metadata, optional
+member locations, nested requirements and selection rules count toward
+that limit. A selector reuses its ordinary reference without counting it twice.
+Projection selection counts retained selector annotations and decoded
+selection rules against the combined inventory limit before acquiring source
+Documents.
 
 `ClassifyProjectionSource` checks a discovered source entry against the captured
 URI index before bytes are acquired. Its declared TD/TM media kind must agree
@@ -2357,6 +2831,8 @@ A recognized selector must target the same affordance category and a declared
 source. Competing selectors at one affordance reject the operation. Each result
 identifies its existing source entry rather than adding a dependency occurrence.
 `td:ref`, nested references and non-affordance fragments remain ordinary.
+Source version floors, compatibility lines and digests belong on manifest
+entries; the selector check also rejects them under JSON-LD `@nest` wrappers.
 Discovery alone does not verify captured target kinds or affordance existence.
 Annotation admission, source requirements, digest pins and closure integration
 remain unverified.
@@ -2370,6 +2846,8 @@ or `events` member and requires both the map and its selected value to be object
 Names remain case-sensitive, and percent sequences in the decoded pointer remain
 literal object-name text. A missing map or member reports `not-found`; an invalid
 map, value or document rejects the selection without acquiring another Version.
+For a source Document from an opened Publication, selection checks its retained
+access before reading and before returning the affordance.
 The result retains the selected revision, exact bytes and full-document digest,
 even when the source has since become unavailable. Pointer input and retained
 document parsing share finite limits and cancellation.
@@ -2388,12 +2866,55 @@ retrieval instructions.
 
 Entity and collection reads rebase only Core navigation into their response.
 Optional collection counts and URLs can be absent, while included maps must be
-complete. Supplied counts, IDs, model material and pointers must agree with
-containment. Resource document reads use the recorded default, including one
-same-type alias; exact-Version reads never substitute another Version. Missing
-associated bytes report `not-found`. API views and alias-Version document views
-are unsupported. The retained graph supports captured WoT identity construction
-and pinned document acquisition without live reads.
+complete. Supplied counts must equal the captured membership as exact unsigned
+integers. Every captured Group, Resource and Meta must include its ID. Each
+Version must include its Resource ID and `versionid`. IDs must match their
+containing collection keys exactly, including case. The Registry must include
+`registryid`, and model material and pointers must agree with containment.
+Registry, Group, non-alias Meta and Version attributes are checked against the
+captured model, including nested and conditional values. Required and
+Group-defaulted values must already be present when their containing object
+exists, except where document view permits omission. Values of type `any`
+remain opaque, and `target` checks do not resolve dangling XIDs. Registry,
+Group, non-alias Meta and Version entities require an unsigned `epoch` and valid
+`createdat` and `modifiedat` timestamps. A Resource cannot include
+default-Version attributes. The reader currently rejects Version validation
+statuses and their reasons. Core explicitly removes the statuses, but whether it
+also removes the reasons remains unclear. The retained bytes are not changed.
+
+For document-bearing Versions, an inline `<RESOURCE>` value, including JSON
+`null`, cannot coexist with a non-null `<RESOURCE>base64` or `<RESOURCE>url`.
+Base64 must decode and match the exact bytes of any associated Document. An empty Base64
+string represents empty bytes. Inline JSON is compared by value: object member
+order and numeric spelling can differ, but array order cannot. Inline text uses
+the declared charset, or UTF-8 when none is declared. An unsupported or
+ambiguous charset reports an unsupported operation when text interpretation is
+needed. JSON comparison accepts UTF-8 bytes, and inline JSON `null` is
+indistinguishable from an absent representation. Neither inline values nor URLs
+replace missing Document associations, and the original bytes are retained.
+
+The `available` capability must include `capabilities`, `entities` and `model`.
+Every available entry must declare `mutable: false`. Core capability value
+shapes are checked without rewriting extension data. Each compatibility key
+must match an enabled format. The only wildcard is `*`, and matching is
+case-insensitive.
+
+Every captured Version must have a Boolean `isdefault` that agrees with its
+Resource Meta's `defaultversionid`. A root's `ancestorid` identifies itself.
+Other ancestry links must resolve within the Resource and cannot form a cycle.
+The Version set must also satisfy the model's retention and single-root
+limits. `createdat`, `modifiedat` and `semver` ancestry must form a single chain
+ordered by the selected mode. When `defaultversionsticky` is present and false,
+the default must identify the newest leaf by `createdat`, with case-insensitive
+Version ID as the tie-breaker. The reader does not infer an omitted sticky
+value. When present it must be Boolean, and a Resource with `maxversions` set
+to one cannot be sticky. An alias Meta contains its source identity and `xref`,
+not attributes from its target. Resource document reads use the recorded
+default, including one same-type alias; exact-Version reads never substitute
+another Version. Missing associated bytes report `not-found`. API views and
+alias-Version document views are unsupported. The retained graph supports
+captured WoT identity construction and pinned document acquisition without
+live reads.
 
 For an already verified `PublicationOpenedSnapshot`, use
 `CapturedRegistryReadSource.FromPublicationAsync`. It checks the graph and
@@ -2413,32 +2934,50 @@ base from the manifest association. `originRegistry` and `originVersion` remain
 provenance in the supplied snapshot; neither becomes an inferred document
 location. The direct constructor leaves descriptor verification to the caller.
 
-The factory can compile the retained `modelsource` when its model argument is
-omitted. Local includes and `ximportresources` are interpreted by the Core
-compiler without an external resolver. Source directives remain available even
-when the effective model expands them. A cross-Group alias must target the same
-actual compiled Resource type; structurally similar independent types do not
-become interchangeable. Missing original source, unretained external includes,
-cycles and disagreement with a supplied effective model reject acquisition
-before document reads. For externally captured model material, pass the
-explicitly compiled model and retain its provenance.
+The factory compiles the retained `modelsource` when its model argument is
+omitted or the manifest is `offline-complete`. Local includes and
+`ximportresources` are interpreted without an external resolver. For an
+offline-complete snapshot, a supplied model must match the reconstructed source
+and effective model. The reconstruction supplies Resource type identity.
+Missing source, external model-document includes, cycles and model disagreement
+reject before document reads on these paths. The factory cannot yet resolve
+external includes from immutable checked references. A linked snapshot can use a
+caller-supplied compiled model, and the caller retains its external-include
+provenance. Source directives remain available even when the effective model
+expands them. A cross-Group alias must target the same compiled Resource type.
+Structurally similar independent types do not become interchangeable.
 
 Use `WotCapturedUriIdentityIndex.CaptureRegistryAsync` to build URI associations
 from this retained source. Applicable `wotid` values identify Resources;
 retained document bases identify their exact associated Versions. Two Versions
-with the same base remain ambiguous rather than selecting a default. Missing
+with the same base remain ambiguous for URI lookup. Publication graph inputs
+selected by exact Version XID can still use both Documents and retain their
+shared base for relative resolution. Missing
 bases remain absent, and storage locators, document origins and Publication
 provenance do not become URI identities. Additional document-view associations
 must come from separately captured URI metadata, not closure binding targets.
+An association declared as a Document base must match the base retained on
+its exact Version in an owned captured Registry.
+Publication closure validation rejects a graph if replaying it with the
+manifest's Document base changes whether an authored reference is local.
+Cancellation stops publication validation from waiting for a host graph or
+input callback. A result returned after cancellation cannot admit the closure.
 The inventory and URI parsing share finite budgets and cancellation, and later
 resolution uses retained metadata and bytes without opening a binding.
-Core document-view IDs omitted because containment supplies them remain usable
-for identity capture and Version selection; conflicting supplied IDs still
-reject the operation.
+URI lookups inspect only the associations that match the normalized document
+URI. They still reject ambiguous targets and check the matching sources.
+If previously read metadata disappears or becomes unavailable during a
+mutable capture's final check, capture reports `InconsistentSnapshot`.
+Policy denial keeps its original meaning.
+`FindResourcesByWotId` returns every match across the Groups captured from
+one authorized source. It compares the authored identifier literally, not
+as a Core filter or normalized URI. It does not choose a Resource or Version.
+Containment does not replace a missing ID attribute. Invalid or missing IDs
+reject the capture before associated Documents are acquired.
 
 The captured Registry constructor and Publication factory do not verify immutable
-external model-include provenance or every Core metadata constraint. Domain
-closure validation and offline WoT composition remain unfinished.
+external model-include provenance or every Core metadata constraint. Complete
+domain closure validation and offline WoT composition remain unfinished.
 
 `WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync` combines ordinary
 references, dependency links and projection sources against one captured URI
@@ -2473,7 +3012,7 @@ support the selected incremental-profile design. Captured target models
 establish each dependency's profile; mixed TD type links apply implicit-floor
 and ambiguity rules only to SemVer targets. The deployed `uav:minVersion` term
 normalizes to the target-kind floor, while competing deployed and legacy floor
-members report `invalid-floor`. Incremental targets require an explicit
+members report `invalid-floor`. Unpinned incremental targets require an explicit
 `uav:compatibilityLine` and accept an optional numeric floor. Neither the root
 line nor TD version fields supply a dependency requirement. Unknown profiles
 abort selection. Exact-Version URI associations bypass these selectors, but
@@ -2485,9 +3024,10 @@ selectors and full closure acceptance remain unfinished.
 manifest entry, using its declared and captured TD/TM kind rather than the
 affordance selector's `tm:ref` spelling. `ResolveCapturedProjectionSourceAsync`
 selects retained raw source bytes and checks the entry's optional
-`sha-256:<64 lowercase hexadecimal digits>` digest. A digest pin or exact-Version
-URI association cannot waive the source's floor, TD major cap or incremental
-line; a mismatch reports the source and does not retry another revision.
+`sha-256:<64 lowercase hexadecimal digits>` digest after Version selection.
+It does not look for other Versions with matching bytes. An exact-Version URI
+does not waive the floor, TD major cap, Incremental line or prerelease policy.
+A digest mismatch reports `pin-mismatch` at the source entry.
 The digest covers original bytes, including whitespace, rather than a
 canonicalized or resolved document. Shared limits and cancellation cover
 requirement extraction and selection. These methods do not validate the full
@@ -2511,22 +3051,246 @@ reject before acquisition.
 
 `SelectCapturedProjectionAffordancesAsync` acquires every constrained source
 and returns the winning definitions with their retained owner and original
-pointer. Manifest position takes priority over explicit-versus-bulk selection;
+pointer. It rechecks Publication access for the plan and the acquired sources
+before returning. Manifest position takes priority over explicit-versus-bulk selection;
 within one source, explicit selections precede bulk imports. Bulk name prefixes
 uppercase the first Unicode code point, and ordering uses code points rather
-than UTF-16 code units. Local definitions replace imports. Even displaced
+than UTF-16 code units. Each source's generated names must fit the byte limit
+before collisions are resolved. Local definitions replace imports. Even displaced
 selectors must identify existing affordances. Vendor annotations retain their
 plan-context prefix namespace. For a winning explicit selection, a different
 binding of that prefix in the selected source's effective context rejects the
 selection; an absent or matching source binding is allowed. Displaced selectors
 are admitted and target-checked but do not participate in this conflict check.
-Captured plan and source bytes remain unchanged. Shared work, aggregate retained
-result-size limits and cancellation apply.
+Only winning definitions count toward the aggregate retained result size.
+If those definitions exhaust the byte limit, selection stops without acquiring
+later sources. Captured plan and source bytes remain unchanged.
 
-This is a selection inventory, not a resolved TD/TM: nested plans currently
-report `UnsupportedOperation`. Annotation merging, complete envelope admission,
-dependency relocation, context/security preservation and final ordinary
+This is a selection inventory, not a resolved TD/TM. For a captured graph,
+`SelectGraphProjectionAffordancesAsync` can bulk-select from a nested plan
+using `selectAll` or a class filter, with an optional name prefix. Filters
+use the original definition's context, not the importing plan's context.
+Selection requires the same captured JSON-LD context URIs, bytes and
+document bases used to establish the graph.
+Each winner retains its original Version and pointer. An explicit selector
+addresses the nested plan's resulting name, not the original name in its
+source. For an ordinary source, the addressed member must still denote the
+matching WoT affordance map in that source's context. `AnnotationLayers`
+retains each selector's unapplied annotations
+and authoring context in source-to-importer order. Class filters include
+additional `@type` IRIs expanded in the selector's original context alongside
+the definition's existing classes. An annotation cannot add an ordinary WoT
+affordance class that contradicts the selected map. A vendor prefix can be shared by layers
+only when its namespace agrees with the definition and earlier layers.
+Nested selection without a captured graph
+remains unsupported. Annotation merging,
+dependency relocation, context and security preservation, and final ordinary
 validation remain unfinished.
+`ReadProjectionProvenanceAsync` preserves an existing `resolvedFrom` reference
+against its original source URI or derives provenance from the imported
+definition's exact pointer. It does not open that reference or add a
+synthetic link to a local definition.
+`RoutingOrigin` identifies which captured Version owns the forms and security,
+even when a nested plan owns routing and a different Version owns the data
+definition. A null authored pointer means the projection host still needs to
+supply forms and security; selection does not generate them.
+`ResolveProjectionFormTargetAsync` resolves an authored form's plain URI
+reference against that owner's WoT `base`, or its captured document URI if
+the base is absent. It does not fetch the target, expand URI templates, or
+validate executable forms and their security dependencies.
+`ResolveProjectionFormTargetTemplateAsync` resolves the fixed part of a
+template against the same captured base and returns the template text without
+expanding its expressions. It supports a fixed authority and path prefix,
+such as `../devices/{id}/status{?limit}`. Literal segments after an
+expression are preserved, but dot segments in the templated path are not
+supported. A single `{/variable}` expression can follow a fixed authority
+and supplies its own path separator. For query-only and fragment-only
+templates, it resolves the fixed path before appending the expression. A
+query expression can be followed by a fragment expression. The helper
+rejects optional query or fragment expressions when omitting them could
+change the path or lose an inherited query. It does not copy variable
+declarations or install templates itself.
+`ReadProjectionFormUriVariablesAsync` reads the data variables used by an
+authored form in first-use order. It prefers declarations on the routing
+owner's affordance over that owner's Thing-level declarations. It returns
+each declaration with its captured pointer and rejects missing variables
+without consulting another owner. It also rejects object and array
+DataSchemas, including types expressed through JSON-LD aliases or nested
+`oneOf` alternatives. If a DataSchema declares `type`, it must name one
+of the scalar WoT types as a string. The declaration reader does not follow schema
+references. Routed preparation checks the resulting `type`, inherited
+JSON-LD type aliases, and surviving `oneOf` alternatives along a captured
+URI variable's ordinary `tm:ref` chain. It follows captured `tm:ref`
+references inside alternatives and rejects cycles or multiple surviving
+members that denote `oneOf`. Replacing a member with the same JSON name
+still works. References remain in the output rather than being replaced
+with overlays.
+`ReadProjectionFormSecurityAsync` looks up directly referenced schemes in the
+same routing owner's definitions. The form declaration takes precedence over
+the projection selector or source root. It rejects missing security without
+creating an anonymous scheme. `ReadProjectionFormSecurityClosureAsync` also
+traverses WoT combo dependencies, rejecting missing schemes, cycles, and
+contradictory combinations. `QualifyProjectionFormSecurityAsync` prepares
+qualified direct references and copied scheme definitions, rewriting combo
+references with the same names. Standard security endpoint URI terms are
+resolved against the captured owner's base without retrieval. The caller
+supplies the source alias in the output scope, or null for plan-owned security.
+`ResolveProjectionFormRoutingAsync` prepares routes in request order and
+shares repeated definitions across forms. It rejects a scope that names
+different captured routing owners. Each route also carries a copied form with
+its absolute target and qualified security array. If the form inherited
+security, the copy adds the expanded security term explicitly. These copies
+still require context relocation before assembly into a final TD/TM.
+`PrepareProjectionAffordanceRoutingAsync` installs all authored forms in
+document order when they share the affordance's captured owner and context.
+It returns the copied affordance and the qualified security definitions
+that must accompany it. Forms owned by a different document still require
+separate context relocation.
+`RelocateProjectionSecurityDefinitionsAsync` prepares those qualified schemes
+for an output security map. Supply a provisional map with the original
+definitions under their qualified names. The helper verifies each scheme's
+original JSON-LD meaning at that location before applying its prepared
+reference and endpoint changes.
+`PrepareRoutedProjectionEnvelopeAsync` includes those forms and qualified
+security definitions in the prepared envelope. It also resolves forms on the
+plan root against the plan's base and qualifies their effective security.
+It retains supported templates when their variable declarations survive in
+the same owner scope. For a source-owned form, it can copy a required
+Thing-level declaration into the affordance's variable map and verify its
+JSON-LD meaning there. It also copies variables from a separately owned form.
+If the output lacks a variable map term, the helper adds a local term only
+when it preserves the affordance's existing expanded meaning. The term
+retains a provable custom map index, including the TD 1.1 `name` alias
+for `td:name`. If an unrelated member uses the source map's alias, or
+binding that alias would change the meaning of an existing member, the
+helper tries the standard `uriVariables` spelling. It rejects a
+collision with an existing affordance declaration rather than replacing it. Captured
+local references in copied declarations are rebound to their output
+definitions. Ordinary external references use the absolute URI and fragment
+resolved during capture. The helper does not fetch those targets again.
+For prepared routes, `TargetReference` carries the URI or template text;
+`Target` is null for an unexpanded template.
+For routed forms, a security scheme with `in: "uri"` supplies its named
+template variable without a DataSchema declaration. The helper rejects
+forms that omit the required variable or declare it for both data and
+security. The check includes data declarations inherited from the output
+plan and declarations copied into the output affordance.
+One imported plan can carry forms from multiple routing owners. Their
+qualified security names must not identify different captured definitions.
+When a selector owns the forms,
+the helper replaces the source definition's forms, resolves targets and security
+from the captured routing owner, and checks that the output preserves the forms'
+JSON-LD meaning before rewriting targets and security names. It retains authored
+plan security definitions and rejects a name collision. It rejects output
+contexts that suppress or change a form's absolute target or qualified
+security names. It also checks that relocated security endpoints retain
+their absolute URI meaning and security combinations retain their
+qualified dependencies. It verifies IRI-valued `q:` names without applying
+a document base; this check does not change the output context. References in
+replaced source forms do not contribute support definitions, even when another
+affordance references the definition whose forms were replaced.
+Captured local references in selector-owned forms use support definitions from
+the routing owner, not the affordance's definition owner. Local references
+in plan-root forms use the plan's output definitions. An ordinary external
+reference to a captured definition already carried in the output points to
+that definition's output location. Other external references use the absolute
+URI and fragment resolved at capture. References in replaced forms are not carried.
+Named additional response schemas resolve against the routing owner's schema
+map. The helper copies imported definitions and rewrites references to their
+output names when they collide with existing definitions. Named and ordinary
+local references to a schema already authored in the plan share that entry.
+Ordinary references within a reused schema are rebound in place, so its
+dependencies still point to the prepared output.
+The helper rejects an output context that changes the expanded meaning of a
+qualified response schema reference.
+An imported, source-routed TD affordance must have non-empty source forms.
+An imported TM affordance can omit forms.
+For bulk or predicate selections that require host forms, use
+`PrepareRoutedProjectionEnvelopeWithHostFormsAsync`. The callback selects
+an object by JSON Pointer within the captured routing plan. It cannot
+supply new form bytes or refer to another document. An empty pointer
+selects the plan root; other objects must declare their own security.
+For nested route objects, the helper checks that forms and their copied
+URI-variable declarations retain their expanded meaning at the output
+location, including inherited local and property-scoped contexts.
+Preparation rechecks retained Publication access for reachable plan
+dependencies around each host forms callback and before returning the view.
+Built-in final TD/TM validation is not provided. Use
+`ValidateRoutedProjectionEnvelopeAsync` with an ordinary WoT
+validator to return the view only after validation succeeds. The validator
+receives the prepared envelope, the captured plan kind and URI, and the
+shared read budget. A rejection propagates without returning an envelope.
+The helper rechecks retained Publication access for the plan and its
+reachable dependencies before calling the validator and before returning.
+Pass `selectHostForms` when validation needs host-selected captured forms.
+To require this check when opening a Publication snapshot,
+register `WotPublicationGraphValidator.ForBoundSourcesWithProjectionValidation`.
+It verifies the closure before preparing and validating the captured plans.
+Use `ForBoundSources` for closure checks on snapshots without projection plans.
+Producers can apply the same check before receiving an offline candidate:
+use `PrepareValidatedWotClosureOfflineAsync` or
+`PrepareValidatedComposedWotClosureOfflineAsync`. The check does not store
+objects or advance a channel. The consumer factory and both producer
+methods accept the same optional `selectHostForms` callback.
+`AllocateProjectionSupportName` keeps an unoccupied name or derives the
+draft's `q:d:` name from the exact source alias and JSON Pointer. When that
+name is occupied too, it returns the first free positive suffix.
+`PlanProjectionSupportNames` reserves already selected names before allocation
+and maps repeated references to the same captured node and pointer to one
+name in the output map. `ReadProjectionLocalDependenciesAsync` finds the
+ordinary local references authored within one captured definition. It returns
+exact targets in code-point order for object members and authored array order
+without expanding those targets or following external references.
+`ReadProjectionLocalDependencyClosureAsync` also follows ordinary edges
+within the same Version, in depth-first order. It retains cycle edges but
+reuses targets instead of expanding them repeatedly.
+`RewriteProjectionLocalReferencesAsync` copies one captured definition and
+rewrites those authored local reference occurrences using an exact output
+pointer map for the owner. If a local target has no mapping, it rejects the
+copy. It leaves external references and unrelated string values unchanged.
+`PrepareProjectionSupportMapAsync` combines local closure, name planning, and
+rewriting for one captured definition. The result contains its selected copy
+and support copies with references targeting the supplied output map. It
+does not overwrite occupied names or assemble the surrounding TD/TM.
+`PrepareProjectionEnvelopeAsync` installs caller-prepared affordance maps and
+removes the projection marker and source manifest. It retains the authored
+identity, scenario, and envelope context; it rejects removal that changes
+the remaining expanded envelope. A bulk-only plan can add a previously absent
+map if its name denotes that affordance category in the prepared context.
+The supplied definitions still require
+context relocation and ordinary TD/TM validation.
+`RelocateProjectionDefinitionContextAsync` checks an unchanged copy at its
+intended output location. If that location changes its JSON-LD meaning, the
+helper tries isolating the source document and affordance-map contexts, using
+only captured context documents and their original bases. It checks the
+expansion again, allowing a generated `@index` or a single generated string
+under the same custom index predicate to follow the renamed key. An authored
+`@index` stays unchanged. It returns the copy
+only when its expanded meaning agrees with the
+original; it does not perform ordinary TD/TM validation.
+`ApplyProjectionTypeAnnotationsAsync` can also add the selector classes as
+expanded IRIs. It preserves source classes and rejects additions that would
+change any other expanded facts. `ApplyProjectionVendorAnnotationsAsync`
+copies nonconflicting vendor values and their prefix bindings, then verifies
+that their expanded meaning and the source's existing facts are unchanged.
+`ApplyProjectionPresentationAnnotationsAsync` applies `title`, `description`,
+and their language maps. Outer selector layers take precedence for a scalar
+or the same language tag, without removing translations in other languages.
+It rejects changes to the annotation's expanded meaning.
+`ApplyProjectionDefinitionAnnotationsAsync` applies the class, vendor, and
+presentation annotations together in one relocated copy. Routing remains
+separate.
+`PrepareAnnotatedProjectionEnvelopeAsync` combines captured selection,
+context relocation, annotations, and provenance into a marker-free envelope.
+It preserves existing provenance or derives it from the original imported
+definition, never from an intermediate plan. A local definition without
+authored provenance stays unmarked. Local references to captured root
+affordances point to their new locations in the plan's document. When an
+affordance was not selected, the helper copies it under a collision-free
+support name and follows its local dependencies. It can also copy referenced
+entries into the plan's `schemaDefinitions` map without replacing an authored
+schema. Other kinds of support definitions, form relocation, and final
+ordinary TD/TM validation are not included.
 
 `WotPublicationClosure.Parse` reads the selected closed representation without
 registering the WoT extension as supported. Entries and binding endpoints must
@@ -2546,25 +3310,380 @@ offline reconstruction.
 `CaptureDependencyGraphAsync` starts from independently selected retained entry
 documents and traverses their external occurrences without consulting a closure
 binding list. Each occurrence selects its target from captured Registry sources.
+An ordinary dependency URI that names an exact Version still checks that
+Version's authored floor, compatibility line and prerelease policy before
+traversing the fragment. Use raw exact replay to retrieve a Version without
+those composition checks.
 Repeated targets and ordinary cycles share one exact node, but retain separate
 edges and requirement checks. Projection selectors reuse their manifest source
 edge. Local references and ordinary Schema targets do not create edges. Empty
 or repeated entries, contradictory revision evidence, unavailable targets and
 live target providers reject the operation without returning a partial graph.
+Matching revision metadata alone does not permit node reuse: separately
+acquired Documents for that Version must have identical bytes.
+`SelectGraphReferenceAsync` selects the target of an ordinary `tm:ref`,
+`td:ref`, or captured WoT dependency link by its authored object pointer
+and member name. It uses a retained local value for ordinary references
+or the graph's exact target edge for external dependencies. It does not
+consult a live source, select another Version, or merge the target value.
+It rechecks retained Publication access for both the referring and target
+Documents before returning the selected value.
+`ReadCapturedSubmodelsAsync` keeps each `tm:submodel` occurrence and its
+optional `instanceName` with the exact whole child Thing Model. Separate
+links can select the same retained model. The helper does not flatten
+affordances or generate Thing Descriptions.
+Submodel and extension-chain reads recheck retained Publication access for
+the exact linked Models without reopening a binding.
+`PrepareCapturedPartialThingDescriptionTreeAsync` derives a separate partial
+description for each captured `tm:submodel` occurrence, including repeated
+instances of the same Version and nested children. Inherited occurrences are
+visited in base-to-derived order. Each keeps its exact declaring Version and
+its pointer in that Version's document. The caller supplies placeholder
+values and can omit optional affordances independently by occurrence path.
+Before returning the tree, the helper rechecks Publication access for the
+Models it used, including imported definitions and children prepared before
+later callbacks.
+The result retains each authored link as occurrence evidence and removes the
+consumed link from its description. It rejects cycles, including cycles
+reached through inherited links, and does not flatten affordances.
+To generate reciprocal `item` and `collection` links, supply a distinct
+absolute deployment URI without a fragment or user information for every
+occurrence. Otherwise leave all URIs unset. The helper does not fetch or
+assign addresses. It preserves an existing link with the same literal
+relation and target rather than adding a duplicate.
+`ReadCapturedThingModelAncestors` walks a single captured `tm:extends` parent
+at each step, returns the exact ancestors nearest first, and rejects cycles,
+multiple parents, or links to fragments. It does not merge definitions.
+`ReadCapturedThingModelAffordanceLayersAsync` lists affordance definitions in
+base-to-derived order. Definitions with the same name are returned separately,
+with their exact declaring model and authored pointer, so a caller can check
+an override without losing source context.
+`ReadCapturedAffordanceRequirementsAsync` identifies optional and mandatory
+affordances for an eventual instance. Each `tm:optional` pointer must name
+a whole affordance. An explicit `tm:ref` re-import can make a previously
+optional affordance mandatory.
+Both helpers recheck retained Publication access for the Models in the
+extension chain before returning definitions or requirements.
+`ValidateCapturedThingDescriptionAffordancesAsync` checks an authored TD
+against the mandatory affordance names and categories of each exact captured
+`type` target without reading live documents. Before accepting the description,
+it rechecks retained Publication access for the description and all Models
+used by the check, including inherited definitions. It checks supported property
+types, numeric and string length constraints, and scalar `enum` and `const` as declared in the
+TD. Missing instance constraints are not filled from the TM. It does not
+check other DataSchema constraints or forms.
+`WotThingModelTemplate.SubstitutePlaceholders` replaces placeholders in
+already selected template JSON. A whole-value placeholder keeps the supplied
+JSON type; a placeholder inside a string accepts string, numeric, or Boolean
+values. It never substitutes member names, fetches URLs, or expands replacement
+text recursively. It does not generate a complete Thing Description.
+`PrepareCapturedPartialThingDescriptionAsync` applies those values to a
+captured Thing Model, removes the model type and optional markers,
+and retains other types and affordances. Model type values are identified
+under the captured context, including aliased type values. An overload
+accepts exact authored `tm:optional` pointers to omit before evaluating
+placeholders in those affordances. It recognizes aliases from the captured
+context and removes the authored optionality member from the result.
+For a supported `tm:extends` chain, it uses the exact captured parent
+Versions, retains the selected model's identity, and removes its extension
+link. Every layer must use the same ordered context entries and type terms.
+Supported entries are absolute context references and inline mappings of
+simple term names. A definition can be an absolute IRI string or an object
+with an absolute `@id`, a supported `@type`, and a single or compound
+`@container`. The order of keywords in a compound container does not
+affect matching. A term with an absolute HTTP(S) `@id` can also carry a matching
+inline `@context` object under the same rules, unless it defines the Thing
+Model type marker. Derivation rejects a scope attached to a Thing Model
+marker it removes, including scopes defined in captured remote contexts.
+Matching `@language` and `@direction` defaults are supported in inline
+contexts and on literal terms. Language tags compare without case; explicit
+null resets must match. Inline contexts can specify JSON-LD `@version` 1.1,
+an absolute HTTP(S) `@vocab` or its null reset, and `@protected`. Terms can
+also specify `@prefix` and `@protected`. Other directives are not supported. Member order
+within those objects does not matter; context entry order does. An
+ancestor, imported model, or selected model can use a relative context
+reference if it resolves against its captured HTTP(S) document base to the
+same absolute context URI used by the other layers. In the derived result,
+relative references in the selected context become absolute so deployment
+does not retarget them. Different context URIs can also match when both are
+captured with the same explicit document base and exact bytes, and those
+bytes define an object context without imports or nested scopes. A string
+and a one-element array with the same term
+match. Different spellings of the Thing Model marker match when the captured
+context identifies both as `tm:ThingModel`. Other type terms must still match
+in order. The derived result does not merge or reorder the selected context
+or non-model type terms. It inherits the nearest declared WoT `support`
+contact unless the selected model declares its own. Inherited relative
+contact URIs resolve against the declaring model's Thing-level base or
+captured document base; absolute contacts keep their spelling. A differently
+defined `support` term is not treated as a WoT contact.
+It also inherits root titles and descriptions,
+Properties with plain DataSchemas, and Actions and Events with their plain
+payload schemas and Action flags. Inherited definitions cannot carry scoped
+contexts. An inherited optional affordance can be omitted before
+placeholder substitution. An ancestor can declare `tm:optional` under `@nest`
+when the wrapper contains no other declarations. If the wrapper also carries
+other members, preparation reports the composition as unsupported. A plain scalar
+Property inherits constraints it does not redeclare and may narrow its
+numeric type, bounds, `multipleOf`, string lengths, or `enum` and `const`
+value set. The resolver checks each layer against its effective parent using
+exact numbers. A derived array Property can narrow `minItems` and
+`maxItems` or add `items` when the parent has none. It cannot replace an
+inherited `items` schema. A derived object Property may add named property
+schemas but cannot replace or remove inherited definitions. If it declares
+`required`, the list must retain every inherited required name. A Property
+may add a missing `oneOf`, even without an explicit schema type, but cannot
+replace or remove inherited alternatives. A derived structured Property can
+narrow `enum` and add a missing non-null `const`. It must preserve existing
+constants and keep the effective constant in the effective enumeration.
+Object member order does not affect equality, array order does, and numbers
+are compared exactly. A derived model may override the `title` and
+`description` of other inherited affordances, or merge their `titles` and
+`descriptions` language maps, but cannot change their
+payload schemas or flags. Supported same-document imports and imports from
+compatible standalone captured models resolve in their declaring layer before
+inheritance. A resolved definition must still satisfy inherited constraints.
+Plain Thing-level and affordance forms can be inherited. Relative `href`
+values resolve against the exact declaring Version's captured base and
+context; absolute `href` values are preserved. These forms may carry
+operation, media and subprotocol hints, OAuth2 `scopes`, and standard
+response declarations. Form scopes retain their authored string or array
+representation.
+Completion checks that additional responses name a declared schema.
+An explicit form security selection keeps its scheme names if they resolve
+in the declaring layer. The result retains supported named definitions
+without permitting later layers to replace them. An inherited form without
+an explicit selection keeps its declaring layer's effective Thing-level
+security. Inherited combo schemes can use `oneOf` or `allOf` over distinct
+names visible in their declaring layer. Cycles and references to names added
+only by descendants are rejected. The nearest authored default also applies
+to the derived Thing
+if it declares none of its own. Relative OAuth2, bearer and proxy endpoints
+in inherited definitions resolve against their declaring model's base.
+Absolute endpoints keep their authored spelling. No endpoint is contacted
+and references with user information are rejected. Binding-specific fields
+and scoped response contexts are not inherited. Inherited forms are
+not replaced. URI templates with a fixed route are rebased using the
+declaring Version's captured document base without expanding variables.
+An ancestor's absolute Thing-level `base` takes precedence for its inherited
+forms and ordinary Web Links. It does not replace the selected model's `base`
+or retarget captured dependencies. Templates that can change the fixed URI
+structure and other context-dependent definitions still need separate
+composition. Root and affordance language
+maps retain unmentioned translations.
+A derived translation replaces the matching BCP 47 tag regardless of case;
+each authored map must use distinct tags.
+Inherited Web Links with standard link fields are copied in base-to-derived
+order. Absolute `href` and `anchor` values keep their authored spelling.
+Relative ones become absolute in the derived description, using their
+declaring Version's captured base and context. The selected model's own
+ordinary links and the retained source documents are unchanged.
+Root `schemaDefinitions` and `uriVariables` retain inherited names and accept
+new ones without replacing existing definitions. Inherited URI variables use
+scalar DataSchemas. Host-supplied forms can reference these inherited schemas
+and variables during completion.
+Affordance-local `uriVariables` stay local when inherited. A later model can
+add names to that scope but cannot replace an inherited variable schema.
+Same-document imports between scalar properties in one authored
+map are applied before substitution. The helper does not materialize imports
+in an omitted affordance unless a retained affordance depends on them.
+Same-map imports can also copy plain object, array, and type-optional
+DataSchemas. These imports
+may change titles and descriptions, narrow a top-level array's item
+bounds, or add property schemas and `required` names to a top-level object.
+They cannot replace or remove existing property schemas. They retain the
+copied schema's `oneOf` alternatives, numeric constraints, and
+unsigned 32-bit item and string length bounds.
+An object need not declare `properties`, and an array need not declare
+`items`. The import does not synthesize either member. A patch can supply
+missing `items` as a schema or tuple, but cannot replace or remove inherited
+`items`.
+A patch can add a missing top-level `oneOf` without declaring a `type`.
+It cannot replace or remove inherited alternatives. A scalar with added or
+inherited alternatives can still narrow its other constraints.
+They also retain scalar value constraints and defaults, string patterns and
+content annotations, and access flags without interpreting them.
+Structured `enum`, `const`, and `default` values are copied as data, not
+interpreted as schema patches or checked against the schema.
+An `enum` override may add a new enumeration or keep a subset of an
+inherited one. Value comparison is exact: object order is ignored, array
+order is preserved, and numbers are compared without rounding.
+A patch can add a missing non-null `const`, but cannot replace or remove
+an inherited constant. A changed enumeration or constant must leave the
+effective `const` in the effective `enum` when both are present.
+They do not support nested imports, scoped contexts, or forms.
+A same-category action or event import copies plain authored data schemas
+and action flags, including empty schemas and schemas without an explicit
+`type`. Its overrides are limited to titles and descriptions.
+A `tm:ref` chain can also copy a plain affordance across standalone
+captured Thing Models when all use the same ordered type terms and absolute
+context references, and the same authored affordance-map name. A Thing Model
+type term can be a captured alias. Additional type terms must be absolute
+IRI spellings or compact IRIs and are retained in the output.
+Scalar overrides must satisfy the same constraint checks as local imports.
+Structured imports permit presentation overrides and the narrowing
+described above.
+The helper uses the selected captured Versions without making requests or
+merging contexts.
+It checks scalar types,
+including the explicit `null` type, numeric bounds, unsigned 32-bit string
+length bounds,
+and whether scalar `enum` and `const` overrides widen the allowed set.
+An import can add a `pattern` or `format`, but cannot remove or change
+one it inherits. The helper does not compare the meanings of patterns
+or formats.
+Scalar defaults and string content annotations are carried through the
+same merge. The helper does not decode content or validate default values
+against the resulting schema.
+Localized `titles` and `descriptions` merge by authored key before
+placeholder substitution. An explicit `null` in an import patch removes
+the corresponding translation or map.
+An explicit null in a local import patch removes the numeric member before
+the helper checks whether the effective constraint has widened.
+Imports with scoped contexts, forms, or structured schemas, and unresolved
+extension or submodel composition, are not supported by this helper.
+`WotThingDescriptionCompletion.Complete` fills missing forms and security
+metadata from explicit host configuration without overwriting authored
+declarations. The merged output must fit the result byte limit before the
+helper validates its completed security references and affordances. Nested
+DataSchemas reject inverted item and length bounds and
+contradictory inclusive or exclusive numeric bounds using exact comparisons.
+The host can add named security definitions alongside existing
+ones or supply a missing absolute `base` or `version.instance`. If `version`
+is present, `instance` must be a string; the authored `version.model` stays
+unchanged. The supplied base applies to all
+relative TD references, whose authored spelling is preserved. The helper
+checks the required title, any supplied absolute identity, form target
+syntax, and security name references
+without making requests, including nested `combo` schemes. Form operations
+must match their owner; Thing-level forms require an explicit operation.
+An authored `contentType` must be a concrete media type with no duplicate
+parameters. Content coding and subprotocol names are retained as supplied.
+Primary form responses require a media type. Additional responses can
+reference a declared schema by name. The host can add named
+`schemaDefinitions` for its responses without replacing authored names.
+The helper does not interpret
+protocol-specific response codes or validate payloads against that schema.
+The host can add missing `uriVariables` entries at Thing or affordance
+level without replacing existing entries in the same map.
+Declared variables and their `oneOf` alternatives cannot use object
+or array types. Each form template variable must be declared at Thing or
+affordance level, or named by an effective URI security scheme, but not
+both. Completion preserves the template without expanding it.
+OAuth 2.0 security definitions require a flow. The `code` flow requires
+`authorization` and `token`; the `client` flow requires `token` and omits
+`authorization`. Completion checks endpoint references without resolving
+or contacting them. It checks that form and OAuth 2.0 `scopes` are strings
+or arrays of strings and preserves their authored form. It does not check
+scope membership or acquire tokens.
+Completion also checks credential locations for `basic`, `digest`,
+`apikey`, and `bearer`. Among those schemes, only `apikey` supports `uri`
+placement. Digest `qop`, when present, must be `auth` or `auth-int`.
+Credential `name`, bearer `alg` and `format`, and pre-shared key `identity`
+must be strings when present. Bearer `authorization` must be a URI or IRI
+reference. Completion neither restricts algorithm names nor contacts the
+authorization endpoint.
+Security definitions also validate `proxy` references and localized
+descriptions, including on vendor-defined schemes. Completion does not
+contact the proxy.
+Completion checks authored `created` and `modified` timestamps against
+RFC 3339 and checks `support` and `profile` reference syntax. It preserves
+those declarations without resolving their references or checking profile
+conformance.
+Semantic `@type` annotations on the Thing, its affordances, DataSchemas,
+and security definitions must be strings or arrays of strings. Completion
+preserves the terms without expanding them or fetching their contexts.
+For an authored root `@context`, completion checks context references and
+the syntax of inline `@language`, `@base`, `@direction`, `@version`,
+`@import`, `@propagate`, and `@protected`. It does not require a TD context
+marker on partial input, apply the inline base, load imports, or validate
+context mappings.
+Completion checks that Property `observable` and Action `safe`,
+`idempotent`, and `synchronous` are Boolean when present. It checks the
+object shape and declared types of Property, Action, Event, URI variable,
+and named DataSchemas, including nested `properties`, `items`, and
+`oneOf`. It checks the value types of standard constraint members, such as
+`required` and numeric bounds. Item counts and string lengths must fit the
+WoT TD 1.1 `unsignedInt` range (0 to 4,294,967,295), and `multipleOf` must
+be positive. It does not insert defaults, compare constraints for
+consistency, or validate payloads.
+Completion checks authored Web Link objects, including the reference syntax
+of `href` and `anchor`, concrete media types in `type`, and the value shape
+of `hreflang`. A link with `sizes` must have the `icon` relation and list
+positive dimensions as `heightxwidth`. Completion preserves link order and
+references without resolving them or applying relation-specific cardinality
+rules. It checks BCP 47 syntax in `hreflang` and in `titles`
+and `descriptions` maps without checking registration or changing tag case.
+Thing IDs, form targets, and OAuth 2.0 endpoint references may contain
+internationalized characters. Completion preserves their spelling and
+still requires Thing IDs to be absolute.
+Full TD and protocol validation remain separate.
+`ValidateCapturedNumericPropertyOverridesAsync` checks authored numeric
+`type`, inclusive or exclusive bounds, and `multipleOf` overrides in those layers without
+rounding decimal values. It interprets bound aliases under each declaring
+model's captured context, recognizes expanded DataSchema types, and rejects
+duplicate bounds or competing types. For integer properties it compares the
+actual allowed integers, including any `multipleOf` constraint, rather than
+the fractional boundaries. It rechecks Publication access for the Models
+used before reporting success. It does not expand
+imports or validate an entire Thing Model.
+`DeriveCapturedThingModelLineageAsync` lists the distinct WoT identities of
+direct Thing Model targets selected by captured authored references. It checks
+each selected document's authored `id` against its retained `wotid` when
+present, and rechecks retained Publication access for the source and targets.
+It does not use the producer's `derivedfrom` index or include local
+references, transitive dependencies, or projection sources.
+`OverlayGraphThingModelReferenceAsync` applies the Thing Model's RFC 7396
+merge rule along a captured ordinary `tm:ref` chain. Every link in the chain
+must carry an explicit JSON Pointer fragment. Version floors affect selection
+but are not copied into the imported definition. Other sibling values replace or
+merge into the target definition, and null removes a member. A chain that
+returns to the same captured object is rejected, as is an object with more
+than one ordinary reference. `Target` retains the exact
+immediate target. `Definitions` lists the exact authored definitions in
+reference order, including each document URI, Version, pointer, and reference
+member name. The depth limit applies to merged and copied containers, including
+arrays. Before returning, the overlay rechecks Publication access for
+the exact definitions used. It does not expand references in nested members,
+relocate bases, or produce a resolved Thing Model.
 Shared work, source-context, hop, input and aggregate graph-size limits apply.
+When an external edge would exceed the hop or traversal-depth limit, traversal
+stops before acquiring its target, even when that target is already in the graph.
 The graph rejects projection-source cycles, including document-local sources
 and aliases of the containing Version. Ordinary reference edges do not create
 projection-source cycles. This check does not compose nested plans.
 
 `WotPublicationClosure.ValidateAgainstGraph` compares entries and bindings with
 that independent graph. It requires the exact authored pointer, canonical
-operator, original href and selected Version identity for every edge; missing,
-extra, local or unreachable bindings reject. Distinct captured Registries with
-indistinguishable Version XIDs also reject. `ValidateCapturedBindingsAsync`
-combines traversal and comparison under one budget, taking expected entries
-from the caller rather than from the closure. These checks do not establish
-complete syntactic-subtree discovery, projection admission or pinned offline
-composition. The required WoT extension remains unsupported.
+operator, original href and selected Version identity for every edge. Missing,
+extra, local or unreachable bindings and indistinguishable Version XIDs from
+different captured Registries reject.
+When a graph Document came from an opened Publication, capture and comparison
+recheck that Publication's retained context and exact Version access.
+It also rejects captured Thing Model extension chains with a cycle,
+multiple parents, or a target that is only a fragment.
+
+`ValidateCapturedBindingsAsync` rediscovers occurrences from the caller's entry
+documents and classifies their URI identities before consulting the bindings.
+For each occurrence, the binding identifies an exact Version of the classified
+Resource. When the target is an alias, the binding names the Resource that owns
+the target Document, not an alias-Version path. Once an association is captured,
+the method does not select a default or substitute a different Version. It
+checks applicable authored floors and compatibility lines before traversing
+the bound fragment. Incremental targets require an authored compatibility
+line even when their URI identifies the exact Version. The method also
+checks projection digest pins against that Version. Traversal and comparison
+use one operation budget. Exact-Version URI associations must agree with
+the binding. Bound SemVer prereleases require an effective prerelease floor
+or `allowPrerelease: true`. The opt-in does not waive the floor or cause
+Version reselection. Raw exact replay does not apply those checks.
+
+These graph checks do not establish complete syntactic-subtree discovery or
+general pinned offline composition. To admit a required WoT closure extension,
+register `WotPublicationGraphValidator.ForBoundSources` and provide retained
+inputs. For snapshots containing projection plans, register
+`ForBoundSourcesWithProjectionValidation` and supply an ordinary TD/TM
+validator. Neither mode is enabled by default.
 
 `ResolveCapturedLocalReferenceAsync` revalidates an ordinary authored reference,
 derives its floor and compatibility line under captured contexts, and applies
@@ -2578,6 +3697,9 @@ targets and unsatisfied or malformed requirements report an error.
 Captured graph traversal applies this check to local ordinary references while
 excluding projection selectors, which retain their separate source semantics.
 Local references still do not create closure bindings.
+During capture and projection selection, the resolver reuses member meanings
+already expanded from the same retained document and captured contexts. New
+probes, lookups, and output construction still share the operation's limits.
 
 `AcquireCloudEventSubjectAsync` takes a parsed CloudEvents WoT source query, a
 subject pointer and one authorized Thing Description Resource collection.
@@ -2594,7 +3716,9 @@ Source acquisition and pointer selection use the captured model, authorization
 owner and one finite read budget.
 
 `ResolveLocalAsync` retains the containing revision even after its source is
-disposed. For SemVer, it checks the stored document's identity, parses exact bytes with
+disposed. For a Document from an opened Publication, it rechecks retained
+access before reading and before returning the revision. For SemVer, it
+checks the stored document's identity, parses exact bytes with
 duplicate-name rejection, and reads `version.model` for a TM floor or
 `version.instance` for a TD floor. Caller-supplied revision claims cannot replace
 those fields. A failed floor does not reopen the source to select a different
@@ -2610,17 +3734,19 @@ without selecting another Version. Malformed fragments, duplicate JSON names
 and document-identity mismatches fail before a value is returned. The input
 fragment consumes bytes and an object from the shared budget; the retained
 document is parsed again with cumulative work and depth limits but is not
-recharged as acquired input. The output limit applies to the selected value's
+recharged as acquired input. Fragment lookup also charges work for the object
+members and array positions traversed. The output limit applies to the selected value's
 encoded JSON bytes. Fragment selection does not change the full-document digest
-or require a live source.
+or require a live source. For Documents from an opened Publication, selection
+rechecks retained access before reading and before returning the value.
 
 The URI-reference overloads establish locality before selecting a Registry
 Version. Their JSON-LD overloads use the captured source bytes and explicit
 captured contexts; they do not fetch contexts from a live endpoint.
 `ResolveAsync` rejects local requests; `ResolveLocalAsync` rejects Registry
 pins. Acquisition stays within caller-authorized sources, and external document
-descriptors are not dereferenced. Publication closure
-remains unimplemented. SemVer acquisition, local
+descriptors are not dereferenced. These URI-reference overloads do not admit
+Publication extensions or compose a resolved view. SemVer acquisition, local
 resolution and fragment cases passed managed execution on both frameworks and
 native execution in the complete Federation suite on .NET 10/Windows x64 at
 `6d143c4`. Other native cells remain unqualified; the package-consumer fixture
@@ -2689,6 +3815,16 @@ positive integer syntax within Core's 128-character id limit. Selection uses
 the highest numeric revision in that exact line, unless a sticky Core default
 must be checked instead. A conflicting sticky default fails without falling
 forward. Incremental TDs have no SemVer major cap or prerelease filter.
+
+`WotVersionResource.DefaultVersionSticky` is nullable: `null` means that the
+captured Meta omitted the value. Unpinned SemVer and incremental selection
+report `unavailable` after validating the applicable floor and line rather than
+assuming the default is non-sticky. `WotRegistryResolver.ResolveAsync` reports
+`FederationErrorCode.Unavailable` with diagnostic `defaultversionsticky` and
+does not acquire a Document. Explicit Version and digest pins, captured
+exact-Version URIs and CloudEvents Core-default selection do not depend on the
+sticky flag. This behavior does not decide whether producers may omit the field.
+The Core document-view representation remains under discussion in W31.
 
 Version-id pins override line/floor selection; digest pins compute actual byte
 digests and choose the highest numeric matching revision, regardless of line.
@@ -2807,7 +3943,12 @@ Core, Client, Server, AspNetCore, Models, Validation, Storage.File, Federation,
 Publication, Publication.Server, and the File/Git/OCI bindings. The OPC UA
 package is excluded from this NativeAOT consumer gate pending binding-specific
 AOT qualification; its behavior is tested through `XRegistry.OpcUa.Tests`. The
-consumers have no source ProjectReferences, TUnit, or OPC UA dependency.
+consumers have no source ProjectReferences, TUnit, or OPC UA dependency. The
+gate also rejects Newtonsoft.Json and dotNetRDF in the restored dependency
+graph or in assembly-reference evidence. These libraries are used only by the
+Federation regression tests for the retired JSON-LD processor.
+Retained assets use short, hash-derived paths; the inventory records the
+original NuGet package, asset path, and content hash.
 
 The application persistence is process-local copy-on-write storage bounded to
 256 records/1 MiB, 64 KiB per Document, and 64 KiB per metadata value. It is not
@@ -2860,6 +4001,11 @@ fresh feed, build outputs and run-owned caches below that directory instead of
 temporary storage on a caller-selected volume without reusing another run's
 feed or cache.
 
+`-DependencyFeed <absolute-existing-directory>` restores third-party
+dependencies from a trusted local NuGet feed when NuGet.org is unavailable.
+Both builds still restore into fresh caches, and the consumer still obtains
+all `XRegistry*` packages from the newly built feed.
+
 Each run:
 
 1. Fingerprints selected package source/configuration and probe inputs, then
@@ -2868,8 +4014,9 @@ Each run:
    and restricts `XRegistry*` to the fresh feed using package-source mapping.
 3. Performs normal lockfile-free NuGet restore into an isolated cache and
    publishes each consumer, requiring ILC execution and zero `warning IL...`.
-4. Matches restored runtime assemblies to nupkg entries and executes all 27
-   behavioral cases.
+4. Matches restored runtime assemblies to nupkg entries and executes all 29
+   behavioral cases, including publishing and reopening a WoT view and
+   resolving a CloudEvent subject against its retained Version.
 5. Runs ordinary and feature-masked managed controls; each must exit before
    side effects with a positive JIT compilation count.
 

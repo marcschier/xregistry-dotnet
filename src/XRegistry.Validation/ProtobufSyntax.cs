@@ -10,6 +10,119 @@ namespace XRegistry.Validation;
 internal sealed class ProtobufSyntax(ValidationContext context)
 {
     private ValidationContext Context => context;
+    internal const int MaximumFieldNumber = 536870911;
+    internal static bool IsValidFieldNumber(BigInteger number) =>
+        number >= 1 && number <= MaximumFieldNumber && (number < 19000 || number > 19999);
+
+    internal static int? IdempotencyLevelValue(string? name) => name switch
+    {
+        "IDEMPOTENCY_UNKNOWN" => 0,
+        "NO_SIDE_EFFECTS" => 1,
+        "IDEMPOTENT" => 2,
+        _ => null
+    };
+
+    private static string DeriveFieldJsonName(string fieldName)
+    {
+        var result = new StringBuilder(fieldName.Length);
+        var capitalize = false;
+        foreach (var character in fieldName)
+        {
+            if (character == '_') { capitalize = true; continue; }
+            result.Append(capitalize ? char.ToUpperInvariant(character) : character);
+            capitalize = false;
+        }
+        return result.ToString();
+    }
+
+    internal sealed class JsonFieldNames(ValidationContext context, bool strict)
+    {
+        private readonly HashSet<string>? _defaults = strict ? new(StringComparer.Ordinal) : null;
+        private readonly Dictionary<string, bool> _effective = new(StringComparer.Ordinal);
+
+        internal void Add(string fieldName, string? jsonName, string path)
+        {
+            context.Work(fieldName.Length + 1L, path);
+            var derived = DeriveFieldJsonName(fieldName);
+            if (_defaults is not null)
+            {
+                context.Work(derived.Length + 1L, path);
+                ValidationContext.Require(_defaults.Add(derived), path, "protobuf.json_name",
+                    "Two Proto3 message fields have the same default JSON name.");
+            }
+            var name = jsonName ?? derived;
+            context.Work(name.Length + 1L, path);
+            var custom = name != derived;
+            ValidationContext.Require(!custom || name.Length < 2 || name[0] != '[' || name[^1] != ']', path,
+                "protobuf.json_name", "A custom JSON field name cannot use the bracketed extension syntax.");
+            if (!_effective.TryAdd(name, custom))
+            {
+                ValidationContext.Require(!strict && (!custom || !_effective[name]), path, "protobuf.json_name",
+                    "Two message fields have conflicting JSON names.");
+            }
+        }
+    }
+
+    internal sealed class EnumValueNames
+    {
+        private readonly ValidationContext _context;
+        private readonly string _prefix;
+        private readonly Dictionary<string, (string Name, int Number)> _values = new(StringComparer.Ordinal);
+
+        internal EnumValueNames(string enumName, ValidationContext context, string path)
+        {
+            _context = context;
+            context.Work(enumName.Length + 1L, path);
+            _prefix = enumName.Replace("_", "", StringComparison.Ordinal).ToLowerInvariant();
+        }
+
+        internal void Add(string name, int number, string path)
+        {
+            _context.Work(2L * name.Length + 1, path);
+            var start = 0;
+            foreach (var character in _prefix)
+            {
+                while (start < name.Length && name[start] == '_') { start++; }
+                if (start == name.Length || char.ToLowerInvariant(name[start++]) != character)
+                {
+                    start = 0;
+                    break;
+                }
+            }
+            while (start < name.Length && name[start] == '_') { start++; }
+            if (start == name.Length) { start = 0; }
+
+            var label = new StringBuilder(name.Length - start);
+            var uppercase = true;
+            foreach (var character in name.AsSpan(start))
+            {
+                if (character == '_') { uppercase = true; continue; }
+                label.Append(uppercase ? char.ToUpperInvariant(character) : char.ToLowerInvariant(character));
+                uppercase = false;
+            }
+            var key = label.ToString();
+            if (!_values.TryAdd(key, (name, number)))
+            {
+                var previous = _values[key];
+                ValidationContext.Require(previous.Number == number || previous.Name == name, path,
+                    "protobuf.enum_name", "Distinct enum numbers cannot share a generated enum value name.");
+            }
+        }
+    }
+
+    internal static string SyntheticMapEntryName(string fieldName)
+    {
+        var entryName = new StringBuilder(fieldName.Length + 5);
+        var capitalize = true;
+        foreach (var character in fieldName)
+        {
+            if (character == '_') { capitalize = true; continue; }
+            entryName.Append(capitalize ? char.ToUpperInvariant(character) : character);
+            capitalize = false;
+        }
+        return entryName.Append("Entry").ToString();
+    }
+
     private static readonly HashSet<string> Scalars = new(StringComparer.Ordinal)
     {
         "double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64",
@@ -18,12 +131,16 @@ internal sealed class ProtobufSyntax(ValidationContext context)
     private readonly Dictionary<string, Definition> _definitions = new(StringComparer.Ordinal);
     private readonly HashSet<string> _symbols = new(StringComparer.Ordinal);
     private readonly HashSet<string> _packages = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _packageDocuments = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _services = new(StringComparer.Ordinal);
     private readonly List<(string Type, string Scope, bool MessageOnly, string Document, int Syntax)> _references = [];
     private readonly List<Field> _fields = [];
     private readonly Dictionary<(string Service, string Method), RpcMethod> _rootMethods = [];
     private bool _hasRootService;
     private readonly HashSet<string> _documents = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _liteDocuments = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<(string Document, bool IsPublic)>> _imports = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _visibility = new(StringComparer.Ordinal);
     internal IEnumerable<(string Name, bool Selectable)> RootDeclarations
         => _definitions.Where(p => p.Value.IsRoot).Select(p => (p.Key, !p.Value.IsEnum));
 
@@ -31,91 +148,159 @@ internal sealed class ProtobufSyntax(ValidationContext context)
     {
         context.Work((long)service.Length + method.Length + 1);
         if (!_rootMethods.TryGetValue((service, method), out var rpc)) { return null; }
-        var request = Resolve(rpc.Request, rpc.Scope)
+        var visible = VisibleDocuments(rpc.Document);
+        var request = Resolve(rpc.Request, rpc.Scope, visible)
             ?? throw new InvalidOperationException("A validated RPC request type was not retained.");
-        var response = Resolve(rpc.Response, rpc.Scope)
+        var response = Resolve(rpc.Response, rpc.Scope, visible)
             ?? throw new InvalidOperationException("A validated RPC response type was not retained.");
         return new(service, method, request.FullName, response.FullName, rpc.ClientStreaming, rpc.ServerStreaming);
     }
 
-    private void RequireAcyclicImports()
+    private void ValidateImportGraph(string root, bool nativeSourceTree)
     {
-        var complete = new HashSet<string>(StringComparer.Ordinal);
+        var heights = new Dictionary<string, int>(StringComparer.Ordinal);
         var active = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Stack<(string Document, bool Complete)>();
-        foreach (var document in _imports.Keys)
+        pending.Push((root, false));
+        while (pending.TryPop(out var item))
         {
-            pending.Push((document, false));
-            while (pending.TryPop(out var item))
+            context.Work();
+            if (item.Complete)
             {
-                context.Work();
-                if (item.Complete)
+                var height = 1;
+                foreach (var import in _imports[item.Document])
                 {
-                    active.Remove(item.Document);
-                    complete.Add(item.Document);
-                    continue;
+                    context.Work();
+                    height = Math.Max(height, 1 + heights[import.Document]);
                 }
-                if (complete.Contains(item.Document)) { continue; }
-                if (!active.Add(item.Document))
-                {
-                    ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/import", "dependency.cycle",
-                        "The gRPC source import graph contains a dependency cycle.");
-                }
-                pending.Push((item.Document, true));
-                foreach (var import in _imports[item.Document]) { pending.Push((import.Document, false)); }
+                active.Remove(item.Document);
+                heights.Add(item.Document, height);
+                continue;
             }
+            if (heights.ContainsKey(item.Document)) { continue; }
+            if (!active.Add(item.Document))
+            {
+                ValidationContext.Fail(nativeSourceTree ? DocumentValidationStatus.Invalid : DocumentValidationStatus.Indeterminate,
+                    "$/import", "dependency.cycle",
+                    "The Protobuf source import graph contains a dependency cycle.");
+            }
+            pending.Push((item.Document, true));
+            foreach (var import in _imports[item.Document]) { pending.Push((import.Document, false)); }
+        }
+        CheckImportDepth(heights[root]);
+    }
+
+    private void CheckImportDepth(int depth)
+    {
+        if (depth > context.Options.MaxDepth)
+        {
+            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/import", "limit.depth",
+                "The Protobuf source import nesting limit was exceeded.");
         }
     }
 
     internal async ValueTask ValidateAsync(ReadOnlyMemory<byte> document, int syntax, string? rootReference = null,
         bool requireRootService = false, bool requireImportUris = false)
     {
-        var resolveUris = rootReference is not null && context.Options.DocumentUri is not null;
-        var rootName = resolveUris ? context.Options.DocumentUri!.AbsoluteUri : rootReference ?? "root.proto";
-        var pending = new Queue<(string Name, ReadOnlyMemory<byte> Bytes, int? Syntax)>();
+        var sourceTree = context.Options.ProtobufSourceTree;
+        var resolveUris = sourceTree is null && rootReference is not null && context.Options.DocumentUri is not null;
+        var rootName = sourceTree?.EntryPath ?? rootReference ?? "root.proto";
+        if (resolveUris)
+        {
+            var origin = context.Options.DocumentUri!;
+            context.Work(1L + 3L * origin.OriginalString.Length, "$/import");
+            rootName = DocumentUriReference.SerializeDocumentPreservingAuthoredHost(origin);
+        }
+        var pending = new Queue<(string Name, ReadOnlyMemory<byte> Bytes, int? Syntax, int Depth)>();
         _documents.Add(rootName);
-        pending.Enqueue((rootName, document, syntax));
+        pending.Enqueue((rootName, document, syntax, 1));
         while (pending.TryDequeue(out var item))
         {
-            var parser = new Parser(this, Lex(item.Bytes), item.Syntax, item.Name == rootName, item.Name);
+            var isRoot = item.Name == rootName;
+            var parser = new Parser(this, Lex(item.Bytes), item.Syntax, isRoot, item.Name,
+                resolveUris, requireImportUris, sourceTree is not null);
             var imports = parser.Parse();
+            if (parser.IsLite) { _liteDocuments.Add(item.Name); }
+            Require(!isRoot || !requireRootService || _hasRootService, "grpc.service",
+                "A gRPC source document must declare at least one service in the root document.");
             var dependencies = new List<(string Document, bool IsPublic)>();
             _imports.Add(item.Name, dependencies);
             foreach (var import in imports)
             {
                 context.Work();
-                if (requireImportUris)
+                context.MarkContextDependentReference();
+                if (requireImportUris && sourceTree is null)
                 {
                     context.Work(import.Name.Length, "$/import");
                     ValidationContext.Require(!import.Name.Any(static character =>
                         char.IsWhiteSpace(character) || char.IsControl(character)) &&
-                        Uri.IsWellFormedUriString(import.Name, UriKind.RelativeOrAbsolute),
+                        ApiUriSyntax.IsReference(import.Name, out _),
                         "$/import", "dependency.uri", "The gRPC import is not a valid document URI reference.");
                 }
-                var key = resolveUris ? new Uri(new Uri(item.Name, UriKind.Absolute), import.Name).AbsoluteUri : import.Name;
+                var key = import.Name;
+                if (resolveUris)
+                {
+                    context.Work(1L + 3L * item.Name.Length + 3L * import.Name.Length, "$/import");
+                    if (string.Equals(import.Name, rootName, StringComparison.Ordinal) &&
+                        DocumentUriReference.ReinterpretsIpv4Host(rootName, context.Options.DocumentUri!))
+                    {
+                        key = rootName;
+                    }
+                    else
+                    {
+                        var source = new Uri(item.Name, UriKind.Absolute);
+                        if (!DocumentUriReference.TryResolve(source, import.Name, out var resolved)
+                            || resolved is null)
+                        {
+                            ValidationContext.Fail(DocumentValidationStatus.Invalid, "$/import", "dependency.uri",
+                                "The gRPC import cannot be resolved against its document URI.");
+                        }
+                        var overridesAuthority = import.Name.StartsWith("//", StringComparison.Ordinal) ||
+                            !import.Name.StartsWith('/') && Uri.TryCreate(import.Name, UriKind.Absolute, out _);
+                        var authored = overridesAuthority ? import.Name : source.OriginalString;
+                        var authority = overridesAuthority ? resolved : source;
+                        if (DocumentUriReference.ReinterpretsIpv4Host(authored, authority))
+                        {
+                            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, "$/import", "reference.unresolved",
+                                "The Protobuf dependency host cannot be represented without changing its authored identity.");
+                        }
+                        key = DocumentUriReference.Serialize(resolved);
+                    }
+                }
                 dependencies.Add((key, import.IsPublic));
                 if (_documents.Add(key))
                 {
-                    pending.Enqueue((key, await context.ResolveAsync(key, "$/import").ConfigureAwait(false), null));
+                    var depth = item.Depth + 1;
+                    if (requireRootService || sourceTree is not null) { CheckImportDepth(depth); }
+                    var bytes = await context.ResolveAsync(key, "$/import",
+                        sourceTree?.ResolveImport ?? context.Options.ResolveReference).ConfigureAwait(false);
+                    pending.Enqueue((key, bytes, null, depth));
                 }
             }
         }
 
-        Require(!requireRootService || _hasRootService, "grpc.service",
-            "A gRPC source document must declare at least one service in the root document.");
-        if (requireRootService) { RequireAcyclicImports(); }
+        if (requireRootService || sourceTree is not null) { ValidateImportGraph(rootName, sourceTree is not null); }
 
-        var visibility = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        if (_liteDocuments.Count != 0)
+        {
+            foreach (var (source, dependencies) in _imports)
+            {
+                context.Work(source.Length + 1L, "$/import");
+                if (_liteDocuments.Contains(source)) { continue; }
+                foreach (var (dependency, _) in dependencies)
+                {
+                    context.Work(dependency.Length + 1L, "$/import");
+                    ValidationContext.Require(!_liteDocuments.Contains(dependency), "$/import", "protobuf.lite_import",
+                        "A file that does not use LITE_RUNTIME cannot import a LITE_RUNTIME file.");
+                }
+            }
+        }
+
         foreach (var reference in _references)
         {
-            if (!visibility.TryGetValue(reference.Document, out var visible))
-            {
-                visible = VisibleDocuments(reference.Document);
-                visibility.Add(reference.Document, visible);
-            }
-
-            var resolved = Resolve(reference.Type, reference.Scope);
-            Require(resolved is not null && visible.Contains(resolved.Document) && (!reference.MessageOnly || !resolved.IsEnum),
+            var visible = VisibleDocuments(reference.Document);
+            var resolved = Resolve(reference.Type, reference.Scope, visible);
+            Require(resolved is not null && (!reference.MessageOnly || !resolved.IsEnum),
                 "protobuf.type", "An undeclared, inaccessible or wrong-kind Protobuf type is referenced.");
             Require(reference.Syntax != 3 || resolved is not { IsEnum: true, Syntax: 2 },
                 "protobuf.enum_syntax", "Proto3 fields cannot directly use a Proto2 enum.");
@@ -123,18 +308,19 @@ internal sealed class ProtobufSyntax(ValidationContext context)
 
         foreach (var field in _fields)
         {
-            var resolved = Scalars.Contains(field.Type) ? null : Resolve(field.Type, field.Scope);
-            if (field.HasPackedOption)
+            var resolved = Scalars.Contains(field.Type) ? null :
+                Resolve(field.Type, field.Scope, VisibleDocuments(field.Document));
+            if (field.Packed)
             {
                 Require(field.Label == "repeated" && field.Type is not ("string" or "bytes" or "map") &&
                     (Scalars.Contains(field.Type) || resolved is { IsEnum: true }),
-                    "protobuf.packed", "The packed option is only valid on repeated packable scalars or enums.");
+                    "protobuf.packed", "Only repeated packable scalars or enums can set packed to true.");
             }
 
-            if (field.HasLazyOption)
+            if (field.Lazy)
             {
-                Require(field.Type != "map" && resolved is { IsEnum: false },
-                    "protobuf.lazy", "Lazy options are only valid on message-type fields.");
+                Require(field.Type == "map" || resolved is { IsEnum: false },
+                    "protobuf.lazy", "Only message-type fields can enable lazy options.");
             }
 
             if (field.Default is { } value)
@@ -144,8 +330,15 @@ internal sealed class ProtobufSyntax(ValidationContext context)
         }
     }
 
+    internal static bool IsVirtualPath(string value) =>
+        value.Length > 0 && !value.Contains('\\', StringComparison.Ordinal) &&
+        !(value.Length >= 2 && char.IsAsciiLetter(value[0]) && value[1] == ':') &&
+        !value.Any(char.IsControl) &&
+        !value.Split('/').Any(static part => part is "" or "." or "..");
+
     private HashSet<string> VisibleDocuments(string document)
     {
+        if (_visibility.TryGetValue(document, out var cached)) { return cached; }
         var visible = new HashSet<string>(StringComparer.Ordinal) { document };
         var pending = new Stack<string>();
         foreach (var import in _imports[document])
@@ -163,6 +356,7 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             }
         }
 
+        _visibility.Add(document, visible);
         return visible;
     }
 
@@ -174,42 +368,38 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             "protobuf.duplicate", "Declaration names must be unique in their containing scope.");
     }
 
-    private Definition? Resolve(string type, string scope)
+    private Definition? Resolve(string type, string scope, HashSet<string> visible)
     {
-        context.Work();
-        if (type.StartsWith('.'))
+        var name = ProtobufTypeLookup.Resolve(type, scope, context, "$",
+            candidate => _definitions.TryGetValue(candidate, out var definition) && visible.Contains(definition.Document),
+            owner => IsVisibleAggregate(owner, visible),
+            (owner, method) => _services.TryGetValue(owner, out var document) && visible.Contains(document) &&
+                _symbols.Contains(owner.Length == 0 ? method : owner + "." + method));
+        return name is null ? null : _definitions[name];
+    }
+
+    private bool IsVisibleAggregate(string name, HashSet<string> visible)
+    {
+        if ((_definitions.TryGetValue(name, out var definition) && visible.Contains(definition.Document)) ||
+            (_services.TryGetValue(name, out var document) && visible.Contains(document)))
         {
-            return _definitions.GetValueOrDefault(type[1..]);
+            return true;
         }
-
-        var separator = type.IndexOf('.');
-        var first = separator < 0 ? type : type[..separator];
-        for (var prefix = scope; ; prefix = prefix.Contains('.', StringComparison.Ordinal) ? prefix[..prefix.LastIndexOf('.')] : "")
+        if (_packageDocuments.TryGetValue(name, out var documents))
         {
-            context.Work();
-            var candidate = prefix.Length == 0 ? type : prefix + "." + type;
-            if (_definitions.TryGetValue(candidate, out var result))
+            foreach (var packageDocument in documents)
             {
-                return result;
-            }
-
-            var owner = prefix.Length == 0 ? first : prefix + "." + first;
-            if (separator >= 0 && (_symbols.Contains(owner) || _packages.Contains(owner)))
-            {
-                return null;
-            }
-
-            if (prefix.Length == 0)
-            {
-                return null;
+                context.Work();
+                if (visible.Contains(packageDocument)) { return true; }
             }
         }
+        return false;
     }
 
     private static void ValidateDefault(Field field, Token value, Definition? resolved)
     {
-        Require(field.Label is not ("repeated" or "oneof") && field.Type != "map",
-            "protobuf.default", "Repeated, map and oneof fields have no explicit default.");
+        Require(field.Label != "repeated" && field.Type != "map",
+            "protobuf.default", "Repeated and map fields have no explicit default.");
         if (field.Type is "string" or "bytes")
         {
             Require(value.Kind == TokenKind.String, "protobuf.default", "A string or bytes default requires a string literal.");
@@ -496,7 +686,8 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             "py_generic_services" or "cc_enable_arenas" or "optimize_for" or "php_class_prefix" or
             "swift_prefix" or "java_string_check_utf8" or "java_generate_equals_and_hash" => target == OptionTarget.File,
             "no_standard_descriptor_accessor" => target == OptionTarget.Message,
-            "packed" or "lazy" or "unverified_lazy" or "jstype" or "json_name" or "weak" or "default" => target == OptionTarget.Field,
+            "deprecated_legacy_json_field_conflicts" => target is OptionTarget.Message or OptionTarget.Enum,
+            "packed" or "lazy" or "unverified_lazy" or "jstype" or "ctype" or "json_name" or "weak" or "default" => target == OptionTarget.Field,
             "allow_alias" => target == OptionTarget.Enum,
             "idempotency_level" => target == OptionTarget.Method,
             "debug_redact" => target is OptionTarget.Field or OptionTarget.EnumValue,
@@ -524,8 +715,9 @@ internal sealed class ProtobufSyntax(ValidationContext context)
         }
     }
     private sealed record Field(string Name, int Number, string Type, string Scope, string Label,
-        bool HasPackedOption, bool HasLazyOption, Token? Default, string? JsonName);
-    private sealed record RpcMethod(string Request, string Response, string Scope, bool ClientStreaming, bool ServerStreaming);
+        bool Packed, bool Lazy, Token? Default, string? JsonName, string Document);
+    private sealed record RpcMethod(string Request, string Response, string Scope,
+        bool ClientStreaming, bool ServerStreaming, string Document);
     private sealed class Definition(string fullName, bool isEnum, bool isRoot, string document, int syntax)
     {
         internal string FullName { get; } = fullName;
@@ -536,13 +728,16 @@ internal sealed class ProtobufSyntax(ValidationContext context)
         internal HashSet<string> EnumNames { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class Parser(ProtobufSyntax owner, List<Token> tokens, int? expectedSyntax, bool isRoot, string document)
+    private sealed class Parser(ProtobufSyntax owner, List<Token> tokens, int? expectedSyntax, bool isRoot,
+        string document, bool allowUriImports, bool deferUriValidation, bool nativeSourceTree)
     {
         private int _index;
         private int _syntax = 2;
         private string _package = "";
         private readonly List<(string Name, bool IsPublic)> _imports = [];
+        private readonly HashSet<string> _importNames = new(StringComparer.Ordinal);
         private Token Current => tokens[_index];
+        internal bool IsLite { get; private set; }
 
         internal List<(string Name, bool IsPublic)> Parse()
         {
@@ -566,8 +761,16 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                 Require(!owner._symbols.Contains(package), "protobuf.duplicate",
                     "A package prefix cannot reuse a declaration name.");
                 owner._packages.Add(package);
+                if (!owner._packageDocuments.TryGetValue(package, out var packageDocuments))
+                {
+                    packageDocuments = [];
+                    owner._packageDocuments.Add(package, packageDocuments);
+                }
+                packageDocuments.Add(document);
             }
             var packageSeen = false;
+            var serviceSeen = false;
+            var genericServices = false;
             var options = new HashSet<string>(StringComparer.Ordinal);
             while (Current.Kind != TokenKind.End)
             {
@@ -584,20 +787,36 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                     var isPublic = Take("public");
                     if (!isPublic) { Take("weak"); }
                     var reference = Literal().Text;
-                    Require(reference.Length > 0 && !reference.Contains('\\', StringComparison.Ordinal) &&
-                        !reference.StartsWith('/') && !reference.Split('/').Any(static part => part is "" or "." or ".."),
+                    Require(nativeSourceTree ? IsVirtualPath(reference) :
+                        reference.Length > 0 && !reference.Contains('\\', StringComparison.Ordinal) &&
+                        (allowUriImports ? deferUriValidation || ApiUriSyntax.IsReference(reference, out _) :
+                            !reference.StartsWith('/') && !reference.Split('/').Any(static part => part is "" or "." or "..")),
                         "protobuf.import", "The import name must be an explicit relative schema path.");
+                    owner.Context.Work(reference.Length + 1L, "$/import");
+                    Require(_importNames.Add(reference), "protobuf.import",
+                        "A source file cannot import the same path more than once.");
                     _imports.Add((reference, isPublic));
                     Expect(";");
                 }
                 else if (Take("message")) { Message(_package); }
                 else if (Take("enum")) { Enumeration(_package); }
-                else if (Take("service")) { Service(); }
-                else if (Take("option")) { Option(OptionTarget.File, options); }
+                else if (Take("service"))
+                {
+                    Service();
+                    serviceSeen = true;
+                }
+                else if (Take("option"))
+                {
+                    var (name, value) = Option(OptionTarget.File, options);
+                    if (name == "optimize_for") { IsLite = value.Text == "LITE_RUNTIME"; }
+                    else if (name is "cc_generic_services" or "java_generic_services") { genericServices |= value.Text == "true"; }
+                }
                 else if (Take("extend")) { Unsupported("Custom extensions are not yet supported by this validator."); }
                 else { Fail("Unexpected top-level declaration."); }
             }
 
+            Require(!IsLite || !serviceSeen || !genericServices, "protobuf.lite_service",
+                "LITE_RUNTIME files with services cannot enable C++ or Java generic services.");
             return _imports;
         }
 
@@ -641,16 +860,23 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             Expect("{");
             var fields = new List<Field>();
             var numbers = new HashSet<int>();
-            var jsonNames = new HashSet<string>(StringComparer.Ordinal);
             var reservedNames = new HashSet<string>(StringComparer.Ordinal);
             var reservedNumbers = new List<(int First, int Last)>();
             var options = new HashSet<string>(StringComparer.Ordinal);
+            var legacyJsonFieldConflicts = false;
             while (!Take("}"))
             {
                 if (Take(";")) { continue; }
                 if (Take("message")) { Message(full); }
                 else if (Take("enum")) { Enumeration(full); }
-                else if (Take("option")) { Option(OptionTarget.Message, options); }
+                else if (Take("option"))
+                {
+                    var option = Option(OptionTarget.Message, options);
+                    if (option.Name == "deprecated_legacy_json_field_conflicts")
+                    {
+                        legacyJsonFieldConflicts = option.Value.Text == "true";
+                    }
+                }
                 else if (Take("extensions") || Take("extend") || Take("group"))
                 {
                     Unsupported("Protobuf extensions and groups require a separate declared validator policy.");
@@ -662,21 +888,26 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                     owner.RegisterSymbol(oneof, full);
                     Expect("{");
                     var oneofOptions = new HashSet<string>(StringComparer.Ordinal);
+                    var firstOneofField = fields.Count;
                     while (!Take("}"))
                     {
                         if (Take("option")) { Option(OptionTarget.Oneof, oneofOptions); }
-                        else if (!Take(";")) { AddField(Field(full, true)); }
+                        else { AddField(Field(full, true)); }
                     }
+                    Require(fields.Count != firstOneofField, "protobuf.oneof", "A oneof must contain at least one field.");
                 }
                 else { AddField(Field(full, false)); }
             }
 
+            var jsonNames = !legacyJsonFieldConflicts && fields.Count > 0
+                ? new JsonFieldNames(owner.Context, _syntax == 3) : null;
             foreach (var field in fields)
             {
                 owner.Context.Work(field.Name.Length + 1);
                 Require(!reservedNames.Contains(field.Name) &&
                     !IsReservedNumber(field.Number, reservedNumbers),
                     "protobuf.reserved", "A field reuses a reserved name or number.");
+                jsonNames?.Add(field.Name, field.JsonName, "$");
             }
 
             void AddField(Field field)
@@ -685,38 +916,9 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                 if (field.Type == "map")
                 {
                     owner.Context.Work(field.Name.Length + 1);
-                    var entryName = new StringBuilder(field.Name.Length + 5);
-                    var capitalize = true;
-                    foreach (var character in field.Name)
-                    {
-                        if (character == '_') { capitalize = true; continue; }
-                        entryName.Append(capitalize ? char.ToUpperInvariant(character) : character);
-                        capitalize = char.IsAsciiDigit(character);
-                    }
-                    entryName.Append("Entry");
-                    owner.RegisterSymbol(entryName.ToString(), full);
+                    owner.RegisterSymbol(SyntheticMapEntryName(field.Name), full);
                 }
                 Require(numbers.Add(field.Number), "protobuf.duplicate", "Message field numbers must be unique.");
-                if (field.JsonName is not null || _syntax == 3)
-                {
-                    var jsonName = field.JsonName;
-                    if (jsonName is null)
-                    {
-                        owner.Context.Work(field.Name.Length + 1);
-                        var derived = new StringBuilder(field.Name.Length);
-                        var capitalize = false;
-                        foreach (var character in field.Name)
-                        {
-                            if (character == '_') { capitalize = true; continue; }
-                            derived.Append(capitalize ? char.ToUpperInvariant(character) : character);
-                            capitalize = false;
-                        }
-                        jsonName = derived.ToString();
-                    }
-                    owner.Context.Work(jsonName.Length + 1);
-                    Require(jsonNames.Add(jsonName), "protobuf.json_name",
-                        "JSON field names must be unique within the declared message policy.");
-                }
                 fields.Add(field);
                 owner._fields.Add(field);
             }
@@ -759,8 +961,8 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             var number = Tag();
             Token? defaultValue = null;
             string? jsonName = null;
-            var hasPackedOption = false;
-            var hasLazyOption = false;
+            var packed = false;
+            var lazy = false;
             if (Take("["))
             {
                 var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -779,7 +981,7 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                             break;
                         case "packed":
                             Require(IsBoolean(value), "protobuf.option", "packed must be boolean.");
-                            hasPackedOption = true;
+                            packed = value.Text == "true";
                             break;
                         case "json_name":
                             Require(value.Kind == TokenKind.String, "protobuf.option", "json_name must be a string.");
@@ -794,14 +996,20 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                         case "lazy":
                         case "unverified_lazy":
                             Require(IsBoolean(value), "protobuf.option", "Lazy options must be boolean.");
-                            hasLazyOption = true;
+                            lazy |= value.Text == "true";
                             break;
                         case "jstype":
                             Require(value.Kind == TokenKind.Identifier &&
                                 value.Text is "JS_NORMAL" or "JS_STRING" or "JS_NUMBER",
                                 "protobuf.option", "jstype must be a declared native JSType constant.");
-                            Require(type is "int64" or "uint64" or "sint64" or "fixed64" or "sfixed64",
-                                "protobuf.jstype", "jstype is only valid on 64-bit integral fields.");
+                            Require(value.Text == "JS_NORMAL" ||
+                                type is "int64" or "uint64" or "sint64" or "fixed64" or "sfixed64",
+                                "protobuf.jstype", "A non-default jstype is only valid on 64-bit integral fields.");
+                            break;
+                        case "ctype":
+                            Require(value.Kind == TokenKind.Identifier &&
+                                value.Text is "STRING" or "CORD" or "STRING_PIECE",
+                                "protobuf.option", "ctype must be a declared native CType constant.");
                             break;
                         default:
                             Unsupported("This field option has no implemented validation policy.");
@@ -813,7 +1021,7 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             }
 
             Expect(";");
-            return new(name, number, type, scope, label, hasPackedOption, hasLazyOption, defaultValue, jsonName);
+            return new(name, number, type, scope, label, packed, lazy, defaultValue, jsonName, document);
         }
 
         private void Enumeration(string scope)
@@ -827,6 +1035,7 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             Expect("{");
             var values = new List<(string Name, int Number)>();
             var allowAlias = false;
+            var legacyJsonFieldConflicts = false;
             var options = new HashSet<string>(StringComparer.Ordinal);
             var reservedNames = new HashSet<string>(StringComparer.Ordinal);
             var reservedNumbers = new List<(int First, int Last)>();
@@ -840,10 +1049,14 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                     var value = Constant();
                     Expect(";");
                     RequireOptionScope(option, OptionTarget.Enum);
-                    if (option is not ("allow_alias" or "deprecated")) { Unsupported("Unsupported enum option."); }
+                    if (option is not ("allow_alias" or "deprecated" or "deprecated_legacy_json_field_conflicts"))
+                    {
+                        Unsupported("Unsupported enum option.");
+                    }
                     Require(IsBoolean(value), "protobuf.option", "The enum option must be boolean.");
                     Require(options.Add(option), "protobuf.option", "Singular enum options must be assigned only once.");
                     if (option == "allow_alias") { allowAlias = value.Text == "true"; }
+                    else if (option == "deprecated_legacy_json_field_conflicts") { legacyJsonFieldConflicts = value.Text == "true"; }
                 }
                 else if (Take("reserved")) { Reserved(reservedNames, reservedNumbers, enumeration: true); }
                 else
@@ -881,11 +1094,14 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                 "protobuf.enum", "An enum needs a first value, which must be zero in proto3.");
             Require(allowAlias || values.Select(static value => value.Number).Distinct().Count() == values.Count,
                 "protobuf.enum", "Duplicate enum numbers require allow_alias.");
+            var generatedNames = values.Count < 2 || _syntax == 2 && legacyJsonFieldConflicts
+                ? null : new EnumValueNames(name, owner.Context, "$");
             foreach (var value in values)
             {
                 owner.Context.Work(value.Name.Length + 1);
                 Require(!reservedNames.Contains(value.Name) && !IsReservedNumber(value.Number, reservedNumbers),
                     "protobuf.reserved", "An enum value uses a reserved name or number.");
+                generatedNames?.Add(value.Name, value.Number, "$");
             }
         }
 
@@ -914,11 +1130,11 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                     var last = first;
                     if (Take("to"))
                     {
-                        last = Take("max") ? enumeration ? int.MaxValue : 536870911 : Integer(Constant());
+                        last = Take("max") ? enumeration ? int.MaxValue : MaximumFieldNumber : Integer(Constant());
                     }
 
                     Require(first >= (enumeration ? int.MinValue : 1) &&
-                        last <= (enumeration ? int.MaxValue : 536870911) && first <= last,
+                        last <= (enumeration ? int.MaxValue : MaximumFieldNumber) && first <= last,
                         "protobuf.reserved", "The reserved number range is invalid.");
                     foreach (var range in ranges)
                     {
@@ -939,6 +1155,7 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             var name = Identifier();
             owner.RegisterSymbol(name, _package);
             var service = _package.Length == 0 ? name : _package + "." + name;
+            owner._services.Add(service, document);
             if (isRoot) { owner._hasRootService = true; }
             Expect("{");
             var methods = new HashSet<string>(StringComparer.Ordinal);
@@ -973,12 +1190,13 @@ internal sealed class ProtobufSyntax(ValidationContext context)
                 else { Expect(";"); }
                 if (isRoot)
                 {
-                    owner._rootMethods.Add((service, method), new(request, response, service, clientStreaming, serverStreaming));
+                    owner._rootMethods.Add((service, method),
+                        new(request, response, service, clientStreaming, serverStreaming, document));
                 }
             }
         }
 
-        private void Option(OptionTarget target, HashSet<string> seen)
+        private (string Name, Token Value) Option(OptionTarget target, HashSet<string> seen)
         {
             var option = OptionName();
             Expect("=");
@@ -999,7 +1217,8 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             }
             else if (option is "deprecated" or "java_multiple_files" or "cc_generic_services" or
                 "java_generic_services" or "py_generic_services" or "cc_enable_arenas" or
-                "java_string_check_utf8" or "java_generate_equals_and_hash" or "no_standard_descriptor_accessor")
+                "java_string_check_utf8" or "java_generate_equals_and_hash" or "no_standard_descriptor_accessor" or
+                "deprecated_legacy_json_field_conflicts")
             {
                 Require(IsBoolean(value), "protobuf.option", "The option requires a boolean.");
             }
@@ -1010,12 +1229,12 @@ internal sealed class ProtobufSyntax(ValidationContext context)
             }
             else if (option == "idempotency_level")
             {
-                Require(value.Kind == TokenKind.Identifier &&
-                    value.Text is "IDEMPOTENCY_UNKNOWN" or "NO_SIDE_EFFECTS" or "IDEMPOTENT",
+                Require(value.Kind == TokenKind.Identifier && IdempotencyLevelValue(value.Text) is not null,
                     "protobuf.option", "idempotency_level must be a declared native IdempotencyLevel constant.");
             }
             else { Unsupported("This Protobuf option has no implemented validation policy."); }
             Require(seen.Add(option), "protobuf.option", "Singular declaration options must be assigned only once.");
+            return (option, value);
         }
 
         private void Reference(string type, string scope, bool messageOnly = false)
@@ -1030,7 +1249,7 @@ internal sealed class ProtobufSyntax(ValidationContext context)
         private int Tag()
         {
             var number = Integer(Constant());
-            Require(number >= 1 && number <= 536870911 && (number < 19000 || number > 19999),
+            Require(IsValidFieldNumber(number),
                 "protobuf.tag", "The field number is invalid or reserved.");
             return (int)number;
         }

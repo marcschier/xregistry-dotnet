@@ -8,6 +8,9 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.File.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\XRegistry.Federation\XRegistry.Federation.csproj" />
     <ProjectReference Include="..\XRegistry.Bindings.Oci\XRegistry.Bindings.Oci.csproj" />
   </ItemGroup>

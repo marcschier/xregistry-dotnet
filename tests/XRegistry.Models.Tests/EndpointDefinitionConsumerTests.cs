@@ -10,9 +10,7 @@ public class EndpointDefinitionConsumerTests
 {
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsKeepHeaderRecordMemberNamesStructuralDuringExpansion(string protocol)
     {
         var error = await Assert.That(() => EndpointDefinition.Materialize(
@@ -24,9 +22,7 @@ public class EndpointDefinitionConsumerTests
 
     [Test]
     [Arguments("HTTP", "HTTP")]
-    [Arguments("hTtP/1.1", "HTTP/1.1")]
-    [Arguments("http/2", "HTTP/2")]
-    [Arguments("http/3", "HTTP/3")]
+    [Arguments("hTtP", "HTTP")]
     public async Task HttpSelectorsRenderHttpAndHttpsAddressesWithoutRewritingAuthoredMetadata(string authored, string canonical)
     {
         var input = Input(authored, """
@@ -60,9 +56,7 @@ public class EndpointDefinitionConsumerTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsRejectNonHttpAddressesAndMissingUris(string protocol)
     {
         foreach (var address in new[] { "ftp://api.example.test/events", "amqp://api.example.test/events" })
@@ -75,9 +69,7 @@ public class EndpointDefinitionConsumerTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsRejectCredentialCarriersAtTheirExactPaths(string protocol)
     {
         await Rejects(Input(protocol, """{"headers":[{"name":"Authorization","value":"runtime-only"}]}"""),
@@ -90,9 +82,7 @@ public class EndpointDefinitionConsumerTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsRequireContentTypeToMatchTheEndpointEnvelope(string protocol)
     {
         RegistryJson Metadata(string value) => RegistryJson.Parse($$$"""
@@ -118,6 +108,8 @@ public class EndpointDefinitionConsumerTests
     [Arguments("mqtt/5.0", "MQTT/5.0", true)]
     [Arguments("nats", "NATS", true)]
     [Arguments("kafka", "KAFKA", true)]
+    [Arguments("nat\u017F", "nat\u017F", false)]
+    [Arguments("\u212Aafka", "\u212Aafka", false)]
     [Arguments("AMQP/0.9", "AMQP/0.9", false)]
     [Arguments("MQTT/4.0", "MQTT/4.0", false)]
     [Arguments("NATS/1", "NATS/1", false)]

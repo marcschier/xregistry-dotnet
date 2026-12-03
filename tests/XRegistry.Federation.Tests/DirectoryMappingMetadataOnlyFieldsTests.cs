@@ -44,6 +44,32 @@ public class DirectoryMappingMetadataOnlyFieldsTests
     }
 
     [Test]
+    [Arguments("local")]
+    [Arguments("external")]
+    public async Task MetadataOnlyVersionsRejectDocumentDescriptors(string kind)
+    {
+        var tree = Rewrite(record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() == Version)
+            {
+                record["document"] = kind == "local"
+                    ? new JsonObject
+                    {
+                        ["kind"] = "local",
+                        ["href"] = "documents/n1.bin",
+                        ["size"] = 0,
+                        ["sha256"] = new string('0', 64)
+                    }
+                    : new JsonObject { ["kind"] = "external", ["uri"] = "https://must-not-fetch.invalid/document" };
+            }
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, Version)).AsTask(),
+            FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Any(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
     [Arguments("asset")]
     [Arguments("assetbase64")]
     [Arguments("asseturl")]

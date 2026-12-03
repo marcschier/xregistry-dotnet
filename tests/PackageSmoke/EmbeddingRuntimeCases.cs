@@ -12,6 +12,7 @@ using XRegistry.Bindings.Git;
 using XRegistry.Bindings.Git.Objects;
 using XRegistry.Bindings.Oci;
 using XRegistry.Federation;
+using XRegistry.Models;
 using XRegistry.Publication;
 using XRegistry.Publication.Server;
 using XRegistry.Server;
@@ -52,31 +53,117 @@ internal static class EmbeddingRuntimeCases
             () => OciAsync(report, oci, "linked", expected.RootElement)).ConfigureAwait(false);
         await report.CaseAsync("federation-live-http-source", () => FederationAsync(report, model)).ConfigureAwait(false);
         await report.CaseAsync("publication-manifest-integrity", () => PublicationAsync(report)).ConfigureAwait(false);
+        await report.CaseAsync("federation-escaped-identities", () => EscapedFederationAsync(report, model)).ConfigureAwait(false);
+        await report.CaseAsync("publication-channel-retained-replay",
+            () => PublicationChannelAsync(report, Path.Combine(work, "publication-store"))).ConfigureAwait(false);
+        await report.CaseAsync("wot-retained-view-cloudevent",
+            () => WotEventAsync(report, Path.Combine(work, "wot-store"))).ConfigureAwait(false);
+        await report.CaseAsync("rtsp-playback-control-and-interleaved-packet", () => RtspPlaybackAsync(report))
+            .ConfigureAwait(false);
         await report.CaseAsync("native-dependencies-no-git-backend", () =>
         {
             using var process = Process.GetCurrentProcess();
             foreach (ProcessModule module in process.Modules)
             {
-                report.NativeModules.Add(module.ModuleName);
-                if (module.ModuleName.Contains("sqlite", StringComparison.OrdinalIgnoreCase))
+                var name = module.ModuleName;
+                report.NativeModules.Add(name);
+                if (name.Contains("sqlite", StringComparison.OrdinalIgnoreCase))
                 {
                     using var bytes = System.IO.File.OpenRead(module.FileName);
-                    report.RuntimeFacts["sqliteModuleSha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                    var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+                    report.SqliteModules.Add((name, hash));
+                    report.RuntimeFacts["sqliteModuleSha256"] = hash;
                 }
             }
             var git = report.NativeModules.Count(static name =>
                 name.StartsWith("libgit2", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("git2.dll", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("git.exe", StringComparison.OrdinalIgnoreCase));
-            var sqlite = report.NativeModules.Count(static name => name.Contains("sqlite", StringComparison.OrdinalIgnoreCase));
+            var sqlite = report.SqliteModules.Count;
             Program.Require(git == 0 && sqlite >= 1, "real native SQLite, with no native Git backend loaded");
             report.RuntimeEvidence["gitNativeModules"] = git;
             report.RuntimeEvidence["sqliteNativeModules"] = sqlite;
             return Task.CompletedTask;
         }).ConfigureAwait(false);
-        await report.CaseAsync("federation-escaped-identities", () => EscapedFederationAsync(report, model)).ConfigureAwait(false);
-        await report.CaseAsync("publication-channel-retained-replay",
-            () => PublicationChannelAsync(report, Path.Combine(work, "publication-store"))).ConfigureAwait(false);
+    }
+
+    private static Task RtspPlaybackAsync(EmbeddingReport report)
+    {
+        var endpoint = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+            {"usage":["consumer"],"protocol":"RTSP/2.0","protocoloptions":{
+              "endpoints":[{"uri":"rtsps://media.example.test/live"}]}}
+            """));
+        const string sdp = "v=0\r\na=control:*\r\nm=audio 0 RTP/AVP 0\r\na=control:track%2F1\r\n";
+        var wire = Encoding.ASCII.GetBytes(FormattableString.Invariant(
+            $"RTSP/2.0 200 OK\r\nCSeq: 1\r\nContent-Base: rtsps://media.example.test/live/\r\nContent-Type: application/sdp\r\nContent-Length: {sdp.Length}\r\n\r\n{sdp}"));
+        var description = MediaRtspSignaling.ReadDescribeResponse(endpoint, 0, 1, wire);
+        var controls = MediaRtspSignaling.ReadDescribeControls(endpoint, description.ContentBase, description.Sdp);
+        Program.Require(controls.AggregateUri?.AbsoluteUri == "rtsps://media.example.test/live/" &&
+            controls.TrackUris.Single()?.AbsoluteUri == "rtsps://media.example.test/live/track%2F1",
+            "exact aggregate and track control URIs");
+        var setup = MediaRtspSignaling.ReadPlaybackInterleavedSetupDetails(endpoint, 2, Encoding.ASCII.GetBytes(
+            "RTSP/2.0 200 OK\r\nCSeq: 2\r\nSession: peer;timeout=30\r\n" +
+            "Transport: RTP/AVP/TCP;unicast;interleaved=6-7\r\nAccept-Ranges: npt, clock\r\n" +
+            "Media-Properties: No-Seeking, Time-Progressing\r\n" +
+            "Media-Range: npt=0-now, clock=20260101T000000Z-\r\n\r\n"));
+        var play = MediaRtspSignaling.CreatePlaybackPlayRequest(endpoint, controls.AggregateUri!, 3, setup.SessionId,
+            uri => uri == controls.AggregateUri);
+        Program.Require(setup.SessionTimeout == TimeSpan.FromSeconds(30) && setup.RtpChannel == 6 && setup.RtcpChannel == 7 &&
+            setup.MediaRange == "npt=0-now, clock=20260101T000000Z-" &&
+            Encoding.ASCII.GetString(play) ==
+            "PLAY rtsps://media.example.test/live/ RTSP/2.0\r\nCSeq: 3\r\nSession: peer\r\n\r\n",
+            "selected RTSP session and exact PLAY request");
+
+        const string playReply = "RTSP/2.0 200 OK\r\nCSeq: 3\r\nSession: peer\r\nRange: npt=20-\r\n";
+        const string range = "npt=20-40, clock=20260101T000020Z-20260101T000040Z";
+        var playback = MediaRtspSignaling.ReadPlaybackPlayDetails(endpoint, 3, setup,
+            Encoding.ASCII.GetBytes(playReply + "Media-Range: " + range + "\r\n\r\n"));
+        Program.Require(playback.MediaRange == range, "retained RTSP media range for both advertised units");
+        var incompleteRangeRejected = false;
+        try
+        {
+            _ = MediaRtspSignaling.ReadPlaybackPlayDetails(endpoint, 3, setup,
+                Encoding.ASCII.GetBytes(playReply + "Media-Range: npt=20-40\r\n\r\n"));
+        }
+        catch (InvalidDataException)
+        {
+            incompleteRangeRejected = true;
+        }
+        Program.Require(incompleteRangeRejected, "rejected PLAY reply missing an advertised media-range unit");
+
+        var udpSetupRequest = MediaRtspSignaling.CreatePlaybackUdpSetupRequest(endpoint, controls.TrackUris.Single()!,
+            4, 3056, 3057, null, uri => uri == controls.TrackUris.Single());
+        var udp = MediaRtspSignaling.ReadPlaybackUdpSetupDetails(endpoint, 4, 3056, 3057, Encoding.ASCII.GetBytes(
+            "RTSP/2.0 200 OK\r\nCSeq: 4\r\nSession: udp\r\n" +
+            "Transport: RTP/AVP/UDP;unicast;dest_addr=\":3056\"/\":3057\";src_addr=\"192.0.2.1:5000\"/\"192.0.2.1:5001\"\r\n" +
+            "Accept-Ranges: npt\r\nMedia-Properties: Immutable\r\n\r\n"));
+        var start = MediaRtspSignaling.ReadUdpPlaybackSsrcStarts(endpoint, controls.AggregateUri!, 5, udp,
+            "RTSP/2.0 200 OK\r\nCSeq: 5\r\nSession: udp\r\nRange: npt=0-\r\nRTP-Info: url=\"track%2F1\" ssrc=11223344:seq=1;rtptime=8000\r\n\r\n"u8.ToArray()).Single();
+        Program.Require(Encoding.ASCII.GetString(udpSetupRequest).Contains("dest_addr=\":3056\"/\":3057\"", StringComparison.Ordinal) &&
+            udp.SourceRtcp == new MediaRtspUdpAddress("192.0.2.1", 5001) &&
+            start.TrackUri == controls.TrackUris.Single() && start.SynchronizationSource == 0x11223344u &&
+            start.SequenceNumber == 1 && start.RtpTimestamp == 8000, "UDP playback offer, selected RTCP source, and exact RTP timing");
+        var senderReport = MediaRtcp.ReadSenderReport(Convert.FromHexString(
+            "80C8000611223344012355667788CDEF00001F400000000500000006" +
+            "81CA0003112233440103614062000000"), start.SynchronizationSource);
+        Program.Require(senderReport.RtpTimestamp == start.RtpTimestamp && senderReport.LastSenderReport == 0x55667788u,
+            "exact RTCP Sender Report timing for the selected RTP source");
+        var reportPacket = MediaRtcp.CreateReceiverReport(0x01020304,
+            new(start.SynchronizationSource, 0x7f, -2, 0x00010002, 0x10203040, senderReport.LastSenderReport, 0x99aabbcc), "a@b");
+        Program.Require(Convert.ToHexString(reportPacket) ==
+            "81C9000701020304112233447FFFFFFE00010002102030405566778899AABBCC81CA0003010203040103614062000000",
+            "exact compound RTCP Receiver Report and CNAME bytes");
+
+        var packet = Convert.FromHexString("8000000100000000112233448F8F8F8F");
+        var frame = new byte[packet.Length + 4];
+        var written = MediaRtspSignaling.WriteInterleavedPacket(setup.RtpChannel, packet, frame);
+        Program.Require(frame.AsSpan(0, 4).SequenceEqual(new byte[] { 0x24, 6, 0, 16 }) &&
+            !MediaRtspSignaling.TryReadInterleavedPacket(frame.AsMemory(0, written - 1), out _, out _, out _) &&
+            MediaRtspSignaling.TryReadInterleavedPacket(frame, out var channel, out var payload, out var consumed) &&
+            channel == setup.RtpChannel && consumed == written && payload.Span.SequenceEqual(packet),
+            "exact interleaved RTP framing and truncation rejection");
+        report.RuntimeEvidence["rtspInterleavedPacketBytes"] = packet.Length;
+        return Task.CompletedTask;
     }
 
     private static FileStoreLimits StorageLimits() => new()
@@ -171,6 +258,135 @@ internal static class EmbeddingRuntimeCases
         report.RuntimeEvidence["publicationChannelEpoch"] = 1;
         report.RuntimeEvidence["publicationBundleObjects"] = replay.Objects.Count;
         report.DocumentBytesVerified += registryBytes.Length;
+    }
+
+    private static async Task WotEventAsync(EmbeddingReport report, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        const string thingId = "urn:example:pump";
+        const string family = "example.pump.pressure";
+        const string endpoint = "https://views.example.test";
+        var view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:pump","title":"Pump","events":{"pressure":{"data":{"type":"number"}}}}"""u8.ToArray();
+        var contract = RegistryJson.Parse("""{"envelope":"number","meaning":"pump pressure"}""");
+        var closure = "sha256:" + new string('a', 64);
+        var model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer);
+        var target = model.Groups.Values.SelectMany(group => group.Resources.Values
+            .Select(resource => (Group: group, Resource: resource)))
+            .Single(pair => pair.Resource.Singular == "thingdescription");
+        var collection = $"/{target.Group.Plural}/devices/{target.Resource.Plural}";
+        var resource = RegistryPath.Parse(collection + "/pump");
+        var options = new RegistryEngineOptions { RegistryId = "views", PublicRoot = new(endpoint), Model = model };
+        var authorization = new EmbeddingAuthorizationPolicy();
+        var writer = new RegistryOperationContext(EmbeddingCredentials.Principal("writer"));
+        var reader = new RegistryOperationContext(EmbeddingCredentials.Principal("reader"));
+        RegistryPath version;
+        using (var files = LocalFileStore.Initialize(directory, StorageLimits()))
+        using (var persistence = new LocalRegistryPersistence(files))
+        {
+            var engine = new RegistryEngine(options, persistence, authorization);
+            using var input = new MemoryStream(view, writable: false);
+            var published = await engine.PublishResolvedWotDescriptionIfChangedAsync(resource, input, closure, writer)
+                .ConfigureAwait(false);
+            Program.Require(published.Published, "published new WoT view");
+            version = published.Version;
+            var revision = await new WotPayloadContractRevisionStore(persistence).AssignAsync(family, contract).ConfigureAwait(false);
+            Program.Require(revision.IsNew && revision.Revision == 1, "committed initial WoT contract type");
+        }
+
+        using var reopenedFiles = LocalFileStore.Open(directory, StorageLimits());
+        using var reopened = new LocalRegistryPersistence(reopenedFiles);
+        var projection = new RegistryEngine(options, new ReadOnlyViewPersistence(reopened), authorization);
+        var exported = await projection.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/export")), reader).ConfigureAwait(false);
+        var stored = await projection.ExecuteAsync(new(RegistryAction.Read, version), reader).ConfigureAwait(false);
+        using var inputDocument = stored.Document!.OpenRead();
+        using var buffer = new MemoryStream();
+        await inputDocument.CopyToAsync(buffer).ConfigureAwait(false);
+        Program.Require(buffer.ToArray().AsSpan().SequenceEqual(view), "exact WoT view bytes after reopen");
+        Program.Require(await projection.ReadResolvedWotDescriptionFingerprintAsync(version, reader).ConfigureAwait(false) == closure,
+            "retained WoT closure fingerprint after reopen");
+        var source = new CapturedRegistryReadSource(Encoding.UTF8.GetBytes(exported.Metadata!.RootElement.GetRawText()), model,
+            new("core-capture", endpoint, "retained-view", isImmutable: true),
+            new Dictionary<string, FederationDocument>(StringComparer.Ordinal)
+            {
+                [version.ToXid()] = new(buffer.ToArray(), stored.ContentType)
+            });
+        var assignment = await new WotPayloadContractRevisionStore(reopened).AssignAsync(family, contract).ConfigureAwait(false);
+        Program.Require(!assignment.IsNew && assignment.Revision == 1, "reused retained WoT contract type");
+        var query = WotCloudEventSourceQuery.ParseSource(
+            WotCloudEventSourceQuery.EncodeSource("urn:example:events", thingId, version.VersionId!.Value));
+        var resolved = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, collection, query).ConfigureAwait(false);
+        var envelope = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
+            resolved, "urn:example:events", "#/events/pressure", "event-1", assignment.Type, RegistryJson.Parse("42")).ConfigureAwait(false);
+        var wireEvent = RegistryJson.Parse(envelope.RootElement.GetRawText());
+        var wire = wireEvent.RootElement;
+        var selected = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(source, collection, wireEvent)
+            .ConfigureAwait(false);
+        Program.Require(wire.GetProperty("type").GetString() == family + ".v1" &&
+            selected.ContainingDocument.Version.VersionId == version.VersionId.Value &&
+            selected.Value.GetProperty("data").GetProperty("type").GetString() == "number",
+            "structured event selected the retained WoT Version and affordance");
+        report.RuntimeEvidence["wotRetainedContractRevision"] = assignment.Revision;
+        report.RuntimeEvidence["wotRetainedViewBytes"] = buffer.Length;
+        await WotThingModelCompatibilityAsync(model, writer, reader).ConfigureAwait(false);
+    }
+
+    private static async Task WotThingModelCompatibilityAsync(RegistryModel model, RegistryOperationContext writer,
+        RegistryOperationContext reader)
+    {
+        const string endpoint = "https://models.example.test";
+        var target = model.Groups.Values.SelectMany(group => group.Resources.Values
+            .Select(resource => (Group: group, Resource: resource)))
+            .Single(pair => pair.Resource.Singular == "thingmodel");
+        var resource = $"/{target.Group.Plural}/devices/{target.Resource.Plural}/meter";
+        var options = new RegistryEngineOptions { RegistryId = "models", PublicRoot = new(endpoint), Model = model };
+        var persistence = new InMemoryRegistryPersistence();
+        var authorization = new EmbeddingAuthorizationPolicy();
+        var engine = new RegistryEngine(options, persistence, authorization);
+        var documents = new Dictionary<string, FederationDocument>(StringComparer.Ordinal);
+        foreach (var (version, minimum) in new[] { ("1.0.0", "10"), ("1.1.0", "0"), ("1.2.0", "5") })
+        {
+            var path = RegistryPath.Parse(resource + "/versions/" + version);
+            var body = Encoding.UTF8.GetBytes($$$$"""
+                {"@context":{"td":"https://www.w3.org/2019/wot/td#","js":"https://www.w3.org/2019/wot/json-schema#",
+                "properties":{"@id":"td:hasPropertyAffordance","@container":"@index"},"minimum":"js:minimum"},
+                "id":"urn:example:meter","version":{"model":"{{{{version}}}}"},
+                "@type":"https://www.w3.org/2019/wot/tm#ThingModel",
+                "properties":{"reading":{"@type":"js:NumberSchema","minimum":{{{{minimum}}}}}}}
+                """);
+            using var input = new MemoryStream(body, writable: false);
+            await engine.ExecuteAsync(new(RegistryAction.Replace, path) { Document = input, ContentType = "application/json" },
+                writer).ConfigureAwait(false);
+            documents.Add(path.ToXid(), new(body, documentBase: endpoint + path.EscapedPath));
+        }
+        var projection = new RegistryEngine(options, new ReadOnlyViewPersistence(persistence), authorization);
+        var exported = await projection.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/export")), reader).ConfigureAwait(false);
+        var source = new CapturedRegistryReadSource(Encoding.UTF8.GetBytes(exported.Metadata!.RootElement.GetRawText()), model,
+            new("core-capture", endpoint, "retained-lineage", isImmutable: true), documents);
+        var identities = await WotCapturedUriIdentityIndex.CaptureRegistryAsync(source).ConfigureAwait(false);
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        await WotRegistryResolver.ValidateCapturedThingModelVersionStructureAsync(
+            source, resource + "/versions/1.1.0", contexts, identities).ConfigureAwait(false);
+        try
+        {
+            await WotRegistryResolver.ValidateCapturedThingModelVersionStructureAsync(
+                source, resource + "/versions/1.2.0", contexts, identities).ConfigureAwait(false);
+        }
+        catch (FederationException error) when (error.Code == FederationErrorCode.InvalidPackage &&
+            error.Message.Contains("narrows the numeric range", StringComparison.Ordinal) &&
+            error.Message.Contains("/versions/1.1.0", StringComparison.Ordinal))
+        {
+            return;
+        }
+        throw new InvalidOperationException("The narrowed Thing Model Version must be rejected against its retained ancestor.");
+    }
+
+    private sealed class ReadOnlyViewPersistence(IRegistryPersistence inner) : IRegistryPersistence
+    {
+        public bool IsReadOnly => true;
+        public ValueTask<IRegistrySnapshot> ReadSnapshotAsync(CancellationToken cancellationToken = default) =>
+            inner.ReadSnapshotAsync(cancellationToken);
+        public ValueTask<IRegistryCommit> PrepareAsync(long expectedGeneration, IReadOnlyList<RegistryMutation> mutations,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException("The view is read-only.");
     }
 
     private static async Task StorageAsync(EmbeddingReport report, string directory)
@@ -422,7 +638,7 @@ internal static class EmbeddingRuntimeCases
                 json.WriteString("versionid", "catalog-v2");
                 json.WriteStartArray("federationprofiles");
                 json.WriteStartObject();
-                json.WriteString("name", "http");
+                json.WriteString("binding", "http");
                 json.WriteString("endpoint", endpoint.AbsoluteUri);
                 json.WriteEndObject();
                 json.WriteEndArray();

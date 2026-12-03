@@ -42,6 +42,9 @@ public class GitAdvertisementValidationTests
     [Arguments("refs/heads/a.LOCK")]
     [Arguments("refs/heads/@")]
     [Arguments("refs/heads/nested/item")]
+    [Arguments("refs/heads/a\u0085b")]
+    [Arguments("refs/heads/a\u009fb")]
+    [Arguments("refs/heads/rocket-\ud83d\ude80")]
     [Arguments("refs/main")]
     public async Task CompleteRefsRemainCaseSensitiveSelectionInputs(string revision)
     {
@@ -79,6 +82,16 @@ public class GitAdvertisementValidationTests
     {
         await Check.Error(() => GitBindingSyntax.ValidateRevision(revision), FederationErrorCode.InvalidPackage);
         await Check.Error(() => Select(revision), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    public async Task UnpairedSurrogateRefsAreInvalidSelectionInput()
+    {
+        foreach (var surrogate in new[] { '\ud800', '\udfff' })
+        {
+            await Check.Error(() => GitBindingSyntax.ValidateRevision("refs/heads/a" + surrogate + "b"),
+                FederationErrorCode.InvalidPackage);
+        }
     }
 
     [Test]

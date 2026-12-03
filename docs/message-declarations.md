@@ -12,7 +12,10 @@ sections (`properties`, `application-properties`, `message-annotations`,
 SPEC-010 models these sections as opaque Core `any` values so Core attribute
 deletion does not erase a literal `value: null`, and Core name syntax does not
 change protocol-specific property names. Domain shape/type checks remain
-mandatory; `any` is not a bypass for invalid known declarations.
+mandatory; `any` is not a bypass for invalid known declarations. W12 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Message define these scoped opaque boundaries and complete the common
+declaration members across all header and property families.
 
 The validator distinguishes omitted `value` from a present literal null.
 Boolean, integer, number, binary, timestamp, URI, symbol and other declared
@@ -36,8 +39,13 @@ Message `dataschemauri` also uses Core URI-reference syntax in the direct domain
 API and explicitly Message-compatible models, including models that declare the
 attribute as `any`. Empty and relative references retain their authored spelling;
 absent or cleared references remain optional. Syntax validation does not fetch a
-schema or establish that the reference selects a concrete schema object. That
-selection still requires the chosen format's resolver and authorized source.
+schema or establish that the reference selects a concrete schema object. At
+consumption time, resolve an inherited relative reference from the declaring
+Message in materialization's `PropertySources`, not from the derived Message.
+After acquiring the authorized schema Document, use
+[`SchemaObjectSelector`](schema-selection.md) with its exact Document reference
+and the complete object selector. A matching Document alone does not establish
+that the selected schema object exists.
 
 `ValidateMessageSchemaReference` checks that `dataschemaxid` identifies a local
 Schema Resource in the effective model. When `dataschemauri` is also present,
@@ -45,6 +53,9 @@ its document portion must match the binding's explicit self-URL projection;
 a fragment remains the schema format's object selector. The callback does not
 acquire the target or require a dangling Resource to exist. Matching that
 document identity alone does not prove that its fragment selects a schema object.
+W13 in [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
+proposes that Message compare the owning schema identity separately from the
+object that the fragment selects.
 
 Domain completion applies string/false defaults where appropriate, mandatory
 CloudEvents flags, fixed `specversion: "1.0"` and the documented current-time
@@ -74,11 +85,17 @@ optional field before validating the resulting Message metadata.
 Native HTTP path, MQTT topic/response-topic, Kafka topic/key and NATS
 subject/reply-to fields remain strings, including in compatible models that
 declare them as `any`. Domain validation rejects non-string shapes and preserves
-authored Level-1 templates. HTTP `query` is a map of string values, not an array
-of declaration objects; empty maps and empty string values remain valid.
-Query parameter names such as `description`, `type` and `required` do not
-identify declaration metadata. Their values receive the same template checks as
-every other query parameter.
+authored Level-1 templates.
+
+HTTP `query` is an ordered array of parameter objects, as in the merged model
+and [xregistry/spec#774](https://github.com/xregistry/spec/pull/774). Each
+object needs a nonempty string `name`. It can also carry a string `value`, a
+nonempty `description` and a boolean `required` flag. Completion stores `false`
+when `required` is absent or null. Empty arrays and empty values remain valid,
+and repeated names keep their authored order. Names are not Core map keys, so
+`X-Token` and `a~/b` are valid. A parameter named `description`, `type` or
+`required` is an ordinary parameter. Template expressions in names and values
+must be Level-1 expressions such as `{device}`.
 Runtime substitution and agreement of repeated variables still belong to the
 application that creates the message.
 
@@ -120,6 +137,8 @@ and must agree with literal outer `datacontenttype` and protocol content-type
 declarations. It does not constrain the nested payload's content type. Invalid
 format syntax or conflicting outer declarations reject without changing stored
 metadata or events; equivalent media-type spellings remain authored values.
+Message content types name a concrete media type; ranges such as `text/*`
+are not content type declarations.
 CloudEvents `envelopeoptions` remains optional, but a present non-null value
 must be an object. Its `mode` is `binary` or `structured`, and its `format` is
 a string when present. Direct completion and compatible models enforce these

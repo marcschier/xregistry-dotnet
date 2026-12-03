@@ -64,7 +64,12 @@ public static class CatalogDescriptiveReferences
         catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
         var root = catalogRegistryRoot.AbsoluteUri.EndsWith('/') ? catalogRegistryRoot :
             new Uri(catalogRegistryRoot.AbsoluteUri + "/", UriKind.Absolute);
-        var resolved = new Uri(root, value).AbsoluteUri;
+        var networkPath = value.StartsWith("//", StringComparison.Ordinal);
+        var target = networkPath
+            ? new Uri(catalogRegistryRoot.Scheme + ":" + value, UriKind.Absolute)
+            : new Uri(root, value);
+        var authoredAuthority = networkPath ? value : catalogRegistryRoot.OriginalString;
+        var resolved = DocumentUriReference.SerializePreservingAuthoredHost(target, authoredAuthority);
         cancellationToken.ThrowIfCancellationRequested();
         CheckBytes(resolved, maxUtf8Bytes);
         return new(value, resolved);

@@ -4,6 +4,8 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using XRegistry.Http;
+using XRegistry.Models;
 
 namespace XRegistry.Server;
 
@@ -94,6 +96,9 @@ public sealed partial class RegistryEngine
     {
         private readonly Dictionary<string, List<Entity>> _visible = new(StringComparer.Ordinal);
         private readonly Dictionary<JsonNode, long> _responseSizes = new(ReferenceEqualityComparer.Instance);
+        private Entity? _separateResponseVersion;
+        private Dictionary<string, InlinedRegistryDocument>? _inlinedDocuments;
+        private List<NestedDescriptorMetadata>? _nestedDescriptors;
 
         private async ValueTask<RegistryResult> RenderAsync()
         {
@@ -107,6 +112,12 @@ public sealed partial class RegistryEngine
             await InitializeQueryAsync(path).ConfigureAwait(false);
             JsonObject output;
             RegistryResourceDefinition? resource = path.ResourceType is null ? null : ResourceDefinition(path);
+            var isDocument = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && resource!.HasDocument &&
+                !path.IsDetails && (!_flags.Doc || _context.SeparateDocumentResponse);
+            if (isDocument && _context.SeparateDocumentResponse)
+            {
+                _separateResponseVersion = await VersionForReadAsync(path).ConfigureAwait(false);
+            }
             switch (path.Kind)
             {
                 case RegistryPathKind.Model:
@@ -116,68 +127,77 @@ public sealed partial class RegistryEngine
                     output = ServerJson.Object(_modelSource);
                     break;
                 case RegistryPathKind.Capabilities:
-                    output = ServerJson.Object(_capabilities.Metadata);
+                    output = ServerJson.Object(ProjectCapabilities(_capabilities.Metadata));
                     break;
                 case RegistryPathKind.CapabilitiesOffered:
-                    output = ServerJson.Object(_engine.Offered());
+                    output = ServerJson.Object(ProjectCapabilities(_engine.Offered(), offered: true));
                     break;
                 case RegistryPathKind.Discovery:
-                    var peers = _engine._options.DiscoveryRegistries.Count == 0 ? [_engine.PublicRoot] : _engine._options.DiscoveryRegistries;
+                    var peers = _engine._options.DiscoveryRegistries;
                     output = new JsonObject
                     {
-                        ["registries"] = new JsonArray(peers.Select(static peer =>
-                            (JsonNode?)JsonValue.Create(peer.AbsoluteUri.TrimEnd('/'))).ToArray())
+                        ["registries"] = peers.Count == 0 ? new JsonArray(JsonValue.Create(NavigationUrl("/"))) :
+                            new JsonArray(peers.Select(static peer =>
+                                (JsonNode?)JsonValue.Create(peer.OriginalString)).ToArray())
                     };
                     break;
                 case RegistryPathKind.GroupCollection:
                 case RegistryPathKind.ResourceCollection:
                 case RegistryPathKind.VersionCollection:
                     EnsureCollectionExists(path);
-                    if (_capabilities.Pagination && _operation.Action is RegistryAction.Read or RegistryAction.Head)
+                    if (ShouldStartPagination())
                     {
                         return await PreparePageAsync(path).ConfigureAwait(false);
                     }
 
                     output = await RenderCollectionAsync(path, _flags.Inline, "", Selection()).ConfigureAwait(false);
                     break;
+                case RegistryPathKind.Registry or RegistryPathKind.Group when _operation.Action == RegistryAction.Post:
+                    output = new JsonObject();
+                    var input = _ownerPostCollections ??
+                        throw new InvalidOperationException("The processed owner POST collections are unavailable.");
+                    foreach (var property in input)
+                    {
+                        var nestedPath = RegistryPath.Parse((path.Kind == RegistryPathKind.Registry ? "" : ServerJson.Key(path)) + "/" + property.Key);
+                        output[property.Key] = await RenderCollectionAsync(nestedPath, RequestFlags.Child(_flags.Inline, property.Key),
+                            "/" + Pointer(property.Key), Map(property.Value, nestedPath.EscapedPath).Select(static entry => entry.Key).ToHashSet(StringComparer.Ordinal))
+                            .ConfigureAwait(false);
+                    }
+                    break;
                 default:
                     output = await RenderEntityAsync(path, _flags.Inline, "").ConfigureAwait(false);
                     break;
             }
 
-            if (_operation.Action == RegistryAction.Post && path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group)
-            {
-                output = new JsonObject();
-                var input = _ownerPostCollections ??
-                    throw new InvalidOperationException("The processed owner POST collections are unavailable.");
-                foreach (var property in input)
-                {
-                    var nestedPath = RegistryPath.Parse((path.Kind == RegistryPathKind.Registry ? "" : ServerJson.Key(path)) + "/" + property.Key);
-                    output[property.Key] = await RenderCollectionAsync(nestedPath, RequestFlags.Child(_flags.Inline, property.Key),
-                        "/" + Pointer(property.Key), Map(property.Value, nestedPath.EscapedPath).Select(static entry => entry.Key).ToHashSet(StringComparer.Ordinal))
-                        .ConfigureAwait(false);
-                }
-            }
-
-            var isDocument = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && resource!.HasDocument &&
-                !path.IsDetails && !_flags.Doc;
             RegistryDocument? document = null;
+            RegistryPath? documentVersion = null;
             Uri? redirect = null;
+            string? authoredRedirect = null;
             if (isDocument)
             {
-                var version = await VersionForReadAsync(path).ConfigureAwait(false);
+                var version = _context.SeparateDocumentResponse ? _separateResponseVersion :
+                    await VersionForReadAsync(path).ConfigureAwait(false);
+                if (version is not null) { documentVersion = RegistryPath.Parse(version.Key); }
                 var reference = version is null ? null : ServerJson.Text(version.Attributes, resource!.Singular + "url");
                 if (reference is not null)
                 {
+                    if (UriSyntax.IsReference(reference, out var absolute) && absolute)
+                    {
+                        authoredRedirect = reference;
+                    }
+                    else if (_context.RequireAbsoluteDocumentRedirect)
+                    {
+                        throw ServerErrors.With("invalid_attribute", version!.Key,
+                            "A relative Document location cannot be redirected without a trusted request URI.",
+                            ("name", resource!.Singular + "url"));
+                    }
                     redirect = DocumentReference(version!.Key, reference);
                     await AuthorizeDocumentReferenceAsync(redirect).ConfigureAwait(false);
                 }
                 else
                 {
-                    document = new(version is null ? [] : await ReadDocumentAsync(version).ConfigureAwait(false));
+                    document = new(version is null ? [] : await ReadResponseDocumentAsync(version).ConfigureAwait(false));
                 }
-
-                output["self"] = _engine.Url(ServerJson.Key(path));
             }
 
             var metadata = ServerJson.Own(output, _engine.Limits.Json with { MaxBytes = _engine.Limits.MaxResponseBytes });
@@ -186,19 +206,36 @@ public sealed partial class RegistryEngine
                 throw ServerErrors.Create("too_large", path.EscapedPath, "The response Document exceeds its byte budget.");
             }
 
+            var contentType = isDocument
+                ? ServerJson.Text(_separateResponseVersion?.Attributes ?? output, "contenttype")
+                : "application/json; charset=utf-8";
+            if (document is not null && resource is not null && IsWotResource(resource))
+            {
+                var wotType = resource.Singular == "thingdescription" ? "application/td+json" : "application/tm+json";
+                if (!RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out var suppliedType) ||
+                    !string.Equals(suppliedType.MediaType, wotType, StringComparison.OrdinalIgnoreCase))
+                {
+                    contentType = wotType;
+                }
+            }
+
             return new(redirect is null ? RegistryResultKind.Success : RegistryResultKind.SeeOther, _responsePath, metadata)
             {
                 Location = redirect,
+                AuthoredDocumentRedirect = authoredRedirect,
                 Document = document,
+                DocumentVersion = documentVersion,
+                InlinedDocuments = _inlinedDocuments?.Values.ToArray() ?? [],
+                NestedDescriptors = _nestedDescriptors?.ToArray() ?? [],
                 IsDocument = isDocument,
-                ContentType = isDocument ? ServerJson.Text(output, "contenttype") : "application/json; charset=utf-8",
+                ContentType = contentType,
                 ResourceDefinition = resource
             };
         }
 
         private HashSet<string>? Selection() =>
-            _operation.Action is RegistryAction.Post or RegistryAction.Patch && _operation.Metadata is not null
-                ? ServerJson.Object(_operation.Metadata).Select(static property => property.Key).ToHashSet(StringComparer.Ordinal) : null;
+            _operation.Action is RegistryAction.Post or RegistryAction.Patch && SubmittedMetadata is not null
+                ? ServerJson.Object(SubmittedMetadata).Select(static property => property.Key).ToHashSet(StringComparer.Ordinal) : null;
 
         private void EnsureCollectionExists(RegistryPath path)
         {
@@ -312,6 +349,7 @@ public sealed partial class RegistryEngine
             var entity = path.Kind == RegistryPathKind.Version ? await VersionForReadAsync(path).ConfigureAwait(false) ??
                 throw ServerErrors.Create("not_found", key, "The requested Version is not accessible.") :
                 Require(path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : key);
+            var collectionsOnly = _flags.Collections && pointer.Length == 0;
             JsonObject output;
             if (path.Kind is RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version)
             {
@@ -319,18 +357,26 @@ public sealed partial class RegistryEngine
             }
             else
             {
-                output = (JsonObject)entity.Attributes.DeepClone();
+                output = collectionsOnly ? new JsonObject() : (JsonObject)entity.Attributes.DeepClone();
                 var root = path.Kind == RegistryPathKind.Registry;
                 var collections = root ? _model.Groups.Keys : _model.Groups[path.GroupType!].Resources.Keys;
-                output["self"] = DocumentView ? Relative(pointer) : _engine.Url(key);
-                output["xid"] = key;
+                if (!collectionsOnly)
+                {
+                    output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(key));
+                    output["xid"] = key;
+                }
                 foreach (var name in collections)
                 {
                     var collectionKey = (root ? "" : key) + "/" + name;
-                    var included = RequestFlags.Includes(inline, name);
-                    var count = (await VisibleChildrenAsync(collectionKey).ConfigureAwait(false)).Count;
-                    output[name + "url"] = DocumentView && included ? Relative(pointer + "/" + Pointer(name)) : CollectionUrl(collectionKey, count);
-                    output[name + "count"] = count;
+                    var included = collectionsOnly || RequestFlags.Includes(inline, name);
+                    if (!collectionsOnly)
+                    {
+                        var count = (await VisibleChildrenAsync(collectionKey).ConfigureAwait(false)).Count;
+                        var attribute = name + "url";
+                        output[attribute] = NavigationAttribute(attribute, DocumentView && included
+                            ? Relative(pointer + "/" + Pointer(name)) : CollectionUrl(collectionKey, count));
+                        output[name + "count"] = count;
+                    }
                     if (included)
                     {
                         output[name] = await RenderCollectionAsync(RegistryPath.Parse(collectionKey), RequestFlags.Child(inline, name),
@@ -345,7 +391,7 @@ public sealed partial class RegistryEngine
                     _ = ResponseSize(output);
                 }
 
-                if (root)
+                if (root && !collectionsOnly)
                 {
                     foreach (var name in new[] { "model", "modelsource", "capabilities" })
                     {
@@ -354,26 +400,15 @@ public sealed partial class RegistryEngine
                         {
                             CheckAvailability(RegistryPath.Parse("/" + name), RegistryAction.Read, _capabilities);
                             await RequireReadAsync(RegistryPath.Parse("/" + name)).ConfigureAwait(false);
-                            output[name] = JsonNode.Parse((name == "model" ? _model.EffectiveModel : name == "modelsource" ?
-                                _modelSource : _capabilities.Metadata).RootElement.GetRawText());
+                            output[name] = JsonObject.Create((name == "model" ? _model.EffectiveModel : name == "modelsource" ?
+                                _modelSource : ProjectCapabilities(_capabilities.Metadata)).RootElement);
                         }
                     }
-                }
-
-                if (_flags.Collections && pointer.Length == 0)
-                {
-                    var onlyCollections = new JsonObject();
-                    foreach (var name in collections)
-                    {
-                        onlyCollections[name] = output[name]?.DeepClone();
-                    }
-
-                    output = onlyCollections;
                 }
             }
 
             output.Remove("shortself");
-            if (_capabilities.ShortSelf && !DocumentView && !(_flags.Collections && pointer.Length == 0))
+            if (EmitShortSelf && !DocumentView && !collectionsOnly)
             {
                 output["shortself"] = ShortSelf(path);
             }
@@ -381,6 +416,13 @@ public sealed partial class RegistryEngine
             _responseSizes.Remove(output);
             _ = ResponseSize(output);
 
+            if (_context.CaptureNestedDescriptorMetadata && pointer.Length != 0 &&
+                path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
+                ResourceDefinition(path) is { HasDocument: false } definition &&
+                definition.Annotations.ModelCompatibleWith == RegistryDomainRules.DescriptorModelUri)
+            {
+                (_nestedDescriptors ??= []).Add(new(path, pointer));
+            }
             return output;
         }
 
@@ -413,7 +455,7 @@ public sealed partial class RegistryEngine
             {
                 var meta = (JsonObject)resource.Attributes.DeepClone();
                 meta[definition.Singular + "id"] = path.ResourceId!.Value;
-                meta["self"] = DocumentView ? Relative(pointer) : _engine.Url(resourceKey + "/meta");
+                meta["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(resourceKey + "/meta"));
                 meta["xid"] = resourceKey + "/meta";
                 if (source.Attributes["xref"] is not null)
                 {
@@ -433,10 +475,12 @@ public sealed partial class RegistryEngine
 
                 if (!DocumentView || source.Attributes["xref"] is null)
                 {
-                    meta["defaultversionurl"] = _engine.Url(resourceKey + "/versions/" + Uri.EscapeDataString(defaultId), definition.HasDocument);
+                    var versionUrl = NavigationUrl(resourceKey + "/versions/" + Uri.EscapeDataString(defaultId), definition.HasDocument);
+                    meta["defaultversionurl"] = !DocumentView || pointer.Length == 0
+                        ? NavigationAttribute("defaultversionurl", versionUrl) : versionUrl;
                 }
                 meta.Remove("shortself");
-                if (_capabilities.ShortSelf && !DocumentView)
+                if (EmitShortSelf && !DocumentView)
                 {
                     meta["shortself"] = ShortSelf(path);
                 }
@@ -449,7 +493,7 @@ public sealed partial class RegistryEngine
             var output = DocumentView && path.Kind == RegistryPathKind.Resource ? new JsonObject() : (JsonObject)version.Attributes.DeepClone();
             var key = ServerJson.Key(path);
             output[definition.Singular + "id"] = path.ResourceId!.Value;
-            output["self"] = DocumentView ? Relative(pointer) : _engine.Url(key, definition.HasDocument);
+            output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(key, definition.HasDocument));
             output["xid"] = key;
             if (!DocumentView || path.Kind == RegistryPathKind.Version)
             {
@@ -466,7 +510,11 @@ public sealed partial class RegistryEngine
                 {
                     output.Remove(definition.Singular);
                     output.Remove(definition.Singular + "base64");
-                    if (RequestFlags.Includes(inline, definition.Singular))
+                    if (ReferenceEquals(version, _separateResponseVersion))
+                    {
+                        output.Remove(definition.Singular + "url");
+                    }
+                    else if (RequestFlags.Includes(inline, definition.Singular))
                     {
                         await InlineDocumentAsync(output, version, definition).ConfigureAwait(false);
                     }
@@ -476,10 +524,12 @@ public sealed partial class RegistryEngine
             if (path.Kind == RegistryPathKind.Resource)
             {
                 var metaInline = RequestFlags.Includes(inline, "meta");
-                output["metaurl"] = DocumentView && metaInline ? Relative(pointer + "/meta") : _engine.Url(resourceKey + "/meta");
+                output["metaurl"] = NavigationAttribute("metaurl",
+                    DocumentView && metaInline ? Relative(pointer + "/meta") : NavigationUrl(resourceKey + "/meta"));
                 var visibleVersions = await VisibleChildrenAsync(resourceKey + "/versions").ConfigureAwait(false);
                 var count = visibleVersions.Count;
-                output["versionsurl"] = DocumentView && versionsInline ? Relative(pointer + "/versions") : CollectionUrl(resourceKey + "/versions", count);
+                output["versionsurl"] = NavigationAttribute("versionsurl",
+                    DocumentView && versionsInline ? Relative(pointer + "/versions") : CollectionUrl(resourceKey + "/versions", count));
                 output["versionscount"] = count;
                 if (metaInline)
                 {
@@ -488,7 +538,12 @@ public sealed partial class RegistryEngine
                         .ConfigureAwait(false);
                     if (DocumentView && versionsInline && visibleVersions.Any(version => Id(version) == defaultId))
                     {
-                        meta["defaultversionurl"] = Relative(pointer + "/versions/" + Pointer(defaultId));
+                        meta["defaultversionurl"] = NavigationAttribute("defaultversionurl",
+                            Relative(pointer + "/versions/" + Pointer(defaultId)));
+                    }
+                    else if (DocumentView && ServerJson.Text(meta, "defaultversionurl") is { } versionUrl)
+                    {
+                        _ = NavigationAttribute("defaultversionurl", versionUrl);
                     }
 
                     output["meta"] = meta;
@@ -532,6 +587,19 @@ public sealed partial class RegistryEngine
             }
         }
 
+        private async ValueTask<byte[]> ReadResponseDocumentAsync(Entity version)
+        {
+            try
+            {
+                return await ReadDocumentAsync(version).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or InvalidDataException)
+            {
+                throw new RegistryException(new("data_retrieval_error", _responsePath.EscapedPath,
+                    "A requested Document could not be retrieved."), exception);
+            }
+        }
+
         private async ValueTask InlineDocumentAsync(JsonObject output, Entity version, RegistryResourceDefinition definition)
         {
             if (version.Attributes[definition.Singular + "url"] is not null)
@@ -539,36 +607,81 @@ public sealed partial class RegistryEngine
                 return;
             }
 
-            var bytes = await ReadDocumentAsync(version).ConfigureAwait(false);
+            var bytes = await ReadResponseDocumentAsync(version).ConfigureAwait(false);
+            _inlinedDocuments ??= new(StringComparer.Ordinal);
+            if (!_inlinedDocuments.ContainsKey(version.Key))
+            {
+                var digest = _context.CaptureInlineDocumentDigests
+                    ? "sha256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant()
+                    : null;
+                _inlinedDocuments.Add(version.Key, new(version.Key, bytes.LongLength, digest));
+            }
+            var contentType = ServerJson.Text(version.Attributes, "contenttype");
             var format = _flags.Binary ? RegistryDocumentFormat.Binary :
-                definition.ResolveDocumentFormat(ServerJson.Text(version.Attributes, "contenttype") ?? "application/octet-stream");
+                definition.ResolveInlineDocumentFormat(contentType);
             if (bytes.Length != 0 && format == RegistryDocumentFormat.Json)
             {
                 try
                 {
-                    var json = RegistryJson.Parse(bytes, _engine.Limits.Json with { MaxBytes = _engine.Limits.MaxResponseBytes });
-                    output[definition.Singular] = JsonNode.Parse(json.RootElement.GetRawText());
-                    return;
+                    using var json = RegistryJson.ParseDocument(bytes,
+                        _engine.Limits.Json with { MaxBytes = _engine.Limits.MaxDocumentBytes });
+                    if ((json.RootElement.ValueKind != JsonValueKind.Null || bytes.AsSpan().SequenceEqual("null"u8)) &&
+                        (!_context.CaptureInlineDocumentDigests || InlineJsonPreservesPublicationBytes(json.RootElement, bytes)))
+                    {
+                        var parseOptions = new JsonDocumentOptions { MaxDepth = _engine.Limits.Json.MaxDepth };
+                        output[definition.Singular] = bytes.Length > _engine.Limits.MaxResponseBytes
+                            ? JsonNode.Parse(ServerJson.Encode(json.RootElement, _engine.Limits.MaxResponseBytes),
+                                documentOptions: parseOptions)
+                            : JsonNode.Parse(bytes, documentOptions: parseOptions);
+                        return;
+                    }
                 }
-                catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_json" or "invalid_utf8" or "duplicate_member")
+                catch (RegistryException exception) when (exception.Diagnostic.Code is
+                    "invalid_json" or "invalid_utf8" or "invalid_unicode" or "duplicate_member")
                 {
                     // The binding explicitly requires binary fallback for a document that is not valid inline JSON.
                 }
             }
-            else if (bytes.Length != 0 && format == RegistryDocumentFormat.String)
+            else if (bytes.Length != 0 && format == RegistryDocumentFormat.String && !_context.CaptureInlineDocumentDigests)
             {
-                try
+                if (RegistryDocumentTextEncoding.TryResolve(contentType, out var encoding, out _) &&
+                    encoding.TryDecode(bytes, out var text))
                 {
-                    output[definition.Singular] = new UTF8Encoding(false, true).GetString(bytes);
+                    output[definition.Singular] = text;
                     return;
-                }
-                catch (DecoderFallbackException)
-                {
-                    // Invalid UTF-8 must remain exact bytes, never replacement characters.
                 }
             }
 
-            output[definition.Singular + "base64"] = Convert.ToBase64String(bytes);
+            var binaryAttribute = definition.Singular + "base64";
+            CheckInlineBase64ResponseSize(output, binaryAttribute, bytes);
+            output[binaryAttribute] = Convert.ToBase64String(bytes);
+        }
+
+        private bool InlineJsonPreservesPublicationBytes(JsonElement element, ReadOnlySpan<byte> original)
+        {
+            if (original.Length > _engine.Limits.MaxResponseBytes) { return false; }
+            try
+            {
+                var encoded = RegistryJson.WriteBounded(element.WriteTo, _engine.Limits.Json with { MaxBytes = original.Length });
+                return encoded.WrittenSpan.SequenceEqual(original);
+            }
+            catch (RegistryException exception) when (exception.Diagnostic.Code == "byte_limit")
+            {
+                return false;
+            }
+        }
+
+        private void CheckInlineBase64ResponseSize(JsonObject output, string name, ReadOnlySpan<byte> bytes)
+        {
+            var encodedLength = JsonStringEncoding.Base64Length(bytes.Length);
+            var size = ResponseSize(output) + (output.Count == 0 ? 0 : 1) + PropertyNameSize(name) + 2;
+            CheckResponseSize(size + encodedLength);
+            if (size + 6 * encodedLength <= _engine.Limits.MaxResponseBytes) { return; }
+
+            if (!JsonStringEncoding.TryCountBase64(bytes, _engine.Limits.MaxResponseBytes - size, _ct, out var escapedLength))
+            {
+                CheckResponseSize(size + escapedLength);
+            }
         }
 
         private void ValidateInline(RegistryPath path, IReadOnlyList<string> inline)
@@ -632,7 +745,31 @@ public sealed partial class RegistryEngine
             }
         }
 
+        private RegistryJson ProjectCapabilities(RegistryJson core, bool offered = false)
+        {
+            if (!offered && _context.ProjectEnabledCapabilities is { } enabled)
+            {
+                core = enabled(_snapshot, core);
+            }
+            return _context.ProjectReadCapabilities is { } project ? project(core, offered) : core;
+        }
+
+        private bool EmitShortSelf => _capabilities.ShortSelf && _context.EncodeReadNavigation is null;
+
+        private string NavigationUrl(string key, bool details = false) => _context.EncodeReadNavigation is { } encode
+            ? encode(RegistryPath.Parse(key)) : _engine.Url(key, details);
+
         private static string Pointer(string segment) => segment.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
+        private string NavigationAttribute(string name, string value)
+        {
+            if (!ScalarValues.FitsString(value, ScalarValues.MaxAttributeBytes - Encoding.UTF8.GetByteCount(name)))
+            {
+                throw ServerErrors.With("too_large", _operation.Path.EscapedPath,
+                    "The generated navigation attribute name and value exceed 4096 UTF-8 bytes.", ("name", name));
+            }
+            return value;
+        }
+
         private static string Relative(string pointer) => "#" + pointer;
 
         private long ResponseSize(JsonNode? node)
@@ -648,13 +785,38 @@ public sealed partial class RegistryEngine
                 return cached;
             }
 
-            var size = node switch
+            long size;
+            switch (node)
             {
-                JsonObject obj => 2L + Math.Max(0, obj.Count - 1) + obj.Sum(property => PropertyNameSize(property.Key) + ResponseSize(property.Value)),
-                JsonArray array => 2L + Math.Max(0, array.Count - 1) + array.Sum(ResponseSize),
-                _ => Encoding.UTF8.GetByteCount(node.ToJsonString())
-            };
-            CheckResponseSize(size);
+                case JsonObject obj:
+                    size = 2L + Math.Max(0, obj.Count - 1);
+                    CheckResponseSize(size);
+                    foreach (var (name, value) in obj)
+                    {
+                        size += PropertyNameSize(name);
+                        CheckResponseSize(size);
+                        size += ResponseSize(value);
+                        CheckResponseSize(size);
+                    }
+                    break;
+                case JsonArray array:
+                    size = 2L + Math.Max(0, array.Count - 1);
+                    CheckResponseSize(size);
+                    foreach (var value in array)
+                    {
+                        size += ResponseSize(value);
+                        CheckResponseSize(size);
+                    }
+                    break;
+                case JsonValue value when !value.TryGetValue<JsonElement>(out _) &&
+                    value.TryGetValue<string>(out var text):
+                    size = CountResponseString(text, 2);
+                    break;
+                default:
+                    size = Encoding.UTF8.GetByteCount(node.ToJsonString());
+                    CheckResponseSize(size);
+                    break;
+            }
             _responseSizes[node] = size;
             return size;
         }
@@ -667,6 +829,21 @@ public sealed partial class RegistryEngine
             }
         }
 
-        private static long PropertyNameSize(string name) => JsonEncodedText.Encode(name).EncodedUtf8Bytes.Length + 3L;
+        private long PropertyNameSize(string name) => CountResponseString(name, 3);
+
+        private long CountResponseString(string text, int overhead)
+        {
+            CheckResponseSize(text.Length + (long)overhead);
+            long size = overhead;
+            Span<char> scratch = stackalloc char[JsonStringEncoding.ChunkSize];
+            var remaining = text.AsSpan();
+            while (!remaining.IsEmpty)
+            {
+                _ct.ThrowIfCancellationRequested();
+                size += JsonStringEncoding.CountChunk(ref remaining, scratch);
+                CheckResponseSize(size);
+            }
+            return size;
+        }
     }
 }

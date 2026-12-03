@@ -118,17 +118,21 @@ public class OpenUsdCollisionAssignmentTests
     {
         const string first = "https://example.test/asset?i=184995";
         const string second = "https://example.test/asset?i=191756";
+        const string candidate = "test.example.asset";
         const string fallback = "test.example.asset.df41192b";
         var siblings = new Dictionary<string, string>
         {
-            ["test.example.asset"] = "test.example.asset",
+            [candidate] = candidate,
             [fallback] = first,
         };
+        await Assert.That(OpenUsdIdentifiers.CreateSymbolicIdCandidate(first, 128)).IsEqualTo(candidate);
+        await Assert.That(OpenUsdIdentifiers.CreateSymbolicIdCandidate(second, 128)).IsEqualTo(candidate);
         await Assert.That(OpenUsdIdentifiers.CreateSymbolicIdCollisionCandidate(first, 128)).IsEqualTo(fallback);
         await Assert.That(OpenUsdIdentifiers.CreateSymbolicIdCollisionCandidate(second, 128)).IsEqualTo(fallback);
         await Assert.That(() => OpenUsdIdentifiers.AssignSymbolicId(second, siblings, 512, 2))
             .Throws<InvalidOperationException>();
         await Assert.That(siblings[fallback]).IsEqualTo(first);
+        await Assert.That(siblings[candidate]).IsEqualTo(candidate);
         await Assert.That(siblings.Count).IsEqualTo(2);
     }
 

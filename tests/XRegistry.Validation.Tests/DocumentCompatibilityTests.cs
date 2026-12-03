@@ -229,6 +229,195 @@ public class DocumentCompatibilityTests
     }
 
     [Test]
+    [Arguments("backward")]
+    [Arguments("backward_transitive")]
+    [Arguments("forward")]
+    [Arguments("forward_transitive")]
+    [Arguments("full")]
+    [Arguments("full_transitive")]
+    public async Task IdenticalGrpcRootsWithMutableImportsRemainUnchecked(string mode)
+    {
+        var source = Bytes("""
+            syntax = "proto3";
+            import "types.proto";
+            service S { rpc Get(p.Request) returns (p.Response); }
+            """);
+        var dependencies = new[]
+        {
+            "syntax='proto3'; package p; message Request { string value = 1; } message Response {}",
+            "syntax='proto3'; package p; message Request { int32 value = 1; } message Response {}"
+        };
+        var calls = 0;
+        var options = new DocumentValidationOptions
+        {
+            DocumentUri = new Uri("https://schemas.example/api.proto"),
+            ResolveReference = (reference, _) =>
+            {
+                if (reference != "https://schemas.example/types.proto")
+                {
+                    throw new InvalidOperationException("Unexpected dependency identity.");
+                }
+
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Bytes(dependencies[calls++ % dependencies.Length]));
+            }
+        };
+        var validator = new BuiltInDocumentValidator();
+        await Assert.That((await validator.ValidateAsync("gRPC/proto3", source, options)).Status)
+            .IsEqualTo(DocumentValidationStatus.Valid);
+        await Assert.That((await validator.ValidateAsync("gRPC/proto3", source, options)).Status)
+            .IsEqualTo(DocumentValidationStatus.Valid);
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync("gRPC/proto3", mode, source, [source], options);
+
+        await Assert.That(calls).IsEqualTo(3);
+        await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("compatibility.dependencies");
+    }
+
+    [Test]
+    [Arguments("JsonSchema/draft-07", """{"$ref":"https://schemas.example/types.json"}""",
+        "https://schemas.example/types.json", """{"type":"string"}""")]
+    [Arguments("Protobuf/3", "syntax='proto3'; import 'types.proto'; message A { p.Row row = 1; }",
+        "types.proto", "syntax='proto3'; package p; message Row {}")]
+    [Arguments("XSD/1.0", """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="types.xsd"/><xs:element name="item" type="Thing"/></xs:schema>""",
+        "https://schemas.example/types.xsd", """<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:simpleType name="Thing"><xs:restriction base="xs:string"/></xs:simpleType></xs:schema>""")]
+    public async Task IdentityChecksDoNotProveExternalSchemaDependencies(
+        string format, string sourceText, string dependencyIdentity, string dependencyText)
+    {
+        var source = Bytes(sourceText);
+        var calls = 0;
+        var options = new DocumentValidationOptions
+        {
+            DocumentUri = new Uri("https://schemas.example/root"),
+            ResolveReference = (reference, _) =>
+            {
+                if (reference != dependencyIdentity) { throw new InvalidOperationException("Unexpected dependency identity."); }
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Bytes(dependencyText));
+            }
+        };
+
+        var result = await new BuiltInDocumentCompatibilityValidator().CheckAsync(format, "full", source, [source], options);
+
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("compatibility.dependencies");
+    }
+
+    [Test]
+    public async Task LocalJsonPointersRemainCompatibleWithoutResolvingAnExternalDocument()
+    {
+        var source = Bytes("""{"$defs":{"T":{"type":"string"}},"$ref":"#/$defs/T"}""");
+        var options = new DocumentValidationOptions
+        {
+            ResolveReference = (_, _) => throw new InvalidOperationException("Local references do not require a callback.")
+        };
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync("JsonSchema/draft/2020-12", "full", source, [source], options);
+
+        await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Compatible);
+        await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task NamedJsonSelfReferencesRemainUncheckedEvenWhenCurrentlyLocal()
+    {
+        var source = Bytes("""
+            {"$id":"https://schemas.example/root","allOf":[{"$ref":"https://schemas.example/root#/definitions/T"}],
+             "definitions":{"T":{"type":"string"}}}
+            """);
+        var options = new DocumentValidationOptions
+        {
+            DocumentUri = new Uri("https://schemas.example/root"),
+            ResolveReference = (_, _) => throw new InvalidOperationException("The current reference is local.")
+        };
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync("JsonSchema/draft-07", "full", source, [source], options);
+
+        await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("compatibility.dependencies");
+    }
+
+    [Test]
+    [Arguments("", DocumentCompatibilityStatus.Compatible)]
+    [Arguments("""xml:base="https://schemas.example/root.xml" """, DocumentCompatibilityStatus.Indeterminate)]
+    public async Task FragmentOnlyXsdDependenciesDistinguishLocalAndBasedResolution(
+        string xmlBase, DocumentCompatibilityStatus expected)
+    {
+        var source = Bytes("""
+            <container xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <xs:schema id="first">
+                <xs:include BASE schemaLocation="#second"/>
+                <xs:element name="value" type="Value"/>
+              </xs:schema>
+              <xs:schema id="second">
+                <xs:simpleType name="Value"><xs:restriction base="xs:string"/></xs:simpleType>
+              </xs:schema>
+            </container>
+            """.Replace("BASE", xmlBase, StringComparison.Ordinal));
+        var options = new DocumentValidationOptions
+        {
+            DocumentUri = new Uri("https://schemas.example/root.xml#first"),
+            MaxReferences = 0,
+            ResolveReference = (_, _) => throw new InvalidOperationException("The selected fragments are local.")
+        };
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync("XSD/1.0", "full", source, [source], options);
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        if (expected == DocumentCompatibilityStatus.Compatible)
+        {
+            await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
+        }
+        else
+        {
+            await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("compatibility.dependencies");
+        }
+    }
+
+    [Test]
+    public async Task NoAncestorRequiresNoDependencyComparisonAndChangedRootsRemainUnsupported()
+    {
+        var source = Bytes("""{"$ref":"https://schemas.example/types.json"}""");
+        var changed = Bytes("""{ "$ref":"https://schemas.example/types.json" }""");
+        var calls = 0;
+        var options = new DocumentValidationOptions
+        {
+            ResolveReference = (_, _) =>
+            {
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Bytes("""{"type":"string"}"""));
+            }
+        };
+        var checker = new BuiltInDocumentCompatibilityValidator();
+
+        var first = await checker.CheckAsync("JsonSchema/draft-07", "full", source, [], options);
+        var changedResult = await checker.CheckAsync("JsonSchema/draft-07", "full", source, [changed], options);
+
+        await Assert.That(first.Status).IsEqualTo(DocumentCompatibilityStatus.Compatible);
+        await Assert.That(first.Diagnostics.Count).IsEqualTo(0);
+        await Assert.That(changedResult.Status).IsEqualTo(DocumentCompatibilityStatus.Unsupported);
+        await Assert.That(changedResult.Diagnostics.Single().Code).IsEqualTo("compatibility.policy");
+        await Assert.That(calls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task UnavailableReferencesRetainTheirOwnCompatibilityDiagnostic()
+    {
+        var source = Bytes("""{"$ref":"https://schemas.example/missing"}""");
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync("JsonSchema/draft-07", "full", source, [source]);
+
+        await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("reference.unresolved");
+    }
+
+    [Test]
     public async Task HistoryBytesAndWorkLimitsCannotBeResetForEachAncestor()
     {
         var checker = new BuiltInDocumentCompatibilityValidator();
@@ -238,6 +427,75 @@ public class DocumentCompatibilityTests
         await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
         await Assert.That((await checker.CheckAsync("Avro/1.11.0", "backward", Bytes("\"long\""), history,
             new() { MaxHistory = 1 })).Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+    }
+
+    [Test]
+    [Arguments("full", 1, -1)]
+    [Arguments("full", 1, 0)]
+    [Arguments("full", 1, 1)]
+    [Arguments("full_transitive", 2, -1)]
+    [Arguments("full_transitive", 2, 0)]
+    [Arguments("full_transitive", 2, 1)]
+    public async Task IdentityChecksShareTheTotalByteBudgetAcrossHistoryAndDependencies(
+        string mode, int comparedAncestors, int delta)
+    {
+        var source = Bytes("""{"$ref":"https://schemas.example/types.json"}""");
+        var dependency = Bytes("""{"type":"string"}""");
+        var calls = 0;
+        var total = (long)source.Length * (1 + comparedAncestors) + dependency.Length;
+        var options = new DocumentValidationOptions
+        {
+            MaxTotalBytes = total + delta,
+            ResolveReference = (reference, _) =>
+            {
+                if (reference != "https://schemas.example/types.json")
+                {
+                    throw new InvalidOperationException("Unexpected dependency identity.");
+                }
+
+                calls++;
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(dependency);
+            }
+        };
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync("JsonSchema/draft-07", mode, source, [source, source], options);
+
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(result.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+        await Assert.That(result.Diagnostics.Single().Code)
+            .IsEqualTo(delta < 0 ? "limit.total_bytes" : "compatibility.dependencies");
+    }
+
+    [Test]
+    public async Task IdentityChecksChargeComparedHistoryToTheWorkBudget()
+    {
+        var source = Bytes("{" + new string(' ', 128) + "}");
+        var options = new DocumentValidationOptions { MaxWork = 2 * source.Length - 1 };
+        var checker = new BuiltInDocumentCompatibilityValidator();
+
+        var first = await checker.CheckAsync("JsonSchema/draft-07", "full", source, [], options);
+        var withHistory = await checker.CheckAsync("JsonSchema/draft-07", "full", source, [source], options);
+
+        await Assert.That(first.Status).IsEqualTo(DocumentCompatibilityStatus.Compatible);
+        await Assert.That(first.Diagnostics.Count).IsEqualTo(0);
+        await Assert.That(withHistory.Status).IsEqualTo(DocumentCompatibilityStatus.Indeterminate);
+        await Assert.That(withHistory.Diagnostics.Single().Code).IsEqualTo("limit.work");
+    }
+
+    [Test]
+    [Arguments("Unknown/1", "{}", 1L, DocumentCompatibilityStatus.Unsupported, "format.unsupported")]
+    [Arguments("JsonSchema/draft-07", "{bad}", 5L, DocumentCompatibilityStatus.Indeterminate, "json.syntax")]
+    public async Task IdentityChecksReportCandidateFailureBeforeChargingHistoryWork(
+        string format, string text, long maxWork, DocumentCompatibilityStatus expected, string code)
+    {
+        var source = Bytes(text);
+
+        var result = await new BuiltInDocumentCompatibilityValidator()
+            .CheckAsync(format, "full", source, [source], new() { MaxWork = maxWork });
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(result.Diagnostics.Single().Code).IsEqualTo(code);
     }
 
     private static ReadOnlyMemory<byte> Bytes(string value) => Encoding.UTF8.GetBytes(value);

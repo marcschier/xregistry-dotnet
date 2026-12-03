@@ -28,20 +28,33 @@ public sealed class RegistryInteractionEvents
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(correlationId);
-        if (!source.IsAbsoluteUri || source.UserInfo.Length != 0 || source.Query.Length != 0 ||
-            source.Fragment.Length != 0 || !source.IsWellFormedOriginalString() || source.AbsoluteUri.Length > 16384)
-        {
-            throw new ArgumentException("Events require a credential-free absolute Registry-root URL.", nameof(source));
-        }
+        Source = NormalizeSource(source);
         if (correlationId.Any(char.IsControl) || s_utf8.GetByteCount(correlationId) > 1024)
         {
             throw new ArgumentException("A correlation ID must be bounded Unicode without control characters.", nameof(correlationId));
         }
         _limits = limits ?? new();
         _limits.Validate();
-        Source = source.AbsoluteUri.TrimEnd('/');
         CorrelationId = correlationId;
         Time = time.ToUniversalTime();
+    }
+
+    internal static string NormalizeSource(Uri source)
+    {
+        if (!source.IsAbsoluteUri || source.UserInfo.Length != 0 || source.Query.Length != 0 ||
+            source.Fragment.Length != 0 || !source.IsWellFormedOriginalString())
+        {
+            throw new ArgumentException("Events require a credential-free absolute Registry-root URL.", nameof(source));
+        }
+        if (DocumentUriReference.HasIpv6Scope(source))
+        {
+            throw new ArgumentException("Scoped IPv6 Registry roots are not supported as event sources.", nameof(source));
+        }
+        if (!DocumentUriReference.TrySerializeRegistryIdentity(source, 16384, out var sourceIdentity))
+        {
+            throw new ArgumentException("Events require a credential-free absolute Registry-root URL.", nameof(source));
+        }
+        return sourceIdentity.TrimEnd('/');
     }
 
     /// <summary>Gets the absolute source Registry URL.</summary>
@@ -71,23 +84,15 @@ public sealed class RegistryInteractionEvents
             throw new ArgumentOutOfRangeException(nameof(entity), "The event entity and action must be standardized values.");
         }
         var canonical = ValidateSubject(entity, subject);
-        if ((entity is RegistryEventEntity.Registry or RegistryEventEntity.Model or RegistryEventEntity.ModelSource or
-                RegistryEventEntity.Capabilities && action != RegistryEventAction.Updated) ||
-            (action == RegistryEventAction.Deprecated && entity is not (RegistryEventEntity.Group or RegistryEventEntity.Resource)))
+        if (!IsSupportedAction(entity, action))
         {
             throw new ArgumentException("This action is not defined for the event entity.", nameof(action));
         }
-        var prohibitChanges = action is RegistryEventAction.Created or RegistryEventAction.Deprecated or RegistryEventAction.Deleted ||
-            entity is RegistryEventEntity.Model or RegistryEventEntity.ModelSource;
-        if (prohibitChanges && changed is not null)
+        if (!AllowsChanged(entity, action) && changed is not null)
         {
             throw new ArgumentException("This event must not include changed attributes.", nameof(changed));
         }
-        var epochEntity = entity is RegistryEventEntity.Registry or RegistryEventEntity.Group or
-            RegistryEventEntity.Resource or RegistryEventEntity.Version;
-        var epochAction = action is RegistryEventAction.Created or RegistryEventAction.Updated;
-        var requiresEpoch = epochEntity && epochAction;
-        var requiresMetaEpoch = entity == RegistryEventEntity.Resource && epochAction;
+        var (requiresEpoch, requiresMetaEpoch) = RequiredEpochFields(entity, action);
         if (epoch.HasValue && epoch.Value < BigInteger.Zero ||
             metaEpoch.HasValue && metaEpoch.Value < BigInteger.Zero ||
             epoch.HasValue != requiresEpoch ||
@@ -111,9 +116,10 @@ public sealed class RegistryInteractionEvents
                     throw Diagnostics.Error("event_limit", subject, "An event exceeded its changed-name work budget.");
                 }
                 ArgumentException.ThrowIfNullOrEmpty(name);
-                if (name.Any(char.IsControl) || s_utf8.GetByteCount(name) > _limits.MaxChangedNameBytes)
+                if (!IsChangedAttributeName(name, entity == RegistryEventEntity.Resource) ||
+                    s_utf8.GetByteCount(name) > _limits.MaxChangedNameBytes)
                 {
-                    throw new ArgumentException("A changed name must be bounded Unicode without control characters.", nameof(changed));
+                    throw new ArgumentException("A changed name must identify a bounded top-level attribute or a Resource meta attribute.", nameof(changed));
                 }
                 names!.Add(name);
             }
@@ -194,6 +200,7 @@ public sealed class RegistryInteractionEvents
         {
             return _sealed;
         }
+
         var result = _entries.Values.OrderBy(static entry => entry.Subject, StringComparer.Ordinal)
             .ThenBy(static entry => entry.Action).Select((entry, ordinal) => new RegistryChangeEvent(
                 Source, CorrelationId, Time, ordinal, entry.Entity, entry.Action, entry.Subject,
@@ -206,6 +213,32 @@ public sealed class RegistryInteractionEvents
         return _sealed;
     }
 
+    internal void ProjectResourceEvents(IReadOnlyDictionary<string, IReadOnlyList<string>> sourcesByTarget,
+        Action chargeWork)
+    {
+        if (sourcesByTarget.Count == 0) { return; }
+        foreach (var change in _entries.Values.ToArray())
+        {
+            chargeWork();
+            if (change.Entity is not (RegistryEventEntity.Resource or RegistryEventEntity.Version))
+            {
+                continue;
+            }
+            var split = change.Entity == RegistryEventEntity.Version
+                ? change.Subject.LastIndexOf("/versions/", StringComparison.Ordinal) : change.Subject.Length;
+            if (!sourcesByTarget.TryGetValue(change.Subject[..split], out var sources))
+            {
+                continue;
+            }
+            foreach (var source in sources)
+            {
+                chargeWork();
+                Record(change.Entity, change.Action, source + change.Subject[split..], change.Changed,
+                    change.Epoch, change.MetaEpoch);
+            }
+        }
+    }
+
     private static int Priority(RegistryEventAction action) => action switch
     {
         RegistryEventAction.Updated => 0,
@@ -215,7 +248,24 @@ public sealed class RegistryInteractionEvents
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 
-    private static string ValidateSubject(RegistryEventEntity entity, string subject)
+    internal static bool IsSupportedAction(RegistryEventEntity entity, RegistryEventAction action) =>
+        (!(entity is RegistryEventEntity.Registry or RegistryEventEntity.Model or RegistryEventEntity.ModelSource or
+            RegistryEventEntity.Capabilities) || action == RegistryEventAction.Updated) &&
+        (action != RegistryEventAction.Deprecated || entity is RegistryEventEntity.Group or RegistryEventEntity.Resource);
+
+    internal static bool AllowsChanged(RegistryEventEntity entity, RegistryEventAction action) =>
+        action == RegistryEventAction.Updated && entity is not (RegistryEventEntity.Model or RegistryEventEntity.ModelSource);
+
+    internal static bool IsChangedAttributeName(string name, bool resource) =>
+        RegistryNames.IsAttribute(resource && name.StartsWith("meta.", StringComparison.Ordinal) ? name[5..] : name);
+
+    internal static (bool Epoch, bool MetaEpoch) RequiredEpochFields(RegistryEventEntity entity, RegistryEventAction action) =>
+        action is RegistryEventAction.Created or RegistryEventAction.Updated
+            ? (entity is RegistryEventEntity.Registry or RegistryEventEntity.Group or RegistryEventEntity.Resource or
+                RegistryEventEntity.Version, entity == RegistryEventEntity.Resource)
+            : (false, false);
+
+    internal static string ValidateSubject(RegistryEventEntity entity, string subject)
     {
         var path = RegistryPath.Parse(subject);
         var expected = entity switch

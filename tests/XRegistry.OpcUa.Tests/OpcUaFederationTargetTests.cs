@@ -119,7 +119,17 @@ public class OpcUaFederationTargetTests
     }
 
     [Test]
+    public async Task PortableRegistryRootPreservesSingleLetterNamespaceScheme()
+    {
+        var target = Target("""{"registryroot":"nsu=a%3ARegistry;s=Selected"}""");
+        var root = target.ResolveRegistryRoot(new NamespaceTable(["http://opcfoundation.org/UA/", "a:Registry"]));
+        await Assert.That(root).IsEqualTo(new NodeId("Selected", 1));
+        await Assert.That(target.RegistryRoot).IsEqualTo("nsu=a%3ARegistry;s=Selected");
+    }
+
+    [Test]
     [Arguments("""{"registryroot":"ns=2;s=Registry"}""")]
+    [Arguments("""{"registryroot":"nsu=urn%3Abad%25zz;s=Registry"}""")]
     [Arguments("""{"registryroot":"nsu=urn%3Axregistry;ns=2;s=Registry"}""")]
     [Arguments("""{"registryroot":"svr=1;nsu=urn%3Axregistry;s=Registry"}""")]
     [Arguments("""{"registryroot":"svu=urn%3Aserver;nsu=urn%3Axregistry;s=Registry"}""")]
@@ -144,16 +154,28 @@ public class OpcUaFederationTargetTests
     [Test]
     [Arguments("applicationuri", "\"\"")]
     [Arguments("applicationuri", "\"relative/application\"")]
+    [Arguments("applicationuri", "\" urn:example:server \"")]
+    [Arguments("applicationuri", "\"https://example.test/%zz\"")]
     [Arguments("applicationuri", "null")]
     [Arguments("applicationuri", "42")]
     [Arguments("transportprofileuri", "\"\"")]
     [Arguments("transportprofileuri", "\"relative/transport\"")]
+    [Arguments("transportprofileuri", "\"urn:example:bad profile\"")]
+    [Arguments("transportprofileuri", "\"https://@example.test/profile\"")]
     [Arguments("transportprofileuri", "null")]
     [Arguments("transportprofileuri", "true")]
     public async Task PresentOptionalIdentitiesRequireNonemptyAbsoluteUriStrings(string name, string value)
     {
         await Check.Error(() => Target($$"""{"registryroot":"i=85","{{name}}":{{value}}}"""),
             FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    public async Task OptionalIdentitiesPreserveSingleLetterSchemesAndAuthoredSpelling()
+    {
+        var target = Target("""{"registryroot":"i=85","applicationuri":"a:Registry","transportprofileuri":"urn:example:Transport"}""");
+        await Assert.That(target.ApplicationUri).IsEqualTo("a:Registry");
+        await Assert.That(target.TransportProfileUri).IsEqualTo("urn:example:Transport");
     }
 
     [Test]

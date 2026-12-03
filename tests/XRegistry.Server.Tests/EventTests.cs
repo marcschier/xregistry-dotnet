@@ -1,7 +1,9 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using static XRegistry.Server.Tests.EngineTests;
@@ -85,7 +87,9 @@ public class EventTests
             }
             else
             {
-                await Assert.That(item.TryGetProperty("data", out _)).IsFalse();
+                var data = item.GetProperty("data");
+                await Assert.That(data.TryGetProperty("epoch", out _)).IsFalse();
+                await Assert.That(data.TryGetProperty("meta.epoch", out _)).IsFalse();
             }
         }
     }
@@ -103,17 +107,118 @@ public class EventTests
         const string deprecation = """{"deprecated":{"effective":"2025-01-01T00:00:00Z","reason":"retired"}}""";
         if (remove) { await Send(engine, RegistryAction.Patch, path, deprecation); }
         var result = await Send(engine, RegistryAction.Patch, path, remove ? """{"deprecated":null}""" : deprecation);
-        var events = await EventsFor(engine, result);
+        var batch = (await engine.ReadEventBatchesAsync(Writer()))
+            .Single(item => item.CorrelationId == result.CorrelationId);
+        var events = batch.Events.RootElement.EnumerateArray().ToArray();
         var prefix = resource ? "io.xregistry.resource." : "io.xregistry.group.";
         await Assert.That(events.Select(static item => item.GetProperty("type").GetString()!).ToArray())
             .IsEquivalentTo([prefix + "updated", prefix + "deprecated"], StringComparer.Ordinal);
         await Assert.That(events.All(item => item.GetProperty("subject").GetString() == subject)).IsTrue();
         var deprecationEvent = events.Single(item => item.GetProperty("type").GetString() == prefix + "deprecated");
         await Assert.That(HasChangedData(deprecationEvent)).IsFalse();
+        await Assert.That(batch.DeprecationTransitions[deprecationEvent.GetProperty("id").GetString()!])
+            .IsEqualTo(remove ? RegistryDeprecationTransition.Removed : RegistryDeprecationTransition.SetOrChanged);
         var expected = resource ? new[] { "meta.epoch", "meta.modifiedat", "meta.deprecated" } :
             ["epoch", "modifiedat", "deprecated"];
         await Assert.That(ChangedNames(events.Single(item => item.GetProperty("type").GetString() == prefix + "updated")))
             .IsEquivalentTo(expected, StringComparer.Ordinal);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DeprecationAtCreationAndLaterChangeCaptureTheirTransitions(bool resource)
+    {
+        var engine = Create();
+        var subject = resource ? "/teams/g/notes/n" : "/teams/g";
+        var path = resource ? subject + "/meta" : subject;
+        var body = resource ? """{"meta":{"deprecated":{"reason":"initial"}}}""" :
+            """{"deprecated":{"reason":"initial"}}""";
+        var created = await Send(engine, RegistryAction.Replace, subject, body);
+        var changed = await Send(engine, RegistryAction.Patch, path, """{"deprecated":{"reason":"changed"}}""");
+        var eventType = $"io.xregistry.{(resource ? "resource" : "group")}.deprecated";
+        var batches = await engine.ReadEventBatchesAsync(Writer());
+        foreach (var correlationId in new[] { created.CorrelationId, changed.CorrelationId })
+        {
+            var batch = batches.Single(item => item.CorrelationId == correlationId);
+            var subjectEvents = batch.Events.RootElement.EnumerateArray()
+                .Where(item => item.GetProperty("subject").GetString() == subject).ToArray();
+            var lifecycleAction = correlationId == created.CorrelationId ? "created" : "updated";
+            await Assert.That(subjectEvents.Select(static item => item.GetProperty("type").GetString()!).ToArray())
+                .IsEquivalentTo([$"io.xregistry.{(resource ? "resource" : "group")}.{lifecycleAction}", eventType],
+                    StringComparer.Ordinal);
+            var deprecationEvent = subjectEvents.Single(item => item.GetProperty("type").GetString() == eventType);
+            await Assert.That(deprecationEvent.GetProperty("data").TryGetProperty("changed", out _)).IsFalse();
+            await Assert.That(batch.DeprecationTransitions.Count).IsEqualTo(1);
+            await Assert.That(batch.DeprecationTransitions[deprecationEvent.GetProperty("id").GetString()!])
+                .IsEqualTo(RegistryDeprecationTransition.SetOrChanged);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnchangedOrRejectedDeprecationDoesNotRecordATransition(bool resource)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        var subject = resource ? "/teams/g/notes/n" : "/teams/g";
+        var path = resource ? subject + "/meta" : subject;
+        const string deprecation = """{"deprecated":{"reason":"retired"}}""";
+        await Send(engine, RegistryAction.Replace, subject, "{}");
+        await Send(engine, RegistryAction.Patch, path, deprecation);
+        var repeated = await Send(engine, RegistryAction.Patch, path, deprecation);
+        var repeatedBatch = (await engine.ReadEventBatchesAsync(Writer()))
+            .Single(item => item.CorrelationId == repeated.CorrelationId);
+        await Assert.That(repeatedBatch.DeprecationTransitions.Count).IsEqualTo(0);
+        await Assert.That(repeatedBatch.Events.RootElement.EnumerateArray()
+            .Any(item => item.GetProperty("type").GetString()!.EndsWith(".deprecated", StringComparison.Ordinal)))
+            .IsFalse();
+
+        using var before = await store.ReadSnapshotAsync();
+        var beforeBatches = await engine.ReadEventBatchesAsync(Writer());
+        var beforeValue = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement
+            .GetProperty("deprecated").GetRawText();
+        await Assert.That(async () => await Send(engine, RegistryAction.Patch, path,
+            """{"deprecated":{"effective":"2025-01-02T00:00:00Z","removal":"2025-01-01T00:00:00Z"}}"""))
+            .Throws<RegistryException>();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(beforeBatches.Count);
+        await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement
+            .GetProperty("deprecated").GetRawText()).IsEqualTo(beforeValue);
+    }
+
+    [Test]
+    [Arguments("array")]
+    [Arguments("unknown-value")]
+    [Arguments("non-string")]
+    [Arguments("empty-id")]
+    public async Task InvalidStoredDeprecationTransitionsAreRejected(string invalidCase)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        var result = await Send(engine, RegistryAction.Replace, "/teams/g", """{"deprecated":{}}""");
+        using var snapshot = await store.ReadSnapshotAsync();
+        var record = snapshot.Find("$events/" + result.CorrelationId)!;
+        var eventId = record.Metadata.RootElement.GetProperty("events").EnumerateArray()
+            .Single(item => item.GetProperty("type").GetString() == "io.xregistry.group.deprecated")
+            .GetProperty("id").GetString()!;
+        var metadata = JsonNode.Parse(record.Metadata.RootElement.GetRawText())!.AsObject();
+        metadata["deprecationtransitions"] = invalidCase switch
+        {
+            "array" => new JsonArray(),
+            "unknown-value" => new JsonObject { [eventId] = "unknown" },
+            "non-string" => new JsonObject { [eventId] = true },
+            "empty-id" => new JsonObject { [""] = "set" },
+            _ => throw new ArgumentOutOfRangeException(nameof(invalidCase))
+        };
+        using var candidate = await store.PrepareAsync(snapshot.Generation,
+            [RegistryMutation.Put(record.Key, RegistryJson.Parse(metadata.ToJsonString()))]);
+        await candidate.CommitAsync();
+
+        await Assert.That(async () => await engine.ReadEventBatchesAsync(Writer()))
+            .Throws<InvalidDataException>();
     }
 
     [Test]
@@ -164,11 +269,42 @@ public class EventTests
         var result = await Send(engine, RegistryAction.Replace, "/teams/g/notes/n", "{}");
         var batch = (await engine.ReadEventBatchesAsync(Writer())).Single();
         var events = batch.Events.RootElement.EnumerateArray().ToArray();
-        await Assert.That(events[0].GetProperty("id").GetString()).IsEqualTo(result.CorrelationId + ":0");
-        await Assert.That(events[^1].GetProperty("id").GetString()).IsEqualTo(result.CorrelationId + ":3");
+        await Assert.That(events[0].GetProperty("id").GetString())
+            .IsEqualTo(Convert.ToBase64String(Encoding.UTF8.GetBytes(result.CorrelationId + ":0")));
+        await Assert.That(events[^1].GetProperty("id").GetString())
+            .IsEqualTo(Convert.ToBase64String(Encoding.UTF8.GetBytes(result.CorrelationId + ":3")));
         await Assert.That(events.All(static item => item.GetProperty("time").GetString() == "2025-01-01T00:00:00Z")).IsTrue();
+        var modifiedAt = result.Metadata!.RootElement.GetProperty("modifiedat").GetString();
+        await Assert.That(events.All(item => item.GetProperty("data").GetProperty("time").GetString() == modifiedAt)).IsTrue();
         await Assert.That(events.All(static item => item.GetProperty("specversion").GetString() == "1.0")).IsTrue();
         await Assert.That(events.All(static item => item.GetProperty("source").GetString() == "https://registry.example")).IsTrue();
+    }
+
+    [Test]
+    public async Task CommittedEventContextMirrorsPayloadAndIdentifiesTheExactEntityUnderAMountedRegistry()
+    {
+        const string root = "https://registry.example/mount";
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "mounted-events", PublicRoot = new Uri(root + "/"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(Model))
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        const string subject = "/teams/g/notes/n%3A1";
+        await Send(engine, RegistryAction.Replace, subject, "{}");
+        var batch = (await engine.ReadEventBatchesAsync(Writer())).Single();
+        var events = batch.Events.RootElement.EnumerateArray().ToArray();
+        foreach (var change in events)
+        {
+            var payload = change.GetProperty("data");
+            await Assert.That(change.GetProperty("type").GetString()).IsEqualTo(payload.GetProperty("action").GetString());
+            await Assert.That(change.GetProperty("source").GetString()).IsEqualTo(root);
+            await Assert.That(payload.GetProperty("registry").GetString()).IsEqualTo(root);
+            await Assert.That(change.GetProperty("subject").GetString()).IsEqualTo(payload.GetProperty("xid").GetString());
+        }
+        var resource = events.Single(change => change.GetProperty("type").GetString() == "io.xregistry.resource.created");
+        var entityUrl = resource.GetProperty("source").GetString() + resource.GetProperty("subject").GetString();
+        await Assert.That(entityUrl).IsEqualTo(root + subject);
+        await Assert.That(new Uri(entityUrl).IsAbsoluteUri).IsTrue();
     }
 
     [Test]
@@ -190,6 +326,396 @@ public class EventTests
         using var current = await store.ReadSnapshotAsync();
         await Assert.That(current.GetChildren("$correlations").Count()).IsEqualTo(2);
         await Assert.That(current.Find("$correlations/" + correlation)).IsNotNull();
+    }
+
+    [Test]
+    public async Task ReopenedOutboxPreparesTheCommittedEventWithoutAcknowledgingIt()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var result = await Send(Create(persistence: store), RegistryAction.Replace, "/teams/g", "{}");
+        var reopened = Create(persistence: store);
+        var batch = (await reopened.ReadEventBatchesAsync(Writer())).Single();
+        var events = batch.Events.RootElement;
+        using var request = batch.CreateBinaryHttpRequest(events.GetArrayLength() - 1, new Uri("https://events.example/receive"));
+        var original = events[events.GetArrayLength() - 1];
+        await Assert.That(request.Headers.GetValues("ce-id").Single()).IsEqualTo(original.GetProperty("id").GetString());
+        await Assert.That(request.Headers.GetValues("ce-xregtxid").Single()).IsEqualTo(result.CorrelationId);
+        var body = RegistryJson.Parse(await request.Content!.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(body.GetRawText()).IsEqualTo(original.GetProperty("data").GetRawText());
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Single().CorrelationId).IsEqualTo(result.CorrelationId);
+    }
+
+    [Test]
+    public async Task ResponseReservationsRemainUniqueAcrossEnginesWithoutChangingEntitiesOrTheOutbox()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: persistence);
+        var mutation = await Send(engine, RegistryAction.Replace, "/teams/g", "{}");
+        var before = (await Send(engine, RegistryAction.Read, "/teams/g")).Metadata!.RootElement.GetRawText();
+        var first = await engine.ReserveResponseInteractionIdAsync();
+        var reopened = Create(persistence: persistence);
+        var second = await reopened.ReserveResponseInteractionIdAsync();
+        var third = await engine.ReserveResponseInteractionIdAsync();
+        await Assert.That(new[] { first, second, third, mutation.CorrelationId! }.Distinct(StringComparer.OrdinalIgnoreCase).Count())
+            .IsEqualTo(4);
+        var after = (await Send(reopened, RegistryAction.Read, "/teams/g")).Metadata!.RootElement.GetRawText();
+        await Assert.That(after).IsEqualTo(before);
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Single().CorrelationId).IsEqualTo(mutation.CorrelationId);
+        using var snapshot = await persistence.ReadSnapshotAsync();
+        await Assert.That(snapshot.Find("$responseinteraction")!.Metadata.RootElement.GetProperty("last").GetUInt64()).IsEqualTo(3UL);
+    }
+
+    [Test]
+    [Arguments(false, """{"last":2,"unexpected":true}""")]
+    [Arguments(true, """{"last":2}""")]
+    public async Task ResponseReservationDoesNotReplaceMalformedCounterState(bool hasDocument, string metadata)
+    {
+        const string key = "$responseinteraction";
+        var store = new InMemoryRegistryPersistence();
+        var value = RegistryJson.Parse(metadata);
+        using var before = await store.ReadSnapshotAsync();
+        using var document = new MemoryStream([42], writable: false);
+        using (var candidate = await store.PrepareAsync(before.Generation, [hasDocument
+            ? RegistryMutation.PutDocument(key, value, document)
+            : RegistryMutation.PutWithoutDocument(key, value)]))
+        {
+            await candidate.CommitAsync();
+        }
+
+        var engine = Create(persistence: store);
+        await Assert.That(async () => await engine.ReserveResponseInteractionIdAsync()).Throws<InvalidDataException>();
+        await Assert.That(async () => await engine.AdvanceResponseInteractionWatermarkAsync("r10")).Throws<InvalidDataException>();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation + 1);
+        await Assert.That(after.Find(key)!.HasDocument).IsEqualTo(hasDocument);
+        await Assert.That(after.Find(key)!.Metadata.RootElement.GetRawText()).IsEqualTo(metadata);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ResponseReservationRetriesOnlyKnownCleanConflicts(bool uncertain)
+    {
+        var store = new ResponseReservationTestStore(uncertain);
+        var engine = Create(persistence: store);
+        if (uncertain)
+        {
+            await Assert.That(async () => await engine.ReserveResponseInteractionIdAsync())
+                .Throws<RegistryCommitOutcomeUnknownException>();
+        }
+        else
+        {
+            await Assert.That(await engine.ReserveResponseInteractionIdAsync()).IsEqualTo("r1");
+        }
+        await Assert.That(store.Attempts).IsEqualTo(uncertain ? 1 : 2);
+    }
+
+    [Test]
+    public async Task BinarySinkFailureRetainsTheBatchAndSuccessfulRedeliveryAcknowledgesIt()
+    {
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/teams/g", "{}");
+        var stored = (await engine.ReadEventBatchesAsync(Writer())).Single();
+        using var handler = new RetryTestReceiver();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        var sink = new RegistryBinaryHttpEventSink(client, new Uri("https://events.example/receive"));
+        await Assert.That(async () => await engine.DeliverEventBatchesAsync(sink, Writer())).Throws<HttpRequestException>();
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Single().CorrelationId).IsEqualTo(stored.CorrelationId);
+        await Assert.That(await engine.DeliverEventBatchesAsync(sink, Writer())).IsEqualTo(1);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
+        await Assert.That(handler.Ids.Count).IsEqualTo(stored.Events.RootElement.GetArrayLength() + 1);
+        await Assert.That(handler.Ids[0]).IsEqualTo(handler.Ids[1]);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BinarySinkRejectsAnInvalidLaterEventBeforeSendingAnyRequest(bool repeatedId)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [
+              {"specversion":"1.0","type":"io.xregistry.group.updated","id":"id",
+               "source":"https://registry.example","subject":"/teams/g","xregtxid":"transaction",
+               "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example",
+                       "xid":"/teams/g","txid":"transaction","epoch":2} },
+              {"specversion":"1.0","type":"io.xregistry.group.updated","id":"{{(repeatedId ? "id" : "other")}}",
+               "source":"https://registry.example","subject":"/teams/h","xregtxid":"transaction",
+               "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example",
+                       "xid":"/teams/h","txid":"{{(repeatedId ? "transaction" : "mismatched")}}","epoch":2} }
+            ]
+            """));
+        using var handler = new RetryTestReceiver();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        var sink = new RegistryBinaryHttpEventSink(client, new Uri("https://events.example/receive"));
+
+        await Assert.That(async () => await sink.PublishAsync(batch)).Throws<InvalidDataException>();
+        await Assert.That(handler.Ids).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("created", "updated", false, null)]
+    [Arguments("updated", "updated", false, null)]
+    [Arguments("deprecated", "deprecated", false, null)]
+    [Arguments("updated", "deprecated", true, null)]
+    [Arguments("updated", "deprecated", false, "2026-01-01T00:00:01Z")]
+    [Arguments("updated", "deprecated", true, "2025-12-31T19:00:00-05:00")]
+    [Arguments("updated", "deprecated", true, "2025-12-31T19:00:00.000-05:00")]
+    [Arguments("updated", "deprecated", false, "2026-01-01T00:00:00.000000001Z")]
+    public async Task BinarySinkChecksLifecyclePrecedenceAndInteractionTime(
+        string first, string second, bool accepted, string? secondPayloadTime)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Create(writer =>
+        {
+            writer.WriteStartArray();
+            WriteEvent(first, "/teams/g", "first");
+            WriteEvent(second, "/teams/%67", "second");
+            writer.WriteEndArray();
+
+            void WriteEvent(string action, string subject, string id)
+            {
+                var type = "io.xregistry.group." + action;
+                writer.WriteStartObject();
+                writer.WriteString("specversion", "1.0");
+                writer.WriteString("type", type);
+                writer.WriteString("source", "https://registry.example");
+                writer.WriteString("subject", subject);
+                writer.WriteString("id", id);
+                writer.WriteString("xregtxid", "transaction");
+                writer.WriteStartObject("data");
+                writer.WriteString("action", type);
+                writer.WriteString("registry", "https://registry.example");
+                writer.WriteString("xid", subject);
+                writer.WriteString("txid", "transaction");
+                if (id == "first") { writer.WriteString("time", "2026-01-01T00:00:00Z"); }
+                else if (secondPayloadTime is not null) { writer.WriteString("time", secondPayloadTime); }
+                if (action != "deprecated") { writer.WriteNumber("epoch", 2); }
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
+        }));
+        using var handler = new RetryTestReceiver();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        var sink = new RegistryBinaryHttpEventSink(client, new Uri("https://events.example/receive"));
+        if (accepted)
+        {
+            await Assert.That(async () => await sink.PublishAsync(batch)).Throws<HttpRequestException>();
+            await sink.PublishAsync(batch);
+            await Assert.That(string.Join(",", handler.Ids)).IsEqualTo("first,first,second");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await sink.PublishAsync(batch)).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).Contains(secondPayloadTime is null
+                ? "lifecycle or deprecation"
+                : "payload time");
+            await Assert.That(handler.Ids).IsEmpty();
+        }
+    }
+
+    [Test]
+    [Arguments("another", "transaction")]
+    [Arguments("transaction", "another")]
+    public async Task RefusesToPrepareACommittedEventWithConflictingTransactionFields(string payloadId, string legacyId)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.updated","id":"id",
+              "source":"https://registry.example","subject":"/teams/g","xregtxid":"transaction","xregcorrelationid":"{{legacyId}}",
+              "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example",
+                "xid":"/teams/g","txid":"{{payloadId}}","epoch":2} }]
+            """));
+        var failure = await Assert.That(() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive")))
+            .Throws<InvalidDataException>();
+        await Assert.That(failure!.Message).IsEqualTo("The stored xRegistry event payload and interaction context disagree.");
+    }
+
+    [Test]
+    [Arguments(false, false, false, false)]
+    [Arguments(false, false, true, false)]
+    [Arguments(true, false, false, false)]
+    [Arguments(false, true, false, false)]
+    [Arguments(false, false, false, true)]
+    [Arguments(false, true, false, true)]
+    public async Task BinaryEventPreparationPreservesTransactionOmission(
+        bool contextId, bool payloadId, bool legacyId, bool nullContext)
+    {
+        var contextField = contextId ? """, "xregtxid":"transaction" """ :
+            nullContext ? """, "xregtxid":null, "xregcorrelationid":null, "time":null """ : "";
+        var payloadField = payloadId ? """, "txid":"transaction" """ : "";
+        var legacyField = legacyId ? """, "xregcorrelationid":"transaction" """ : "";
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.updated","id":"id",
+              "source":"https://registry.example","subject":"/teams/g"{{contextField}}{{legacyField}},
+              "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example",
+                "xid":"/teams/g","epoch":2{{payloadField}}} }]
+            """));
+        HttpRequestMessage Prepare() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive"));
+
+        if (contextId != payloadId)
+        {
+            var failure = await Assert.That(() => Prepare()).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).Contains("interaction context disagree");
+            return;
+        }
+
+        using var request = Prepare();
+        using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+        await Assert.That(request.Headers.Contains("ce-xregtxid")).IsFalse();
+        await Assert.That(request.Headers.Contains("ce-time")).IsFalse();
+        await Assert.That(document.RootElement.TryGetProperty("txid", out _)).IsFalse();
+        await Assert.That(request.Headers.Contains("ce-xregcorrelationid")).IsEqualTo(legacyId);
+    }
+
+    [Test]
+    [Arguments("https://registry.example", "updated", """, "epoch":0""", null)]
+    [Arguments("https://registry.example", "updated", """, "epoch":-1""", "epoch")]
+    [Arguments("https://registry.example", "updated", "", "epoch")]
+    [Arguments("https://registry.example", "deleted", """, "epoch":0""", "epoch")]
+    [Arguments("https://registry.example", "created", """, "epoch":0, "changed":[]""", "changed")]
+    [Arguments("https://registry.example", "updated", """, "epoch":0, "changed":[42]""", "changed")]
+    [Arguments("https://registry.example", "updated", """, "epoch":0, "changed":["name","name"]""", "changed")]
+    [Arguments("https://registry.example", "updated", """, "epoch":0, "changed":["name\u000A"]""", "changed")]
+    [Arguments("https://registry.example", "updated", """, "epoch":0, "changed":["meta.name"]""", "changed")]
+    [Arguments("https://registry.example?query=1", "updated", """, "epoch":0""", "Registry-root")]
+    [Arguments("/relative", "updated", """, "epoch":0""", "Registry-root")]
+    public async Task BinaryEventPreparationChecksTheSourceAndLifecyclePayload(string source, string action, string fields, string? detail)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.{{action}}","id":"id",
+              "source":"{{source}}","subject":"/teams/g","xregtxid":"transaction",
+              "data":{"action":"io.xregistry.group.{{action}}","registry":"{{source}}",
+                "xid":"/teams/g","txid":"transaction"{{fields}}} }]
+            """));
+        HttpRequestMessage Prepare() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive"));
+        if (detail is not null)
+        {
+            var failure = await Assert.That(() => Prepare()).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).Contains(detail);
+            return;
+        }
+        using var request = Prepare();
+        await Assert.That(request.Headers.GetValues("ce-source").Single()).IsEqualTo(source);
+    }
+
+    [Test]
+    [Arguments(""" "datacontenttype":"application/example+json; profile=registry", """, "application/example+json; profile=registry")]
+    [Arguments(""" "datacontenttype":null, """, "application/json; charset=utf-8")]
+    [Arguments(""" "datacontenttype":"application/xml", """, null)]
+    [Arguments(""" "datacontenttype":"application/json; charset=utf-16", """, null)]
+    [Arguments(""" "data_base64":"e30=", """, null)]
+    public async Task BinaryEventPreparationPreservesJsonMediaTypeAndRejectsContradictoryData(string attributes,
+        string? expectedContentType)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.updated","id":"id",
+              "source":"https://registry.example","subject":"/teams/g",{{attributes}}
+              "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example","xid":"/teams/g","epoch":0} }]
+            """));
+        HttpRequestMessage Prepare() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive"));
+        if (expectedContentType is null)
+        {
+            await Assert.That(() => Prepare()).Throws<InvalidDataException>();
+            return;
+        }
+        using var request = Prepare();
+        await Assert.That(request.Content!.Headers.ContentType!.ToString()).IsEqualTo(expectedContentType);
+        await Assert.That(request.Headers.Contains("ce-datacontenttype")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("\"urn:example:schema:2026\"", "urn:example:schema:2026", true)]
+    [Arguments("\"https://schemas.example/entry%2Fvalue\"", "https://schemas.example/entry%252Fvalue", true)]
+    [Arguments("null", null, true)]
+    [Arguments("\"/schemas/relative\"", null, false)]
+    [Arguments("42", null, false)]
+    public async Task BinaryEventPreparationRetainsTheAuthoredDataSchema(string schema, string? header, bool accepted)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.updated","id":"id",
+              "source":"https://registry.example","subject":"/teams/g","dataschema":{{schema}},
+              "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example","xid":"/teams/g","epoch":0} }]
+            """));
+        HttpRequestMessage Prepare() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive"));
+        if (!accepted)
+        {
+            var failure = await Assert.That(() => Prepare()).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).Contains("dataschema");
+            return;
+        }
+        using var request = Prepare();
+        await Assert.That(request.Headers.TryGetValues("ce-dataschema", out var values) ? values.Single() : null)
+            .IsEqualTo(header);
+    }
+
+    [Test]
+    [Arguments(""" "describedby":"https://schemas.example/a%2Fb", "retained":false, "sequence":-4, "unset":null, """, true)]
+    [Arguments(""" "bad-name":"value", """, false)]
+    [Arguments(""" "sequence":2147483648, """, false)]
+    [Arguments(""" "other":{"nested":true}, """, false)]
+    public async Task BinaryEventPreparationTranslatesScalarCloudEventExtensions(string attributes, bool accepted)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.updated","id":"id",
+              "source":"https://registry.example","subject":"/teams/g",{{attributes}}
+              "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example","xid":"/teams/g","epoch":0} }]
+            """));
+        HttpRequestMessage Prepare() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive"));
+        if (!accepted)
+        {
+            var failure = await Assert.That(() => Prepare()).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).Contains("CloudEvent extension");
+            return;
+        }
+        using var request = Prepare();
+        await Assert.That(request.Headers.GetValues("ce-describedby").Single()).IsEqualTo("https://schemas.example/a%252Fb");
+        await Assert.That(request.Headers.GetValues("ce-retained").Single()).IsEqualTo("false");
+        await Assert.That(request.Headers.GetValues("ce-sequence").Single()).IsEqualTo("-4");
+        await Assert.That(request.Headers.Contains("ce-unset")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("io.xregistry.group.updated", "/teams/g/notes/n", "subject")]
+    [Arguments("io.xregistry.group.updated", "/teams/g$details", "subject")]
+    [Arguments("io.xregistry.model.created", "/model", "entity or action")]
+    [Arguments("io.xregistry.version.deprecated", "/teams/g/notes/n/versions/1", "entity or action")]
+    [Arguments("io.xregistry.group.Updated", "/teams/g", "entity or action")]
+    public async Task BinaryEventPreparationRejectsUnsupportedEventIdentities(string type, string subject, string detail)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"{{type}}","id":"id",
+              "source":"https://registry.example","subject":"{{subject}}","xregtxid":"transaction",
+              "data":{"action":"{{type}}","registry":"https://registry.example",
+                "xid":"{{subject}}","txid":"transaction"} }]
+            """));
+        var failure = await Assert.That(() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive")))
+            .Throws<InvalidDataException>();
+        await Assert.That(failure!.Message).Contains(detail);
+    }
+
+    [Test]
+    [Arguments("\"2026-01-01T01:00:00+01:00\"", "\"2026-01-01T00:00:01.0000000Z\"", true)]
+    [Arguments("\"2026-02-30T00:00:00Z\"", "\"2026-01-01T00:00:00.0000000Z\"", false)]
+    [Arguments("\"2026-01-01T00:00:00Z\"", "\"2026-01-01T00:00:00\"", false)]
+    [Arguments("\"2026-01-01T00:00:00Z\"", "42", false)]
+    public async Task BinaryEventPreparationValidatesBothTimestampPlanesWithoutRewritingThem(
+        string contextTime, string payloadTime, bool valid)
+    {
+        var batch = new RegistryEventBatch("transaction", RegistryJson.Parse($$"""
+            [{"specversion":"1.0","type":"io.xregistry.group.updated","id":"id","time":{{contextTime}},
+              "source":"https://registry.example","subject":"/teams/g","xregtxid":"transaction",
+              "data":{"action":"io.xregistry.group.updated","registry":"https://registry.example",
+                "xid":"/teams/g","txid":"transaction","epoch":2,"time":{{payloadTime}}} }]
+            """));
+        HttpRequestMessage Prepare() => batch.CreateBinaryHttpRequest(0, new Uri("https://events.example/receive"));
+        if (!valid)
+        {
+            var failure = await Assert.That(() => Prepare()).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).Contains("invalid timestamp");
+            return;
+        }
+        using var request = Prepare();
+        await Assert.That(request.Headers.GetValues("ce-time").Single()).IsEqualTo(contextTime[1..^1]);
+        var payload = RegistryJson.Parse(await request.Content!.ReadAsByteArrayAsync());
+        await Assert.That(payload.RootElement.GetProperty("time").GetRawText()).IsEqualTo(payloadTime);
     }
 
     [Test]
@@ -225,6 +751,8 @@ public class EventTests
         await Assert.That(names.Contains("meta.defaultversionid", StringComparer.Ordinal)).IsTrue();
         await Assert.That(names.Contains("meta.epoch", StringComparer.Ordinal)).IsTrue();
         await Assert.That(names.Contains("meta.modifiedat", StringComparer.Ordinal)).IsTrue();
+        await Assert.That(names.Count(static name => name == "versionid")).IsEqualTo(1);
+        await Assert.That(names.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(names.Length);
         await Assert.That(names.Contains("note", StringComparer.Ordinal)).IsFalse();
     }
 
@@ -252,6 +780,7 @@ public class EventTests
         await Assert.That(events[0].GetProperty("subject").GetString()).IsEqualTo("/teams/g/files/f");
         var names = events[0].GetProperty("data").GetProperty("changed").EnumerateArray().Select(static value => value.GetString()).ToArray();
         await Assert.That(names.Contains("file", StringComparer.Ordinal)).IsTrue();
+        await Assert.That(names.Contains("filebase64", StringComparer.Ordinal)).IsFalse();
         await Assert.That(names.Contains("meta.defaultversionid", StringComparer.Ordinal)).IsTrue();
     }
 
@@ -304,7 +833,30 @@ public class EventTests
             var names = item.GetProperty("data").GetProperty("changed").EnumerateArray().Select(static value => value.GetString()).ToArray();
             await Assert.That(names.Contains("file", StringComparer.Ordinal)).IsTrue();
             await Assert.That(names.Contains("fileurl", StringComparer.Ordinal)).IsTrue();
+            await Assert.That(names.Contains("filebase64", StringComparer.Ordinal)).IsFalse();
         }
+    }
+
+    [Test]
+    public async Task BinaryDocumentReplacementNamesTheDocumentOnResourceAndVersionUpdates()
+    {
+        var engine = Create();
+        const string resource = "/teams/g/files/f";
+        const string version = resource + "/versions/v1";
+        await Send(engine, RegistryAction.Replace, version + "$details", """{"filebase64":"AAE="}""");
+        var update = await Send(engine, RegistryAction.Patch, version + "$details", """{"filebase64":"AgM="}""");
+        var events = await EventsFor(engine, update);
+        await Assert.That(events.Select(item => item.GetProperty("type").GetString()!))
+            .IsEquivalentTo(["io.xregistry.resource.updated", "io.xregistry.version.updated"], StringComparer.Ordinal);
+        foreach (var item in events)
+        {
+            var names = ChangedNames(item);
+            await Assert.That(names.Count(static name => name == "file")).IsEqualTo(1);
+            await Assert.That(names.Contains("filebase64", StringComparer.Ordinal)).IsFalse();
+        }
+        var bytes = (await Send(engine, RegistryAction.Read, resource + "$details", null,
+            new KeyValuePair<string, string?>("inline", "file"), new KeyValuePair<string, string?>("binary", null))).Metadata!.RootElement;
+        await Assert.That(bytes.GetProperty("filebase64").GetString()).IsEqualTo("AgM=");
     }
 
     [Test]
@@ -352,6 +904,173 @@ public class EventTests
 
         await Assert.That(resourceEvent.GetProperty("type").GetString()).IsEqualTo("io.xregistry.resource.created");
         await AssertEventEpochMatchesRead(engine, resourceEvent, alias, alias + "/meta");
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    public async Task DeletingACrossReferenceReportsOnlyItsFormerlyVisibleVersions(bool secondHop, bool deleteGroup)
+    {
+        var engine = Create();
+        const string target = "/teams/g/notes/target";
+        const string firstAlias = "/teams/g/notes/first";
+        const string alias = "/teams/aliases/notes/alias";
+        await Send(engine, RegistryAction.Replace, target + "/versions/v1", """{"name":"first"}""");
+        await Send(engine, RegistryAction.Replace, target + "/versions/v2", """{"name":"second"}""");
+        await Send(engine, RegistryAction.Patch, target + "/meta", """{"deprecated":{"effective":"2025-01-01T00:00:00Z"}}""");
+        if (secondHop)
+        {
+            await Send(engine, RegistryAction.Replace, firstAlias, "{\"meta\":{\"xref\":\"" + target + "\"}}");
+        }
+        await Send(engine, RegistryAction.Replace, alias,
+            "{\"meta\":{\"xref\":\"" + (secondHop ? firstAlias : target) + "\"}}");
+
+        var deletion = await Send(engine, RegistryAction.Delete, deleteGroup ? "/teams/aliases" : alias, null);
+        var events = await EventsFor(engine, deletion);
+        var projected = events.Where(item => item.GetProperty("subject").GetString()!.StartsWith(alias, StringComparison.Ordinal))
+            .Select(item => item.GetProperty("type").GetString() + ":" + item.GetProperty("subject").GetString()).ToArray();
+        await Assert.That(projected).IsEquivalentTo(secondHop
+            ? ["io.xregistry.resource.deleted:" + alias]
+            : ["io.xregistry.resource.deleted:" + alias, "io.xregistry.version.deleted:" + alias + "/versions/v1",
+                "io.xregistry.version.deleted:" + alias + "/versions/v2"], StringComparer.Ordinal);
+        await Assert.That(events.Any(item => item.GetProperty("subject").GetString()!.StartsWith(target, StringComparison.Ordinal)))
+            .IsFalse();
+        var retained = await Send(engine, RegistryAction.Read, target + "/versions/v2", null);
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("second");
+    }
+
+    [Test]
+    [Arguments("shared")]
+    [Arguments("second")]
+    public async Task CrossReferenceConversionReportsTheVisibleVersionDeltaAndEpochs(string retainedName)
+    {
+        var engine = await CreateVersionedNotes();
+        const string source = "/teams/g/notes/n";
+        const string target = "/teams/g/notes/target";
+        await Send(engine, RegistryAction.Replace, target + "/versions/v2", "{\"name\":\"" + retainedName + "\"}");
+        await Send(engine, RegistryAction.Replace, target + "/versions/v3", """{"name":"target-only"}""");
+        const string deprecation = """{"deprecated":{"effective":"2025-01-01T00:00:00Z","reason":"retired"}}""";
+        await Send(engine, RegistryAction.Patch, source + "/meta", deprecation);
+        await Send(engine, RegistryAction.Patch, target + "/meta", deprecation);
+        var conversion = await Send(engine, RegistryAction.Patch, source + "/meta",
+            """{"xref":"/teams/g/notes/target"}""");
+        var events = await EventsFor(engine, conversion);
+        await Assert.That(events.Select(item =>
+                item.GetProperty("type").GetString() + ":" + item.GetProperty("subject").GetString()).ToArray())
+            .IsEquivalentTo([
+                "io.xregistry.resource.updated:" + source,
+                "io.xregistry.resource.deprecated:" + source,
+                "io.xregistry.version.deleted:" + source + "/versions/v1",
+                "io.xregistry.version.updated:" + source + "/versions/v2",
+                "io.xregistry.version.created:" + source + "/versions/v3"
+            ], StringComparer.Ordinal);
+        var transition = events.Single(item => item.GetProperty("type").GetString() == "io.xregistry.resource.deprecated");
+        var batch = (await engine.ReadEventBatchesAsync(Writer())).Single(item => item.CorrelationId == conversion.CorrelationId);
+        await Assert.That(batch.DeprecationTransitions[transition.GetProperty("id").GetString()!])
+            .IsEqualTo(RegistryDeprecationTransition.SetOrChanged);
+        foreach (var id in new[] { "v2", "v3" })
+        {
+            var subject = source + "/versions/" + id;
+            await AssertEventEpochMatchesRead(engine, events.Single(item => item.GetProperty("subject").GetString() == subject), subject);
+        }
+        await Assert.That(events.All(item => item.GetProperty("xregtxid").GetString() == conversion.CorrelationId &&
+            item.GetProperty("data").GetProperty("txid").GetString() == conversion.CorrelationId)).IsTrue();
+
+        var removal = await Send(engine, RegistryAction.Patch, source + "/meta", """{"xref":null}""");
+        var reverted = await EventsFor(engine, removal);
+        await Assert.That(reverted.Count(item => item.GetProperty("type").GetString() == "io.xregistry.resource.updated" &&
+            item.GetProperty("subject").GetString() == source)).IsEqualTo(1);
+        var visible = await Send(engine, RegistryAction.Read, source + "/meta", null);
+        var local = visible.Metadata!.RootElement.GetProperty("defaultversionid").GetString();
+        await Assert.That(reverted.Where(item => item.GetProperty("type").GetString()!.StartsWith("io.xregistry.version.", StringComparison.Ordinal))
+            .Select(item => item.GetProperty("type").GetString() + ":" + item.GetProperty("subject").GetString()).ToArray())
+            .IsEquivalentTo([
+                "io.xregistry.version.deleted:" + source + "/versions/v2",
+                "io.xregistry.version.deleted:" + source + "/versions/v3",
+                "io.xregistry.version.created:" + source + "/versions/" + local
+            ], StringComparer.Ordinal);
+    }
+
+    [Test]
+    public async Task TargetVersionAndDeprecationChangesAlsoReachDirectAliases()
+    {
+        var engine = await CreateVersionedNotes();
+        const string target = "/teams/g/notes/n";
+        const string alias = "/teams/g/notes/alias";
+        const string otherAlias = "/teams/g/notes/other-alias";
+        const string secondHop = "/teams/g/notes/second-hop";
+        await Send(engine, RegistryAction.Replace, alias, """{"meta":{"xref":"/teams/g/notes/n"}}""");
+        await Send(engine, RegistryAction.Replace, otherAlias, """{"meta":{"xref":"/teams/g/notes/n"}}""");
+        await Send(engine, RegistryAction.Replace, secondHop, """{"meta":{"xref":"/teams/g/notes/alias"}}""");
+
+        var change = await Send(engine, RegistryAction.Patch, target + "/versions/v2", """{"name":"new nondefault"}""");
+        var events = await EventsFor(engine, change);
+        await Assert.That(events.Select(item => item.GetProperty("subject").GetString()!).ToArray())
+            .IsEquivalentTo([alias + "/versions/v2", otherAlias + "/versions/v2", target + "/versions/v2"], StringComparer.Ordinal);
+        foreach (var item in events)
+        {
+            await Assert.That(item.GetProperty("xregtxid").GetString()).IsEqualTo(change.CorrelationId);
+        }
+        var projected = events.Single(item => item.GetProperty("subject").GetString() == alias + "/versions/v2");
+        await Assert.That(projected.GetProperty("type").GetString()).IsEqualTo("io.xregistry.version.updated");
+        await AssertEventEpochMatchesRead(engine, projected, alias + "/versions/v2");
+
+        var deprecated = await Send(engine, RegistryAction.Patch, target + "/meta",
+            """{"deprecated":{"effective":"2025-01-01T00:00:00Z","reason":"retired"}}""");
+        var batch = (await engine.ReadEventBatchesAsync(Writer())).Single(item => item.CorrelationId == deprecated.CorrelationId);
+        var aliasEvents = batch.Events.RootElement.EnumerateArray()
+            .Where(item => item.GetProperty("subject").GetString() == alias).ToArray();
+        var lifecycle = aliasEvents.Single(item => item.GetProperty("type").GetString() == "io.xregistry.resource.updated");
+        await Assert.That(ChangedNames(lifecycle)).Contains("meta.deprecated");
+        await AssertEventEpochMatchesRead(engine, lifecycle, alias, alias + "/meta");
+        var transition = aliasEvents.Single(item => item.GetProperty("type").GetString() == "io.xregistry.resource.deprecated");
+        await Assert.That(batch.DeprecationTransitions[transition.GetProperty("id").GetString()!])
+            .IsEqualTo(RegistryDeprecationTransition.SetOrChanged);
+
+        var deleted = await Send(engine, RegistryAction.Delete, target, null);
+        var deletionEvents = await EventsFor(engine, deleted);
+        var aliasDeletions = deletionEvents.Where(item => item.GetProperty("type").GetString() == "io.xregistry.version.deleted")
+            .Select(item => item.GetProperty("subject").GetString()!).Where(subject => subject.StartsWith(alias + "/", StringComparison.Ordinal));
+        await Assert.That(aliasDeletions.ToArray()).IsEquivalentTo([alias + "/versions/v1", alias + "/versions/v2"], StringComparer.Ordinal);
+        var aliasChanged = deletionEvents.Single(item => item.GetProperty("subject").GetString() == alias &&
+            item.GetProperty("type").GetString() == "io.xregistry.resource.updated");
+        await AssertEventEpochMatchesRead(engine, aliasChanged, alias, alias + "/meta");
+
+        var recreate = await Send(engine, RegistryAction.Replace, target + "/versions/new", """{"name":"new target"}""");
+        var restored = (await EventsFor(engine, recreate)).Single(item =>
+            item.GetProperty("subject").GetString() == alias + "/versions/new");
+        await Assert.That(restored.GetProperty("type").GetString()).IsEqualTo("io.xregistry.version.created");
+        await AssertEventEpochMatchesRead(engine, restored, alias + "/versions/new");
+    }
+
+    [Test]
+    public async Task TargetDefaultSwitchProjectsTheVisibleResourceChangesWithoutUpdatingAliasVersions()
+    {
+        var engine = Create("""
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false,
+              "attributes":{"oldonly":{"type":"boolean"},"newonly":{"type":"string"}}}}}}}
+            """);
+        const string target = "/teams/g/notes/n";
+        const string alias = "/teams/g/notes/alias";
+        await Send(engine, RegistryAction.Replace, target, """{"versionid":"v1","oldonly":false}""");
+        await Send(engine, RegistryAction.Post, target, """{"versionid":"v2","newonly":""}""");
+        await Send(engine, RegistryAction.Replace, alias, """{"meta":{"xref":"/teams/g/notes/n"}}""");
+        var result = await Send(engine, RegistryAction.Patch, target + "/meta", """{"defaultversionid":"v1"}""");
+        var events = await EventsFor(engine, result);
+        await Assert.That(events.Select(item => item.GetProperty("subject").GetString()!))
+            .IsEquivalentTo([target, alias], StringComparer.Ordinal);
+        var targetEvent = events.Single(item => item.GetProperty("subject").GetString() == target);
+        var aliasEvent = events.Single(item => item.GetProperty("subject").GetString() == alias);
+        await Assert.That(aliasEvent.GetProperty("type").GetString()).IsEqualTo("io.xregistry.resource.updated");
+        await Assert.That(aliasEvent.GetProperty("xregtxid").GetString()).IsEqualTo(result.CorrelationId);
+        var names = ChangedNames(aliasEvent);
+        await Assert.That(names).IsEquivalentTo(ChangedNames(targetEvent), StringComparer.Ordinal);
+        foreach (var name in new[] { "oldonly", "newonly", "versionid", "meta.defaultversionid" })
+        {
+            await Assert.That(names.Contains(name, StringComparer.Ordinal)).IsTrue();
+        }
+        await AssertEventEpochMatchesRead(engine, aliasEvent, alias, alias + "/meta");
     }
 
     [Test]
@@ -457,17 +1176,75 @@ public class EventTests
     public async Task ModelUpdatesProduceDistinctPreparedAdministrativeEvents()
     {
         var engine = Create();
-        var result = await Send(engine, RegistryAction.Replace, "/modelsource", Model);
+        var result = await Send(engine, RegistryAction.Replace, "/modelsource",
+            Model.Replace("\"maxversions\":2", "\"maxversions\":3", StringComparison.Ordinal));
         var events = (await engine.ReadEventBatchesAsync(Writer())).Single().Events.RootElement.EnumerateArray().ToArray();
         await Assert.That(events.Select(static item => item.GetProperty("type").GetString()!).ToArray())
             .IsEquivalentTo(["io.xregistry.registry.updated", "io.xregistry.model.updated", "io.xregistry.modelsource.updated"], StringComparer.Ordinal);
         await Assert.That(events.Single(static item => item.GetProperty("subject").GetString() == "/model")
-            .TryGetProperty("data", out _)).IsFalse();
+            .GetProperty("data").TryGetProperty("changed", out _)).IsFalse();
         await Assert.That(events.Single(static item => item.GetProperty("subject").GetString() == "/modelsource")
-            .TryGetProperty("data", out _)).IsFalse();
+            .GetProperty("data").TryGetProperty("changed", out _)).IsFalse();
         await Assert.That(ChangedNames(events.Single(static item => item.GetProperty("subject").GetString() == "/")))
             .IsEquivalentTo(["epoch", "modifiedat", "model", "modelsource"], StringComparer.Ordinal);
         await Assert.That(events.All(item => item.GetProperty("xregcorrelationid").GetString() == result.CorrelationId)).IsTrue();
+        await Assert.That(events.All(item => item.GetProperty("xregtxid").GetString() == result.CorrelationId &&
+            item.GetProperty("data").GetProperty("txid").GetString() == result.CorrelationId)).IsTrue();
+    }
+
+    [Test]
+    public async Task ModelSourceUpdateWithUnchangedEffectiveModelDoesNotReportModelUpdate()
+    {
+        var engine = Create();
+        var source = Model.Replace("\"maxversions\":2", "\"maxversions\":2,\"hasdocument\":true", StringComparison.Ordinal);
+        var result = await Send(engine, RegistryAction.Replace, "/modelsource", source);
+        var events = await EventsFor(engine, result);
+        await Assert.That(events.Select(static item => item.GetProperty("type").GetString()!).ToArray())
+            .IsEquivalentTo(["io.xregistry.registry.updated", "io.xregistry.modelsource.updated"], StringComparer.Ordinal);
+        var registry = events.Single(static item => item.GetProperty("subject").GetString() == "/");
+        await Assert.That(ChangedNames(registry)).IsEquivalentTo(["epoch", "modifiedat", "modelsource"], StringComparer.Ordinal);
+    }
+
+    [Test]
+    public async Task ReplacingModelSourceWithEqualJsonDoesNotReportAdministrativeAttributeChanges()
+    {
+        var engine = Create();
+        var source = Model.Replace("\"singular\":\"team\"", "\"singular\" : \"team\"", StringComparison.Ordinal);
+        var result = await Send(engine, RegistryAction.Replace, "/modelsource", source);
+        var events = await EventsFor(engine, result);
+        var registry = events.Single();
+        await Assert.That(registry.GetProperty("type").GetString()).IsEqualTo("io.xregistry.registry.updated");
+        await Assert.That(ChangedNames(registry)).IsEquivalentTo(["epoch", "modifiedat"], StringComparer.Ordinal);
+    }
+
+    [Test]
+    public async Task RecompilingUnchangedModelSourceReportsAnEffectiveIncludeChange()
+    {
+        const string source = """{"$include":"https://models.example/model"}""";
+        var resolver = new MutableEventModelResolver();
+        var compilation = new RegistryModelCompilationOptions { Resolver = resolver };
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "test",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(source), compilation),
+            ModelCompilation = compilation
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        resolver.Included = Model.Replace("\"maxversions\":2", "\"maxversions\":3", StringComparison.Ordinal);
+
+        var result = await Send(engine, RegistryAction.Replace, "/modelsource", source);
+        var events = await EventsFor(engine, result);
+        await Assert.That(events.Select(static item => item.GetProperty("type").GetString()!).ToArray())
+            .IsEquivalentTo(["io.xregistry.registry.updated", "io.xregistry.model.updated"], StringComparer.Ordinal);
+        var registry = events.Single(static item => item.GetProperty("subject").GetString() == "/");
+        await Assert.That(ChangedNames(registry)).IsEquivalentTo(["epoch", "modifiedat", "model"], StringComparer.Ordinal);
+    }
+
+    private sealed class MutableEventModelResolver : IRegistryModelResolver
+    {
+        internal string Included { get; set; } = Model;
+
+        public RegistryJson Resolve(Uri documentUri) => RegistryJson.Parse(Included);
     }
 
     [Test]
@@ -481,6 +1258,23 @@ public class EventTests
         await Assert.That(ChangedNames(registryEvent))
             .IsEquivalentTo(["epoch", "modifiedat", "name"], StringComparer.Ordinal);
         await AssertEventEpochMatchesRead(engine, registryEvent, "/");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReapplyingTheSameCapabilitiesDoesNotReportACapabilityChange(bool rootPatch)
+    {
+        var engine = MutableEngine();
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"pagination":true}""");
+        var result = rootPatch
+            ? await Send(engine, RegistryAction.Patch, "/", """{"capabilities":{"pagination":true},"name":"updated"}""")
+            : await Send(engine, RegistryAction.Patch, "/capabilities", """{"pagination":true}""");
+
+        var registry = (await EventsFor(engine, result)).Single();
+        await Assert.That(registry.GetProperty("type").GetString()).IsEqualTo("io.xregistry.registry.updated");
+        await Assert.That(ChangedNames(registry)).IsEquivalentTo(
+            rootPatch ? ["epoch", "modifiedat", "name"] : ["epoch", "modifiedat"], StringComparer.Ordinal);
     }
 
     [Test]
@@ -501,6 +1295,8 @@ public class EventTests
         await Assert.That(ChangedNames(registryEvent))
             .IsEquivalentTo(["capabilities", "epoch", "modifiedat"], StringComparer.Ordinal);
         await Assert.That(ChangedNames(capabilitiesEvent)).IsEquivalentTo(["flags", "pagination"], StringComparer.Ordinal);
+        await Assert.That(events.All(item => item.GetProperty("xregtxid").GetString() == result.CorrelationId &&
+            item.GetProperty("data").GetProperty("txid").GetString() == result.CorrelationId)).IsTrue();
         await AssertEventEpochMatchesRead(engine, registryEvent, "/");
     }
 
@@ -585,5 +1381,39 @@ public class EventTests
     private sealed class EventClock : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => new(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    }
+
+    private sealed class RetryTestReceiver : HttpMessageHandler
+    {
+        internal List<string> Ids { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Ids.Add(request.Headers.GetValues("ce-id").Single());
+            return Task.FromResult(new HttpResponseMessage(Ids.Count == 1
+                ? System.Net.HttpStatusCode.ServiceUnavailable
+                : System.Net.HttpStatusCode.NoContent));
+        }
+
+    }
+
+    private sealed class ResponseReservationTestStore(bool uncertain) : IRegistryPersistence
+    {
+        private readonly InMemoryRegistryPersistence inner = new();
+        internal int Attempts { get; private set; }
+        public bool IsReadOnly => false;
+        public ValueTask<IRegistrySnapshot> ReadSnapshotAsync(CancellationToken cancellationToken = default) =>
+            inner.ReadSnapshotAsync(cancellationToken);
+
+        public ValueTask<IRegistryCommit> PrepareAsync(long expectedGeneration, IReadOnlyList<RegistryMutation> mutations,
+            CancellationToken cancellationToken = default)
+        {
+            if (++Attempts == 1)
+            {
+                if (uncertain) { throw new RegistryCommitOutcomeUnknownException("Uncertain test outcome."); }
+                throw new RegistryConcurrencyException();
+            }
+            return inner.PrepareAsync(expectedGeneration, mutations, cancellationToken);
+        }
     }
 }

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using XRegistry.Federation;
@@ -21,9 +22,23 @@ public sealed partial class OciDistributionClient
         deadline.CancelAfter(options.RequestTimeout);
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, Repository.UploadsUri);
+            if (options.ReuseExistingBlobs && await BlobExistsAsync(blob, deadline.Token).ConfigureAwait(false))
+            {
+                return;
+            }
+            var mountSource = options.BlobMountSource;
+            var uploads = Repository.UploadsUri;
+            var destinationUri = mountSource is null ? uploads :
+                new Uri(uploads.AbsoluteUri + "?mount=" + blob.Digest + "&from=" + Uri.EscapeDataString(mountSource.Name));
+            using var request = new HttpRequestMessage(HttpMethod.Post, destinationUri);
             using var response = await SendAsync(request, deadline.Token).ConfigureAwait(false);
             Status(response);
+            if (mountSource is not null && response.StatusCode == HttpStatusCode.Created)
+            {
+                var digest = ResponseDigest(response) ?? throw OciObjectSession.Integrity();
+                blob.VerifyDigestHeader(digest);
+                return;
+            }
             if (response.StatusCode != HttpStatusCode.Accepted || response.Headers.Location is null)
             {
                 throw OciJson.Invalid("Distribution did not return an accepted upload-session location.");
@@ -51,6 +66,37 @@ public sealed partial class OciDistributionClient
             throw new FederationException(FederationErrorCode.Unavailable,
                 "The OCI blob publication deadline expired; the upload outcome may be unknown.", innerException: exception);
         }
+    }
+
+    private async ValueTask<bool> BlobExistsAsync(OciSnapshotObject blob, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Head, Repository.BlobUri(blob.Digest));
+        using var response = await SendAsync(request, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented)
+        {
+            return false;
+        }
+        Status(response);
+        if (response.StatusCode != HttpStatusCode.OK)
+        {
+            throw OciJson.Invalid("A Distribution blob existence check requires an OK response.");
+        }
+
+        var digest = ResponseDigest(response);
+        var headers = response.Content.Headers;
+        blob.VerifyDigestHeader(digest);
+        if (!headers.NonValidated.TryGetValues("Content-Length", out var lengths))
+        {
+            return false;
+        }
+        if (lengths.Count != 1 ||
+            !long.TryParse(lengths.Single(), NumberStyles.None, CultureInfo.InvariantCulture, out var length) ||
+            length != blob.Size)
+        {
+            throw OciObjectSession.Integrity();
+        }
+        return digest is not null && headers.ContentEncoding.Count == 0;
     }
 
     /// <summary>Publishes an index or manifest at its exact digest using the manifests endpoint.</summary>

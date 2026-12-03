@@ -36,7 +36,7 @@ public sealed class GitSnapshot
         ArgumentNullException.ThrowIfNull(selected);
         limits ??= GitReadLimits.Default;
         limits.Validate();
-        var current = objects.Get(selected);
+        var current = GetSelectionObject(objects, selected);
         var seen = new HashSet<GitObjectId>();
         var tags = 0;
         var visits = 0L;
@@ -60,7 +60,7 @@ public sealed class GitSnapshot
                 _ => throw Malformed("The tag declares an invalid target type.")
             };
             _ = Required(headers, "tag");
-            current = objects.Get(target);
+            current = GetSelectionObject(objects, target);
             if (current.Type != declared)
             {
                 throw Malformed("The annotated tag target type does not match its verified object.");
@@ -84,6 +84,19 @@ public sealed class GitSnapshot
         }
 
         return new GitSnapshot(objects, selected, current.Id, tree, limits);
+    }
+
+    private static GitObject GetSelectionObject(GitObjectSet objects, GitObjectId id)
+    {
+        try
+        {
+            return objects.Get(id);
+        }
+        catch (GitDataException exception) when (exception.Failure == GitFailure.MissingObject)
+        {
+            throw new GitDataException(GitFailure.PathNotFound,
+                "The selected Git revision cannot be resolved to an available commit.", exception);
+        }
     }
 
     /// <summary>Reads one exact UTF-8 portable path from the pinned object tree without a checkout, filter, or LFS fetch.</summary>

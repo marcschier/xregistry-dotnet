@@ -40,16 +40,7 @@ public static partial class ApiOperationDocumentResolver
         RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex SmithyHostPrefixLiteral();
 
-    private static bool IsSmithyNamespaceUri(string value)
-    {
-        if (HasRawUriWhitespaceOrControls(value)) { return false; }
-        if (Uri.IsWellFormedUriString(value, UriKind.RelativeOrAbsolute)) { return true; }
-        // System.Uri rejects fragments on relative references; validate the RFC 3986 fragment separately.
-        var fragment = value.IndexOf('#');
-        return fragment >= 0 &&
-            (fragment == 0 || Uri.IsWellFormedUriString(value[..fragment], UriKind.Relative)) &&
-            ApiUriFragment().IsMatch(value[(fragment + 1)..]);
-    }
+    private static bool IsSmithyNamespaceUri(string value) => ApiUriSyntax.IsReference(value, out _);
 
     private static ApiOperationResolutionResult ResolveSmithyOperation(JsonElement root, string shapeId,
         Uri? documentUri, ValidationContext budget)
@@ -80,8 +71,7 @@ public static partial class ApiOperationDocumentResolver
                 var kind = shape.Value.GetProperty("type").GetString();
                 if (kind == "apply" || shape.Value.TryGetProperty("mixins", out _))
                 {
-                    return Failure(ApiOperationResolutionStatus.Unsupported, "smithy.assembly",
-                        "Supply an assembled Smithy AST without apply entries or mixins.", path);
+                    return ResolveSmithyAstWithAssembly(shapes, shapeId, documentUri, budget);
                 }
                 ValidationContext.Require(IsSmithyShapeId(shape.Name) && names.Add(shape.Name) &&
                     (!preludeNames.Contains(shape.Name) || SmithyPreludeKind(shape.Name) is not null),
@@ -100,17 +90,8 @@ public static partial class ApiOperationDocumentResolver
                 return Failure(ApiOperationResolutionStatus.Invalid, "selection.not_operation",
                     "The selected Smithy shape is not an operation.", "$/shapes/" + Escape(shapeId));
             }
-            var closure = new SmithyClosure(shapes, budget);
-            closure.Visit(shapeId, 0, "operation");
-            closure.ValidateRecursion();
-            closure.ValidateInputOutputUsage();
-            closure.ValidateDefaults();
-            closure.ValidateStructuralExclusivity();
-            closure.ValidateUniqueItems();
-            closure.ValidateStreaming();
-            closure.ValidateBreakingChangePaths();
-            closure.ValidateTraitNodes();
-            return Selected(operation, "$/shapes/" + Escape(shapeId), documentUri);
+            var closure = CheckSmithyOperationClosure(shapes, shapeId, operation, budget);
+            return Selected(operation, "$/shapes/" + Escape(shapeId), documentUri, warnings: closure.Warnings);
         }
         catch (ValidationFailure failure)
         {
@@ -119,6 +100,27 @@ public static partial class ApiOperationDocumentResolver
                     failure.Diagnostic.Detail, failure.Diagnostic.Path)
                 : ParseFailure(failure, failure.Diagnostic.Code, failure.Diagnostic.Path);
         }
+    }
+
+    private static SmithyClosure CheckSmithyOperationClosure(JsonElement shapes, string shapeId,
+        JsonElement operation, ValidationContext budget)
+    {
+        var closure = new SmithyClosure(shapes, budget);
+        closure.Visit(shapeId, 0, "operation");
+        closure.ValidateRecursion();
+        closure.ValidateInputOutputUsage();
+        closure.ValidateResourceDeclarations();
+        closure.ValidateResourceOperationIdentifiers(shapeId, operation);
+        closure.ValidateServiceBindings(shapeId, operation);
+        closure.ValidateResourceContainment();
+        closure.ValidateDefaults();
+        closure.ValidateStructuralExclusivity();
+        closure.ValidateUniqueItems();
+        closure.ValidateStreaming();
+        closure.ValidateBreakingChangePaths();
+        closure.ValidateTraitNodes();
+        closure.ValidateResourcePropertyCoverage();
+        return closure;
     }
 
     private static bool IsSmithyShapeId(string value) =>
@@ -170,13 +172,99 @@ public static partial class ApiOperationDocumentResolver
     {
         private readonly Dictionary<string, JsonElement> _visited = new(StringComparer.Ordinal);
         private readonly List<(string Id, JsonElement Value, string Path, string Kind, JsonElement Shape, string ShapeId)> _traitNodes = [];
+        private Dictionary<string, List<JsonElement>>? _resourcesByOperationStructure;
+        private readonly HashSet<string> _inferredCollectionStructures = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _associationStructures = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, JsonElement> _modeledOperationResources = new(StringComparer.Ordinal);
+        private HashSet<string>? _propertyExemptionStructures;
+        private HashSet<string>? _operationTopLevelStructures;
+        private readonly Dictionary<(string Structure, string Identifier), string> _explicitResourceIdentifiers = new();
+        internal List<DocumentDiagnostic> Warnings { get; } = [];
+
+        internal void AddVisitedShapesTo(HashSet<string> shapesSeen)
+        {
+            foreach (var id in _visited.Keys)
+            {
+                budget.Work(id.Length + 1L, "$/shapes");
+                shapesSeen.Add(id);
+            }
+        }
+
+        internal void VisitStandaloneShape(string id, JsonElement shape)
+        {
+            var kind = shape.GetProperty("type").GetString();
+            if (kind == "operation" || TryTrait(shape, "smithy.api#mixin", out _))
+            {
+                return;
+            }
+            if (kind is "service" or "resource")
+            {
+                var path = "$/shapes/" + Escape(id);
+                Traits(shape, path, 0, id, kind);
+                if (kind == "service")
+                {
+                    if (shape.TryGetProperty("version", out var version))
+                    {
+                        ValidationContext.Require(version.ValueKind == JsonValueKind.String, path + "/version",
+                            "document.service_version", "A Smithy service version must be a string.");
+                    }
+                    if (shape.TryGetProperty("rename", out var renames))
+                    {
+                        var renamePath = path + "/rename";
+                        ValidationContext.Require(renames.ValueKind == JsonValueKind.Object, renamePath,
+                            "document.service_rename", "A Smithy service rename must be a map.");
+                        foreach (var rename in renames.EnumerateObject())
+                        {
+                            var entryPath = renamePath + "/" + Escape(rename.Name);
+                            var name = rename.Value.ValueKind == JsonValueKind.String ? rename.Value.GetString() : null;
+                            budget.Work(1L + rename.Name.Length + (name?.Length ?? 0), entryPath);
+                            ValidationContext.Require(IsSmithyShapeId(rename.Name) && name is not null &&
+                                IsSmithyShapeId("example#" + name), entryPath, "document.service_rename",
+                                "A Smithy service rename must map an absolute root shape ID to a local shape name.");
+                            ValidationContext.Require(!rename.Name.AsSpan(rename.Name.IndexOf('#') + 1).SequenceEqual(name),
+                                entryPath, "document.service_rename", "A Smithy service rename must change the local shape name.");
+                            ValidationContext.Require(!shapes.TryGetProperty(rename.Name, out var renamedShape) ||
+                                ReadSmithyKind(renamedShape) is not ("operation" or "resource"),
+                                entryPath, "document.service_rename", "A Smithy service cannot rename an operation or resource.");
+                        }
+                    }
+                    ReadErrors(shape, path, 0, id, requireDistinct: true);
+                }
+                else
+                {
+                    if (shape.TryGetProperty("properties", out _)) { _modeledOperationResources.TryAdd(id, shape); }
+                    foreach (var name in new[] { "identifiers", "properties" })
+                    {
+                        if (!shape.TryGetProperty(name, out var declarations)) { continue; }
+                        foreach (var declaration in declarations.EnumerateObject())
+                        {
+                            var declarationPath = path + "/" + name + "/" + Escape(declaration.Name);
+                            var target = ReadSmithyTarget(declaration.Value);
+                            budget.Work(1L + declaration.Name.Length + (target?.Length ?? 0), declarationPath);
+                            ValidateReferenceMembers(declaration.Value, declarationPath, allowTraits: false);
+                            if (target is not null && !shapes.TryGetProperty(target, out _) && SmithyPreludeKind(target) is null)
+                            {
+                                ValidationContext.Fail(DocumentValidationStatus.Indeterminate, declarationPath,
+                                    "dependency.unresolved", "The assembled Smithy AST does not supply a Resource identifier or property target.");
+                            }
+                            if (target is not null)
+                            {
+                                Visit(target, 1, sourceId: id, referencePath: declarationPath);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+            Visit(id, 0, traitDefinition: TryTrait(shape, "smithy.api#trait", out _));
+        }
 
         internal void Visit(string id, int depth, string? expected = null, bool error = false, bool traitDefinition = false,
             string? sourceId = null, string? referencePath = null)
         {
             budget.Work();
             var path = "$/shapes/" + Escape(id);
-            if (depth > Capabilities.MaxReferenceDepth)
+            if (depth > Math.Min(Capabilities.MaxReferenceDepth, budget.Options.MaxDepth))
             {
                 ValidationContext.Fail(DocumentValidationStatus.Indeterminate, path, "limit.reference_depth",
                     "The Smithy shape dependency depth limit was exceeded.");
@@ -193,15 +281,10 @@ public static partial class ApiOperationDocumentResolver
                     path, "document.target_type", "A Smithy reference targets the wrong shape type.");
                 return;
             }
-            if (sourceId is not null && shape.TryGetProperty("traits", out var accessTraits) &&
-                accessTraits.ValueKind == JsonValueKind.Object && accessTraits.TryGetProperty("smithy.api#private", out _))
-            {
-                ValidationContext.Require(sourceId.AsSpan(0, sourceId.IndexOf('#'))
-                    .SequenceEqual(id.AsSpan(0, id.IndexOf('#'))),
-                    referencePath ?? path, "document.private_access",
-                    "A private Smithy shape can only be referenced from its own namespace.");
-            }
+            if (sourceId is not null) { ValidatePrivateAccess(sourceId, id, shape, referencePath ?? path); }
             var kind = shape.GetProperty("type").GetString();
+            ValidationContext.Require(!TryTrait(shape, "smithy.api#mixin", out _), referencePath ?? path,
+                "smithy.mixin_reference", "A Smithy mixin cannot be selected or used as a data shape.");
             ValidatePreludeShape(id, shape, kind, path);
             ValidationContext.Require(expected is null ? kind is not ("operation" or "service" or "resource") :
                 kind == expected || expected == "string" && kind == "enum",
@@ -228,18 +311,7 @@ public static partial class ApiOperationDocumentResolver
                             Reference(target, path + "/" + name, depth, id, "structure");
                         }
                     }
-                    if (shape.TryGetProperty("errors", out var errors))
-                    {
-                        ValidationContext.Require(errors.ValueKind == JsonValueKind.Array,
-                            path + "/errors", "document.errors", "Smithy operation errors must be an array.");
-                        var index = 0;
-                        foreach (var target in errors.EnumerateArray())
-                        {
-                            Reference(target, path + "/errors/" +
-                                (index++).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                                depth, id, "structure", error: true);
-                        }
-                    }
+                    ReadErrors(shape, path, depth, id, requireDistinct: false);
                     ValidateRequestCompression(shape, path);
                     ValidateHttpOperation(shape, path);
                     ValidateHttpPayloads(shape);
@@ -554,6 +626,645 @@ public static partial class ApiOperationDocumentResolver
                     }
                 }
             }
+        }
+
+        internal void ValidateResourceDeclarations()
+        {
+            const string inheritanceCode = "document.resource_identifier_inheritance";
+            const string declarationCode = "document.resource_identifier";
+            foreach (var parent in shapes.EnumerateObject())
+            {
+                budget.Work();
+                var resource = parent.Value.GetProperty("type").GetString() == "resource";
+                var shapePath = "$/shapes/" + Escape(parent.Name);
+                if (TryTrait(parent.Value, "smithy.api#noReplace", out var noReplace))
+                {
+                    var traitPath = shapePath + "/traits/smithy.api#noReplace";
+                    ValidationContext.Require(resource && parent.Value.TryGetProperty("put", out _), traitPath,
+                        "document.trait_target", "Smithy noReplace requires a Resource with a put lifecycle operation.");
+                    ValidationContext.Require(noReplace.ValueKind == JsonValueKind.Object && !noReplace.EnumerateObject().MoveNext(),
+                        traitPath, "document.trait_value", "Smithy noReplace requires an empty annotation object.");
+                }
+                if (!resource) { continue; }
+                if (parent.Value.TryGetProperty("properties", out var properties))
+                {
+                    _ = parent.Value.TryGetProperty("identifiers", out var identifiers);
+                    ValidateResourcePropertyDeclarations(properties, identifiers, shapePath + "/properties");
+                }
+                foreach (var binding in parent.Value.EnumerateObject())
+                {
+                    if (binding.Name is not ("put" or "create" or "read" or "update" or "delete" or "list")) { continue; }
+                    var path = shapePath + "/" + binding.Name;
+                    var id = ReadSmithyTarget(binding.Value);
+                    budget.Work(1L + (id?.Length ?? 0), path);
+                    ValidationContext.Require(id is not null && IsSmithyShapeId(id) && SmithyPreludeKind(id) is null,
+                        path, "document.resource_lifecycle", "A Smithy lifecycle binding must name an absolute operation shape ID.");
+                    if (!shapes.TryGetProperty(id, out var operation)) { continue; }
+                    ValidationContext.Require(operation.GetProperty("type").GetString() == "operation", path,
+                        "document.resource_lifecycle", "A Smithy lifecycle binding must target an operation.");
+                    ValidateLifecycleTraits(operation, binding.Name, path);
+                }
+                if (!parent.Value.TryGetProperty("identifiers", out var inherited)) { continue; }
+                var identifierPath = shapePath + "/identifiers";
+                ValidationContext.Require(inherited.ValueKind == JsonValueKind.Object, identifierPath, declarationCode,
+                    "Smithy Resource identifiers must be a map.");
+                foreach (var identifier in inherited.EnumerateObject())
+                {
+                    var path = identifierPath + "/" + Escape(identifier.Name);
+                    var target = ReadSmithyTarget(identifier.Value);
+                    budget.Work(1L + identifier.Name.Length + (target?.Length ?? 0), path);
+                    ValidationContext.Require(IsSmithyShapeId("example#" + identifier.Name) &&
+                        target is not null && IsSmithyShapeId(target), path, declarationCode,
+                        "A Smithy Resource identifier requires a valid name and an absolute target shape ID.");
+                    var kind = shapes.TryGetProperty(target, out var suppliedTarget)
+                        ? suppliedTarget.GetProperty("type").GetString() : SmithyPreludeKind(target);
+                    ValidationContext.Require(kind is null or "string", path, declarationCode,
+                        "A Smithy Resource identifier must target a string shape.");
+                }
+                if (!parent.Value.TryGetProperty("resources", out var children) || children.ValueKind != JsonValueKind.Array) { continue; }
+                foreach (var reference in children.EnumerateArray())
+                {
+                    budget.Work();
+                    if (ReadSmithyTarget(reference) is not { } childId || !shapes.TryGetProperty(childId, out var child)) { continue; }
+                    var path = "$/shapes/" + Escape(childId) + "/identifiers";
+                    ValidationContext.Require(child.GetProperty("type").GetString() == "resource", path, inheritanceCode,
+                        "A Smithy child Resource reference must target a Resource.");
+                    var supplied = new Dictionary<string, string?>(StringComparer.Ordinal);
+                    if (child.TryGetProperty("identifiers", out var identifiers) && identifiers.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var identifier in identifiers.EnumerateObject())
+                        {
+                            budget.Work(1L + identifier.Name.Length, path);
+                            supplied.Add(identifier.Name, ReadSmithyTarget(identifier.Value));
+                        }
+                    }
+                    foreach (var identifier in inherited.EnumerateObject())
+                    {
+                        budget.Work(1L + identifier.Name.Length, path);
+                        var parentTarget = ReadSmithyTarget(identifier.Value);
+                        ValidationContext.Require(parentTarget is not null &&
+                            supplied.TryGetValue(identifier.Name, out var childTarget) && childTarget == parentTarget,
+                            path + "/" + Escape(identifier.Name), inheritanceCode,
+                            "A Smithy child Resource must declare each parent identifier with the same target shape.");
+                    }
+                }
+            }
+        }
+
+        private void ValidateResourcePropertyDeclarations(JsonElement properties, JsonElement identifiers, string path)
+        {
+            const string code = "document.resource_property";
+            ValidationContext.Require(properties.ValueKind == JsonValueKind.Object, path, code,
+                "Smithy Resource properties must be a map.");
+            var identifierNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (identifiers.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var identifier in identifiers.EnumerateObject())
+                {
+                    budget.Work(1L + identifier.Name.Length, path);
+                    identifierNames.Add(identifier.Name);
+                }
+            }
+            foreach (var property in properties.EnumerateObject())
+            {
+                var memberPath = path + "/" + Escape(property.Name);
+                var target = ReadSmithyTarget(property.Value);
+                budget.Work(1L + property.Name.Length + (target?.Length ?? 0), memberPath);
+                ValidationContext.Require(IsSmithyShapeId("example#" + property.Name) &&
+                    target is not null && IsSmithyShapeId(target), memberPath, code,
+                    "A Smithy Resource property requires a valid name and an absolute target shape ID.");
+                ValidationContext.Require(!identifierNames.Contains(property.Name), memberPath, code,
+                    "A Smithy Resource property name cannot also name a Resource identifier, even with different casing.");
+                if (shapes.TryGetProperty(target, out var supplied))
+                {
+                    ValidationContext.Require(ReadSmithyKind(supplied) is not ("operation" or "resource" or "service"),
+                        memberPath, code, "A Smithy Resource property must target a data shape.");
+                }
+            }
+        }
+
+        internal void ValidateResourceContainment()
+        {
+            const string code = "document.resource_containment";
+            var edges = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var children = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var shape in shapes.EnumerateObject())
+            {
+                budget.Work();
+                if (ReadSmithyKind(shape.Value) != "resource") { continue; }
+                var targets = new List<string>();
+                edges.Add(shape.Name, targets);
+                if (!shape.Value.TryGetProperty("resources", out var references)) { continue; }
+                var path = "$/shapes/" + Escape(shape.Name) + "/resources";
+                ValidationContext.Require(references.ValueKind == JsonValueKind.Array, path, code,
+                    "A Smithy child Resource list must be an array.");
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var reference in references.EnumerateArray())
+                {
+                    var target = ReadSmithyTarget(reference);
+                    budget.Work(1L + (target?.Length ?? 0), path);
+                    ValidationContext.Require(target is not null && IsSmithyShapeId(target) && seen.Add(target),
+                        path, code, "A Smithy child Resource list must name distinct absolute shape IDs.");
+                    targets.Add(target);
+                    children.Add(target);
+                    if (!shapes.TryGetProperty(target, out var supplied))
+                    {
+                        ValidationContext.Require(SmithyPreludeKind(target) is null, path, code,
+                            "A Smithy child Resource reference must target a Resource.");
+                        continue;
+                    }
+                    ValidationContext.Require(ReadSmithyKind(supplied) == "resource", path, code,
+                        "A Smithy child Resource reference must target a Resource.");
+                }
+            }
+            var covered = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var root in edges.Keys)
+            {
+                budget.Work();
+                if (children.Contains(root)) { continue; }
+                var seen = new HashSet<string>(StringComparer.Ordinal) { root };
+                var pending = new Stack<string>();
+                pending.Push(root);
+                while (pending.TryPop(out var parent))
+                {
+                    budget.Work();
+                    if (!edges.TryGetValue(parent, out var references)) { continue; }
+                    covered.Add(parent);
+                    foreach (var child in references)
+                    {
+                        budget.Work();
+                        ValidationContext.Require(seen.Add(child), "$/shapes/" + Escape(root) + "/resources", code,
+                            "A Smithy Resource closure cannot contain a cycle or bind a child more than once.");
+                        pending.Push(child);
+                    }
+                }
+            }
+            foreach (var id in edges.Keys)
+            {
+                budget.Work();
+                ValidationContext.Require(covered.Contains(id), "$/shapes/" + Escape(id) + "/resources", code,
+                    "Smithy Resources cannot have a cyclical containment hierarchy.");
+            }
+        }
+
+        private static void ValidateLifecycleTraits(JsonElement operation, string lifecycle, string path)
+        {
+            var requiresReadOnly = lifecycle is "read" or "list";
+            ValidationContext.Require(TryTrait(operation, "smithy.api#readonly", out _) == requiresReadOnly,
+                path, "document.resource_lifecycle",
+                $"A Smithy {lifecycle} lifecycle operation {(requiresReadOnly ? "requires" : "cannot use")} the readonly trait.");
+            if (lifecycle is "put" or "delete")
+            {
+                ValidationContext.Require(TryTrait(operation, "smithy.api#idempotent", out _),
+                    path, "document.resource_lifecycle", $"A Smithy {lifecycle} lifecycle operation requires the idempotent trait.");
+            }
+        }
+
+        internal void ValidateResourceOperationIdentifiers(string operationId, JsonElement operation)
+        {
+            const string instanceCode = "document.resource_instance_identifiers";
+            const string collectionCode = "document.resource_collection_identifiers";
+            var path = "$/shapes/" + Escape(operationId) + "/input";
+            Dictionary<string, string?>? implicitBindings = null;
+            Dictionary<string, string?>? explicitBindings = null;
+            foreach (var resource in shapes.EnumerateObject())
+            {
+                budget.Work(path: path);
+                if (resource.Value.GetProperty("type").GetString() != "resource") { continue; }
+                var (instance, collection) = ReadBindings(resource);
+                if (!instance && !collection) { continue; }
+                var listLifecycle = resource.Value.TryGetProperty("list", out var list) && ReadTarget(list) == operationId;
+                ValidateImplicitResourcePropertyTargets(resource.Value, operation, collection, listLifecycle);
+                if (resource.Value.TryGetProperty("properties", out var properties) && properties.EnumerateObject().MoveNext())
+                {
+                    _modeledOperationResources.TryAdd(resource.Name, resource.Value);
+                }
+                if (implicitBindings is null)
+                {
+                    implicitBindings = new(StringComparer.Ordinal);
+                    explicitBindings = new(StringComparer.Ordinal);
+                    if (operation.TryGetProperty("input", out var input) && ReadTarget(input) is { } inputId &&
+                        shapes.TryGetProperty(inputId, out var structure) &&
+                        structure.TryGetProperty("members", out var members) && members.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var member in members.EnumerateObject())
+                        {
+                            budget.Work(1L + member.Name.Length, path);
+                            if (!TryTrait(member.Value, "smithy.api#required", out _)) { continue; }
+                            var target = ReadTarget(member.Value);
+                            if (TryTrait(member.Value, "smithy.api#resourceIdentifier", out var name) &&
+                                name.ValueKind == JsonValueKind.String)
+                            {
+                                explicitBindings.TryAdd(name.GetString()!, target);
+                            }
+                            else { implicitBindings.Add(member.Name, target); }
+                        }
+                    }
+                }
+                var allBound = true;
+                if (resource.Value.TryGetProperty("identifiers", out var identifiers) && identifiers.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var identifier in identifiers.EnumerateObject())
+                    {
+                        var matched = IsBound(identifier);
+                        if (instance)
+                        {
+                            ValidationContext.Require(matched, path, instanceCode,
+                                $"A Smithy instance operation must bind the Resource identifier '{identifier.Name}' to a required input member with the same target shape.");
+                        }
+                        allBound &= matched;
+                    }
+                }
+                if (!collection) { continue; }
+                ValidationContext.Require(!allBound, path, collectionCode,
+                    "A Smithy collection operation must omit at least one identifier of its Resource.");
+                foreach (var parent in shapes.EnumerateObject())
+                {
+                    budget.Work(path: path);
+                    if (parent.Value.GetProperty("type").GetString() != "resource" ||
+                        !parent.Value.TryGetProperty("resources", out var children) || children.ValueKind != JsonValueKind.Array ||
+                        !parent.Value.TryGetProperty("identifiers", out var inherited) || inherited.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    var isParent = false;
+                    foreach (var child in children.EnumerateArray())
+                    {
+                        budget.Work(path: path);
+                        if (ReadTarget(child) == resource.Name) { isParent = true; break; }
+                    }
+                    if (!isParent) { continue; }
+                    foreach (var identifier in inherited.EnumerateObject())
+                    {
+                        ValidationContext.Require(IsBound(identifier), path, collectionCode,
+                            $"A Smithy collection operation must bind the parent Resource identifier '{identifier.Name}' to a required input member with the same target shape.");
+                    }
+                }
+            }
+
+            bool IsBound(JsonProperty identifier)
+            {
+                budget.Work(1L + identifier.Name.Length, path);
+                var target = ReadTarget(identifier.Value);
+                if (!explicitBindings!.TryGetValue(identifier.Name, out var bound))
+                {
+                    implicitBindings!.TryGetValue(identifier.Name, out bound);
+                }
+                return target is not null && target == bound;
+            }
+
+            (bool Instance, bool Collection) ReadBindings(JsonProperty resource)
+            {
+                var instance = false;
+                var collection = false;
+                foreach (var property in resource.Value.EnumerateObject())
+                {
+                    budget.Work(path: path);
+                    if (property.Name is "put" or "read" or "update" or "delete" or "list" or "create")
+                    {
+                        if (ReadTarget(property.Value) != operationId) { continue; }
+                        if (property.Name is "list" or "create") { collection = true; }
+                        else { instance = true; }
+                    }
+                    if (property.Name is not ("operations" or "collectionOperations") ||
+                        property.Value.ValueKind != JsonValueKind.Array) { continue; }
+                    foreach (var item in property.Value.EnumerateArray())
+                    {
+                        budget.Work(path: path);
+                        if (ReadTarget(item) != operationId) { continue; }
+                        if (property.Name == "collectionOperations") { collection = true; }
+                        else { instance = true; }
+                        break;
+                    }
+                }
+                return (instance, collection);
+            }
+
+            static string? ReadTarget(JsonElement reference) => ReadSmithyTarget(reference);
+        }
+
+        internal void ValidateResourcePropertyCoverage()
+        {
+            if (_modeledOperationResources.Count == 0) { return; }
+            var associations = IndexPropertyAssociations();
+            foreach (var (id, resource) in _modeledOperationResources)
+            {
+                associations.TryGetValue(id, out var bindings);
+                ValidateResourcePropertyCoverage(id, resource, resource.GetProperty("properties"), bindings);
+            }
+        }
+
+        private readonly record struct SmithyPropertyAssociation(JsonElement Operation, string Trait, JsonElement Binding, string Path);
+
+        private Dictionary<string, List<SmithyPropertyAssociation>> IndexPropertyAssociations()
+        {
+            var associated = new Dictionary<string, List<SmithyPropertyAssociation>>(StringComparer.Ordinal);
+            foreach (var shape in shapes.EnumerateObject())
+            {
+                budget.Work();
+                if (ReadSmithyKind(shape.Value) != "operation") { continue; }
+                foreach (var (trait, lifecycle) in new[]
+                {
+                    ("smithy.api#createsResources", "create"), ("smithy.api#putsResources", "put"),
+                    ("smithy.api#readsResources", "read"), ("smithy.api#updatesResources", "update")
+                })
+                {
+                    if (!TryTrait(shape.Value, trait, out var bindings) || bindings.ValueKind != JsonValueKind.Array) { continue; }
+                    var index = 0;
+                    foreach (var binding in bindings.EnumerateArray())
+                    {
+                        budget.Work();
+                        var bindingIndex = index++;
+                        if (binding.ValueKind == JsonValueKind.Object &&
+                            (binding.TryGetProperty("properties", out _) || binding.TryGetProperty("propertiesFrom", out _)) &&
+                            binding.TryGetProperty("resource", out var resource) && resource.ValueKind == JsonValueKind.String)
+                        {
+                            var id = resource.GetString()!;
+                            budget.Work(id.Length);
+                            if (shapes.TryGetProperty(id, out var target) && target.TryGetProperty(lifecycle, out var own) &&
+                                ReadSmithyTarget(own) == shape.Name) { continue; }
+                            if (!associated.TryGetValue(id, out var entries)) { associated.Add(id, entries = []); }
+                            entries.Add(new(shape.Value, trait, binding, "$/shapes/" + Escape(shape.Name) +
+                                "/traits/" + Escape(trait) + "/" + bindingIndex));
+                        }
+                    }
+                }
+            }
+            return associated;
+        }
+
+        private void ValidateResourcePropertyCoverage(string id, JsonElement resource, JsonElement properties,
+            List<SmithyPropertyAssociation>? associations)
+        {
+            var path = "$/shapes/" + Escape(id) + "/properties";
+            var covered = new HashSet<string>(StringComparer.Ordinal);
+            _ = resource.TryGetProperty("identifiers", out var identifiers);
+            foreach (var binding in resource.EnumerateObject())
+            {
+                budget.Work(path: path);
+                if (binding.Name is "create" or "put" or "read" or "update" or "delete" or "list")
+                {
+                    if (!Collect(binding.Value, binding.Name is "create" or "list", binding.Name == "list")) { return; }
+                }
+                else if (binding.Name is "operations" or "collectionOperations" && binding.Value.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var reference in binding.Value.EnumerateArray())
+                    {
+                        if (!Collect(reference, binding.Name == "collectionOperations", list: false)) { return; }
+                    }
+                }
+            }
+            var incomplete = false;
+            if (associations is not null)
+            {
+                foreach (var association in associations)
+                {
+                    var located = new HashSet<string>(StringComparer.Ordinal);
+                    try
+                    {
+                        ValidateLifecycleAssociationBinding(association.Operation, association.Trait, association.Binding,
+                            association.Path, located);
+                        covered.UnionWith(located);
+                    }
+                    catch (ValidationFailure failure) when (failure.Status == DocumentValidationStatus.Indeterminate &&
+                        failure.Diagnostic.Code == "dependency.unresolved")
+                    {
+                        incomplete = true;
+                    }
+                }
+            }
+            if (incomplete) { return; }
+            foreach (var property in properties.EnumerateObject())
+            {
+                budget.Work(1L + property.Name.Length, path);
+                ValidationContext.Require(covered.Contains(property.Name), path + "/" + Escape(property.Name),
+                    "document.resource_property", "The declared Smithy Resource property is not bound by any operation.");
+            }
+
+            bool Collect(JsonElement reference, bool collection, bool list)
+            {
+                budget.Work(path: path);
+                if (ReadSmithyTarget(reference) is not { } operationId || !shapes.TryGetProperty(operationId, out var operation) ||
+                    ReadSmithyKind(operation) != "operation") { return false; }
+                foreach (var side in new[] { "input", "output" })
+                {
+                    if (!operation.TryGetProperty(side, out var io)) { continue; }
+                    var target = ReadSmithyTarget(io);
+                    if (target == "smithy.api#Unit") { continue; }
+                    if (target is null || !shapes.TryGetProperty(target, out var wrapper) ||
+                        ReadSmithyKind(wrapper) != "structure") { return false; }
+                    if (!wrapper.TryGetProperty("members", out var members)) { continue; }
+                    if (members.ValueKind != JsonValueKind.Object) { return false; }
+                    string? root = null;
+                    foreach (var member in members.EnumerateObject())
+                    {
+                        budget.Work(path: path);
+                        if (!TryTrait(member.Value, "smithy.api#nestedProperties", out _)) { continue; }
+                        if (root is not null) { return false; }
+                        root = collection ? ReadCollectionElementStructure(member.Value) : ReadSmithyTarget(member.Value);
+                        if (root is null) { return false; }
+                    }
+                    if (root is null && collection)
+                    {
+                        if (!list || side != "output") { continue; }
+                        root = InferCollectionElementStructure(members, path, out var complete);
+                        if (!complete) { return false; }
+                        if (root is null) { continue; }
+                    }
+                    if (root is not null)
+                    {
+                        if (!shapes.TryGetProperty(root, out var nested) || ReadSmithyKind(nested) != "structure") { return false; }
+                        if (!nested.TryGetProperty("members", out members)) { continue; }
+                        if (members.ValueKind != JsonValueKind.Object) { return false; }
+                    }
+                    foreach (var member in members.EnumerateObject())
+                    {
+                        budget.Work(1L + member.Name.Length, path);
+                        var explicitProperty = TryTrait(member.Value, "smithy.api#property", out var property);
+                        if (!explicitProperty && ((root is null || collection) && IsExemptFromPropertyBinding(member.Value, path) ||
+                            IsImplicitResourceIdentifier(identifiers, member, ReadSmithyTarget(member.Value)))) { continue; }
+                        var name = member.Name;
+                        if (explicitProperty)
+                        {
+                            if (property.ValueKind != JsonValueKind.Object || !property.TryGetProperty("name", out var authoredName) ||
+                                authoredName.ValueKind != JsonValueKind.String) { return false; }
+                            name = authoredName.GetString()!;
+                        }
+                        budget.Work(1L + name.Length, path);
+                        if (properties.TryGetProperty(name, out _)) { covered.Add(name); }
+                    }
+                }
+                return true;
+            }
+        }
+
+        private void ValidateImplicitResourcePropertyTargets(JsonElement resource, JsonElement operation, bool collection, bool listLifecycle)
+        {
+            _ = resource.TryGetProperty("properties", out var properties);
+            _ = resource.TryGetProperty("identifiers", out var identifiers);
+            foreach (var side in new[] { "input", "output" })
+            {
+                if (!operation.TryGetProperty(side, out var reference) || ReadSmithyTarget(reference) is not { } id ||
+                    !shapes.TryGetProperty(id, out var structure) || !structure.TryGetProperty("members", out var members) ||
+                    members.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+                var path = "$/shapes/" + Escape(id) + "/members";
+                string? nestedId = null;
+                foreach (var member in members.EnumerateObject())
+                {
+                    budget.Work(path: path);
+                    if (!TryTrait(member.Value, "smithy.api#nestedProperties", out _)) { continue; }
+                    var memberPath = path + "/" + Escape(member.Name);
+                    ValidationContext.Require(nestedId is null, memberPath, "document.resource_property",
+                        "A Smithy operation input or output can name only one nested property root.");
+                    nestedId = NestedPropertyStructure(member.Value, collection, memberPath);
+                }
+                if (nestedId is not null)
+                {
+                    foreach (var member in members.EnumerateObject())
+                    {
+                        budget.Work(path: path);
+                        ValidationContext.Require(!TryTrait(member.Value, "smithy.api#property", out _),
+                            path + "/" + Escape(member.Name), "document.resource_property",
+                            "Top-level members cannot bind Resource properties alongside a nested property root.");
+                    }
+                    path = "$/shapes/" + Escape(nestedId) + "/members";
+                    if (!shapes.TryGetProperty(nestedId, out var nested) ||
+                        !nested.TryGetProperty("members", out members) || members.ValueKind != JsonValueKind.Object) { continue; }
+                }
+                else if (collection)
+                {
+                    if (listLifecycle && side == "output" && InferCollectionElementStructure(members, path, out _) is { } inferred)
+                    {
+                        ValidateInferredCollectionProperties(inferred, properties, identifiers);
+                    }
+                    continue;
+                }
+                else if (properties.ValueKind != JsonValueKind.Object) { continue; }
+                var boundProperties = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var member in members.EnumerateObject())
+                {
+                    budget.Work(1L + member.Name.Length, path);
+                    var memberPath = path + "/" + Escape(member.Name);
+                    var explicitProperty = TryTrait(member.Value, "smithy.api#property", out var propertyTrait);
+                    if (nestedId is not null && !collection)
+                    {
+                        ValidationContext.Require(!explicitProperty && !TryTrait(member.Value, "smithy.api#notProperty", out _),
+                            memberPath, "document.resource_property",
+                            "Members under a Smithy nested instance property root cannot use property or notProperty.");
+                    }
+                    var target = ReadSmithyTarget(member.Value);
+                    if (!explicitProperty && ((nestedId is null || collection) && IsExemptFromPropertyBinding(member.Value, path) ||
+                        IsImplicitResourceIdentifier(identifiers, member, target)))
+                    {
+                        continue;
+                    }
+                    var name = explicitProperty ? ReadResourcePropertyName(propertyTrait, memberPath) : member.Name;
+                    budget.Work(1L + name.Length, memberPath);
+                    JsonElement property = default;
+                    ValidationContext.Require(properties.ValueKind == JsonValueKind.Object &&
+                        properties.TryGetProperty(name, out property), memberPath, "document.resource_property",
+                        "A Smithy member without an exemption must bind a declared Resource identifier or property.");
+                    ValidationContext.Require(target == ReadSmithyTarget(property), memberPath, "document.resource_property",
+                        "A Smithy member bound by name must target the same shape as its Resource property.");
+                    ValidationContext.Require(boundProperties.Add(name), memberPath, "document.resource_property",
+                        "A Smithy input or output cannot bind the same Resource property through multiple members.");
+                }
+            }
+        }
+
+        private void ValidateInferredCollectionProperties(string id, JsonElement properties, JsonElement identifiers)
+        {
+            var structure = shapes.GetProperty(id);
+            if (!structure.TryGetProperty("members", out var members) || members.ValueKind != JsonValueKind.Object) { return; }
+            var path = "$/shapes/" + Escape(id) + "/members";
+            var bound = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var member in members.EnumerateObject())
+            {
+                budget.Work(1L + member.Name.Length, path);
+                var memberPath = path + "/" + Escape(member.Name);
+                var target = ReadSmithyTarget(member.Value);
+                if (TryTrait(member.Value, "smithy.api#resourceIdentifier", out _) ||
+                    IsImplicitResourceIdentifier(identifiers, member, target))
+                {
+                    continue;
+                }
+                var explicitProperty = TryTrait(member.Value, "smithy.api#property", out var trait);
+                if (!explicitProperty && IsExemptFromPropertyBinding(member.Value, memberPath)) { continue; }
+                var name = explicitProperty ? ReadResourcePropertyName(trait, memberPath) : member.Name;
+                budget.Work(1L + name.Length, memberPath);
+                if (properties.ValueKind != JsonValueKind.Object || !properties.TryGetProperty(name, out var property))
+                {
+                    if (!explicitProperty) { continue; }
+                    Warnings.Add(new(memberPath, "document.resource_property", "The inferred binding names an undeclared Resource property."));
+                }
+                else if (target != ReadSmithyTarget(property))
+                {
+                    Warnings.Add(new(memberPath, "document.resource_property", "The inferred member must target the same shape as its Resource property."));
+                }
+                if (!bound.Add(name))
+                {
+                    Warnings.Add(new(memberPath, "document.resource_property", "The inferred element binds the same Resource property through multiple members."));
+                }
+            }
+        }
+
+        private static bool IsImplicitResourceIdentifier(JsonElement identifiers, JsonProperty member, string? target) =>
+            target is not null && identifiers.ValueKind == JsonValueKind.Object &&
+            identifiers.TryGetProperty(member.Name, out var identifier) && target == ReadSmithyTarget(identifier) &&
+            TryTrait(member.Value, "smithy.api#required", out _);
+
+        private string NestedPropertyStructure(JsonElement member, bool? collection, string path)
+        {
+            const string code = "document.resource_property";
+            var target = ReadSmithyTarget(member);
+            var kind = ResolveKind(target, out var shape);
+            if (kind == "list" && collection != false)
+            {
+                target = shape.TryGetProperty("member", out var item) ? ReadSmithyTarget(item) : null;
+                kind = ResolveKind(target, out _);
+            }
+            else if (collection == true)
+            {
+                ValidationContext.Fail(DocumentValidationStatus.Invalid, path, code,
+                    "A Smithy collection nested property root must target a list of structures.");
+            }
+            ValidationContext.Require(kind == "structure", path, code,
+                "A Smithy nested property root must target a structure, or a list of structures for a collection operation.");
+            return target!;
+
+            string? ResolveKind(string? id, out JsonElement definition)
+            {
+                definition = default;
+                if (id is null) { return null; }
+                budget.Work(1L + id.Length, path);
+                if (shapes.TryGetProperty(id, out definition)) { return ReadSmithyKind(definition); }
+                var prelude = SmithyPreludeKind(id);
+                if (prelude is null)
+                {
+                    ValidationContext.Fail(DocumentValidationStatus.Indeterminate, path, "dependency.unresolved",
+                        "The Smithy model does not supply the nested property target.");
+                }
+                return prelude;
+            }
+        }
+
+        private bool IsExemptFromPropertyBinding(JsonElement member, string path)
+        {
+            if (member.ValueKind != JsonValueKind.Object ||
+                !member.TryGetProperty("traits", out var traits) || traits.ValueKind != JsonValueKind.Object) { return false; }
+            foreach (var trait in traits.EnumerateObject())
+            {
+                budget.Work(1L + trait.Name.Length, path);
+                if (trait.Name is "smithy.api#notProperty" or "smithy.api#idempotencyToken" or "smithy.api#resourceIdentifier" ||
+                    shapes.TryGetProperty(trait.Name, out var definition) && TryTrait(definition, "smithy.api#notProperty", out _))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         internal void ValidateDefaults()
@@ -1222,7 +1933,7 @@ public static partial class ApiOperationDocumentResolver
             var pattern = queryIndex < 0 ? uri : uri[..queryIndex];
             ValidationContext.Require(uri.StartsWith('/') && !pattern.Contains("//", StringComparison.Ordinal) &&
                 !uri.Contains('#') && !uri.EndsWith('?') &&
-                (queryIndex < 0 || ApiUriFragment().IsMatch(uri.AsSpan(queryIndex + 1))),
+                (queryIndex < 0 || ApiUriSyntax.Fragment().IsMatch(uri.AsSpan(queryIndex + 1))),
                 uriPath, "document.http_uri", "A Smithy HTTP URI requires a valid origin-form pattern without empty path segments or fragments.");
             var labels = new Dictionary<string, bool>(StringComparer.Ordinal);
             var hasGreedyLabel = false;
@@ -1241,7 +1952,7 @@ public static partial class ApiOperationDocumentResolver
                 }
                 else
                 {
-                    ValidationContext.Require(segment is not ("." or "..") && ApiUriFragment().IsMatch(segment),
+                    ValidationContext.Require(segment is not ("." or "..") && ApiUriSyntax.Fragment().IsMatch(segment),
                         uriPath, "document.http_uri", "HTTP path segments must be URI literals or whole-segment labels, without dot segments.");
                 }
             }
@@ -1284,6 +1995,23 @@ public static partial class ApiOperationDocumentResolver
                 memberContainer: shape.GetProperty("type").GetString(), memberName: name);
         }
 
+        private void ReadErrors(JsonElement shape, string path, int depth, string id, bool requireDistinct)
+        {
+            if (!shape.TryGetProperty("errors", out var errors)) { return; }
+            var errorsPath = path + "/errors";
+            ValidationContext.Require(errors.ValueKind == JsonValueKind.Array, errorsPath, "document.errors",
+                "Smithy errors must be an array.");
+            var seen = requireDistinct ? new HashSet<string>(StringComparer.Ordinal) : null;
+            var index = 0;
+            foreach (var target in errors.EnumerateArray())
+            {
+                var targetPath = errorsPath + "/" + (index++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                Reference(target, targetPath, depth, id, "structure", error: true);
+                ValidationContext.Require(seen is null || seen.Add(target.GetProperty("target").GetString()!),
+                    targetPath, "document.errors", "A Smithy service cannot repeat an error target.");
+            }
+        }
+
         private void Reference(JsonElement value, string path, int depth, string sourceId,
             string? expected = null, bool error = false,
             string? memberContainer = null, string? memberName = null)
@@ -1293,21 +2021,26 @@ public static partial class ApiOperationDocumentResolver
                 value.TryGetProperty("target", out var target) && target.ValueKind == JsonValueKind.String &&
                 IsSmithyShapeId(target.GetString()!), path, "document.target",
                 "A Smithy shape reference must have an absolute root target ID.");
-            foreach (var property in value.EnumerateObject())
-            {
-                var propertyPath = path + "/" + Escape(property.Name);
-                budget.Work(path: propertyPath);
-                ValidationContext.Require(property.Name == "target" ||
-                    memberContainer is not null && property.Name == "traits",
-                    propertyPath, "document.reference_property",
-                    "A Smithy shape reference permits only target; a member can also declare traits.");
-            }
+            ValidateReferenceMembers(value, path, allowTraits: memberContainer is not null);
             if (memberContainer is not null)
             {
                 Traits(value, path, depth, sourceId, memberContainer: memberContainer, memberName: memberName);
             }
             Visit(value.GetProperty("target").GetString()!, depth + 1, expected, error,
                 sourceId: sourceId, referencePath: path);
+        }
+
+        private void ValidateReferenceMembers(JsonElement reference, string path, bool allowTraits)
+        {
+            foreach (var property in reference.EnumerateObject())
+            {
+                var propertyPath = path + "/" + Escape(property.Name);
+                budget.Work(path: propertyPath);
+                ValidationContext.Require(property.Name == "target" ||
+                    allowTraits && property.Name == "traits",
+                    propertyPath, "document.reference_property",
+                    "A Smithy shape reference permits only target; a member can also declare traits.");
+            }
         }
 
         private void Traits(JsonElement shape, string path, int depth, string sourceId, string? kind = null,
@@ -1923,6 +2656,56 @@ public static partial class ApiOperationDocumentResolver
                         continue;
                     case "smithy.api#enumValue":
                         continue;
+                    case "smithy.api#references":
+                        ValidationContext.Require(memberContainer is null && kind is "structure" or "string", traitPath,
+                            "document.trait_target", "Smithy references can only apply to a structure or string shape.");
+                        ValidateDesignReferences(shape, kind!, trait.Value, traitPath);
+                        continue;
+                    case "smithy.api#createsResources":
+                    case "smithy.api#putsResources":
+                    case "smithy.api#readsResources":
+                    case "smithy.api#updatesResources":
+                    case "smithy.api#deletesResources":
+                        ValidationContext.Require(memberContainer is null && kind == "operation", traitPath,
+                            "document.trait_target", "A Smithy lifecycle association requires an operation.");
+                        ValidateLifecycleAssociation(shape, trait.Name, trait.Value, traitPath);
+                        continue;
+                    case "smithy.api#resourceIdentifier":
+                        ValidationContext.Require(memberContainer == "structure" &&
+                            traits.TryGetProperty("smithy.api#required", out _), traitPath, "document.trait_target",
+                            "Smithy resourceIdentifier requires a required structure member.");
+                        ValidateResourceIdentifier(sourceId, memberName!, shape, trait.Value, traitPath);
+                        continue;
+                    case "smithy.api#paginated":
+                        ValidationContext.Require(memberContainer is null && kind is "operation" or "service", traitPath,
+                            "document.trait_target", "Smithy paginated can only apply to an operation or service.");
+                        ValidatePagination(shape, kind!, trait.Value, traitPath);
+                        continue;
+                    case "smithy.api#noReplace":
+                        ValidationContext.Require(memberContainer is null && kind == "resource" &&
+                            shape.TryGetProperty("put", out _), traitPath, "document.trait_target",
+                            "Smithy noReplace requires a Resource with a put lifecycle operation.");
+                        continue;
+                    case "smithy.api#property":
+                        ValidationContext.Require(memberContainer == "structure", traitPath, "document.trait_target",
+                            "Smithy property requires a structure member.");
+                        ValidateResourceProperty(sourceId, shape, trait.Value, traitPath);
+                        continue;
+                    case "smithy.api#notProperty":
+                        ValidationContext.Require(memberContainer == "structure" && IsOperationPropertyStructure(sourceId, traitPath) ||
+                            memberContainer is null && traits.TryGetProperty("smithy.api#trait", out _),
+                            traitPath, "document.trait_target", "Smithy notProperty requires an operation member or a trait definition.");
+                        ValidationContext.Require(trait.Value.ValueKind == JsonValueKind.Object && !trait.Value.EnumerateObject().MoveNext(),
+                            traitPath, "document.trait_value", "Smithy notProperty requires an empty annotation object.");
+                        continue;
+                    case "smithy.api#nestedProperties":
+                        ValidationContext.Require(memberContainer == "structure" &&
+                            IsOperationPropertyStructure(sourceId, traitPath, topLevelOnly: true), traitPath,
+                            "document.trait_target", "Smithy nestedProperties requires a top-level operation member.");
+                        ValidationContext.Require(trait.Value.ValueKind == JsonValueKind.Object && !trait.Value.EnumerateObject().MoveNext(),
+                            traitPath, "document.trait_value", "Smithy nestedProperties requires an empty annotation object.");
+                        _ = NestedPropertyStructure(shape, collection: null, traitPath);
+                        continue;
                 }
                 if (shapes.TryGetProperty(trait.Name, out var definition))
                 {
@@ -1945,6 +2728,984 @@ public static partial class ApiOperationDocumentResolver
                 Visit(trait.Name, depth + 1, traitDefinition: true, sourceId: sourceId, referencePath: traitPath);
                 _traitNodes.Add((trait.Name, trait.Value, traitPath, memberContainer is null ? kind! : "member",
                     shape, memberName is null ? sourceId : sourceId + "$" + memberName));
+            }
+        }
+
+        internal void ValidateServiceBindings(string? operationId, JsonElement operation)
+        {
+            const string traitId = "smithy.api#paginated";
+            var paginated = TryTrait(operation, traitId, out var authored);
+            var requireCompleteClosure = operationId is null;
+            var checkedResources = requireCompleteClosure ? new HashSet<string>(StringComparer.Ordinal) : null;
+            foreach (var service in shapes.EnumerateObject())
+            {
+                budget.Work();
+                if (service.Value.GetProperty("type").GetString() != "service") { continue; }
+                if (requireCompleteClosure && TryTrait(service.Value, "smithy.api#mixin", out _)) { continue; }
+                var containsOperation = ContainsSingleBinding(service);
+                if (!paginated || !containsOperation) { continue; }
+                var path = "$/shapes/" + Escape(service.Name) + "/traits/" + Escape(traitId);
+                var inherited = default(JsonElement);
+                if (TryTrait(service.Value, traitId, out inherited))
+                {
+                    ValidatePagination(operation, "operation", inherited, path, authored);
+                }
+                foreach (var name in new[] { "inputToken", "outputToken" })
+                {
+                    budget.Work(path: path);
+                    ValidationContext.Require(authored.TryGetProperty(name, out _) ||
+                        inherited.ValueKind == JsonValueKind.Object && inherited.TryGetProperty(name, out _),
+                        path + "/" + name, "document.paginated",
+                        "A paginated Smithy operation bound to a service requires an input and output token.");
+                }
+            }
+            if (checkedResources is not null)
+            {
+                foreach (var resource in shapes.EnumerateObject())
+                {
+                    budget.Work();
+                    if (resource.Value.GetProperty("type").GetString() == "resource" &&
+                        !checkedResources.Contains(resource.Name) && !TryTrait(resource.Value, "smithy.api#mixin", out _))
+                    {
+                        _ = ContainsSingleBinding(resource, standaloneResource: true);
+                    }
+                }
+            }
+
+            bool ContainsSingleBinding(JsonProperty root, bool standaloneResource = false)
+            {
+                var owners = new Dictionary<string, string>(StringComparer.Ordinal);
+                var pending = new Stack<(string Id, JsonElement Shape, int Depth)>();
+                var operationOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+                var bindingPath = "$/shapes/" + Escape(root.Name);
+                pending.Push((root.Name, root.Value, 0));
+                while (pending.TryPop(out var container))
+                {
+                    if (requireCompleteClosure && container.Depth > Math.Min(Capabilities.MaxReferenceDepth, budget.Options.MaxDepth))
+                    {
+                        ValidationContext.Fail(DocumentValidationStatus.Indeterminate, SlotPath(container.Id, "resources"),
+                            "limit.reference_depth", "The Smithy service resource binding depth limit was exceeded.");
+                    }
+                    var isResource = standaloneResource || container.Id != root.Name;
+                    if (isResource) { checkedResources?.Add(container.Id); }
+                    foreach (var binding in container.Shape.EnumerateObject())
+                    {
+                        budget.Work();
+                        if (isResource && binding.Name is "put" or "create" or "read" or "update" or "delete" or "list")
+                        {
+                            CheckOperation(RequireTarget(binding.Value, "operation", container.Id,
+                                SlotPath(container.Id, binding.Name)), container.Id);
+                        }
+                        else if (binding.Name == "operations" || isResource && binding.Name == "collectionOperations")
+                        {
+                            foreach (var id in ReadBindings(binding, container.Id, "operation"))
+                            {
+                                CheckOperation(id, container.Id);
+                            }
+                        }
+                        else if (binding.Name == "resources")
+                        {
+                            foreach (var id in ReadBindings(binding, container.Id, "resource"))
+                            {
+                                if (owners.TryAdd(id, container.Id))
+                                {
+                                    if (!standaloneResource && shapes.TryGetProperty(id, out var resource))
+                                    {
+                                        pending.Push((id, resource, container.Depth + 1));
+                                    }
+                                }
+                                else
+                                {
+                                    ValidationContext.Require(owners[id] == container.Id, bindingPath, "document.service_binding",
+                                        "A Smithy Resource cannot be bound to multiple shapes within a Service.");
+                                }
+                            }
+                        }
+                    }
+                }
+                if (requireCompleteClosure && !standaloneResource)
+                {
+                    ValidateServiceClosureNames(root, owners.Keys.Concat(operationOwners.Keys));
+                }
+                return operationId is not null && operationOwners.ContainsKey(operationId);
+
+                void CheckOperation(string target, string owner)
+                {
+                    ValidationContext.Require(operationOwners.TryAdd(target, owner) || operationOwners[target] == owner,
+                        bindingPath, "document.service_binding",
+                        "A Smithy operation cannot be bound to multiple shapes within a Service.");
+                }
+
+                IEnumerable<string> ReadBindings(JsonProperty binding, string owner, string kind)
+                {
+                    var path = SlotPath(owner, binding.Name);
+                    ValidationContext.Require(binding.Value.ValueKind == JsonValueKind.Array, path, "document.service_binding",
+                        "A Smithy Service or Resource binding list must be an array.");
+                    var seen = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var reference in binding.Value.EnumerateArray())
+                    {
+                        var target = RequireTarget(reference, kind, owner, path);
+                        ValidationContext.Require(seen.Add(target), path, "document.service_binding",
+                            "A Smithy Service or Resource binding list cannot repeat a target.");
+                        yield return target;
+                    }
+                }
+
+                string RequireTarget(JsonElement reference, string kind, string owner, string path)
+                {
+                    var id = ReadSmithyTarget(reference);
+                    budget.Work(1L + (id?.Length ?? 0), path);
+                    ValidationContext.Require(id is not null && IsSmithyShapeId(id), path, "document.service_binding",
+                        "A Smithy Service or Resource binding must name an absolute shape ID.");
+                    if (requireCompleteClosure) { ValidateReferenceMembers(reference, path, allowTraits: false); }
+                    ValidationContext.Require((!shapes.TryGetProperty(id, out var supplied) || supplied.GetProperty("type").GetString() == kind) &&
+                        SmithyPreludeKind(id) is null, path, "document.service_binding",
+                        $"A Smithy {kind} binding targets the wrong shape kind.");
+                    if (requireCompleteClosure && supplied.ValueKind == JsonValueKind.Undefined)
+                    {
+                        ValidationContext.Fail(DocumentValidationStatus.Indeterminate, path, "dependency.unresolved",
+                            "The assembled Smithy AST does not supply a required Service or Resource binding target.");
+                    }
+                    if (requireCompleteClosure)
+                    {
+                        ValidatePrivateAccess(owner, id, supplied, path);
+                        ValidationContext.Require(!TryTrait(supplied, "smithy.api#mixin", out _), path,
+                            "smithy.mixin_reference", "A Smithy binding cannot target a mixin.");
+                    }
+                    return id;
+                }
+
+                static string SlotPath(string owner, string name) => "$/shapes/" + Escape(owner) + "/" + name;
+            }
+        }
+
+        private void ValidateServiceClosureNames(JsonProperty service, IEnumerable<string> bindings)
+        {
+            var servicePath = "$/shapes/" + Escape(service.Name);
+            var path = servicePath + "/rename";
+            var hasRenames = service.Value.TryGetProperty("rename", out var renames) &&
+                renames.ValueKind == JsonValueKind.Object;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var pending = new Queue<string>();
+            Add(service.Name);
+            foreach (var binding in bindings) { Add(binding); }
+            AddList(service.Value, "errors");
+            while (pending.TryDequeue(out var target))
+            {
+                budget.Work(path: path);
+                if (!shapes.TryGetProperty(target, out var shape)) { continue; }
+                switch (ReadSmithyKind(shape))
+                {
+                    case "operation":
+                        AddMember(shape, "input");
+                        AddMember(shape, "output");
+                        AddList(shape, "errors");
+                        break;
+                    case "resource":
+                        AddMap(shape, "identifiers");
+                        AddMap(shape, "properties");
+                        break;
+                    case "structure" or "union" or "enum" or "intEnum":
+                        AddMap(shape, "members");
+                        break;
+                    case "list":
+                        AddMember(shape, "member");
+                        break;
+                    case "map":
+                        AddMember(shape, "key");
+                        AddMember(shape, "value");
+                        break;
+                }
+            }
+            var unchangedNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var id in seen)
+            {
+                budget.Work(id.Length + 1L, path);
+                if (hasRenames && renames.TryGetProperty(id, out _)) { continue; }
+                if (!shapes.TryGetProperty(id, out _) && SmithyPreludeKind(id) is null) { continue; }
+                var name = id[(id.IndexOf('#') + 1)..];
+                ValidationContext.Require(unchangedNames.TryAdd(name, id) || Compatible(id, unchangedNames[name], allowList: true),
+                    servicePath, "document.service_shape_name",
+                    "Incompatible shapes in a Smithy service closure must have distinct names, ignoring case.");
+            }
+            if (!hasRenames) { return; }
+            var renamedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var rename in renames.EnumerateObject())
+            {
+                budget.Work(rename.Name.Length + 1L, path);
+                var entryPath = path + "/" + Escape(rename.Name);
+                ValidationContext.Require(seen.Contains(rename.Name), entryPath,
+                    "document.service_rename", "A Smithy service can only rename shapes in its closure.");
+                if (rename.Value.ValueKind == JsonValueKind.String)
+                {
+                    var name = rename.Value.GetString()!;
+                    budget.Work(name.Length + 1L, entryPath);
+                    ValidationContext.Require(!unchangedNames.ContainsKey(name) && renamedNames.Add(name), entryPath,
+                        "document.service_shape_name", "A renamed shape must have a distinct name within its service, ignoring case.");
+                }
+            }
+
+            bool Compatible(string left, string right, bool allowList)
+            {
+                budget.Work(1L + left.Length + right.Length, servicePath);
+                shapes.TryGetProperty(left, out var a);
+                shapes.TryGetProperty(right, out var b);
+                var kind = ReadSmithyKind(a) ?? SmithyPreludeKind(left);
+                if (kind != (ReadSmithyKind(b) ?? SmithyPreludeKind(right))) { return false; }
+                if (kind is "blob" or "boolean" or "document" or "string" or "byte" or "short" or "integer" or "long" or
+                    "float" or "double" or "bigInteger" or "bigDecimal" or "timestamp")
+                {
+                    var implicitA = IsSmithyPrimitivePrelude(left) &&
+                        (a.ValueKind == JsonValueKind.Undefined || !TryDefault(a, out _));
+                    var implicitB = IsSmithyPrimitivePrelude(right) &&
+                        (b.ValueKind == JsonValueKind.Undefined || !TryDefault(b, out _));
+                    if (implicitA != implicitB)
+                    {
+                        var implicitShape = implicitA ? a : b;
+                        var explicitTraits = TraitsOf(implicitA ? b : a);
+                        if (explicitTraits.ValueKind != JsonValueKind.Object ||
+                            !explicitTraits.TryGetProperty("smithy.api#default", out var value) ||
+                            !MatchesPrimitiveDefault(kind, value, servicePath)) { return false; }
+                        var implicitTraits = TraitsOf(implicitShape);
+                        var count = 0;
+                        foreach (var trait in explicitTraits.EnumerateObject())
+                        {
+                            budget.Work(trait.Name.Length + 1L, servicePath);
+                            if (trait.NameEquals("smithy.api#default")) { continue; }
+                            if (implicitTraits.ValueKind != JsonValueKind.Object ||
+                                !implicitTraits.TryGetProperty(trait.Name, out var other) ||
+                                !SchemaJson.Equal(trait.Value, other, budget)) { return false; }
+                            count++;
+                        }
+                        if (implicitTraits.ValueKind == JsonValueKind.Object)
+                        {
+                            foreach (var _ in implicitTraits.EnumerateObject()) { budget.Work(path: servicePath); count--; }
+                        }
+                        return count == 0;
+                    }
+                    return EqualTraits(a, b);
+                }
+                return allowList && kind == "list" && EqualTraits(a, b) &&
+                    a.TryGetProperty("member", out var aMember) && b.TryGetProperty("member", out var bMember) &&
+                    EqualTraits(aMember, bMember) && ReadSmithyTarget(aMember) is { } aTarget &&
+                    ReadSmithyTarget(bMember) is { } bTarget && Compatible(aTarget, bTarget, allowList: false);
+            }
+            bool EqualTraits(JsonElement left, JsonElement right)
+            {
+                var a = TraitsOf(left);
+                var b = TraitsOf(right);
+                var emptyA = a.ValueKind == JsonValueKind.Undefined ||
+                    a.ValueKind == JsonValueKind.Object && !a.EnumerateObject().MoveNext();
+                var emptyB = b.ValueKind == JsonValueKind.Undefined ||
+                    b.ValueKind == JsonValueKind.Object && !b.EnumerateObject().MoveNext();
+                return emptyA || emptyB ? emptyA && emptyB : SchemaJson.Equal(a, b, budget);
+            }
+            static JsonElement TraitsOf(JsonElement shape) =>
+                shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("traits", out var traits) ? traits : default;
+
+            void Add(string id)
+            {
+                budget.Work(id.Length + 1L, path);
+                if (seen.Add(id)) { pending.Enqueue(id); }
+            }
+            void AddReference(JsonElement reference)
+            {
+                budget.Work(path: path);
+                if (ReadSmithyTarget(reference) is { } id) { Add(id); }
+            }
+            void AddMember(JsonElement shape, string member)
+            {
+                if (shape.TryGetProperty(member, out var reference)) { AddReference(reference); }
+            }
+            void AddList(JsonElement shape, string member)
+            {
+                if (!shape.TryGetProperty(member, out var list) || list.ValueKind != JsonValueKind.Array) { return; }
+                foreach (var reference in list.EnumerateArray()) { AddReference(reference); }
+            }
+            void AddMap(JsonElement shape, string member)
+            {
+                if (!shape.TryGetProperty(member, out var map) || map.ValueKind != JsonValueKind.Object) { return; }
+                foreach (var entry in map.EnumerateObject()) { AddReference(entry.Value); }
+            }
+        }
+
+        private static void ValidatePrivateAccess(string owner, string target, JsonElement shape, string path)
+        {
+            if (TryTrait(shape, "smithy.api#private", out _))
+            {
+                ValidationContext.Require(owner.AsSpan(0, owner.IndexOf('#')).SequenceEqual(target.AsSpan(0, target.IndexOf('#'))),
+                    path, "document.private_access", "A private Smithy shape can only be referenced from its own namespace.");
+            }
+        }
+
+        private void ValidatePagination(JsonElement operation, string kind, JsonElement trait, string path,
+            JsonElement overrides = default)
+        {
+            const string code = "document.paginated";
+            ValidationContext.Require(trait.ValueKind == JsonValueKind.Object, path, code, "Smithy pagination settings must be an object.");
+            foreach (var setting in trait.EnumerateObject())
+            {
+                var fieldPath = path + "/" + Escape(setting.Name);
+                budget.Work(1L + setting.Name.Length, fieldPath);
+                var input = setting.Name is "inputToken" or "pageSize";
+                ValidationContext.Require((input || setting.Name is "outputToken" or "items") &&
+                    setting.Value.ValueKind == JsonValueKind.String, fieldPath, code,
+                    "A Smithy pagination setting must name a supported member or path.");
+                var text = setting.Value.GetString()!;
+                budget.Work(1L + text.Length, fieldPath);
+                var names = text.Split('.');
+                ValidationContext.Require((!input || names.Length == 1) &&
+                    names.All(static name => !name.Contains('#') && IsSmithyShapeId("example#" + name)),
+                    fieldPath, code, "A Smithy pagination member path must use nonempty identifiers; input names cannot be nested.");
+                if (kind == "service" || overrides.ValueKind == JsonValueKind.Object &&
+                    overrides.TryGetProperty(setting.Name, out _)) { continue; }
+                var slot = input ? "input" : "output";
+                var target = operation.TryGetProperty(slot, out var reference) ? ReadSmithyTarget(reference) : null;
+                JsonElement member = default;
+                foreach (var name in names)
+                {
+                    budget.Work(1L + name.Length, fieldPath);
+                    ValidationContext.Require(target is not null && shapes.TryGetProperty(target, out var structure) &&
+                        structure.GetProperty("type").GetString() == "structure" &&
+                        structure.TryGetProperty("members", out var members) && members.ValueKind == JsonValueKind.Object &&
+                        members.TryGetProperty(name, out member), fieldPath, code,
+                        "A Smithy pagination path must resolve through structure members.");
+                    target = ReadSmithyTarget(member);
+                }
+                ValidationContext.Require(target is not null, fieldPath, code, "A Smithy pagination member requires a target shape.");
+                var targetKind = shapes.TryGetProperty(target, out var supplied) ? supplied.GetProperty("type").GetString() : SmithyPreludeKind(target);
+                var validTarget = setting.Name switch
+                {
+                    "items" => targetKind is "list" or "map",
+                    "pageSize" => targetKind is "byte" or "short" or "integer" or "long",
+                    _ => targetKind is "string" or "map"
+                };
+                ValidationContext.Require(validTarget, fieldPath, code, "The Smithy pagination member targets an incompatible shape.");
+                ValidationContext.Require(setting.Name != "inputToken" || !TryTrait(member, "smithy.api#required", out _),
+                    fieldPath, code, "A Smithy pagination input token cannot be required.");
+            }
+        }
+
+        private void ValidateLifecycleAssociation(JsonElement operation, string trait, JsonElement value, string path)
+        {
+            const string code = "document.resource_association";
+            ValidationContext.Require(value.ValueKind == JsonValueKind.Array, path, code,
+                "A Smithy lifecycle association must be a list of Resource bindings.");
+            var index = 0;
+            foreach (var binding in value.EnumerateArray())
+            {
+                ValidateLifecycleAssociationBinding(operation, trait, binding, path + "/" + index++);
+            }
+        }
+
+        private void ValidateLifecycleAssociationBinding(JsonElement operation, string trait, JsonElement binding, string bindingPath,
+            HashSet<string>? locatedProperties = null)
+        {
+            const string code = "document.resource_association";
+            var deletion = trait == "smithy.api#deletesResources";
+            budget.Work(path: bindingPath);
+            JsonElement reference = default;
+            ValidationContext.Require(binding.ValueKind == JsonValueKind.Object &&
+                binding.TryGetProperty("resource", out reference) && reference.ValueKind == JsonValueKind.String &&
+                IsSmithyShapeId(reference.GetString()!), bindingPath + "/resource", code,
+                "A Smithy lifecycle association must name an absolute Resource shape ID.");
+            var id = reference.GetString()!;
+            budget.Work(1L + id.Length, bindingPath);
+            if (!shapes.TryGetProperty(id, out var resource) && SmithyPreludeKind(id) is null)
+            {
+                ValidationContext.Fail(DocumentValidationStatus.Indeterminate, bindingPath + "/resource",
+                    "dependency.unresolved", "The Smithy lifecycle association Resource is not supplied.");
+            }
+            ValidationContext.Require(ReadSmithyKind(resource) == "resource", bindingPath + "/resource", code,
+                "A Smithy lifecycle association must target a Resource.");
+            if (locatedProperties is null && resource.TryGetProperty("properties", out var propertyDeclarations) &&
+                propertyDeclarations.ValueKind == JsonValueKind.Object && propertyDeclarations.EnumerateObject().MoveNext())
+            {
+                _modeledOperationResources.TryAdd(id, resource);
+            }
+            foreach (var field in binding.EnumerateObject())
+            {
+                budget.Work(1L + field.Name.Length, bindingPath);
+                var fieldPath = bindingPath + "/" + Escape(field.Name);
+                switch (field.Name)
+                {
+                    case "resource":
+                        break;
+                    case "identifiersFrom":
+                    case "propertiesFrom" when !deletion:
+                        RequireLocator(field.Value, fieldPath);
+                        var memberKind = field.Name == "identifiersFrom" ? "identifiers" : "properties";
+                        ValidateInferredLifecycleBindings(operation, binding, resource, memberKind,
+                            LifecycleAssociationSide(memberKind, trait), field.Value.GetString()!, fieldPath, locatedProperties);
+                        break;
+                    case "identifiers":
+                    case "properties" when !deletion:
+                        ValidationContext.Require(field.Value.ValueKind == JsonValueKind.Object, fieldPath, code,
+                            "Smithy lifecycle association member bindings must be a map.");
+                        List<string>? identifierProjection = null;
+                        foreach (var member in field.Value.EnumerateObject())
+                        {
+                            var memberPath = fieldPath + "/" + Escape(member.Name);
+                            budget.Work(1L + member.Name.Length, memberPath);
+                            JsonElement declaration = default;
+                            ValidationContext.Require(resource.TryGetProperty(field.Name, out var declarations) &&
+                                declarations.ValueKind == JsonValueKind.Object && declarations.TryGetProperty(member.Name, out declaration), memberPath, code,
+                                "The Smithy lifecycle association names an undeclared Resource member.");
+                            JsonElement locator = default;
+                            ValidationContext.Require(member.Value.ValueKind == JsonValueKind.Object &&
+                                member.Value.TryGetProperty("path", out locator) && member.Value.EnumerateObject().Count() == 1,
+                                memberPath, code, "A Smithy Resource member binding must contain only a path.");
+                            RequireLocator(locator, memberPath + "/path");
+                            var locatorPath = memberPath + "/path";
+                            List<string>? projection = field.Name == "identifiers" ? [] : null;
+                            var target = ResolveLifecycleLocator(operation, LifecycleAssociationSide(field.Name, trait),
+                                locator.GetString()!, locatorPath, projection: projection);
+                            var expected = UnwrapLifecycleList(ReadSmithyTarget(declaration)!, locatorPath);
+                            ValidationContext.Require(target == expected, locatorPath, code,
+                                "The Smithy lifecycle association locator must resolve to the Resource member's base shape.");
+                            if (projection is { Count: > 0 })
+                            {
+                                budget.Work(projection.Count, locatorPath);
+                                ValidationContext.Require(identifierProjection is null ||
+                                    identifierProjection.SequenceEqual(projection, StringComparer.Ordinal), locatorPath, code,
+                                    "Composite Smithy Resource identifiers project through different lists and have ambiguous cardinality.");
+                                identifierProjection ??= projection;
+                            }
+                            if (field.Name == "properties") { locatedProperties?.Add(member.Name); }
+                        }
+                        break;
+                    default:
+                        ValidationContext.Fail(DocumentValidationStatus.Invalid, fieldPath, code,
+                            "The Smithy lifecycle association contains an unexpected field.");
+                        break;
+                }
+            }
+
+            void RequireLocator(JsonElement locator, string locatorPath)
+            {
+                ValidationContext.Require(locator.ValueKind == JsonValueKind.String && locator.GetString()!.Length != 0,
+                    locatorPath, code, "A Smithy lifecycle association locator must be a nonempty string.");
+                budget.Work(locator.GetString()!.Length, locatorPath);
+            }
+        }
+
+        private static string LifecycleAssociationSide(string memberKind, string trait) =>
+            (memberKind, trait) is ("identifiers", "smithy.api#createsResources") or ("properties", "smithy.api#readsResources")
+                ? "output" : "input";
+
+        private void ValidateInferredLifecycleBindings(JsonElement operation, JsonElement binding, JsonElement resource,
+            string memberKind, string side, string locator, string path, HashSet<string>? locatedProperties)
+        {
+            const string code = "document.resource_association";
+            var id = ResolveLifecycleLocator(operation, side, locator, path, infer: true);
+            _associationStructures.Add(id);
+            var structure = ReadLifecycleLocatorShape(id, path);
+            _ = resource.TryGetProperty("identifiers", out var identifiers);
+            _ = resource.TryGetProperty("properties", out var properties);
+            _ = binding.TryGetProperty(memberKind, out var overrides);
+            var matched = false;
+            var boundIds = new HashSet<string>(StringComparer.Ordinal);
+            var boundProperties = new HashSet<string>(StringComparer.Ordinal);
+            if (structure.TryGetProperty("members", out var members) && members.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var member in members.EnumerateObject())
+                {
+                    budget.Work(1L + member.Name.Length, path);
+                    if (TryTrait(member.Value, "smithy.api#notProperty", out _)) { continue; }
+                    var renamedId = TryTrait(member.Value, "smithy.api#resourceIdentifier", out var identifierTrait);
+                    var renamedProperty = TryTrait(member.Value, "smithy.api#property", out var propertyTrait);
+                    ValidationContext.Require(!renamedId || identifierTrait.ValueKind == JsonValueKind.String, path, code,
+                        "A Smithy lifecycle association identifier alias must be a string.");
+                    var identifierName = renamedId ? identifierTrait.GetString()! : member.Name;
+                    var propertyName = renamedProperty ? ReadResourcePropertyName(propertyTrait, path) : member.Name;
+                    var exempt = IsExemptFromPropertyBinding(member.Value, path);
+                    var kind = "identifiers";
+                    var name = identifierName;
+                    if (!renamedProperty && Find(identifiers, identifierName, out var declaration))
+                    {
+                        ValidationContext.Require(boundIds.Add(name), path, code, "Multiple members infer the same Smithy Resource identifier.");
+                    }
+                    else if (!exempt && Find(properties, propertyName, out declaration))
+                    {
+                        kind = "properties";
+                        name = propertyName;
+                        ValidationContext.Require(boundProperties.Add(name), path, code, "Multiple members infer the same Smithy Resource property.");
+                    }
+                    else
+                    {
+                        ValidationContext.Require(exempt && !renamedId, path, code,
+                            $"The inferred Smithy member '{member.Name}' binds neither a Resource identifier nor a property.");
+                        continue;
+                    }
+                    matched |= kind == memberKind;
+                    if (kind == memberKind && Find(overrides, name, out _)) { continue; }
+                    var target = ReadSmithyTarget(member.Value);
+                    var expected = ReadSmithyTarget(declaration);
+                    ValidationContext.Require(target is not null && expected is not null &&
+                        UnwrapLifecycleList(target, path) == UnwrapLifecycleList(expected, path), path, code,
+                        $"The inferred Smithy member '{member.Name}' must match the declared Resource member's base shape.");
+                    if (kind == "properties" && memberKind == kind) { locatedProperties?.Add(name); }
+                }
+            }
+            ValidationContext.Require(matched, path, code, $"The Smithy lifecycle locator does not infer any Resource {memberKind}.");
+
+            static bool Find(JsonElement map, string name, out JsonElement value)
+            {
+                value = default;
+                return map.ValueKind == JsonValueKind.Object && map.TryGetProperty(name, out value);
+            }
+        }
+
+        private string ResolveLifecycleLocator(JsonElement operation, string side, string locator, string path, bool infer = false,
+            List<string>? projection = null)
+        {
+            const string code = "document.resource_association";
+            var target = operation.TryGetProperty(side, out var reference) ? ReadSmithyTarget(reference) : null;
+            ValidationContext.Require(target is not null && target != "smithy.api#Unit", path, code,
+                $"A Smithy lifecycle association locator requires an operation {side} structure.");
+            var position = 0;
+            var accessedMember = false;
+            SkipSpace();
+            ReadSegment();
+            while (position < locator.Length)
+            {
+                budget.Work(path: path);
+                if (locator[position] == '[')
+                {
+                    position++;
+                    SkipSpace();
+                    var wildcard = position < locator.Length && locator[position] == '*';
+                    if (wildcard)
+                    {
+                        position++;
+                        SkipSpace();
+                    }
+                    ValidationContext.Require(position < locator.Length && locator[position++] == ']', path, code,
+                        "A Smithy lifecycle locator supports only list wildcard or flatten brackets.");
+                    var list = ReadLifecycleLocatorShape(target!, path);
+                    JsonElement item = default;
+                    ValidationContext.Require(ReadSmithyKind(list) == "list" && list.TryGetProperty("member", out item) &&
+                        ReadSmithyTarget(item) is not null, path, code, "A Smithy lifecycle locator projection requires a list.");
+                    projection?.Add(target!);
+                    target = ReadSmithyTarget(item);
+                    if (!wildcard)
+                    {
+                        var nested = ReadLifecycleLocatorShape(target!, path);
+                        if (ReadSmithyKind(nested) == "list")
+                        {
+                            target = nested.TryGetProperty("member", out var nestedItem) ? ReadSmithyTarget(nestedItem) : null;
+                            ValidationContext.Require(target is not null, path, code, "A flattened Smithy list requires a member target.");
+                        }
+                    }
+                    SkipSpace();
+                }
+                else
+                {
+                    ValidationContext.Require(locator[position++] == '.', path, code,
+                        "The Smithy lifecycle locator is outside the supported structural JMESPath subset.");
+                    SkipSpace();
+                    ValidationContext.Require(position < locator.Length && locator[position] != '[', path, code,
+                        "A Smithy lifecycle locator requires a member after a dot.");
+                    ReadSegment();
+                }
+            }
+            if (!infer) { return UnwrapLifecycleList(target!, path, projection); }
+            ValidationContext.Require(accessedMember && ReadSmithyKind(ReadLifecycleLocatorShape(target!, path)) == "structure",
+                path, code, "A Smithy inferred lifecycle locator must resolve to a nested structure or projection of structures.");
+            return target!;
+
+            void SkipSpace()
+            {
+                while (position < locator.Length && locator[position] is ' ' or '\t' or '\r' or '\n') { position++; }
+            }
+
+            void ReadSegment()
+            {
+                if (position < locator.Length && locator[position] == '@')
+                {
+                    position++;
+                    SkipSpace();
+                    return;
+                }
+                if (position < locator.Length && locator[position] == '[') { return; }
+                var start = position;
+                string member;
+                if (position < locator.Length && locator[position] == '"')
+                {
+                    position++;
+                    while (position < locator.Length && locator[position] != '"')
+                    {
+                        if (locator[position++] == '\\' && position < locator.Length) { position++; }
+                    }
+                    ValidationContext.Require(position < locator.Length, path, code, "A Smithy lifecycle locator has an unclosed quoted member.");
+                    position++;
+                    try
+                    {
+                        using var quoted = JsonDocument.Parse(locator.AsMemory(start, position - start));
+                        member = quoted.RootElement.GetString()!;
+                    }
+                    catch (JsonException)
+                    {
+                        ValidationContext.Fail(DocumentValidationStatus.Invalid, path, code, "A Smithy lifecycle locator has an invalid quoted member.");
+                        throw;
+                    }
+                }
+                else
+                {
+                    ValidationContext.Require(position < locator.Length && IsNameStart(locator[position]), path, code,
+                        "A Smithy lifecycle locator requires a structural member name or the current node.");
+                    while (++position < locator.Length && (IsNameStart(locator[position]) || locator[position] is >= '0' and <= '9')) { }
+                    member = locator[start..position];
+                }
+                var structure = ReadLifecycleLocatorShape(target!, path);
+                JsonElement field = default;
+                ValidationContext.Require(ReadSmithyKind(structure) == "structure" && structure.TryGetProperty("members", out var members) &&
+                    members.ValueKind == JsonValueKind.Object && members.TryGetProperty(member, out field) &&
+                    ReadSmithyTarget(field) is not null, path, code, "The Smithy lifecycle locator does not resolve through structure members.");
+                target = ReadSmithyTarget(field);
+                accessedMember = true;
+                SkipSpace();
+            }
+
+            static bool IsNameStart(char c) => c is '_' or (>= 'a' and <= 'z') or (>= 'A' and <= 'Z');
+        }
+
+        private string UnwrapLifecycleList(string target, string path, List<string>? projection = null)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            while (true)
+            {
+                var shape = ReadLifecycleLocatorShape(target, path);
+                if (ReadSmithyKind(shape) != "list") { return target; }
+                var next = shape.TryGetProperty("member", out var member) ? ReadSmithyTarget(member) : null;
+                ValidationContext.Require(next is not null && seen.Add(target), path, "document.resource_association",
+                    "A Smithy lifecycle locator requires an acyclic list chain with a member target.");
+                projection?.Add(target);
+                target = next;
+            }
+        }
+
+        private JsonElement ReadLifecycleLocatorShape(string target, string path)
+        {
+            budget.Work(1L + target.Length, path);
+            if (shapes.TryGetProperty(target, out var shape)) { return shape; }
+            if (SmithyPreludeKind(target) is not null) { return default; }
+            ValidationContext.Fail(DocumentValidationStatus.Indeterminate, path, "dependency.unresolved",
+                "A shape required to evaluate the Smithy lifecycle locator is not supplied.");
+            return default;
+        }
+
+        private static string? ReadSmithyTarget(JsonElement reference) =>
+            reference.ValueKind == JsonValueKind.Object && reference.TryGetProperty("target", out var target) &&
+            target.ValueKind == JsonValueKind.String ? target.GetString() : null;
+
+        private void ValidateResourceIdentifier(string structureId, string memberName, JsonElement member, JsonElement value, string path)
+        {
+            const string code = "document.resource_identifier";
+            ValidationContext.Require(value.ValueKind == JsonValueKind.String && value.GetString()!.Length != 0,
+                path, code, "A Smithy resourceIdentifier must name an identifier.");
+            var identifier = value.GetString()!;
+            budget.Work(1L + identifier.Length + memberName.Length, path);
+            var key = (structureId, identifier);
+            ValidationContext.Require(_explicitResourceIdentifiers.TryAdd(key, memberName) ||
+                _explicitResourceIdentifiers[key] == memberName, path, code,
+                "Two Smithy structure members cannot explicitly bind the same Resource identifier.");
+            var target = ReadSmithyTarget(member);
+            var suppliedKind = target is not null && shapes.TryGetProperty(target, out var supplied) ? ReadSmithyKind(supplied) : null;
+            ValidationContext.Require(target is not null && (suppliedKind ?? SmithyPreludeKind(target)) == "string",
+                path, code, "A Smithy resourceIdentifier member must target a string shape.");
+            _resourcesByOperationStructure ??= IndexBoundStructures(path);
+            if (!_resourcesByOperationStructure.ContainsKey(structureId) && _associationStructures.Contains(structureId)) { return; }
+            ValidationContext.Require(_resourcesByOperationStructure.TryGetValue(structureId, out var resources), path, code,
+                "A Smithy resourceIdentifier requires a structure used by a resource-bound operation.");
+            foreach (var resource in resources)
+            {
+                budget.Work(path: path);
+                JsonElement boundIdentifier = default;
+                ValidationContext.Require(resource.TryGetProperty("identifiers", out var ids) &&
+                    ids.ValueKind == JsonValueKind.Object && ids.TryGetProperty(identifier, out boundIdentifier),
+                    path, code, "The referenced identifier is not declared by the bound Smithy resource.");
+                ValidationContext.Require(ReadSmithyTarget(boundIdentifier) == target, path, code,
+                    "The Smithy resourceIdentifier member must target the same shape as the bound Resource identifier.");
+            }
+        }
+
+        private bool IsOperationPropertyStructure(string structureId, string path, bool topLevelOnly = false)
+        {
+            if (_propertyExemptionStructures is not null)
+            {
+                return (topLevelOnly ? _operationTopLevelStructures! : _propertyExemptionStructures).Contains(structureId);
+            }
+            var targets = new HashSet<string>(StringComparer.Ordinal);
+            var topLevel = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in shapes.EnumerateObject())
+            {
+                budget.Work(path: path);
+                if (ReadSmithyKind(entry.Value) != "operation") { continue; }
+                foreach (var side in new[] { "input", "output" })
+                {
+                    if (!entry.Value.TryGetProperty(side, out var reference) || ReadSmithyTarget(reference) is not { } target ||
+                        !topLevel.Add(target) || !shapes.TryGetProperty(target, out var structure) ||
+                        !structure.TryGetProperty("members", out var members) || members.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+                    targets.Add(target);
+                    foreach (var member in members.EnumerateObject())
+                    {
+                        budget.Work(path: path);
+                        if (ReadCollectionElementStructure(member.Value) is { } elementId)
+                        {
+                            targets.Add(elementId);
+                        }
+                    }
+                }
+            }
+            _propertyExemptionStructures = targets;
+            _operationTopLevelStructures = topLevel;
+            return (topLevelOnly ? topLevel : targets).Contains(structureId);
+        }
+
+        private string ReadResourcePropertyName(JsonElement value, string path)
+        {
+            const string code = "document.resource_property";
+            JsonElement name = default;
+            ValidationContext.Require(value.ValueKind == JsonValueKind.Object &&
+                value.TryGetProperty("name", out name) && name.ValueKind == JsonValueKind.String &&
+                name.GetString()!.Length != 0, path, code, "A Smithy property trait requires a property name.");
+            foreach (var field in value.EnumerateObject())
+            {
+                budget.Work(path: path);
+                ValidationContext.Require(field.Name == "name", path, code, "A Smithy property trait has an unknown member.");
+            }
+            return name.GetString()!;
+        }
+
+        private void ValidateResourceProperty(string structureId, JsonElement member, JsonElement value, string path)
+        {
+            const string code = "document.resource_property";
+            var property = ReadResourcePropertyName(value, path);
+            var target = ReadSmithyTarget(member);
+            budget.Work(1L + property.Length + (target?.Length ?? 0), path);
+            _resourcesByOperationStructure ??= IndexBoundStructures(path);
+            if (!_resourcesByOperationStructure.ContainsKey(structureId) &&
+                (_inferredCollectionStructures.Contains(structureId) || _associationStructures.Contains(structureId))) { return; }
+            ValidationContext.Require(_resourcesByOperationStructure.TryGetValue(structureId, out var resources), path, code,
+                "A Smithy property trait requires a Resource-bound operation member or an explicit collection element member.");
+            foreach (var resource in resources)
+            {
+                budget.Work(path: path);
+                JsonElement bound = default;
+                ValidationContext.Require(resource.TryGetProperty("properties", out var properties) &&
+                    properties.ValueKind == JsonValueKind.Object && properties.TryGetProperty(property, out bound),
+                    path, code, "The referenced property is not declared by the bound Smithy Resource.");
+                ValidationContext.Require(target is not null && ReadSmithyTarget(bound) == target, path, code,
+                    "A Smithy property member must target the same shape as the bound Resource property.");
+            }
+        }
+
+        private Dictionary<string, List<JsonElement>> IndexBoundStructures(string path)
+        {
+            var index = new Dictionary<string, List<JsonElement>>(StringComparer.Ordinal);
+            foreach (var entry in shapes.EnumerateObject())
+            {
+                budget.Work(path: path);
+                var resource = entry.Value;
+                if (ReadSmithyKind(resource) != "resource") { continue; }
+                var structures = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in resource.EnumerateObject())
+                {
+                    budget.Work(path: path);
+                    if (property.Name is "create" or "put" or "read" or "update" or "delete" or "list")
+                    {
+                        AddOperation(property.Value, property.Name is "list" or "create", property.Name == "list");
+                    }
+                    else if (property.Name is "operations" or "collectionOperations" && property.Value.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var operation in property.Value.EnumerateArray())
+                        {
+                            AddOperation(operation, property.Name == "collectionOperations");
+                        }
+                    }
+                }
+                foreach (var bound in structures)
+                {
+                    budget.Work(path: path);
+                    if (!index.TryGetValue(bound, out var values)) { index.Add(bound, values = []); }
+                    values.Add(resource);
+                }
+                void AddOperation(JsonElement reference, bool collection, bool listLifecycle = false)
+                {
+                    budget.Work(path: path);
+                    if (ReadSmithyTarget(reference) is not { } id || !shapes.TryGetProperty(id, out var operation) ||
+                        ReadSmithyKind(operation) != "operation") { return; }
+                    foreach (var side in new[] { "input", "output" })
+                    {
+                        if (operation.TryGetProperty(side, out var shapeReference) && ReadSmithyTarget(shapeReference) is { } bound)
+                        {
+                            budget.Work(1L + bound.Length, path);
+                            structures.Add(bound);
+                            if (!collection || !shapes.TryGetProperty(bound, out var wrapper) ||
+                                !wrapper.TryGetProperty("members", out var members) || members.ValueKind != JsonValueKind.Object)
+                            {
+                                continue;
+                            }
+                            foreach (var member in members.EnumerateObject())
+                            {
+                                budget.Work(path: path);
+                                if (TryTrait(member.Value, "smithy.api#nestedProperties", out _) &&
+                                    ReadCollectionElementStructure(member.Value) is { } elementId)
+                                {
+                                    budget.Work(1L + elementId.Length, path);
+                                    structures.Add(elementId);
+                                }
+                                if (listLifecycle && side == "output" && InferCollectionElementStructure(members, path, out _) is { } inferred)
+                                {
+                                    _inferredCollectionStructures.Add(inferred);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return index;
+        }
+
+        private string? ReadCollectionElementStructure(JsonElement member) =>
+            ReadSmithyTarget(member) is { } listId && shapes.TryGetProperty(listId, out var list) &&
+            ReadSmithyKind(list) == "list" && list.TryGetProperty("member", out var item) &&
+            ReadSmithyTarget(item) is { } elementId && shapes.TryGetProperty(elementId, out var element) &&
+            ReadSmithyKind(element) == "structure" ? elementId : null;
+
+        private string? InferCollectionElementStructure(JsonElement members, string path, out bool complete)
+        {
+            complete = true;
+            string? found = null;
+            foreach (var member in members.EnumerateObject())
+            {
+                budget.Work(path: path);
+                if (TryTrait(member.Value, "smithy.api#nestedProperties", out _)) { return null; }
+                var targetId = ReadSmithyTarget(member.Value);
+                if (targetId is null ||
+                    (!shapes.TryGetProperty(targetId, out var definition) && SmithyPreludeKind(targetId) is null) ||
+                    (ReadSmithyKind(definition) == "list" &&
+                     (!definition.TryGetProperty("member", out var item) || ReadSmithyTarget(item) is not { } itemId ||
+                      !shapes.TryGetProperty(itemId, out _) && SmithyPreludeKind(itemId) is null)))
+                {
+                    complete = false;
+                    continue;
+                }
+                if (ReadCollectionElementStructure(member.Value) is not { } target) { continue; }
+                if (found is not null)
+                {
+                    complete = true;
+                    return null;
+                }
+                found = target;
+            }
+            return complete ? found : null;
+        }
+
+        private static string? ReadSmithyKind(JsonElement shape) =>
+            shape.ValueKind == JsonValueKind.Object && shape.TryGetProperty("type", out var kind) &&
+            kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
+
+        private void ValidateDesignReferences(JsonElement shape, string kind, JsonElement value, string path)
+        {
+            const string code = "document.references";
+            ValidationContext.Require(value.ValueKind == JsonValueKind.Array, path, code, "Smithy references must be an array.");
+            foreach (var item in value.EnumerateArray())
+            {
+                budget.Work(path: path);
+                ValidationContext.Require(item.ValueKind == JsonValueKind.Object, path, code, "A Smithy reference must be an object.");
+                foreach (var property in item.EnumerateObject())
+                {
+                    budget.Work(path: path);
+                    ValidationContext.Require(property.Name is "resource" or "service" or "ids" or "rel", path, code,
+                        "A Smithy reference has an unknown member.");
+                }
+                ValidationContext.Require(item.TryGetProperty("resource", out var resource), path, code,
+                    "A Smithy reference requires a resource shape ID.");
+                var resourceShape = ReadTarget(resource, "resource");
+                if (item.TryGetProperty("service", out var service)) { _ = ReadTarget(service, "service"); }
+                if (item.TryGetProperty("rel", out var relation))
+                {
+                    ValidationContext.Require(relation.ValueKind == JsonValueKind.String, path, code, "A Smithy reference rel must be a string.");
+                }
+                var identifiers = resourceShape.ValueKind == JsonValueKind.Object &&
+                    resourceShape.TryGetProperty("identifiers", out var declared) ? declared : default;
+                var hasResource = resourceShape.ValueKind == JsonValueKind.Object;
+                ValidationContext.Require(identifiers.ValueKind is JsonValueKind.Undefined or JsonValueKind.Object, path, code,
+                    "The referenced Smithy resource identifiers must be a map.");
+                var ids = new HashSet<string>(StringComparer.Ordinal);
+                if (identifiers.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var identifier in identifiers.EnumerateObject())
+                    {
+                        budget.Work(1L + identifier.Name.Length, path);
+                        ids.Add(identifier.Name);
+                    }
+                }
+                if (item.TryGetProperty("ids", out var mappings))
+                {
+                    ValidationContext.Require(kind == "structure" && mappings.ValueKind == JsonValueKind.Object, path, code,
+                        "A Smithy reference ids map is allowed only on structures.");
+                    var count = 0;
+                    foreach (var mapping in mappings.EnumerateObject())
+                    {
+                        budget.Work(path: path);
+                        ValidationContext.Require(mapping.Value.ValueKind == JsonValueKind.String &&
+                            (!hasResource || ids.Contains(mapping.Name)),
+                            path, code, "A Smithy reference mapping must name a resource identifier and a structure member.");
+                        CheckMember(mapping.Value.GetString()!);
+                        count++;
+                    }
+                    ValidationContext.Require(!hasResource || count == ids.Count, path, code, "A Smithy reference must map each resource identifier.");
+                }
+                else if (hasResource)
+                {
+                    if (kind == "string")
+                    {
+                        ValidationContext.Require(ids.Count == 1,
+                            path, code, "A Smithy string reference requires a resource with one identifier.");
+                    }
+                    else
+                    {
+                        foreach (var identifier in ids) { CheckMember(identifier); }
+                    }
+                }
+            }
+
+            JsonElement ReadTarget(JsonElement target, string expectedKind)
+            {
+                ValidationContext.Require(target.ValueKind == JsonValueKind.String, path, code, "A Smithy reference requires an absolute shape ID.");
+                var id = target.GetString()!;
+                budget.Work(1L + id.Length, path);
+                ValidationContext.Require(IsSmithyShapeId(id), path, code, "A Smithy reference requires an absolute shape ID.");
+                if (!shapes.TryGetProperty(id, out var supplied))
+                {
+                    ValidationContext.Require(SmithyPreludeKind(id) is null, path, code, "The referenced Smithy shape has the wrong type.");
+                    return default;
+                }
+                ValidationContext.Require(supplied.ValueKind == JsonValueKind.Object && supplied.TryGetProperty("type", out var type) &&
+                    type.ValueKind == JsonValueKind.String && type.GetString() == expectedKind,
+                    path, code, "The referenced Smithy shape has the wrong type.");
+                return supplied;
+            }
+
+            void CheckMember(string name)
+            {
+                budget.Work(1L + name.Length, path);
+                JsonElement member = default;
+                ValidationContext.Require(shape.TryGetProperty("members", out var members) && members.ValueKind == JsonValueKind.Object &&
+                    members.TryGetProperty(name, out member) && member.ValueKind == JsonValueKind.Object, path, code,
+                    "A Smithy reference must map to a declared structure member.");
+                var target = member.TryGetProperty("target", out var reference) && reference.ValueKind == JsonValueKind.String
+                    ? reference.GetString()! : "";
+                var memberKind = shapes.TryGetProperty(target, out var declaration) && declaration.ValueKind == JsonValueKind.Object &&
+                    declaration.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String
+                    ? type.GetString() : SmithyPreludeKind(target);
+                ValidationContext.Require(memberKind == "string", path, code, "A Smithy reference member must target a string shape.");
             }
         }
 
@@ -2400,7 +4161,10 @@ public static partial class ApiOperationDocumentResolver
                                     literal = numericLiteral ? NumericOperand() : AttributeName();
                                     if (literal is null) { return null; }
                                     SkipWhitespace();
-                                    if (numericLiteral && (position == text.Length || text[position] is not ('>' or '<')))
+                                    if (numericLiteral && (position == text.Length ||
+                                        text[position] is not ('>' or '<') &&
+                                        (text[position] is not ('=' or '!' or '^' or '$' or '*') ||
+                                            CanonicalSelectorInteger(literal) is null)))
                                     {
                                         return null;
                                     }
@@ -2515,18 +4279,18 @@ public static partial class ApiOperationDocumentResolver
                                             foreach (var operand in operands)
                                             {
                                                 budget.Work(path: path);
-                                                var value = AttributeText(operand);
+                                                var value = AttributeText(operand, allowInteger: stringComparator != '?');
                                                 if (value is null) { return null; }
                                                 stringOperands.Add(value);
                                             }
                                         }
                                         else
                                         {
-                                            if (position == text.Length || char.IsAsciiDigit(text[position]) || text[position] == '-')
-                                            {
-                                                return null;
-                                            }
-                                            var operand = AttributeName();
+                                            if (position == text.Length) { return null; }
+                                            var operand = char.IsAsciiDigit(text[position]) || text[position] == '-'
+                                                ? stringComparator != '?' && NumericOperand() is { } number
+                                                    ? CanonicalSelectorInteger(number) : null
+                                                : AttributeName();
                                             if (operand is null) { return null; }
                                             stringOperands.Add(operand);
                                         }
@@ -2607,7 +4371,7 @@ public static partial class ApiOperationDocumentResolver
                                     foreach (var selected in values)
                                     {
                                         budget.Work(path: path);
-                                        var value = AttributeText(selected);
+                                        var value = AttributeText(selected, allowInteger: true);
                                         if (value is null) { return null; }
                                         if (ignoreCase && !AsciiText(value)) { return null; }
                                         var comparison = ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -2826,12 +4590,13 @@ public static partial class ApiOperationDocumentResolver
                 return values;
             }
 
-            string? AttributeText(SmithyAttribute value) => value.Kind switch
+            string? AttributeText(SmithyAttribute value, bool allowInteger = false) => value.Kind switch
             {
                 SmithyAttributeKind.Identity or SmithyAttributeKind.Text or SmithyAttributeKind.Service => value.Text!,
                 SmithyAttributeKind.Length => value.Length.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 _ => value.Node.ValueKind switch
                 {
+                    JsonValueKind.Number when allowInteger => CanonicalSelectorInteger(value.Node.GetRawText()),
                     JsonValueKind.Number => null,
                     JsonValueKind.String => value.Node.GetString()!,
                     JsonValueKind.True => "true",
@@ -2839,6 +4604,23 @@ public static partial class ApiOperationDocumentResolver
                     _ => ""
                 }
             };
+
+            string? CanonicalSelectorInteger(string value)
+            {
+                budget.Work(value.Length, path);
+                var digits = value.AsSpan(value.StartsWith('-') ? 1 : 0);
+                if (digits.IsEmpty || digits[0] == '0' && value != "0") { return null; }
+                foreach (var digit in digits)
+                {
+                    if (!char.IsAsciiDigit(digit)) { return null; }
+                }
+                if (value.Length > 256)
+                {
+                    ValidationContext.Fail(DocumentValidationStatus.Indeterminate, path, "limit.number",
+                        "Numeric selector values are limited to 256 source characters.");
+                }
+                return value;
+            }
 
             JsonNumber? AttributeNumber(SmithyAttribute value) => value.Kind switch
             {

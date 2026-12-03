@@ -374,6 +374,29 @@ public class WotIncrementalPublicationTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InvalidDocumentContentTypeDoesNotReadOrAllocateAVersion(bool useHeaders)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CreateEngine(store);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(Document));
+        await ExpectCode(async () => await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(Resource))
+        {
+            Document = stream,
+            ContentType = "application/*",
+            Metadata = useHeaders ? null : RegistryJson.Parse(Line),
+            MetadataHeaders = useHeaders ? [] : null
+        }, Writer()), "invalid_attribute");
+
+        await Assert.That(stream.Position).IsEqualTo(0L);
+        using var snapshot = await store.ReadSnapshotAsync();
+        await Assert.That(snapshot.Generation).IsEqualTo(0L);
+        var retried = await Publish(engine, Resource, Document, Line, RegistryAction.Post);
+        await Assert.That(retried.Path.VersionId!.Value).IsEqualTo("1");
+    }
+
+    [Test]
     public async Task FailedResponsePreparationLeavesTheAllocationAvailableForRetry()
     {
         var store = new InMemoryRegistryPersistence();

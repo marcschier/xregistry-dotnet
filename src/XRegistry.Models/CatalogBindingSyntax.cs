@@ -18,8 +18,48 @@ public static class CatalogBindingSyntax
         "oci" => parameter == "reference",
         "file" => parameter is "layout" or "reference",
         "opcua" => parameter is "registryroot" or "applicationuri" or "transportprofileuri",
+        "mqtt" => parameter == "requesttopic",
         _ => true
     };
+
+    internal static bool IsMqttTopicName(string value) =>
+        value.Length != 0 && IsMqttString(value, topic: true);
+
+    internal static bool IsMqttTlsEndpoint(Uri uri)
+    {
+        const string prefix = "mqtts://";
+        var text = uri.OriginalString;
+        return uri.IsAbsoluteUri && text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            uri.IsWellFormedOriginalString() && uri.Host.Length != 0 && uri.Port != 0 &&
+            !text.EndsWith(':') && !text.AsSpan(prefix.Length).ContainsAny('/', '@', '\\') &&
+            !text.AsSpan(prefix.Length).ContainsAny('?', '#') &&
+            !DocumentUriReference.ReinterpretsIpv4Host(text, uri) && !DocumentUriReference.HasIpv6Scope(uri);
+    }
+
+    internal static bool IsMqttString(string value, bool topic = false)
+    {
+        if (value.Length > ushort.MaxValue)
+        {
+            return false;
+        }
+        var bytes = 0;
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out var scalar, out var consumed) != OperationStatus.Done ||
+                scalar.Value == 0 || topic && scalar.Value is '+' or '#')
+            {
+                return false;
+            }
+            bytes += scalar.Utf8SequenceLength;
+            if (bytes > ushort.MaxValue)
+            {
+                return false;
+            }
+            remaining = remaining[consumed..];
+        }
+        return true;
+    }
 
     /// <summary>Checks an absolute OPC UA endpoint URI before transport discovery.</summary>
     public static bool IsNativeEndpoint(string? value)
@@ -66,8 +106,7 @@ public static class CatalogBindingSyntax
                 }
             }
             var namespaceUri = Uri.UnescapeDataString(encodedNamespace);
-            if (!Uri.TryCreate(namespaceUri, UriKind.Absolute, out _) ||
-                !Uri.IsWellFormedUriString(namespaceUri, UriKind.Absolute) ||
+            if (!UriSyntax.IsReference(namespaceUri, out var absolute) || !absolute ||
                 namespaceUri == "http://opcfoundation.org/UA/")
             {
                 return false;
@@ -148,10 +187,25 @@ public static class CatalogBindingSyntax
             return true;
         }
         return value.StartsWith("refs/", StringComparison.Ordinal) &&
-            !value.Any(static c => char.IsControl(c) || c is ' ' or '~' or '^' or ':' or '?' or '*' or '[' or '\\') &&
+            IsGitRefCharacters(value) &&
             !value.Contains("..", StringComparison.Ordinal) && !value.Contains("@{", StringComparison.Ordinal) &&
             !value.EndsWith('.') && !value.Split('/').Any(static part => part.Length == 0 || part.StartsWith('.') ||
                 part.EndsWith(".lock", StringComparison.Ordinal));
+    }
+
+    private static bool IsGitRefCharacters(string value)
+    {
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) != OperationStatus.Done ||
+                rune.Value is <= 0x20 or 0x7f or '~' or '^' or ':' or '?' or '*' or '[' or '\\')
+            {
+                return false;
+            }
+            remaining = remaining[consumed..];
+        }
+        return true;
     }
 
     /// <summary>Tests the Git binding's portable 1-64 ASCII directory components; empty selects the repository root.</summary>

@@ -23,7 +23,9 @@
   "oci-linked-frozen-closure",
   "federation-live-http-source",
   "publication-manifest-integrity",
-  "native-dependencies-no-git-backend",
   "federation-escaped-identities",
-  "publication-channel-retained-replay"
+  "publication-channel-retained-replay",
+  "wot-retained-view-cloudevent",
+  "rtsp-playback-control-and-interleaved-packet",
+  "native-dependencies-no-git-backend"
 ]

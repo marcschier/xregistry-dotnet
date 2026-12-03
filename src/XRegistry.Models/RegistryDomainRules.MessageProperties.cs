@@ -42,6 +42,18 @@ public static partial class RegistryDomainRules
             if (path == "/envelopemetadata/specversion" && !declaration.TryGetProperty("value", out _)) { node["value"] = "1.0"; }
             if (path == "/envelopemetadata/time" && !declaration.TryGetProperty("value", out _)) { node["value"] = "0000-01-01T00:00:00Z"; }
         }
+        if (SelectorIs(bounded.RootElement, "protocol", "HTTP") &&
+            result["protocoloptions"] is JsonObject httpOptions && httpOptions["query"] is JsonArray query)
+        {
+            foreach (var parameter in query)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (parameter is JsonObject declaration)
+                {
+                    declaration["required"] ??= false;
+                }
+            }
+        }
         return RegistryJson.Create(writer => result.WriteTo(writer), limits);
     }
 

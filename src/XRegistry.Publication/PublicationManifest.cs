@@ -3,9 +3,12 @@
 
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Net.Http.Headers;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using XRegistry.Http;
 using XRegistry.Models;
 
 namespace XRegistry.Publication;
@@ -14,10 +17,11 @@ namespace XRegistry.Publication;
 public sealed class PublicationManifest
 {
     private readonly byte[] _exactBytes;
+    private readonly Dictionary<string, PublicationDocument> _documentsByIdentity;
 
     private PublicationManifest(byte[] exactBytes, string scope, string capture, string completeness,
         PublicationByteDescriptor registry, PublicationByteDescriptor? parent,
-        IReadOnlyList<PublicationDocument> documents,
+        IReadOnlyList<PublicationDocument> documents, Dictionary<string, PublicationDocument> documentsByIdentity,
         IReadOnlyDictionary<string, PublicationByteDescriptor> extensions,
         IReadOnlyList<string> requiredExtensions)
     {
@@ -28,6 +32,7 @@ public sealed class PublicationManifest
         Registry = registry;
         Parent = parent;
         Documents = documents;
+        _documentsByIdentity = documentsByIdentity;
         Extensions = extensions;
         RequiredExtensions = requiredExtensions;
         SnapshotId = Convert.ToHexString(SHA256.HashData(exactBytes)).ToLowerInvariant();
@@ -66,16 +71,84 @@ public sealed class PublicationManifest
     /// <summary>Checks that a selected descriptor names this manifest's immutable Snapshot Resource.</summary>
     public void ValidateSnapshotDescriptor(PublicationByteDescriptor descriptor)
     {
-        PublicationIntegrity.Verify(_exactBytes, descriptor);
+        PublicationIntegrity.VerifySize(_exactBytes.Length, descriptor);
+        PublicationIntegrity.VerifyDigestText(SnapshotId, descriptor);
+        ValidateSnapshotReference(descriptor, SnapshotId, "");
+    }
+
+    internal static void ValidateSnapshotReference(PublicationByteDescriptor descriptor, string snapshotId, string errorPath)
+    {
         var path = RegistryPath.Parse(descriptor.Reference.Version);
-        if (path.Kind != RegistryPathKind.Version ||
+        if (path.Kind != RegistryPathKind.Version || path.IsDetails ||
             !string.Equals(path.ResourceType, "snapshots", StringComparison.Ordinal) ||
-            !string.Equals(path.ResourceId!.Value, SnapshotId, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(path.ResourceId!.Value, snapshotId, StringComparison.Ordinal) ||
             !string.Equals(path.VersionId!.Value, "manifest", StringComparison.Ordinal))
         {
-            throw PublicationJson.Error("snapshot_identity_mismatch", "",
+            throw PublicationJson.Error("snapshot_identity_mismatch", errorPath,
                 "The manifest descriptor must select its digest-named snapshot's manifest Version.");
         }
+    }
+
+    /// <summary>Creates a structurally validated publication manifest from explicit descriptors.</summary>
+    /// <remarks>The caller must validate the captured graph and retain the referenced exact bytes before publishing.</remarks>
+    public static PublicationManifest Create(string scope, string capture, string completeness,
+        PublicationByteDescriptor registry, IReadOnlyList<PublicationDocument> documents,
+        PublicationByteDescriptor? parent = null,
+        IReadOnlyDictionary<string, PublicationByteDescriptor>? extensions = null,
+        IReadOnlyList<string>? requiredExtensions = null, RegistryJsonLimits? limits = null)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(capture);
+        ArgumentNullException.ThrowIfNull(completeness);
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(documents);
+        var value = RegistryJson.WriteBounded(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("format", "xregistry-publication/1");
+            writer.WriteString("scope", scope);
+            writer.WriteString("capture", capture);
+            writer.WriteString("completeness", completeness);
+            writer.WritePropertyName("registry");
+            PublicationJson.WriteDescriptor(writer, registry);
+            writer.WriteStartArray("documents");
+            foreach (var document in documents)
+            {
+                ArgumentNullException.ThrowIfNull(document);
+                writer.WriteStartObject();
+                writer.WriteString("viewVersion", document.ViewVersion);
+                writer.WriteString("originRegistry", document.OriginRegistry);
+                writer.WriteString("originVersion", document.OriginVersion);
+                writer.WriteString("base", document.Base);
+                writer.WritePropertyName("content");
+                PublicationJson.WriteDescriptor(writer, document.Content);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            if (parent is not null)
+            {
+                writer.WritePropertyName("parent");
+                PublicationJson.WriteDescriptor(writer, parent);
+            }
+            if (extensions is { Count: > 0 })
+            {
+                writer.WriteStartObject("extensions");
+                foreach (var extension in extensions.OrderBy(static item => item.Key, StringComparer.Ordinal))
+                {
+                    writer.WritePropertyName(extension.Key);
+                    PublicationJson.WriteDescriptor(writer, extension.Value);
+                }
+                writer.WriteEndObject();
+            }
+            if (requiredExtensions is { Count: > 0 })
+            {
+                writer.WriteStartArray("requiredExtensions");
+                foreach (var extension in requiredExtensions) { writer.WriteStringValue(extension); }
+                writer.WriteEndArray();
+            }
+            writer.WriteEndObject();
+        }, limits);
+        return ParseOwned(value.WrittenSpan.ToArray(), limits);
     }
 
     /// <summary>Parses and validates the manifest's structural contract.</summary>
@@ -83,7 +156,18 @@ public sealed class PublicationManifest
     /// <exception cref="RegistryException">The input JSON is malformed or exceeds its configured limits.</exception>
     public static PublicationManifest Parse(ReadOnlySpan<byte> exactJson, RegistryJsonLimits? limits = null)
     {
-        var exactBytes = exactJson.ToArray();
+        limits ??= new RegistryJsonLimits();
+        limits.Validate();
+        if (exactJson.Length > limits.MaxBytes)
+        {
+            throw Diagnostics.Error("byte_limit", "", "The JSON exceeds its encoded byte budget.");
+        }
+        return ParseOwned(exactJson.ToArray(), limits);
+    }
+
+    // The caller transfers an array that is not exposed or modified after parsing.
+    internal static PublicationManifest ParseOwned(byte[] exactBytes, RegistryJsonLimits? limits)
+    {
         using var document = RegistryJson.ParseDocument(exactBytes, limits);
         var root = document.RootElement;
         PublicationJson.RequireObject(root, "");
@@ -96,7 +180,7 @@ public sealed class PublicationManifest
         var completeness = PublicationJson.RequireOneOf(root, "completeness", "", "linked", "offline-complete");
         var registry = PublicationByteDescriptor.Parse(PublicationJson.RequireProperty(root, "registry", ""), limits);
         var parent = root.TryGetProperty("parent", out var parentValue) ? PublicationByteDescriptor.Parse(parentValue, limits) : null;
-        var documents = ParseDocuments(root, limits);
+        var (documents, documentsByIdentity) = ParseDocuments(root, limits);
         var extensions = ParseExtensions(root, limits);
         var requiredExtensions = ParseRequiredExtensions(root);
         foreach (var requiredExtension in requiredExtensions)
@@ -115,14 +199,19 @@ public sealed class PublicationManifest
         }
 
         return new PublicationManifest(exactBytes, scope, capture, completeness, registry, parent,
-            Array.AsReadOnly(documents), new ReadOnlyDictionary<string, PublicationByteDescriptor>(extensions),
+            Array.AsReadOnly(documents), documentsByIdentity, new ReadOnlyDictionary<string, PublicationByteDescriptor>(extensions),
             Array.AsReadOnly(requiredExtensions));
     }
 
-    private static PublicationDocument[] ParseDocuments(JsonElement root, RegistryJsonLimits? limits)
+    internal PublicationDocument? FindDocument(string viewVersion) =>
+        _documentsByIdentity.GetValueOrDefault(PublicationJson.GetVersionIdentity(viewVersion));
+
+    private static (PublicationDocument[] Ordered, Dictionary<string, PublicationDocument> ByIdentity) ParseDocuments(
+        JsonElement root, RegistryJsonLimits? limits)
     {
         var array = PublicationJson.RequireArray(PublicationJson.RequireProperty(root, "documents", ""), "/documents");
         var documents = new PublicationDocument[array.GetArrayLength()];
+        var byIdentity = new Dictionary<string, PublicationDocument>(documents.Length, StringComparer.Ordinal);
         var viewVersions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = 0;
         foreach (var item in array.EnumerateArray())
@@ -131,7 +220,8 @@ public sealed class PublicationManifest
             PublicationJson.RequireObject(item, path);
             PublicationJson.RequireOnly(item, path, "viewVersion", "originRegistry", "originVersion", "base", "content");
             var viewVersion = PublicationJson.RequireVersion(PublicationJson.RequireString(item, "viewVersion", path), path + "/viewVersion");
-            if (!viewVersions.Add(PublicationJson.GetVersionIdentity(viewVersion)))
+            var identity = PublicationJson.GetVersionIdentity(viewVersion);
+            if (!viewVersions.Add(identity))
             {
                 throw PublicationJson.Error("duplicate_view_version", path + "/viewVersion",
                     "A captured Version XID may appear only once.");
@@ -141,10 +231,12 @@ public sealed class PublicationManifest
             var originVersion = PublicationJson.RequireVersion(PublicationJson.RequireString(item, "originVersion", path), path + "/originVersion");
             var baseUri = PublicationJson.RequireUri(item, "base", path);
             var content = PublicationByteDescriptor.Parse(PublicationJson.RequireProperty(item, "content", path), limits);
-            documents[index++] = new PublicationDocument(viewVersion, originRegistry, originVersion, baseUri, content);
+            var document = new PublicationDocument(viewVersion, originRegistry, originVersion, baseUri, content);
+            documents[index++] = document;
+            byIdentity.Add(identity, document);
         }
 
-        return documents;
+        return (documents, byIdentity);
     }
 
     private static Dictionary<string, PublicationByteDescriptor> ParseExtensions(JsonElement root, RegistryJsonLimits? limits)
@@ -225,12 +317,13 @@ public sealed record PublicationByteDescriptor(PublicationVersionReference Refer
     {
         PublicationJson.RequireObject(element, "/reference");
         PublicationJson.RequireOnly(element, "/reference", "registry", "version");
-        var registry = ParseRegistryAccess(PublicationJson.RequireProperty(element, "registry", "/reference"));
+        var registry = ParseRegistryAccess(PublicationJson.RequireProperty(element, "registry", "/reference"),
+            requirePinned: true);
         var version = PublicationJson.RequireVersion(PublicationJson.RequireString(element, "version", "/reference"), "/reference/version");
         return new PublicationVersionReference(registry, version);
     }
 
-    internal static PublicationRegistryAccess ParseRegistryAccess(JsonElement element)
+    internal static PublicationRegistryAccess ParseRegistryAccess(JsonElement element, bool requirePinned = false)
     {
         PublicationJson.RequireObject(element, "/reference/registry");
         PublicationJson.RequireOnly(element, "/reference/registry", "binding", "endpoint", "parameters");
@@ -256,6 +349,7 @@ public sealed record PublicationByteDescriptor(PublicationVersionReference Refer
 
         var access = new PublicationRegistryAccess(binding, endpoint,
             new ReadOnlyDictionary<string, string>(parameters));
+        if (requirePinned) { PublicationJson.RequirePinnedAccess(access); }
         PublicationJson.RequireSelectedBindingSyntax(access);
         return access;
     }
@@ -264,17 +358,164 @@ public sealed record PublicationByteDescriptor(PublicationVersionReference Refer
 /// <summary>Checks exact byte length and SHA-256 against a publication descriptor.</summary>
 public static class PublicationIntegrity
 {
-    /// <summary>Rejects bytes whose exact length or digest differs from the descriptor.</summary>
-    public static void Verify(ReadOnlySpan<byte> bytes, PublicationByteDescriptor descriptor)
+    internal static void VerifyDocumentReference(JsonElement retained, JsonElement projected, string singular)
     {
-        ArgumentNullException.ThrowIfNull(descriptor);
-        if (descriptor.Size != bytes.Length)
+        var field = singular + "url";
+        var hasRetained = retained.TryGetProperty(field, out var expected);
+        var hasProjected = projected.TryGetProperty(field, out var actual);
+        if (hasRetained != hasProjected || hasRetained &&
+            (expected.ValueKind != JsonValueKind.String || actual.ValueKind != JsonValueKind.String ||
+             expected.GetString() is not { Length: > 0 } reference ||
+             !IsDocumentReference(reference, requireAbsolute: false) ||
+             !string.Equals(reference, actual.GetString(), StringComparison.Ordinal)))
+        {
+            throw PublicationJson.Error("document_reference_mismatch", "",
+                "The projected Document URL does not match the retained Version.");
+        }
+    }
+
+    internal static bool IsDocumentReference(string reference, bool requireAbsolute) =>
+        UriSyntax.IsReference(reference, out var absolute) && (!requireAbsolute || absolute) &&
+        !DocumentUriReference.HasAuthoredUserInfo(reference);
+
+    internal static MediaTypeHeaderValue? ReadDeclaredMediaType(JsonElement retained)
+    {
+        if (retained.ValueKind == JsonValueKind.Undefined) { return null; }
+        if (retained.ValueKind != JsonValueKind.String ||
+            !RegistryHeaderMetadata.TryParseConcreteMediaType(retained.GetString(), out var parsed))
+        {
+            throw PublicationJson.Error("invalid_media_type", "", "The retained Version has an invalid Document media type.");
+        }
+        return parsed;
+    }
+
+    internal static void VerifyMediaType(JsonElement retained, string? observed)
+    {
+        var expected = ReadDeclaredMediaType(retained);
+        if (expected is null) { return; }
+        if (!RegistryHeaderMetadata.TryParseConcreteMediaType(observed, out var actual) ||
+            !string.Equals(expected.MediaType, actual.MediaType, StringComparison.OrdinalIgnoreCase) ||
+            expected.Parameters.Count != actual.Parameters.Count)
+        {
+            throw PublicationJson.Error("media_type_mismatch", "", "The projected Document media type differs from the retained Version.");
+        }
+        var parameters = ReadParameters(expected);
+        var observedParameters = ReadParameters(actual);
+        if (parameters.Any(pair => !observedParameters.TryGetValue(pair.Key, out var value) ||
+                !string.Equals(pair.Value, value, pair.Key.Equals("charset", StringComparison.OrdinalIgnoreCase)
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+        {
+            throw PublicationJson.Error("media_type_mismatch", "", "The projected Document media type differs from the retained Version.");
+        }
+
+        static Dictionary<string, string> ReadParameters(MediaTypeHeaderValue mediaType)
+        {
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var parameter in mediaType.Parameters)
+            {
+                values.Add(parameter.Name, Unquote(parameter.Value!));
+            }
+            return values;
+        }
+
+        static string Unquote(string value)
+        {
+            if (value.Length < 2 || value[0] != '"') { return value; }
+            var result = new StringBuilder(value.Length - 2);
+            for (var index = 1; index < value.Length - 1; index++)
+            {
+                if (value[index] == '\\') { index++; }
+                result.Append(value[index]);
+            }
+            return result.ToString();
+        }
+    }
+
+    internal static void VerifyCanonicalBase64(string text, PublicationByteDescriptor descriptor, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!ScalarValues.IsCanonicalBase64(text, out var length))
+        {
+            throw PublicationJson.Error("invalid_inline_document", "", "An inlined Document must use canonical Base64.");
+        }
+        if (length != descriptor.Size)
         {
             throw PublicationJson.Error("size_mismatch", "", "The retrieved bytes do not match the descriptor size.");
         }
+        const int chunkChars = 4096;
+        Span<byte> decoded = stackalloc byte[chunkChars / 4 * 3];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var remaining = text.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = Math.Min(remaining.Length, chunkChars);
+            if (!Convert.TryFromBase64Chars(remaining[..count], decoded, out var written))
+            {
+                throw PublicationJson.Error("invalid_inline_document", "", "An inlined Document must use canonical Base64.");
+            }
+            hash.AppendData(decoded[..written]);
+            remaining = remaining[count..];
+        }
+        token.ThrowIfCancellationRequested();
+        VerifyDigest(hash.GetHashAndReset(), descriptor);
+    }
 
-        var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        if (!string.Equals(digest, descriptor.Digest, StringComparison.Ordinal))
+    internal static void VerifyUtf8Text(string text, PublicationByteDescriptor descriptor, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        const int chunkChars = 1024;
+        Span<byte> bytes = stackalloc byte[chunkChars * 3];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var remaining = text.AsSpan();
+        long length = 0;
+        while (!remaining.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = Math.Min(remaining.Length, chunkChars);
+            if (count < remaining.Length && char.IsHighSurrogate(remaining[count - 1])) { count--; }
+            var written = Encoding.UTF8.GetBytes(remaining[..count], bytes);
+            length += written;
+            if (length > descriptor.Size)
+            {
+                throw PublicationJson.Error("size_mismatch", "", "The retrieved bytes do not match the descriptor size.");
+            }
+            hash.AppendData(bytes[..written]);
+            remaining = remaining[count..];
+        }
+        token.ThrowIfCancellationRequested();
+        if (length != descriptor.Size)
+        {
+            throw PublicationJson.Error("size_mismatch", "", "The retrieved bytes do not match the descriptor size.");
+        }
+        VerifyDigest(hash.GetHashAndReset(), descriptor);
+    }
+
+    /// <summary>Rejects bytes whose exact length or digest differs from the descriptor.</summary>
+    public static void Verify(ReadOnlySpan<byte> bytes, PublicationByteDescriptor descriptor)
+    {
+        VerifySize(bytes.Length, descriptor);
+        VerifyDigest(SHA256.HashData(bytes), descriptor);
+    }
+
+    internal static void VerifySize(int length, PublicationByteDescriptor descriptor)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        if (descriptor.Size != length)
+        {
+            throw PublicationJson.Error("size_mismatch", "", "The retrieved bytes do not match the descriptor size.");
+        }
+    }
+
+    internal static void VerifyDigest(ReadOnlySpan<byte> hash, PublicationByteDescriptor descriptor) =>
+        VerifyDigestText(Convert.ToHexString(hash).ToLowerInvariant(), descriptor);
+
+    private const string Sha256Prefix = "sha256:";
+
+    internal static void VerifyDigestText(string sha256Hex, PublicationByteDescriptor descriptor)
+    {
+        if (descriptor.Digest is not { } digest || !digest.StartsWith(Sha256Prefix, StringComparison.Ordinal) ||
+            !digest.AsSpan(Sha256Prefix.Length).SequenceEqual(sha256Hex))
         {
             throw PublicationJson.Error("digest_mismatch", "", "The retrieved bytes do not match the descriptor digest.");
         }
@@ -305,6 +546,106 @@ public sealed class PublicationException : FormatException
 
 internal static class PublicationJson
 {
+    internal static bool HasSameMetaSelectionFields(JsonElement retained, JsonElement projected) =>
+        retained.TryGetProperty("defaultversionid", out _) == projected.TryGetProperty("defaultversionid", out _) &&
+        retained.TryGetProperty("xref", out _) == projected.TryGetProperty("xref", out _);
+
+    internal static bool HasValidExportDefaultVersion(JsonElement resource) =>
+        !resource.TryGetProperty("meta", out var meta) || meta.ValueKind != JsonValueKind.Object ||
+        !meta.TryGetProperty("defaultversionid", out var selected) ||
+        selected.ValueKind == JsonValueKind.String && selected.GetString() is { } id &&
+        resource.TryGetProperty("versions", out var versions) && versions.ValueKind == JsonValueKind.Object &&
+        versions.TryGetProperty(id, out var version) && version.ValueKind == JsonValueKind.Object;
+
+    internal static bool Equal(JsonElement left, JsonElement right, RegistryJsonLimits? limits,
+        CancellationToken cancellationToken, Action<long>? chargeWork = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        chargeWork?.Invoke(1);
+        if (left.ValueKind != right.ValueKind) { return false; }
+        switch (left.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var members = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var member in right.EnumerateObject())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var name = member.Name;
+                    chargeWork?.Invoke(1L + name.Length);
+                    members.Add(name, member.Value);
+                }
+                foreach (var member in left.EnumerateObject())
+                {
+                    var name = member.Name;
+                    chargeWork?.Invoke(1L + name.Length);
+                    if (!members.Remove(name, out var value) || !Equal(member.Value, value, limits, cancellationToken, chargeWork))
+                    {
+                        return false;
+                    }
+                }
+                return members.Count == 0;
+            case JsonValueKind.Array:
+                if (left.GetArrayLength() != right.GetArrayLength()) { return false; }
+                var items = right.EnumerateArray();
+                foreach (var item in left.EnumerateArray())
+                {
+                    items.MoveNext();
+                    if (!Equal(item, items.Current, limits, cancellationToken, chargeWork)) { return false; }
+                }
+                return true;
+            case JsonValueKind.Number:
+                var leftNumber = RegistryNumber.FromElement(left, limits);
+                var rightNumber = RegistryNumber.FromElement(right, limits);
+                chargeWork?.Invoke((long)leftNumber.RawText.Length + rightNumber.RawText.Length);
+                return leftNumber.Equals(rightNumber);
+            case JsonValueKind.String:
+                var leftText = left.GetString()!;
+                var rightText = right.GetString()!;
+                chargeWork?.Invoke((long)leftText.Length + rightText.Length);
+                return leftText == rightText;
+            default:
+                return true;
+        }
+    }
+
+    internal static void WriteDescriptor(Utf8JsonWriter writer, PublicationByteDescriptor descriptor)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        ArgumentNullException.ThrowIfNull(descriptor.Reference);
+        ArgumentNullException.ThrowIfNull(descriptor.Reference.Registry);
+        ArgumentNullException.ThrowIfNull(descriptor.Reference.Registry.Parameters);
+        writer.WriteStartObject();
+        writer.WritePropertyName("reference");
+        writer.WriteStartObject();
+        writer.WritePropertyName("registry");
+        WriteRegistry(writer, descriptor.Reference.Registry);
+        writer.WriteString("version", descriptor.Reference.Version);
+        writer.WriteEndObject();
+        writer.WriteString("digest", descriptor.Digest);
+        writer.WritePropertyName("size");
+        writer.WriteRawValue(descriptor.Size.ToString(CultureInfo.InvariantCulture));
+        writer.WriteEndObject();
+    }
+
+    internal static void WriteRegistry(Utf8JsonWriter writer, PublicationRegistryAccess registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        ArgumentNullException.ThrowIfNull(registry.Parameters);
+        writer.WriteStartObject();
+        writer.WriteString("binding", registry.Binding);
+        writer.WriteString("endpoint", registry.Endpoint);
+        if (registry.Parameters.Count != 0)
+        {
+            writer.WriteStartObject("parameters");
+            foreach (var parameter in registry.Parameters.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+            {
+                writer.WriteString(parameter.Key, parameter.Value);
+            }
+            writer.WriteEndObject();
+        }
+        writer.WriteEndObject();
+    }
+
     internal static void RequireSelectedBindingSyntax(PublicationRegistryAccess registry)
     {
         foreach (var name in registry.Parameters.Keys)
@@ -315,7 +656,6 @@ internal static class PublicationJson
                     "The selected built-in binding does not support this parameter.");
             }
         }
-        RequirePinnedAccess(registry);
         if (registry.Binding == "opcua")
         {
             if (!Uri.TryCreate(registry.Endpoint, UriKind.Absolute, out var endpoint) ||
@@ -327,7 +667,7 @@ internal static class PublicationJson
             }
 
             if (!registry.Parameters.TryGetValue("registryroot", out var root) ||
-                string.IsNullOrEmpty(root))
+                !CatalogBindingSyntax.IsPortableNodeId(root))
             {
                 throw Error("invalid_binding", "/reference/registry/parameters/registryroot",
                     "The OPC UA binding requires a portable Registry-root NodeId.");
@@ -336,17 +676,15 @@ internal static class PublicationJson
             foreach (var name in new[] { "applicationuri", "transportprofileuri" })
             {
                 if (registry.Parameters.TryGetValue(name, out var value) &&
-                    (string.IsNullOrWhiteSpace(value) ||
-                     !Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
-                     !uri.IsWellFormedOriginalString()))
+                    (!UriSyntax.IsReference(value, out var absolute) || !absolute || HasAuthoredUserInformation(value)))
                 {
                     throw Error("invalid_binding", "/reference/registry/parameters/" + name,
-                        "The OPC UA binding parameter must be an absolute URI.");
+                        "The OPC UA binding parameter must be a credential-free absolute URI.");
                 }
             }
         }
 
-        if (registry.Binding is not ("http" or "git" or "oci" or "file"))
+        if (registry.Binding is not ("http" or "git" or "oci" or "file" or "mqtt"))
         {
             return;
         }
@@ -427,20 +765,26 @@ internal static class PublicationJson
         return text;
     }
 
-    internal static string RequireResource(string value, string path)
+    internal static string RequireChannelResource(string value, string path)
     {
+        RegistryPath parsed;
         try
         {
-            if (RegistryPath.Parse(value).Kind == RegistryPathKind.Resource)
-            {
-                return value;
-            }
+            parsed = RegistryPath.Parse(value);
         }
         catch (RegistryException)
         {
+            throw Error("invalid_resource_xid", path, "A root-relative Resource XID is required.");
         }
-
-        throw Error("invalid_resource_xid", path, "A root-relative Resource XID is required.");
+        if (parsed.Kind != RegistryPathKind.Resource || parsed.IsDetails)
+        {
+            throw Error("invalid_resource_xid", path, "A root-relative Resource XID is required.");
+        }
+        if (parsed.ResourceType != "channels")
+        {
+            throw Error("invalid_channel_resource", path, "A publication channel Resource XID is required.");
+        }
+        return value;
     }
 
     internal static string RequireString(JsonElement value, string name, string path, string? exact = null)
@@ -461,7 +805,7 @@ internal static class PublicationJson
 
     internal static string RequireAbsoluteUri(string value, string path)
     {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out _))
+        if (!UriSyntax.IsReference(value, out var absolute) || !absolute)
         {
             throw Error("invalid_uri", path, "An absolute URI is required.");
         }
@@ -471,7 +815,10 @@ internal static class PublicationJson
 
     internal static string RequireCredentialFreeEndpoint(JsonElement value, string path)
     {
-        var endpoint = RequireAbsoluteUri(value, path);
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } endpoint)
+        {
+            throw Error("invalid_uri", path, "An absolute endpoint URI is required.");
+        }
         return RequireCredentialFreeEndpoint(endpoint, path);
     }
 
@@ -482,21 +829,21 @@ internal static class PublicationJson
             throw Error("invalid_uri", path, "An absolute endpoint URI is required.");
         }
 
-        var authority = endpoint.AsSpan(endpoint.IndexOf(':', StringComparison.Ordinal) + 1);
-        var hasUserInformation = uri.UserInfo.Length != 0;
-        if (authority.StartsWith("//", StringComparison.Ordinal))
-        {
-            authority = authority[2..];
-            var end = authority.IndexOfAny('/', '?', '#');
-            hasUserInformation |= (end < 0 ? authority : authority[..end]).Contains('@');
-        }
-
-        if (hasUserInformation)
+        if (uri.UserInfo.Length != 0 || HasAuthoredUserInformation(endpoint))
         {
             throw Error("credentialed_endpoint", path, "A credential-free absolute endpoint URI is required.");
         }
 
         return endpoint;
+    }
+
+    private static bool HasAuthoredUserInformation(string value)
+    {
+        var authority = value.AsSpan(value.IndexOf(':', StringComparison.Ordinal) + 1);
+        if (!authority.StartsWith("//", StringComparison.Ordinal)) { return false; }
+        authority = authority[2..];
+        var end = authority.IndexOfAny('/', '?', '#');
+        return (end < 0 ? authority : authority[..end]).Contains('@');
     }
 
     internal static void RequirePinnedAccess(PublicationRegistryAccess access)
@@ -537,25 +884,30 @@ internal static class PublicationJson
     internal static string GetVersionIdentity(string version)
     {
         var path = RegistryPath.Parse(version);
+        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        {
+            throw Error("invalid_version_xid", "", "A root-relative Version XID is required.");
+        }
+
         return IdentityPart(path.GroupType!, fold: true) +
-            IdentityPart(path.GroupId!.Value, fold: true) +
+            IdentityPart(path.GroupId!.Value, fold: false) +
             IdentityPart(path.ResourceType!, fold: true) +
-            IdentityPart(path.ResourceId!.Value, fold: true) +
+            IdentityPart(path.ResourceId!.Value, fold: false) +
             IdentityPart(path.VersionId!.Value, fold: false);
     }
 
     internal static string GetResourceIdentity(string resource)
     {
         var path = RegistryPath.Parse(resource);
-        if (path.Kind != RegistryPathKind.Resource)
+        if (path.Kind != RegistryPathKind.Resource || path.IsDetails)
         {
             throw Error("invalid_resource_xid", "", "A root-relative Resource XID is required.");
         }
 
         return IdentityPart(path.GroupType!, fold: true) +
-            IdentityPart(path.GroupId!.Value, fold: true) +
+            IdentityPart(path.GroupId!.Value, fold: false) +
             IdentityPart(path.ResourceType!, fold: true) +
-            IdentityPart(path.ResourceId!.Value, fold: true);
+            IdentityPart(path.ResourceId!.Value, fold: false);
     }
 
     internal static BigInteger RequireNonNegativeInteger(JsonElement value, string path,
@@ -577,7 +929,8 @@ internal static class PublicationJson
     {
         try
         {
-            if (RegistryPath.Parse(value).Kind == RegistryPathKind.Version)
+            var parsed = RegistryPath.Parse(value);
+            if (parsed.Kind == RegistryPathKind.Version && !parsed.IsDetails)
             {
                 return value;
             }

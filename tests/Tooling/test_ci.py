@@ -30,7 +30,48 @@ class ManagedCiWorkflowTests(unittest.TestCase):
 class NativeSuiteCiWorkflowTests(unittest.TestCase):
     def setUp(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "aot.yml").read_text(encoding="utf-8")
-        self.job = workflow.split("  native-module-suites:", 1)[1].split("  native-all-package-consumers:", 1)[0]
+        self.job = workflow.split("  native-module-suites:", 1)[1].split("  native-module-matrix:", 1)[0]
+        self.matrix = workflow.split("  native-module-matrix:", 1)[1].split("  native-embedding-feed:", 1)[0]
+        self.candidate = workflow.split("  native-candidate-evidence:", 1)[1].split("  native-model-consumers:", 1)[0]
+        self.samples = workflow.split("  native-storage:", 1)[1]
+        self.sample_matrix = self.samples.split("  native-sample-matrix:", 1)[1]
+
+    def test_native_sample_matrix_verifies_downloaded_reports_before_upload(self) -> None:
+        matrix = self.sample_matrix
+        self.assertIn("needs: [native-storage, native-client-sample, native-bridge-sample]", matrix)
+        for prefix in ("native-client-sample", "native-file-server", "native-bridge-sample"):
+            self.assertIn(f"pattern: {prefix}-*", matrix)
+        self.assertEqual(matrix.count("digest-mismatch: error"), 3)
+        self.assertIn("Get-ChildItem -LiteralPath $root -Force).Count -ne 12", matrix)
+        self.assertIn("python eng/verify_native_samples.py @cells --output $report", matrix)
+        self.assertLess(matrix.index("The downloaded native sample matrix failed verification"),
+                        matrix.index("name: native-sample-matrix-report"))
+
+    def test_native_samples_retain_source_proof_only_after_matching_checks(self) -> None:
+        for sample, output in (
+            ("file-server", "file-server-native/${{ matrix.rid }}/evidence"),
+            ("client-sample", "client-native/${{ matrix.rid }}"),
+            ("bridge-sample", "bridge-native/${{ matrix.rid }}/evidence"),
+        ):
+            with self.subTest(sample=sample):
+                step = self.samples.split(f"./eng/test-{sample}.ps1", 1)
+                before = step[0].rsplit("        run: |", 1)[1]
+                after = step[1].split("      - name:", 1)[0]
+                self.assertIn("$before = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA", before)
+                self.assertIn("$after = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA", after)
+                proof = '"$evidence/committed-source.json"'
+                self.assertIn(f"$evidence = 'artifacts/{output}'", after)
+                self.assertIn("Tee-Object -FilePath $log", after)
+                self.assertLess(after.index("python ./eng/specification/native_publish.py $log"), after.index(proof))
+                self.assertIn("sampleRunLogSha256 = $logHash", after)
+                self.assertLess(after.index("Get-FileHash -LiteralPath"), after.index(proof))
+                self.assertIn("sampleReportSha256 = $reportHash", after)
+                self.assertLess(after.index("$before -cne $after"), after.index(proof))
+                self.assertIn(f"path: artifacts/{output}" if sample != "client-sample" else
+                              f"            artifacts/{output}/committed-source.json", step[1])
+                if sample == "client-sample":
+                    self.assertIn(f"artifacts/{output}/native-executable.bin", step[1])
+                    self.assertIn(f"artifacts/{output}/managed-control.dll", step[1])
 
     def test_native_suite_workflow_declares_every_framework_rid_cell_once(self) -> None:
         cells = re.findall(r"rid: (\S+)\s+framework: (\S+)", self.job)
@@ -43,8 +84,11 @@ class NativeSuiteCiWorkflowTests(unittest.TestCase):
         self.assertIn("fetch-depth: 0", self.job)
 
     def test_native_suite_workflow_retains_failure_evidence_and_unmounts_its_own_volume(self) -> None:
-        self.assertIn("python eng/run_native_suites.py --framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}'", self.job)
-        self.assertIn("if: always()\n        uses: actions/upload-artifact@", self.job)
+        invocation = re.search(r"\$suiteCommand = @\(\s+'eng/run_native_suites\.py'\s+([^)]*)\)", self.job)
+        self.assertIsNotNone(invocation)
+        self.assertIn("'--check-discovery'", invocation.group(1))
+        self.assertIn("'--report-observed-test-ids'", invocation.group(1))
+        self.assertIn("if: always()\n        id: suite-artifact\n        uses: actions/upload-artifact@", self.job)
         for path in ("*/*.json", "*/*/*.json", "*/*/*.log", "*/*/results/**", "*/*/control-results/**", "*/*/native/**"):
             self.assertIn("artifacts/native-suites/" + path, self.job)
         self.assertIn("if-no-files-found: error", self.job)
@@ -54,8 +98,83 @@ class NativeSuiteCiWorkflowTests(unittest.TestCase):
     def test_native_suite_workflow_installs_hashed_oracle_dependencies_before_execution(self) -> None:
         install = "python -m pip install --require-hashes --only-binary=:all: -c eng/requirements-oracles.lock 'jsonschema[format-nongpl]'"
         self.assertIn(install, self.job)
-        self.assertLess(self.job.index(install), self.job.index("python eng/run_native_suites.py"))
+        self.assertLess(self.job.index(install), self.job.index("$suiteCommand ="))
         self.assertNotIn("-r eng/requirements-oracles.lock", self.job)
+
+    def test_native_suite_workflow_wraps_linux_runs_with_the_hashed_webrtc_peer(self) -> None:
+        provision, execute = self.job.split("- name: Publish and execute complete generic native and matching managed suites", 1)
+        provision = provision.split("- name: Provision the isolated Linux WebRTC peer", 1)[1]
+        self.assertIn("if: runner.os == 'Linux'", provision)
+        self.assertLess(provision.index("systemctl mask coturn.service"), provision.index("apt-get install"))
+        self.assertIn('--require-hashes --only-binary=:all: --target "$peer" -r eng/requirements-webrtc-peer.lock', provision)
+        self.assertIn('"$peer" >> "$GITHUB_ENV"', provision)
+        self.assertIn("if ($IsLinux) {\n            $turnCommand = @('eng/test-webrtc-turn.py', '--', 'python') + $suiteCommand", execute)
+        self.assertIn("} else {\n            python @suiteCommand", execute)
+
+    def test_linux_native_workflow_nests_both_fixtures_around_the_same_run(self) -> None:
+        provision, execute = self.job.split("- name: Publish and execute complete generic native and matching managed suites", 1)
+        provision = provision.split("- name: Provision the Linux MQTT peers", 1)[1]
+        mqtt, usd = provision.split("- name: Provision the Linux x64 OpenUSD peer", 1)
+        self.assertIn("if: runner.os == 'Linux'", mqtt)
+        self.assertIn("-r eng/requirements-mqtt-peer.lock", mqtt)
+        pins = {rid: (arch, digest) for rid, arch, digest in re.findall(
+            r"(linux-\w+)\)\s+arch=(amd64|arm64)\s+digest=([0-9a-f]{64})", mqtt)}
+        self.assertEqual({rid: pin[0] for rid, pin in pins.items()},
+                         {"linux-x64": "amd64", "linux-arm64": "arm64"})
+        self.assertNotEqual(pins["linux-x64"][1], pins["linux-arm64"][1])
+        self.assertIn('docker pull --platform "linux/$arch" "$image"', mqtt)
+        self.assertLess(mqtt.index("docker image inspect"), mqtt.index('"$GITHUB_ENV"'))
+        self.assertIn("if: matrix.rid == 'linux-x64'", usd)
+        self.assertIn("-r eng/requirements-openusd-peer.lock", usd)
+        self.assertIn("-FixtureCommand python -FixtureArguments $turnCommand", execute)
+
+    def test_linux_native_workflow_verifies_model_peers_before_exposing_them(self) -> None:
+        provision = self.job.split("- name: Provision Linux RTSP and RTP peers", 1)[1]
+        provision = provision.split("- name: Provision Windows x64 FFmpeg and MediaMTX peers", 1)[0]
+        self.assertIn("if: runner.os == 'Linux'", provision)
+        self.assertIn("Gst.version()[:3] != (1, 24, 2)", provision)
+        self.assertIn("Gst.ElementFactory.find(name)", provision)
+        for rid, target, ffmpeg in (("linux-x64", "amd64", "linux64"), ("linux-arm64", "arm64", "linuxarm64")):
+            self.assertRegex(provision, rf"{rid}\)\s+arch={target}\s+mediamtx_sha=[a-f0-9]{{64}}\s+"
+                                        rf"ffmpeg_arch={ffmpeg}\s+ffmpeg_sha=[a-f0-9]{{64}}")
+        self.assertLess(provision.index("sha256sum --check"), provision.index("tar -xzf"))
+        self.assertLess(provision.index("sha256sum --check"), provision.index("tar -xJf"))
+        self.assertLess(provision.index("tar -xJf"), provision.index('>> "$GITHUB_ENV"'))
+        self.assertIn("XREGISTRY_TEST_GSTREAMER_PYTHON=/usr/bin/python3", provision)
+
+    def test_windows_x64_workflow_checks_archive_digests_before_extraction(self) -> None:
+        provision = self.job.split("- name: Provision Windows x64 FFmpeg and MediaMTX peers", 1)[1]
+        provision = provision.split("- name: Provision the isolated Linux WebRTC peer", 1)[0]
+        self.assertIn("if: matrix.rid == 'win-x64'", provision)
+        self.assertEqual(len(re.findall(r"Sha256 = '[0-9a-f]{64}'", provision)), 2)
+        self.assertLess(provision.index("Get-FileHash"), provision.index("Expand-Archive"))
+        self.assertLess(provision.index("Expand-Archive"), provision.index("$env:GITHUB_ENV"))
+
+    def test_windows_x64_workflow_validates_the_locked_python_peers_before_export(self) -> None:
+        provision = self.job.split("- name: Provision Windows x64 Python peers", 1)[1]
+        provision = provision.split("- name: Publish and execute complete generic native and matching managed suites", 1)[0]
+        self.assertIn("if: matrix.rid == 'win-x64'", provision)
+        self.assertIn("pip install --require-hashes --only-binary=:all:", provision)
+        for lock in ("webrtc", "mqtt", "openusd"):
+            self.assertIn(f"-r eng/requirements-{lock}-peer.lock", provision)
+        self.assertLess(provision.index("import aiortc"), provision.index("$env:GITHUB_ENV"))
+
+    def test_windows_x64_workflow_runs_the_verified_broker_without_installing_a_service(self) -> None:
+        provision, execute = self.job.split("- name: Publish and execute complete generic native and matching managed suites", 1)
+        provision = provision.split("- name: Provision the portable Windows x64 MQTT broker", 1)[1]
+        self.assertIn("if: matrix.rid == 'win-x64'", provision)
+        self.assertLess(provision.index("Get-FileHash"), provision.index("& $extract"))
+        self.assertIn("$archive 'mosquitto.exe' 'mosquitto_passwd.exe' '*.dll'", provision)
+        self.assertIn("-BrokerDirectory $env:XREGISTRY_MQTT_BROKER_DIRECTORY", execute)
+        self.assertIn("-FixtureCommand $env:XREGISTRY_TURN_PEER -FixtureArguments $turnCommand", execute)
+
+    def test_windows_x64_workflow_uses_the_locked_loopback_turn_peer(self) -> None:
+        build = self.job.split("- name: Build the independent Windows x64 TURN peer", 1)[1]
+        build = build.split("- name: Provision the portable Windows x64 MQTT broker", 1)[0]
+        self.assertIn("if: matrix.rid == 'win-x64'", build)
+        self.assertIn("working-directory: eng/turn-peer", build)
+        self.assertIn("go build -mod=readonly -trimpath", build)
+        self.assertLess(build.index("go mod verify"), build.index("$env:GITHUB_ENV"))
 
     def test_native_suite_workflow_retains_the_hashed_managed_control_assembly(self) -> None:
         upload = self.job.split("name: Retain native suite source, binary, case and rejected-control evidence", 1)[1]
@@ -64,6 +183,32 @@ class NativeSuiteCiWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(paths)
         self.assertIn("artifacts/native-suites/*/*/build/bin/**/XRegistry.*.Tests.dll",
                       [line.strip() for line in paths.group(1).splitlines()])
+
+    def test_native_suite_workflow_rebuilds_evidence_from_the_uploaded_artifact(self) -> None:
+        download = self.job.split("- name: Download the retained native suite evidence", 1)[1]
+        download, verify = download.split("- name: Rebuild the native suite report from the downloaded evidence", 1)
+        self.assertIn("artifact-ids: ${{ steps.suite-artifact.outputs.artifact-id }}", download)
+        self.assertIn("digest-mismatch: error", download)
+        self.assertIn("verify-observed-run --run $entries[0].FullName", verify)
+        self.assertIn("--framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}' --require-complete", verify)
+
+    def test_native_suite_workflow_checks_cross_host_discovery_after_every_cell_succeeds(self) -> None:
+        self.assertIn("needs: native-module-suites", self.matrix)
+        self.assertIn("pattern: native-module-suites-*", self.matrix)
+        self.assertIn("digest-mismatch: error", self.matrix)
+        self.assertIn("verify-observed-matrix @cells --output $report", self.matrix)
+        self.assertIn("path: ${{ runner.temp }}/native-suite-matrix-report.json", self.matrix)
+
+    def test_candidate_report_requires_all_verified_same_run_matrices(self) -> None:
+        self.assertIn("needs: [native-module-matrix, native-embedding-matrix, native-sample-matrix]", self.candidate)
+        self.assertIn("pattern: native-*-matrix-report", self.candidate)
+        self.assertIn("digest-mismatch: error", self.candidate)
+        self.assertNotIn("run-id:", self.candidate)
+        self.assertIn("$suite.sourceSha256 -cne $embedding.trackedSourceSha256", self.candidate)
+        self.assertIn("$suite.sourceSha256 -cne $sample.trackedSourceSha256", self.candidate)
+        self.assertIn("$sample.sourceCommit -cne $env:GITHUB_SHA", self.candidate)
+        self.assertIn("sampleMatrixSha256 = (Get-FileHash -LiteralPath $samplePath", self.candidate)
+        self.assertIn("releaseQualified = $false", self.candidate)
 
 
 if __name__ == "__main__":

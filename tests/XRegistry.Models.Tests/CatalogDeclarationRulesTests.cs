@@ -71,6 +71,17 @@ public class CatalogDeclarationRulesTests
     }
 
     [Test]
+    [Arguments("oci", "oci://registry.example/team/repo", "{}", "/parameters/reference")]
+    [Arguments("file", "file:///catalog", "{}", "/parameters/layout")]
+    [Arguments("file", "file:///catalog", """{"layout":"oci-layout"}""", "/parameters/reference")]
+    public async Task SnapshotAdvertisementsRequireExplicitSelectionParameters(
+        string binding, string endpoint, string parameters, string path)
+    {
+        await Error(() => RegistryDomainRules.ValidateCatalogAdvertisement(
+            Advertisement(binding, endpoint, parameters)), path);
+    }
+
+    [Test]
     [Arguments("https://@registry.example/root")]
     [Arguments("file://@host/catalog")]
     public async Task EmptyUserInformationIsNotNormalizedIntoACredentialFreeEndpoint(string endpoint)
@@ -264,6 +275,11 @@ public class CatalogDeclarationRulesTests
     [Arguments("Refs/a", false)]
     [Arguments("refs/heads/a.lock", false)]
     [Arguments("refs/heads/a.LOCK", true)]
+    [Arguments("refs/heads/caf\u00e9", true)]
+    [Arguments("refs/heads/a\u0085b", true)]
+    [Arguments("refs/heads/a\u009fb", true)]
+    [Arguments("refs/heads/a\u00a0b", true)]
+    [Arguments("refs/heads/rocket-\ud83d\ude80", true)]
     [Arguments("HEAD", false)]
     [Arguments("refs/a//b", false)]
     [Arguments("refs/.a", false)]
@@ -274,6 +290,15 @@ public class CatalogDeclarationRulesTests
         await Assert.That(CatalogBindingSyntax.IsGitRevision(revision)).IsEqualTo(valid);
         await ValidateOrReject(Advertisement("git", "https://git.example/repo",
             new JsonObject { ["revision"] = revision }.ToJsonString()), valid, "/parameters/revision");
+    }
+
+    [Test]
+    public async Task GitRefsRejectUnpairedSurrogatesBeforeUtf8Encoding()
+    {
+        foreach (var surrogate in new[] { '\ud800', '\udfff' })
+        {
+            await Assert.That(CatalogBindingSyntax.IsGitRevision("refs/heads/a" + surrogate + "b")).IsFalse();
+        }
     }
 
     [Test]

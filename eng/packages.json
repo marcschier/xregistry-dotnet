@@ -45,12 +45,12 @@
     {
       "id": "XRegistry.Publication",
       "project": "src\\XRegistry.Publication\\XRegistry.Publication.csproj",
-      "status": "planned"
+      "status": "implemented"
     },
     {
       "id": "XRegistry.Publication.Server",
       "project": "src\\XRegistry.Publication.Server\\XRegistry.Publication.Server.csproj",
-      "status": "planned"
+      "status": "implemented"
     },
     {
       "id": "XRegistry.Validation",
@@ -80,6 +80,11 @@
     {
       "id": "XRegistry.Bindings.OpcUa",
       "project": "src\\XRegistry.Bindings.OpcUa\\XRegistry.Bindings.OpcUa.csproj",
+      "status": "implemented"
+    },
+    {
+      "id": "XRegistry.Bindings.OpcUa.Server",
+      "project": "src\\XRegistry.Bindings.OpcUa.Server\\XRegistry.Bindings.OpcUa.Server.csproj",
       "status": "implemented"
     }
   ],

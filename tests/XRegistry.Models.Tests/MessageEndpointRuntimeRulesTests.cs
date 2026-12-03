@@ -11,14 +11,12 @@ public class MessageEndpointRuntimeRulesTests
 {
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsPreserveRequestOptionsAndCompleteHeaderDeclarations(string protocol)
     {
         var metadata = RegistryJson.Parse($$$"""
             {"protocol":"{{{protocol}}}","protocoloptions":{"method":"POST","path":"/orders/{device}",
-             "query":{"q":"","a~/b":"orders/{device}"},
+             "query":[{"name":"q","value":""},{"name":"a~/b","value":"orders/{device}","required":true}],
              "headers":[{"name":"X-Json","value":"{\"count\":1}"},{"name":"x-json","required":true,"value":"second"}]}}
             """);
         var completed = RegistryDomainRules.CompleteMessageMetadata(metadata);
@@ -26,8 +24,16 @@ public class MessageEndpointRuntimeRulesTests
         var options = completed.RootElement.GetProperty("protocoloptions");
         await Assert.That(options.GetProperty("method").GetString()).IsEqualTo("POST");
         await Assert.That(options.GetProperty("path").GetString()).IsEqualTo("/orders/{device}");
-        await Assert.That(options.GetProperty("query").GetProperty("q").GetString()).IsEqualTo("");
-        await Assert.That(options.GetProperty("query").GetProperty("a~/b").GetString()).IsEqualTo("orders/{device}");
+        var query = options.GetProperty("query");
+        await Assert.That(query.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(query[0].GetProperty("name").GetString()).IsEqualTo("q");
+        await Assert.That(query[0].GetProperty("value").GetString()).IsEqualTo("");
+        await Assert.That(query[0].GetProperty("required").GetBoolean()).IsFalse();
+        await Assert.That(query[1].GetProperty("name").GetString()).IsEqualTo("a~/b");
+        await Assert.That(query[1].GetProperty("value").GetString()).IsEqualTo("orders/{device}");
+        await Assert.That(query[1].GetProperty("required").GetBoolean()).IsTrue();
+        await Assert.That(metadata.RootElement.GetProperty("protocoloptions").GetProperty("query")[0]
+            .TryGetProperty("required", out _)).IsFalse();
         var headers = options.GetProperty("headers");
         await Assert.That(headers.GetArrayLength()).IsEqualTo(2);
         await Assert.That(headers[0].GetProperty("type").GetString()).IsEqualTo("string");
@@ -42,17 +48,15 @@ public class MessageEndpointRuntimeRulesTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsRejectInvalidOptionsAtExactPaths(string protocol)
     {
         (string Options, string Path)[] cases =
         [
-            ("""{"query":[]}""", "/protocoloptions/query"),
-            ("""{"query":{"a~/b":false}}""", "/protocoloptions/query/a~0~1b"),
-            ("""{"query":{"q":null}}""", "/protocoloptions/query/q"),
-            ("""{"query":{"q":"{+device}"}}""", "/protocoloptions/query/q"),
+            ("""{"query":{"q":"x"}}""", "/protocoloptions/query"),
+            ("""{"query":[{"name":"a~/b","value":false}]}""", "/protocoloptions/query/0/value"),
+            ("""{"query":[null]}""", "/protocoloptions/query/0"),
+            ("""{"query":[{"name":"q","value":"{+device}"}]}""", "/protocoloptions/query/0/value"),
             ("""{"method":"POST","status":"200"}""", "/protocoloptions/status"),
             ("""{"status":"099"}""", "/protocoloptions/status"),
             ("""{"status":"000"}""", "/protocoloptions/status"),
@@ -83,21 +87,19 @@ public class MessageEndpointRuntimeRulesTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsPreserveResponseStatusBoundariesAndOptionalQuery(string protocol)
     {
         foreach (var status in new[] { "100", "200", "599", "{status}" })
         {
             var completed = RegistryDomainRules.CompleteMessageMetadata(RegistryJson.Parse($$$"""
-                {"protocol":"{{{protocol}}}","protocoloptions":{"status":"{{{status}}}","query":{}
+                {"protocol":"{{{protocol}}}","protocoloptions":{"status":"{{{status}}}","query":[]
                 }}
                 """));
             await Assert.That(completed.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
             var options = completed.RootElement.GetProperty("protocoloptions");
             await Assert.That(options.GetProperty("status").GetString()).IsEqualTo(status);
-            await Assert.That(options.GetProperty("query").EnumerateObject().Count()).IsEqualTo(0);
+            await Assert.That(options.GetProperty("query").GetArrayLength()).IsEqualTo(0);
             await Assert.That(options.TryGetProperty("method", out _)).IsFalse();
         }
         foreach (var options in new[] { "{}", """{"query":null}""" })
@@ -111,9 +113,7 @@ public class MessageEndpointRuntimeRulesTests
 
     [Test]
     [Arguments("HTTP")]
-    [Arguments("HTTP/1.1")]
-    [Arguments("HTTP/2")]
-    [Arguments("HTTP/3")]
+    [Arguments("http")]
     public async Task HttpSelectorsCompareContentTypeHeadersWithoutRewritingValues(string protocol)
     {
         var completed = RegistryDomainRules.CompleteMessageMetadata(RegistryJson.Parse($$$"""
@@ -172,7 +172,11 @@ public class MessageEndpointRuntimeRulesTests
 
     [Test]
     [Arguments("HTTP/1.0")]
+    [Arguments("HTTP/1.1")]
+    [Arguments("HTTP/2")]
     [Arguments("HTTP/2.0")]
+    [Arguments("hTtP/2")]
+    [Arguments("HTTP/3")]
     [Arguments("HTTP/4")]
     public async Task UnassignedHttpMessageVersionsDoNotAcquireNativeHttpValidation(string protocol)
     {
@@ -314,19 +318,23 @@ public class MessageEndpointRuntimeRulesTests
         RegistryJson Metadata(string value) => RegistryJson.Parse(new JsonObject
         {
             ["protocol"] = "HTTP",
-            ["protocoloptions"] = new JsonObject { ["query"] = new JsonObject { [name] = value } }
+            ["protocoloptions"] = new JsonObject
+            {
+                ["query"] = new JsonArray(new JsonObject { ["name"] = name, ["value"] = value })
+            }
         }.ToJsonString());
         foreach (var invalid in new[] { "{+device}", "{device*}", "{device.part}", "{device" })
         {
             var error = await Assert.That(() => RegistryDomainRules.CompleteMessageMetadata(Metadata(invalid)))
                 .Throws<RegistryException>();
             await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
-            await Assert.That(error.Diagnostic.Path).IsEqualTo("/protocoloptions/query/" + name);
+            await Assert.That(error.Diagnostic.Path).IsEqualTo("/protocoloptions/query/0/value");
         }
         const string valid = "orders/{device}";
-        var completed = RegistryDomainRules.CompleteMessageMetadata(Metadata(valid));
-        await Assert.That(completed.RootElement.GetProperty("protocoloptions").GetProperty("query").GetProperty(name).GetString())
-            .IsEqualTo(valid);
+        var parameter = RegistryDomainRules.CompleteMessageMetadata(Metadata(valid))
+            .RootElement.GetProperty("protocoloptions").GetProperty("query")[0];
+        await Assert.That(parameter.GetProperty("name").GetString()).IsEqualTo(name);
+        await Assert.That(parameter.GetProperty("value").GetString()).IsEqualTo(valid);
     }
 
     [Test]
@@ -436,16 +444,35 @@ public class MessageEndpointRuntimeRulesTests
     }
 
     [Test]
-    [Arguments("[]", "/protocoloptions/query")]
+    [Arguments("{}", "/protocoloptions/query")]
+    [Arguments("""{"q":"x"}""", "/protocoloptions/query")]
     [Arguments("true", "/protocoloptions/query")]
+    [Arguments("1", "/protocoloptions/query")]
     [Arguments("\"query\"", "/protocoloptions/query")]
-    [Arguments("""{"q":1}""", "/protocoloptions/query/q")]
-    [Arguments("""{"q":true}""", "/protocoloptions/query/q")]
-    [Arguments("""{"q":[]}""", "/protocoloptions/query/q")]
-    [Arguments("""{"q":{"value":"orders"}}""", "/protocoloptions/query/q")]
-    [Arguments("""{"q":null}""", "/protocoloptions/query/q")]
-    [Arguments("""{"a~/b":false}""", "/protocoloptions/query/a~0~1b")]
-    public async Task HttpQueryRequiresAStringMapWithExactMemberDiagnostics(string query, string errorPath)
+    [Arguments("[null]", "/protocoloptions/query/0")]
+    [Arguments("""["q"]""", "/protocoloptions/query/0")]
+    [Arguments("[[]]", "/protocoloptions/query/0")]
+    [Arguments("[1]", "/protocoloptions/query/0")]
+    [Arguments("""[{"name":"a","value":"b"},true]""", "/protocoloptions/query/1")]
+    [Arguments("""[{"value":"orders"}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":null}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":""}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":1}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":["q"]}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":"{+q}"}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":"{q"}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":"{q.part}"}]""", "/protocoloptions/query/0/name")]
+    [Arguments("""[{"name":"q","value":1}]""", "/protocoloptions/query/0/value")]
+    [Arguments("""[{"name":"q","value":true}]""", "/protocoloptions/query/0/value")]
+    [Arguments("""[{"name":"q","value":{}}]""", "/protocoloptions/query/0/value")]
+    [Arguments("""[{"name":"q","value":"{q*}"}]""", "/protocoloptions/query/0/value")]
+    [Arguments("""[{"name":"a","value":"b"},{"name":"c","value":"{+d}"}]""", "/protocoloptions/query/1/value")]
+    [Arguments("""[{"name":"q","required":"true"}]""", "/protocoloptions/query/0/required")]
+    [Arguments("""[{"name":"q","required":0}]""", "/protocoloptions/query/0/required")]
+    [Arguments("""[{"name":"q","required":[]}]""", "/protocoloptions/query/0/required")]
+    [Arguments("""[{"name":"q","description":""}]""", "/protocoloptions/query/0/description")]
+    [Arguments("""[{"name":"q","description":1}]""", "/protocoloptions/query/0/description")]
+    public async Task HttpQueryRequiresNameValueObjectsWithExactMemberDiagnostics(string query, string errorPath)
     {
         var metadata = RegistryJson.Parse("""{"protocol":"HTTP","protocoloptions":{"query":""" + query + "}}");
         var error = await Assert.That(() => RegistryDomainRules.CompleteMessageMetadata(metadata)).Throws<RegistryException>();
@@ -454,13 +481,18 @@ public class MessageEndpointRuntimeRulesTests
     }
 
     [Test]
-    [Arguments("{}")]
-    [Arguments("""{"q":"","a~/b":"orders/{device}"}""")]
-    public async Task HttpQueryPreservesEmptyMapsKeysAndTemplateValues(string query)
+    [Arguments("[]", "[]")]
+    [Arguments("""[{"name":"q","value":""},{"name":"q","value":"orders/{device}","required":true}]""",
+        """[{"name":"q","value":"","required":false},{"name":"q","value":"orders/{device}","required":true}]""")]
+    [Arguments("""[{"name":"{field}","value":"{device}","description":"Device filter"}]""",
+        """[{"name":"{field}","value":"{device}","description":"Device filter","required":false}]""")]
+    [Arguments("""[{"name":"a b","required":null}]""", """[{"name":"a b","required":false}]""")]
+    [Arguments("""[{"name":"q","value":null,"required":false}]""", """[{"name":"q","value":null,"required":false}]""")]
+    public async Task HttpQueryPreservesRepeatedNamesTemplatesAndCompletesRequiredFlags(string query, string expected)
     {
         var metadata = RegistryJson.Parse("""{"protocol":"HTTP","protocoloptions":{"query":""" + query + "}}");
         var completed = RegistryDomainRules.CompleteMessageMetadata(metadata);
-        await Assert.That(completed.RootElement.GetProperty("protocoloptions").GetProperty("query").GetRawText()).IsEqualTo(query);
+        await Assert.That(completed.RootElement.GetProperty("protocoloptions").GetProperty("query").GetRawText()).IsEqualTo(expected);
     }
 
     [Test]
@@ -604,6 +636,7 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("text/plain; charset=\"uTf-8\"", "text/plain; charset=utf-8", true)]
     [Arguments("text/plain; charset=utf-8; profile=Case", "TEXT/PLAIN; PROFILE=Case; CHARSET=UTF-8", true)]
     [Arguments("text/plain; charset=utf-8", "text/plain; charset=us-ascii", false)]
+    [Arguments("text/plain; charset=us-ascii", "text/plain; charset=\"u\u017F-ascii\"", false)]
     [Arguments("text/plain; charset=utf-8; profile=Case", "text/plain; charset=UTF-8; profile=case", false)]
     [Arguments("text/plain; charset=utf-8", "text/plain", false)]
     [Arguments("multipart/mixed; boundary=Case", "multipart/mixed; boundary=case", false)]
@@ -789,6 +822,50 @@ public class MessageEndpointRuntimeRulesTests
         var valid = RegistryJson.Parse("""{"dataschemaxid":"/schemagroups/g/schemas/s","dataschemauri":"https://registry.example/catalog/schemagroups/g/schemas/s$details"}""");
         await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReference(valid.RootElement, model, Self)).ThrowsNothing();
         await Assert.That(calls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task MessageSchemaReferenceTypeCheckDoesNotResolveOrCompareTheDocumentUri()
+    {
+        var model = BuiltInRegistryModels.Compile(RegistryModelKind.CloudEvents);
+        var message = RegistryJson.Parse("""
+            {"dataschemaxid":"/schemagroups/not-created/schemas/future",
+             "dataschemauri":"https://other.example/schema#Thing"}
+            """);
+
+        await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReferenceType(message.RootElement, model))
+            .ThrowsNothing();
+        var projections = 0;
+        var failure = await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReference(
+                message.RootElement, model, (_, _) =>
+                {
+                    projections++;
+                    return "https://registry.example/schemas/future$details";
+                }))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a URI identity diagnostic.");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/dataschemauri");
+        await Assert.That(projections).IsEqualTo(1);
+        await Assert.That(message.RootElement.GetProperty("dataschemaxid").GetString())
+            .IsEqualTo("/schemagroups/not-created/schemas/future");
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReferenceType(
+                message.RootElement, model, cancellation.Token))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
+    [Arguments("{}")]
+    [Arguments("""{"dataschemaxid":null}""")]
+    [Arguments("""{"dataschemauri":"https://other.example/schema"}""")]
+    public async Task MessageSchemaReferenceTypeCheckAllowsAnAbsentReference(string metadata)
+    {
+        var model = BuiltInRegistryModels.Compile(RegistryModelKind.CloudEvents);
+        var message = RegistryJson.Parse(metadata);
+
+        await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReferenceType(message.RootElement, model))
+            .ThrowsNothing();
     }
 
     [Test]

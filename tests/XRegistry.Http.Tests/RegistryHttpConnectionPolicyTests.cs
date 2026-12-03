@@ -80,6 +80,7 @@ public class RegistryHttpConnectionPolicyTests
     [Test]
     [Arguments("http://example.com/xreg")]
     [Arguments("https://user:password@example.com/xreg")]
+    [Arguments("https://@example.com/xreg")]
     [Arguments("https://example.com/xreg?token=secret")]
     [Arguments("https://example.com/xreg#fragment")]
     [Arguments("file:///tmp/xreg")]
@@ -99,5 +100,45 @@ public class RegistryHttpConnectionPolicyTests
         await Assert.That(policy.IsOriginAllowed(new Uri("http://registry.example:8443/xreg/model"))).IsFalse();
         await Assert.That(policy.IsOriginAllowed(new Uri("https://other.example:8443/xreg/model"))).IsFalse();
         await Assert.That(policy.IsOriginAllowed(new Uri("https://user@registry.example:8443/xreg/model"))).IsFalse();
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://@registry.example:8443/xreg/model"))).IsFalse();
+    }
+
+    [Test]
+    [Arguments("http", "127.1")]
+    [Arguments("http", "2130706433")]
+    [Arguments("http", "0x7f000001")]
+    [Arguments("http", "0177.0.0.1")]
+    [Arguments("https", "127.1")]
+    public async Task ReinterpretedNumericHostsCannotConfigureOrMatchAnIpv4Origin(string scheme, string host)
+    {
+        var numeric = new Uri($"{scheme}://{host}/registry/");
+        await Assert.That(() => new RegistryHttpConnectionPolicy(numeric, allowLoopbackHttp: true))
+            .Throws<ArgumentException>();
+
+        var policy = new RegistryHttpConnectionPolicy(
+            new Uri($"{scheme}://127.0.0.1/registry/"), allowLoopbackHttp: true);
+        await Assert.That(policy.IsOriginAllowed(numeric)).IsFalse();
+        await Assert.That(policy.IsOriginAllowed(new Uri($"{scheme}://127.0.0.1/registry/item"))).IsTrue();
+    }
+
+    [Test]
+    public async Task NumericLookingDnsNameRemainsAValidConfiguredOrigin()
+    {
+        var policy = new RegistryHttpConnectionPolicy(new Uri("https://127.1.example/registry/"));
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://127.1.example/registry/item"))).IsTrue();
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://127.0.0.1/registry/item"))).IsFalse();
+    }
+
+    [Test]
+    public async Task ScopedIpv6OriginRequiresTheSameCaseSensitiveZone()
+    {
+        var policy = new RegistryHttpConnectionPolicy(
+            new Uri("https://[fd00::beef%25ZoneA]/xreg"), allowPrivateOrigin: true);
+
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://[fd00::BEEF%25ZoneA]/xreg/model"))).IsTrue();
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://[fd00::beef%25zonea]/xreg/model"))).IsFalse();
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://[fd00::beef%25ZoneB]/xreg/model"))).IsFalse();
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://[fd00::beef]/xreg/model"))).IsFalse();
+        await Assert.That(policy.IsOriginAllowed(new Uri("https://[fd00::cafe%25ZoneA]/xreg/model"))).IsFalse();
     }
 }

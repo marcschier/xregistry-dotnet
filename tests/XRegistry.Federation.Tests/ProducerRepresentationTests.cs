@@ -73,8 +73,18 @@ public class ProducerRepresentationTests
         }
         if (result.Metadata.TryGetProperty("capabilities", out var capabilities))
         {
+            await Assert.That(capabilities.EnumerateObject().Select(static member => member.Name))
+                .IsEquivalentTo(["available", "flags", "pagination", "shortself", "specversions", "federation"],
+                    StringComparer.Ordinal);
             await Assert.That(capabilities.GetProperty("federation").GetProperty("resolution").GetString()).IsEqualTo("producer");
-            await Assert.That(capabilities.GetProperty("available").GetProperty("entities").GetProperty("mutable").GetBoolean()).IsFalse();
+            var available = capabilities.GetProperty("available");
+            await Assert.That(available.EnumerateObject().Select(static member => member.Name))
+                .IsEquivalentTo(["entities", "model", "modelsource", "capabilities"], StringComparer.Ordinal);
+            foreach (var feature in available.EnumerateObject())
+            {
+                await Assert.That(feature.Value.EnumerateObject().Single().Name).IsEqualTo("mutable");
+                await Assert.That(feature.Value.GetProperty("mutable").GetBoolean()).IsFalse();
+            }
         }
 
         await Assert.That(result.Metadata.GetProperty("self").GetString())
@@ -101,7 +111,7 @@ public class ProducerRepresentationTests
             .IsEqualTo("https://view.example/registry/dirs/g/files/alias/meta");
         await Assert.That(source.Requests).IsEquivalentTo(
             ["Entity:/dirs/g/files/alias", "Entity:/dirs/g/files/target", "Entity:/dirs/g/files/target/meta",
-             "Collection:/dirs/g/files/target/versions"], StringComparer.Ordinal);
+             "Collection:/dirs/g/files/target/versions", "Entity:/dirs/g"], StringComparer.Ordinal);
 
         var explicitMeta = await view.ReadAsync(RegistryPath.Parse("/dirs/g/files/alias$details"),
             new ProducerViewOptions { Inline = ["meta"] });
@@ -111,7 +121,57 @@ public class ProducerRepresentationTests
         await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("v1");
         await Assert.That(source.Requests).IsEquivalentTo(
             ["Entity:/dirs/g/files/alias", "Entity:/dirs/g/files/target", "Entity:/dirs/g/files/target/meta",
-             "Collection:/dirs/g/files/target/versions", "Entity:/dirs/g/files/alias/meta"], StringComparer.Ordinal);
+             "Collection:/dirs/g/files/target/versions", "Entity:/dirs/g", "Entity:/dirs/g/files/alias/meta"], StringComparer.Ordinal);
+
+        var doc = await view.ReadAsync(RegistryPath.Parse("/dirs/g/files/alias$details"),
+            new ProducerViewOptions { DocumentView = true, Inline = ["meta"] });
+        await Assert.That(doc.Metadata.EnumerateObject().Select(static member => member.Name))
+            .IsEquivalentTo(["fileid", "self", "xid", "metaurl", "meta"], StringComparer.Ordinal);
+        await Assert.That(doc.Metadata.GetProperty("fileid").GetString()).IsEqualTo("alias");
+        await Assert.That(doc.Metadata.GetProperty("self").GetString()).IsEqualTo("#");
+        await Assert.That(doc.Metadata.GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/alias");
+        await Assert.That(doc.Metadata.GetProperty("metaurl").GetString()).IsEqualTo("#/meta");
+        var identity = doc.Metadata.GetProperty("meta");
+        await Assert.That(identity.EnumerateObject().Select(static member => member.Name))
+            .IsEquivalentTo(["fileid", "self", "xid", "xref"], StringComparer.Ordinal);
+        await Assert.That(identity.GetProperty("fileid").GetString()).IsEqualTo("alias");
+        await Assert.That(identity.GetProperty("self").GetString()).IsEqualTo("#/meta");
+        await Assert.That(identity.GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/alias/meta");
+        await Assert.That(identity.GetProperty("xref").GetString()).IsEqualTo("/dirs/g/files/target");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ProducerIncludesOrdinaryResourceMetaWhenRequested(bool doc)
+    {
+        var source = new AliasSource();
+        await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.example/registry"),
+            "view", [source.Registration()]);
+        var path = RegistryPath.Parse("/dirs/g/files/target$details");
+        var shallow = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = doc });
+        const string resource = "/dirs/g/files/target";
+        const string origin = "https://view.example/registry";
+        string[] navigation = ["fileid", "self", "xid", "metaurl", "versionsurl", "versionscount"];
+        string[] expected = doc ? navigation :
+            [.. navigation, "versionid", "epoch", "name", "isdefault", "createdat", "modifiedat", "ancestorid"];
+        await Assert.That(shallow.Metadata.EnumerateObject().Select(static member => member.Name))
+            .IsEquivalentTo(expected, StringComparer.Ordinal);
+        await Assert.That(shallow.Metadata.GetProperty("self").GetString()).IsEqualTo(doc ? "#" : origin + resource + "$details");
+        await Assert.That(shallow.Metadata.GetProperty("xid").GetString()).IsEqualTo(resource);
+        await Assert.That(shallow.Metadata.GetProperty("versionsurl").GetString()).IsEqualTo(origin + resource + "/versions");
+        await Assert.That(shallow.Metadata.GetProperty("versionscount").GetUInt64()).IsEqualTo(1UL);
+        if (!doc)
+        {
+            await Assert.That(shallow.Metadata.GetProperty("versionid").GetString()).IsEqualTo("v1");
+            await Assert.That(shallow.Metadata.GetProperty("name").GetString()).IsEqualTo("Target Version");
+        }
+
+        var inlined = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = doc, Inline = ["meta"] });
+        await Assert.That(inlined.Metadata.GetProperty("metaurl").GetString()).IsEqualTo(doc ? "#/meta" : origin + resource + "/meta");
+        var meta = inlined.Metadata.GetProperty("meta");
+        await Assert.That(meta.GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/target/meta");
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("v1");
     }
 
     [Test]
@@ -153,7 +213,7 @@ public class ProducerRepresentationTests
         await Assert.That(first.Metadata.GetProperty("self").GetString())
             .IsEqualTo("https://view.example/registry/dirs/g/files/target$details");
         await Assert.That(second.Metadata.GetRawText()).IsEqualTo(first.Metadata.GetRawText());
-        await Assert.That(source.Requests).IsEquivalentTo(["Entity:/dirs/g/files/target"], StringComparer.Ordinal);
+        await Assert.That(source.Requests).IsEquivalentTo(["Entity:/dirs/g/files/target", "Entity:/dirs/g"], StringComparer.Ordinal);
     }
 
     [Test]
@@ -210,7 +270,7 @@ public class ProducerRepresentationTests
         await Assert.That(doc.Metadata.GetProperty("versionid").GetString()).IsEqualTo("v1");
         await Assert.That((await view.ReadAsync(path)).Metadata.GetRawText()).IsEqualTo(api.Metadata.GetRawText());
         await Assert.That(source.Requests).IsEquivalentTo(
-            ["Entity:/dirs/g/files/target/versions/v1", "Entity:/dirs/g/files/target"], StringComparer.Ordinal);
+            ["Entity:/dirs/g/files/target/versions/v1", "Entity:/dirs/g/files/target", "Entity:/dirs/g"], StringComparer.Ordinal);
     }
 
     private sealed class RootSource(bool producerOwned = false) : IFederationReadSource
@@ -253,6 +313,11 @@ public class ProducerRepresentationTests
 
     private sealed class AliasSource : IFederationReadSource
     {
+        private readonly RegistryJson _group = RegistryJson.Parse("""
+            {"dirid":"g","self":"https://origin.example/root/dirs/g","xid":"/dirs/g","epoch":1,
+             "createdat":"2026-09-12T00:00:00Z","modifiedat":"2026-09-12T00:00:00Z",
+             "filesurl":"https://origin.example/root/dirs/g/files","filescount":2}
+            """);
         private readonly RegistryJson _target = RegistryJson.Parse("""
             {"fileid":"target","versionid":"v1","self":"https://origin.example/root/dirs/g/files/target$details",
              "xid":"/dirs/g/files/target","epoch":3,"name":"Target Version","ancestorid":"v1","isdefault":true,
@@ -295,6 +360,10 @@ public class ProducerRepresentationTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request.Operation + ":" + request.Target);
+            if (request.Operation == FederationOperation.Entity && request.Target == "/dirs/g")
+            {
+                return ValueTask.FromResult(FederationReadResult.FromMetadata(request.Target, Context, _group.RootElement));
+            }
             if (CapturedOnly)
             {
                 if (request.Operation != FederationOperation.Entity || request.Target != "/dirs/g/files/target")

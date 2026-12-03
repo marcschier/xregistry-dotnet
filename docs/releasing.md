@@ -1,17 +1,17 @@
 # Releasing xRegistry .NET
 
-The source version is `0.1.2-alpha.3`. This patch release refreshes the .NET
-SDK (`10.0.401` to `10.0.403`), TUnit (`1.74.0` to `1.76.28`), and
-`Microsoft.Data.Sqlite` (`10.0.12` to `10.0.14`) without changing the public
-API or supported target frameworks. The existing `alpha.3` prerelease
-identifier is retained exactly; the numeric patch version advances from
+The source version is `0.1.2-alpha.3`. The version bump refreshed the .NET SDK
+(`10.0.401` to `10.0.403`), TUnit (`1.74.0` to `1.76.28`) and
+`Microsoft.Data.Sqlite` (`10.0.12` to `10.0.14`). The existing `alpha.3`
+prerelease identifier is retained, but the numeric patch version advances from
 `0.1.1`.
-Packages and samples are implemented but
-not release-qualified; incomplete native/conformance requirements are not
-marked qualified merely to publish an early alpha, and publishing does not by
-itself certify runtime/specification qualification. Publishing this alpha does
-not itself claim conformance: NuGet.org visibly marks a prerelease version, and
-that exact version string can never be reused by a later stable/`rc` release.
+
+The inventory marks all 15 package projects and three samples as implemented.
+That status does not establish release qualification. The alpha exception can allow
+release checks to pass without complete native or conformance evidence.
+Publishing does not establish runtime or specification conformance. NuGet.org
+marks the version as a prerelease. A later stable or release-candidate version
+must use a different version string.
 
 For the dependency refresh, the user authorized a narrowly scoped exception
 to the no-test-change requirement: only immutable Action SHA expectation
@@ -47,9 +47,10 @@ locally.
 `packages.yml`'s `packages` job runs on every push to `main`, every pull
 request, and every `v*` tag push. It performs a locked `eng\build.ps1` build,
 then `eng\package_build.py`, which packs the exact source version (from
-`version.json`) for all eleven library projects and verifies the resulting
-`.nupkg`/`.snupkg` pairs (repository URL, commit, `net8.0`/`net10.0` library
-assets). The build output is uploaded as a non-publishing CI artifact. This job
+`version.json`) for all 15 inventoried library projects and verifies the
+resulting `.nupkg` and `.snupkg` pairs (repository URL, commit and library
+assets for `net8.0` and `net10.0`).
+The build output is uploaded as a non-publishing CI artifact. This job
 has only `contents: read`; it has no publishing token, no OIDC permission and
 never runs `dotnet nuget push`.
 
@@ -57,11 +58,20 @@ never runs `dotnet nuget push`.
 
 `packages.yml`'s `publish-github` job runs only for pushes to a `v*` tag,
 after the `packages` validation job has passed. It has `packages: write` and
-`contents: read`, and nothing else:
+`contents: read`, and nothing else.
+
+The explicit pack list covers 13 projects, including both Publication packages.
+It omits `XRegistry.Bindings.OpcUa` and
+`XRegistry.Bindings.OpcUa.Server`, which are included in the CI inventory.
+The NuGet promotion job uses the same 13 IDs. The
+[alpha exception](#alpha-prerelease-exception) can permit this job to proceed
+without complete package and specification qualification.
+
+The workflow packs and pushes the selected projects.
 
 ```yaml
 - run: dotnet pack src/XRegistry/XRegistry.csproj -c Release -o artifacts/publish
-  # ... one dotnet pack per library project ...
+  # ... one dotnet pack per project in the publish list ...
 - run: dotnet nuget push "artifacts/publish/*.nupkg" \
     --source https://nuget.pkg.github.com/marcschier/index.json \
     --api-key ${{ secrets.GITHUB_TOKEN }} --skip-duplicate
@@ -91,8 +101,8 @@ with `id-token: write` (for NuGet trusted publishing OIDC), `contents: read`
 and `packages: read`:
 
 1. Resolve the GitHub Packages NuGet v3 feed's package-content base address,
-   then download the exact (or latest) `.nupkg` for each of the eleven package
-   IDs using `curl`/`jq` and the job's own `GITHUB_TOKEN`.
+   then download the exact (or latest) `.nupkg` for each of the 13 package
+   IDs using `curl`, `jq` and the job's own `GITHUB_TOKEN`.
 2. Exchange the `release` environment's OIDC token for a short-lived NuGet API
    key via the pinned `NuGet/login` action, using the configured `NUGET_USER`
    trusted-publishing account name.
@@ -102,7 +112,7 @@ and `packages: read`:
 Because this job requires the `release` deployment environment, GitHub enforces
 that environment's configured protection rules (required reviewers, allowed
 branches) before the job starts; no separate custom approval logic is needed in
-the workflow itself. NuGet publication is not atomic across the eleven
+the workflow itself. NuGet publication is not atomic across the 13
 packages: a failure partway through can leave a partial publish. `--skip-duplicate`
 makes a rerun of the same dispatch safe; inspect nuget.org before retrying with
 a different version.
@@ -115,8 +125,8 @@ required reviewer(s) and restrict deployment branches to `main`.
 
 Configure NuGet trusted publishing for GitHub repository owner `marcschier`,
 repository `xregistry-dotnet`, workflow file **`nuget.yml`** (filename only),
-and environment **`release`**. Scope the policy to the eleven package IDs
-below, with permission to create first versions/IDs where needed. Trusted
+and environment **`release`**. Scope the policy to the 13 package IDs
+below, with permission to create first versions and IDs where needed. Trusted
 publishing policies are created under a NuGet.org **package owner** account,
 which is *not necessarily* the same name as the GitHub repository owner (for
 example the policy may be created under a personal nuget.org account like
@@ -143,7 +153,7 @@ any future mismatch is visible in the run logs immediately, instead of
 surfacing only as an opaque 401. No long-lived NuGet API token is needed or
 accepted by the workflow.
 
-On nuget.org, sign into the account that owns (or will own) the eleven
+On nuget.org, sign into the account that owns (or will own) the 13
 package IDs, open the username menu and choose **Trusted Publishing**, then
 add the GitHub policy with the values above. Verify package ownership or
 first-publication rights before enabling the policy's scopes. The exact IDs
@@ -161,6 +171,8 @@ XRegistry.Federation
 XRegistry.Bindings.File
 XRegistry.Bindings.Git
 XRegistry.Bindings.Oci
+XRegistry.Publication
+XRegistry.Publication.Server
 ```
 
 GitHub Packages publication of this repository's own packages needs no
@@ -189,8 +201,21 @@ package/sample `status` to be `qualified`; `specification\manage.py release`
 does not require `semanticCoverageReviewed: true` or per-requirement native
 evidence. Both print an explicit `ALPHA PRERELEASE EXCEPTION` notice when this
 applies. No package or specification row's persisted `status` is edited to say
-`qualified` when it is not; the ledger continues to truthfully record its
-actual `implemented`/`pending` state.
+`qualified` when it is not. The inventory and requirement ledger retain their
+actual statuses.
+
+A local pack records whether `-Release` checks were requested, but sets
+`releaseQualified` to `false`. Neither an alpha exception nor checking
+source and inventory before packing establishes qualification of the
+resulting package archives.
+
+To preview the stable checks on an alpha checkout without editing the version
+or packing anything, run both commands:
+
+```powershell
+python eng\check_packages.py --release --strict
+python eng\specification\manage.py release --strict
+```
 
 ## Local checks
 

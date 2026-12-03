@@ -39,6 +39,16 @@ internal static class GraphFixture
             return Encode(node);
         });
 
+    internal static void LinkedExternalDocumentUrl(MemoryLayout tree, string xid, string uri) =>
+        Rewrite(tree, (node, media) =>
+        {
+            if (media == Config && node["entity"]?["xid"]?.GetValue<string>() == xid)
+            {
+                node["entity"]!["fileurl"] = uri;
+            }
+            return Encode(node);
+        }, "linked");
+
     internal static void Rewrite(MemoryLayout tree, Func<JsonObject, string, byte[]> transform, string reference = "offline")
     {
         var index = JsonNode.Parse(tree.Files["index.json"])!.AsObject();

@@ -46,9 +46,8 @@ public sealed partial class RegistryEngine
 
         private async ValueTask InitializeQueryAsync(RegistryPath path)
         {
-            var paging = _capabilities.Pagination && IsCollection(path.Kind) &&
-                _operation.Action is RegistryAction.Read or RegistryAction.Head;
-            if (_flags.Filters.Count == 0 && _flags.Sort is null && !paging)
+            var paging = IsCollection(path.Kind) && ShouldStartPagination();
+            if (_flags.Filters.Count == 0 && _flags.FilterGroups.Count == 0 && _flags.Sort is null && !paging)
             {
                 return;
             }
@@ -62,13 +61,15 @@ public sealed partial class RegistryEngine
                     new(path, _engine.PublicRoot)
                     {
                         Filters = _flags.Filters,
+                        FilterGroups = _flags.FilterGroups,
                         Sort = _flags.Sort,
                         DefaultSortById = paging
                     }, QueryWork.Shared).ConfigureAwait(false);
             }
             catch (RegistryException exception) when (exception.Diagnostic.Code is "bad_filter" or "bad_sort")
             {
-                var value = exception.Diagnostic.Code == "bad_sort" ? _flags.Sort ?? "" : string.Join(" | ", _flags.Filters);
+                var value = exception.Diagnostic.Code == "bad_sort" ? _flags.Sort ?? "" :
+                    string.Join(" | ", _flags.Filters.Concat(_flags.FilterGroups.Select(static group => string.Join(" & ", group))));
                 throw ServerErrors.Wrap(exception, exception.Diagnostic.Code, ServerJson.Key(path), ("value", value));
             }
             finally
@@ -107,8 +108,12 @@ public sealed partial class RegistryEngine
             return ordered;
         }
 
-        private string CollectionUrl(string collectionKey, int count) => _querySelection is null
-            ? _engine.Url(collectionKey) : _querySelection.CollectionUrl(RegistryPath.Parse(collectionKey), count);
+        private string CollectionUrl(string collectionKey, int count)
+        {
+            return _querySelection is null || _context.EncodeReadNavigation is not null
+                ? NavigationUrl(collectionKey)
+                : _querySelection.CollectionUrl(RegistryPath.Parse(collectionKey), count);
+        }
 
         private static RegistryPath LogicalChild(RegistryPath collection, Entity entity) =>
             RegistryPath.Parse(ServerJson.Key(collection) + "/" + entity.Key[(entity.Key.LastIndexOf('/') + 1)..]);

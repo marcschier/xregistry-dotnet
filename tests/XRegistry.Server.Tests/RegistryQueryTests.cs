@@ -71,6 +71,20 @@ public class RegistryQueryTests
     }
 
     [Test]
+    public async Task MissingNestedFilterMembersAreNonMatches()
+    {
+        var engine = await Seed();
+        await Send(engine, RegistryAction.Patch, "/fleets/a", """{"info":{"owner":"valid"}}""");
+        await Send(engine, RegistryAction.Patch, "/fleets/b", """{"info":{"owner":"other"}}""");
+        await Send(engine, RegistryAction.Patch, "/fleets/c", """{"info":{"reviewers":["valid"]}}""");
+        var result = await Send(engine, RegistryAction.Read, "/", null,
+            new("filter", "fleets.info.owner=valid"), new("inline", "fleets"));
+        var registry = result.Metadata!.RootElement;
+        await Assert.That(Ids(registry.GetProperty("fleets"))).IsEquivalentTo(["a"], StringComparer.Ordinal);
+        await Assert.That(registry.GetProperty("fleetscount").GetInt32()).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task NestedAndIntersectsMatchingLeavesRatherThanDifferentSiblingWitnesses()
     {
         var engine = await Seed();
@@ -82,20 +96,33 @@ public class RegistryQueryTests
     }
 
     [Test]
-    public async Task GroupRelativeNestedFilterLinksReproduceTheSelectedCollection()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GroupRelativeNestedFilterLinksReproduceTheSelectedCollection(bool doc)
     {
         var engine = await Seed();
-        var result = await Send(engine, RegistryAction.Read, "/fleets/a", null,
-            new KeyValuePair<string, string?>("filter", "items.itemid=x"),
-            new KeyValuePair<string, string?>("inline", "*"));
+        await Send(engine, RegistryAction.Patch, "/fleets/a",
+            """{"itemsurl":"https://ignored.example/items","itemscount":100}""");
+        KeyValuePair<string, string?>[] flags = [new("filter", "items.itemid=x"), new("inline", "items")];
+        var result = await Send(engine, RegistryAction.Read, "/fleets/a", null, doc ? [.. flags, new("doc", null)] : flags);
         var group = result.Metadata!.RootElement;
-        await Assert.That(Ids(group.GetProperty("items"))).IsEquivalentTo(["x"], StringComparer.Ordinal);
+        var items = group.GetProperty("items");
+        await Assert.That(Ids(items)).IsEquivalentTo(["x"], StringComparer.Ordinal);
+        await Assert.That(items.GetProperty("x").GetProperty("itemid").GetString()).IsEqualTo("x");
         await Assert.That(group.GetProperty("itemscount").GetInt32()).IsEqualTo(1);
-        await Assert.That(group.GetProperty("itemsurl").GetString())
-            .IsEqualTo("https://registry.example/catalog/fleets/a/items?filter=itemid%3Dx");
+        var link = group.GetProperty("itemsurl").GetString();
+        await Assert.That(link).IsEqualTo(doc ? "#/items" : "https://registry.example/catalog/fleets/a/items?filter=itemid%3Dx");
+        if (doc)
+        {
+            await Assert.That(items.GetProperty("x").GetProperty("self").GetString()).IsEqualTo("#/items/x");
+            return;
+        }
 
-        var followed = await Send(engine, RegistryAction.Read, "/fleets/a/items", null,
-            new KeyValuePair<string, string?>("filter", "itemid=x"));
+        const string origin = "https://registry.example/catalog";
+        var parts = link![origin.Length..].Split('?');
+        var filter = parts[1].Split('=', 2);
+        var followed = await Send(engine, RegistryAction.Read, parts[0], null,
+            new KeyValuePair<string, string?>(filter[0], Uri.UnescapeDataString(filter[1])));
         await Assert.That(Ids(followed.Metadata!.RootElement)).IsEquivalentTo(["x"], StringComparer.Ordinal);
         await Assert.That(followed.Metadata.RootElement.GetProperty("x").GetProperty("name").GetString()).IsEqualTo("match");
     }
@@ -128,12 +155,20 @@ public class RegistryQueryTests
         await Assert.That(result.Metadata.RootElement.GetProperty("fleetscount").GetInt32()).IsEqualTo(0);
         await Assert.That(result.Metadata.RootElement.GetProperty("fleetsurl").GetString())
             .IsEqualTo("https://registry.example/catalog/fleets?filter=excludeall");
+        var matched = await Send(engine, RegistryAction.Read, "/", null,
+            new("filter", "fleets.fleetid=a"), new("inline", "fleets"));
+        var fleet = matched.Metadata!.RootElement.GetProperty("fleets").GetProperty("a");
+        await Assert.That(fleet.GetProperty("docscount").GetInt32()).IsEqualTo(0);
+        await Assert.That(fleet.GetProperty("docsurl").GetString())
+            .IsEqualTo("https://registry.example/catalog/fleets/a/docs?filter=excludeall");
         var empty = await Send(engine, RegistryAction.Read, "/fleets", null,
             new KeyValuePair<string, string?>("filter", "excludeall"));
         await Assert.That(empty.Metadata!.RootElement.EnumerateObject().Any()).IsFalse();
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/fleets/a", null,
             new KeyValuePair<string, string?>("filter", "excludeall")), "not_found");
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/", null,
+            new KeyValuePair<string, string?>("filter", "name=missing")), "not_found");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/fleets/a", null,
             new KeyValuePair<string, string?>("filter", "name=missing")), "not_found");
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/fleets", null,
             new("filter", "excludeall"), new("filter", "name=Alpha")), "bad_filter");
@@ -176,8 +211,12 @@ public class RegistryQueryTests
         var engine = await Seed();
         await Send(engine, RegistryAction.Patch, "/fleets/a", """{"name":"a*b","at":"2025-01-01T02:00:00.0000+02:00"}""");
         await Send(engine, RegistryAction.Patch, "/fleets/b", """{"name":"axxb","at":"2024-12-31T23:59:59Z"}""");
+        await Send(engine, RegistryAction.Patch, "/fleets/c", """{"name":"ab"}""");
         var literal = await Send(engine, RegistryAction.Read, "/fleets", null, new KeyValuePair<string, string?>("filter", "name=a\\*b"));
         await Assert.That(Ids(literal.Metadata!.RootElement)).IsEquivalentTo(["a"], StringComparer.Ordinal);
+        var wildcard = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("filter", "name=a*b"));
+        await Assert.That(Ids(wildcard.Metadata!.RootElement)).IsEquivalentTo(["a", "b", "c"], StringComparer.Ordinal);
         var timestamp = await Send(engine, RegistryAction.Read, "/fleets", null,
             new KeyValuePair<string, string?>("filter", "at=2024-12-31T19:00:00-05:00"));
         await Assert.That(Ids(timestamp.Metadata!.RootElement)).IsEquivalentTo(["a"], StringComparer.Ordinal);
@@ -236,6 +275,20 @@ public class RegistryQueryTests
         var engine = await Seed();
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/fleets", null,
             new KeyValuePair<string, string?>("sort", sort)), "bad_sort");
+    }
+
+    [Test]
+    public async Task SortAcceptsAScalarPathInsideAnEntityButNotInsideItsCollection()
+    {
+        var engine = await Seed();
+        await Send(engine, RegistryAction.Patch, "/fleets/a", """{"info":{"owner":"zulu"}}""");
+        await Send(engine, RegistryAction.Patch, "/fleets/b", """{"info":{"owner":"Alpha"}}""");
+        var result = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("sort", "info.owner"));
+        await Assert.That(string.Join(',', Ids(result.Metadata!.RootElement))).IsEqualTo("c,d,b,a");
+
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/fleets", null,
+            new("sort", "items.rank"), new("inline", "items")), "bad_sort");
     }
 
     [Test]

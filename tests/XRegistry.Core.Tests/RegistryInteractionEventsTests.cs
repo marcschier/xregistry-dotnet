@@ -33,6 +33,70 @@ public class RegistryInteractionEventsTests
     }
 
     [Test]
+    [Arguments("https://[fe80::1%253]/registry")]
+    [Arguments("https://[fe80::1%254]/registry")]
+    public async Task ScopedEventSourcesAreRejectedInsteadOfChangingTheirAuthority(string source)
+    {
+        await Assert.That(() => new RegistryInteractionEvents(new Uri(source),
+            "interaction", DateTimeOffset.UnixEpoch)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments("https://127.1/registry/", "https://127.1/registry")]
+    [Arguments("https://2130706433/registry/", "https://2130706433/registry")]
+    [Arguments("https://0x7f000001/registry/", "https://0x7f000001/registry")]
+    [Arguments("https://0177.0.0.1/registry/", "https://0177.0.0.1/registry")]
+    [Arguments("https://127.1/caf%C3%A9/", "https://127.1/caf%C3%A9")]
+    [Arguments("https://127.0.0.1/registry/", "https://127.0.0.1/registry")]
+    [Arguments("https://127.1.example/registry/", "https://127.1.example/registry")]
+    public async Task EventSourceRetainsTheConfiguredRegistryAuthority(string source, string expected)
+    {
+        var events = new RegistryInteractionEvents(new Uri(source), "interaction", DateTimeOffset.UnixEpoch);
+        RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["name"], 1);
+        var change = events.Seal().Single();
+
+        await Assert.That(events.Source).IsEqualTo(expected);
+        await Assert.That(change.Source).IsEqualTo(expected);
+        await Assert.That(change.ToJson().RootElement.GetProperty("source").GetString()).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task ReinterpretedRegisteredNameDoesNotEmitAnUnescapedIriPath()
+    {
+        await Assert.That(() => new RegistryInteractionEvents(new Uri("https://127.1/caf\u00e9"),
+            "interaction", DateTimeOffset.UnixEpoch)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task ReinterpretedRegisteredNameAndIpv4HaveDistinctEventSources()
+    {
+        var registeredName = new RegistryInteractionEvents(
+            new Uri("https://127.1/registry"), "interaction", DateTimeOffset.UnixEpoch);
+        var ipv4 = new RegistryInteractionEvents(
+            new Uri("https://127.0.0.1/registry"), "interaction", DateTimeOffset.UnixEpoch);
+        RecordGroup(registeredName, RegistryEventAction.Updated, "/dirs/d1", ["name"], 1);
+        RecordGroup(ipv4, RegistryEventAction.Updated, "/dirs/d1", ["name"], 1);
+        var registeredEvent = registeredName.Seal().Single();
+        var ipv4Event = ipv4.Seal().Single();
+
+        await Assert.That(registeredEvent.Id).IsEqualTo(ipv4Event.Id);
+        await Assert.That(registeredEvent.Source).IsEqualTo("https://127.1/registry");
+        await Assert.That(ipv4Event.Source).IsEqualTo("https://127.0.0.1/registry");
+    }
+
+    [Test]
+    public async Task EventSourceLengthLimitUsesThePreservedAuthority()
+    {
+        const string prefix = "https://127.1/";
+        var atLimit = prefix + new string('a', 16384 - prefix.Length);
+        var events = new RegistryInteractionEvents(new Uri(atLimit), "interaction", DateTimeOffset.UnixEpoch);
+
+        await Assert.That(events.Source).IsEqualTo(atLimit);
+        await Assert.That(() => new RegistryInteractionEvents(new Uri(atLimit + "a"),
+            "interaction", DateTimeOffset.UnixEpoch)).Throws<ArgumentException>();
+    }
+
+    [Test]
     public async Task CorrelationUtf8ByteLimitAcceptsItsBoundaryAndRejectsTheNextByte()
     {
         var correlation = new string('\u00e9', 512);
@@ -42,6 +106,19 @@ public class RegistryInteractionEventsTests
         await Assert.That(events.CorrelationHeaderValue).IsEqualTo(string.Concat(Enumerable.Repeat("%C3%A9", 512)));
         await Assert.That(() => new RegistryInteractionEvents(new Uri("https://registry.example"),
             correlation + "x", DateTimeOffset.UnixEpoch)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task CorrelationHeaderEscapesCommaWithoutChangingEventIdentity()
+    {
+        var events = new RegistryInteractionEvents(new Uri("https://registry.example"),
+            "north,west", DateTimeOffset.UnixEpoch);
+        RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["name"], 1);
+        var payload = events.Seal().Single().ToJson().RootElement;
+
+        await Assert.That(events.CorrelationHeaderValue).IsEqualTo("north%2Cwest");
+        await Assert.That(events.CorrelationId).IsEqualTo("north,west");
+        await Assert.That(payload.GetProperty("xregcorrelationid").GetString()).IsEqualTo("north,west");
     }
 
     [Test]
@@ -65,9 +142,20 @@ public class RegistryInteractionEventsTests
         await Assert.That(group.GetProperty("data").GetProperty("epoch").GetInt32()).IsEqualTo(3);
         await Assert.That(string.Join(',', group.GetProperty("data").GetProperty("changed").EnumerateArray()
             .Select(item => item.GetString()))).IsEqualTo("epoch,modifiedat,name");
-        var resource = batch.Single(item => item.Subject == "/dirs/d1/files/f1").ToJson().RootElement;
+        var deletionEvent = batch.Single(item => item.Subject == "/dirs/d1/files/f1");
+        var resource = deletionEvent.ToJson().RootElement;
         await Assert.That(resource.GetProperty("type").GetString()).IsEqualTo("io.xregistry.resource.deleted");
-        await Assert.That(resource.TryGetProperty("data", out _)).IsFalse();
+        var deletion = deletionEvent.GetPayload();
+        await Assert.That(deletion.GetRawText()).IsEqualTo(resource.GetProperty("data").GetRawText());
+        await Assert.That(deletion.GetProperty("action").GetString()).IsEqualTo("io.xregistry.resource.deleted");
+        await Assert.That(deletion.GetProperty("registry").GetString()).IsEqualTo("https://example.com/registry");
+        await Assert.That(deletion.GetProperty("xid").GetString()).IsEqualTo("/dirs/d1/files/f1");
+        await Assert.That(deletion.GetProperty("time").GetString()).IsEqualTo("2025-09-01T12:01:02.0000000Z");
+        await Assert.That(deletion.GetProperty("txid").GetString()).IsEqualTo("interaction-001");
+        await Assert.That(resource.GetProperty("xregtxid").GetString()).IsEqualTo("interaction-001");
+        await Assert.That(deletion.TryGetProperty("epoch", out _)).IsFalse();
+        await Assert.That(deletion.TryGetProperty("meta.epoch", out _)).IsFalse();
+        await Assert.That(deletion.TryGetProperty("changed", out _)).IsFalse();
         await Assert.That(events.Seal()).IsEqualTo(batch);
     }
 
@@ -219,13 +307,13 @@ public class RegistryInteractionEventsTests
     }
 
     [Test]
-    public async Task Utf8ChangedNameLimitAcceptsItsBoundaryAndRejectsTheNextByte()
+    public async Task ChangedNameByteLimitAcceptsItsBoundaryAndRejectsTheNextByte()
     {
         var events = Create(new() { MaxChangedNameBytes = 2 });
-        RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["\u00e9"]);
-        await Assert.That(() => RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["\u00e9x"]))
+        RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["id"]);
+        await Assert.That(() => RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["idx"]))
             .Throws<ArgumentException>();
-        await Assert.That(events.Seal().Single().Changed!.Single()).IsEqualTo("\u00e9");
+        await Assert.That(events.Seal().Single().Changed!.Single()).IsEqualTo("id");
     }
 
     [Test]
@@ -252,11 +340,51 @@ public class RegistryInteractionEventsTests
         await Assert.That(json.GetProperty("specversion").GetString()).IsEqualTo("1.0");
         await Assert.That(json.GetProperty("subject").GetString()).IsEqualTo("/dirs/d1");
         await Assert.That(json.GetProperty("source").GetString()).IsEqualTo("https://example.com");
-        await Assert.That(json.GetProperty("id").GetString()).IsEqualTo("B9282-129301:0");
+        await Assert.That(json.GetProperty("id").GetString()).IsEqualTo("QjkyODItMTI5MzAxOjA=");
         await Assert.That(json.GetProperty("time").GetString()).IsEqualTo("2025-09-01T12:01:02Z");
         await Assert.That(json.GetProperty("data").GetProperty("changed").ValueKind).IsEqualTo(JsonValueKind.Array);
         await Assert.That(json.GetProperty("data").GetProperty("epoch").GetInt32()).IsEqualTo(1);
         await Assert.That(events.CorrelationHeaderValue).IsEqualTo("B9282-129301");
+    }
+
+    [Test]
+    public async Task BinaryHttpEventCarriesTheSamePayloadAndPercentEncodesContextOnly()
+    {
+        const string correlation = "tx \" % \u03c0";
+        var events = new RegistryInteractionEvents(new Uri("https://registry.example/mount%2Fname"), correlation,
+            new DateTimeOffset(2025, 9, 1, 12, 1, 2, TimeSpan.Zero));
+        RecordGroup(events, RegistryEventAction.Updated, "/dirs/d1", ["name"]);
+        var change = events.Seal().Single();
+        var receiver = new Uri("https://events.example/receive");
+        using var request = change.CreateBinaryHttpRequest(receiver);
+        await Assert.That(request.Method).IsEqualTo(HttpMethod.Post);
+        await Assert.That(request.RequestUri).IsEqualTo(receiver);
+        await Assert.That(request.Headers.GetValues("ce-specversion").Single()).IsEqualTo("1.0");
+        await Assert.That(request.Headers.GetValues("ce-type").Single()).IsEqualTo("io.xregistry.group.updated");
+        await Assert.That(request.Headers.GetValues("ce-source").Single()).IsEqualTo("https://registry.example/mount%252Fname");
+        await Assert.That(request.Headers.GetValues("ce-subject").Single()).IsEqualTo("/dirs/d1");
+        await Assert.That(request.Headers.GetValues("ce-id").Single()).IsEqualTo(change.Id);
+        await Assert.That(request.Headers.GetValues("ce-time").Single()).IsEqualTo("2025-09-01T12:01:02Z");
+        await Assert.That(request.Headers.GetValues("ce-xregtxid").Single()).IsEqualTo("tx%20%22%20%25%20%CF%80");
+        await Assert.That(request.Headers.GetValues("ce-xregcorrelationid").Single()).IsEqualTo("tx%20%22%20%25%20%CF%80");
+        await Assert.That(request.Content!.Headers.ContentType!.ToString()).IsEqualTo("application/json; charset=utf-8");
+        var json = RegistryJson.Parse(await request.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(json.GetRawText()).IsEqualTo(change.GetPayload().GetRawText());
+        await Assert.That(json.GetProperty("txid").GetString()).IsEqualTo(correlation);
+        await Assert.That(json.TryGetProperty("specversion", out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("relative")]
+    [Arguments("file:///event")]
+    [Arguments("https://name@events.example/receive")]
+    [Arguments("https://events.example/receive#fragment")]
+    public async Task BinaryHttpEventRejectsAnInvalidReceiver(string receiver)
+    {
+        var interaction = Create();
+        RecordGroup(interaction, RegistryEventAction.Updated, "/dirs/d1", ["name"]);
+        await Assert.That(() => interaction.Seal().Single().CreateBinaryHttpRequest(new Uri(receiver, UriKind.RelativeOrAbsolute)))
+            .Throws<ArgumentException>();
     }
 
     [Test]
@@ -282,6 +410,18 @@ public class RegistryInteractionEventsTests
         await Assert.That(() => events.Record(RegistryEventEntity.Model, RegistryEventAction.Updated,
             "/model", epoch: 1)).Throws<ArgumentException>();
         await Assert.That(events.Seal().Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(RegistryEventEntity.Group, "/dirs/d1", "meta.name")]
+    [Arguments(RegistryEventEntity.Resource, "/dirs/d1/files/f1", "meta.deprecated.reason")]
+    [Arguments(RegistryEventEntity.Resource, "/dirs/d1/files/f1", "Name")]
+    public async Task ChangedNamesRejectNestedOrInvalidAttributeNames(RegistryEventEntity entity, string subject, string name)
+    {
+        var interaction = Create();
+        await Assert.That(() => interaction.Record(entity, RegistryEventAction.Updated, subject, [name],
+            epoch: 1, metaEpoch: entity == RegistryEventEntity.Resource ? BigInteger.One : null)).Throws<ArgumentException>();
+        await Assert.That(interaction.Seal().Count).IsEqualTo(0);
     }
 
     [Test]

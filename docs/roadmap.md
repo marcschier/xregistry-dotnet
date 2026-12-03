@@ -14,21 +14,17 @@ release safeguards remain in their subject guides.
   [conformance](conformance.md) and [releasing](releasing.md).
 - Keep package and sample status unqualified until those gates pass; do not
   promote status from build success, test totals, or source-oracle success.
-- `eng/specification/native_receipt.py` converts one already-executed,
-  already-verified native TUnit TRX run plus an independently captured
-  `nativeAot`/`jitCompiledMethods` proof into the exact `schemaVersion: 1`
-  receipt shape `manage.py`'s `release_check` validates. All 16 projects share
-  the same opt-in proof test; inclusion alone does not qualify execution.
-  `eng/run_native_suites.py` and the `native-module-suites` CI job now schedule
-  the thirteen generic suites across all eight framework/RID cells. Each
-  suite must pass natively and in its matching managed baseline with identical
-  case inventories, source-bound hashes, zero IL diagnostics and a rejected
-  managed receipt. At `1bdfa6f`, all four complete .NET 10 cells passed on
-  Windows/Linux x64 and ARM64. The .NET 8 cells remain failed for four test
-  hosts with framework JSON IL diagnostics. Resolve those failures without
-  suppression, then map each reviewed requirement's `testIds` to real method
-  names and attach the resulting evidence per requirement. The source
-  reconciliation after this checkpoint has no native requirement promotion.
+- Verify all 13 generic suites in the eight .NET 8/10 Windows/Linux x64/ARM64
+  cells using one clean committed checkout. Run `manage.py release --strict`
+  with each retained `--native-cell FRAMEWORK RID RUN` after the selected
+  ledger review is complete. The verifier compares native and managed results
+  and discovery, checks runtime and source evidence, and requires a mapped
+  passing case for every applicable requirement in each relevant cell.
+  Schema-1 receipts do not bind execution to a source and cannot qualify a
+  stable release.
+- Verify the packaged consumers against the exact feed built for that
+  checkout, and retain separate source-bound sample and binding evidence.
+  Passing the specification gate does not qualify packages or samples.
 
 ## Native platforms and package consumers
 
@@ -65,9 +61,25 @@ successes do not qualify a complete cell.
 
 - Refresh source-matched package-consumer and sample evidence after material
   package changes. Preserve exact source, package, executable, and report hashes.
-- Resolve the .NET 8 HTTP test-host warning gate caused by its own packaged
-  System.Text.Json 10.0.x dependency. The generic package-consumer gate now
-  passes using framework JSON; that does not qualify the TUnit test host.
+- The .NET 8 HTTP test host published without trim or AOT warnings in a
+  Windows x64 development run after removing a reflection-based pagination
+  assertion. All 634 cases passed with identical native and managed
+  inventories. The native run reported zero JIT-compiled methods; the managed
+  control did not. The release runner still requires a clean committed source
+  tree, and this result does not qualify the other platform cells or suites.
+- On the same Windows x64 development host, the .NET 8 Git and ASP.NET Core
+  suites also published without IL diagnostics. Git passed all 185 native
+  and matching managed cases. Later Windows x64 development runs passed the
+  full ASP.NET Core and Federation suites on both frameworks without IL
+  diagnostics. They used independent TURN/WebRTC, MQTT, and OpenUSD peers as
+  applicable and had no skips. These runs verified the local build behavior,
+  not the clean-checkout matrix.
+- On Linux x64, the .NET 8 HTTP, Git, and ASP.NET Core development runs
+  published without IL diagnostics. The native and managed inventories
+  matched: 634 HTTP, 185 Git, and 758 ASP.NET Core cases, with no skips.
+  ASP.NET Core exercised loopback TURN relay for both WHIP and WHEP. HTTP
+  durability cases used a local ext4 volume. These are development results,
+  not clean-source release receipts.
 - Execute the remaining module-level binding, federation, interoperability and
   performance cases described in
   [native AOT qualification](native-aot.md).
@@ -107,21 +119,34 @@ successes do not qualify a complete cell.
   HTTP operations, filtering/sorting/paging, large-Document streaming,
   federation fan-out, Git pack/delta work, OCI lookup, native startup, executable
   size, CPU/GC allocation, cold storage, and production TLS/authentication.
-- Bound model-compiler per-token serializer scratch memory so configured output
-  limits also have an explicit scratch-allocation contract.
+- Bound temporary memory that the JSON encoder allocates before requesting
+  scratch, including when writing JSON literals. WoT JSON-LD string sizing
+  counts escaped bytes in fixed-size chunks. The output writer and the WoT
+  size counter reject scratch requests larger than six times their byte limit
+  plus 4 KiB.
 - Keep the greater-than-10% repeatable degradation rule as an investigation
   trigger until a statistically justified release gate is approved.
 
 ## Integration work
 
-The source inventory now retains 51 files from five immutable revisions,
-including the W25 reconciliation at `514f6eac`; the earlier `811de7d2` files
-remain intact. One pending closure block was replaced, and five unchanged
-floor clauses were explicitly re-reviewed against the new source. All 2,389
-pending successor obligations remain pending. The reconciliation identifies
-four missing closure contracts: dependency classification, occurrence/operator
-encoding, document-URL mapping to captured targets, and assigned projection
-vocabulary/source mapping. It does not supply their implementation.
+For current counts, read `releaseScope` from
+`python eng\specification\manage.py status`. It excludes superseded
+requirements and distinguishes implemented clauses from qualified ones.
+The early
+[WoT closure reconciliation](spec-feedback.md#partial-wot-closure-contract-intake)
+is historical. The implementation now includes captured dependency
+classification, authored occurrence and operator checks, URI lookup against
+captured identities, and bounded projection-source resolution. Dependency
+discovery excludes opaque DataSchema payloads by expanded IRI, so aliases
+for terms such as `default` do not create dependencies. Projection discovery
+preserves manifest entry pointers and order under `@nest` and rejects
+competing root declarations. Preparation removes a nested manifest and can
+remove a nested marker without dropping surrounding objects, array entries,
+or sibling members. Marker removal must leave all other expanded meanings
+unchanged. Projection
+documents that the resolver reads back use both the object and result byte
+limits during serialization. Complete authored-occurrence and projection
+parity remain open.
 
 - Complete the approved draft-alignment scope against the immutable successor
   sources in `eng/specification/successors.json`. The source inventory does not
@@ -202,11 +227,10 @@ vocabulary/source mapping. It does not supply their implementation.
   File-wide package scope no longer depends on statement position, including
   for imported declarations and root message selection. Dotted package names
   use the full-identifier grammar; package discovery is work-budgeted.
-  Explicit `packed` options require repeated packable scalar or enum fields,
-  including when set to `false`; omission remains distinct from an explicit
-  setting.
-  Explicit `lazy` and `unverified_lazy` settings require resolved message-type fields, including
-  when false. Scalar, enum and map fields fail; native Boolean, duplicate-option
+  `packed=true` requires a repeated packable scalar or enum in Protobuf
+  source and binary descriptors. `packed=false` is also allowed on other fields.
+  Enabled `lazy` and `unverified_lazy` settings require message-type fields.
+  Map fields qualify; scalar and enum fields do not. Native Boolean, duplicate-option
   and import-visibility checks remain enforced. This validates the declared
   hints without adding lazy runtime parsing or changing wire verification.
   The options remain independently assignable within each field.
@@ -252,30 +276,46 @@ vocabulary/source mapping. It does not supply their implementation.
   qualified name, independently of import order; multiple files can still
   contribute distinct declarations to one package. Fields, oneofs and enum values
   also prevent relative fallback, independently of declaration order.
-  Explicit decoded `json_name` values now reject collisions within a message,
-  including across oneofs and maps; imported declarations receive the same
-  check. Derived lower-camel names and the legacy JSON conflict option remain
-  outside this policy.
+  Source and binary descriptor messages check derived and effective JSON-name
+  conflicts across ordinary fields, oneofs and maps, including imports. Proto2
+  retains best-effort mapping for conflicts involving derived names. Both
+  parsers recognize the message-level legacy conflict option.
   The document validator now accepts `gRPC/proto3` under the same bounded
   declaration policy and requires at least one root service. Imported services
   cannot satisfy the root requirement; imported types retain syntax and
-  visibility checks. Descriptor-set validation remains unsupported.
+  visibility checks. The validator now parses bounded descriptor sets
+  and resolves included or caller-supplied dependencies. It checks Proto2,
+  Proto3, and a subset of Edition 2023 and 2024 runtime descriptors using default features or encoded
+  presence, enum openness and repeated encoding overrides, and resolves RPC
+  methods to message types.
+  Other feature overrides, custom option interpretation, and
+  complete descriptor field and option validation remain open.
   The opt-in server adapter advertises the source profile and validates
-  publication through the same parser. Its compatibility evaluator proves only
-  exact-byte identity; changed source remains unchecked or rejected according
-  to strictness.
+  publication through the same parser. Its compatibility evaluator compares
+  exact source bytes without imports. Changed source and identical source with
+  imports remain unchecked or are rejected according to strictness.
   The optional API resolver selects entry-source RPC methods by exact
   package-qualified service and method name, validates the bounded dependency
   graph through caller-authorized retrieval, and returns immutable resolved
   message types and streaming flags. It does not convert source methods into
-  JSON. Descriptor-set and imported-service selection remain unsupported.
+  JSON. Descriptor-set selection now follows the exact service and method
+  locator across the resolved descriptor closure.
 - Add full API format validators and the remaining language resolvers. The
-  OpenAPI/Swagger, OpenRPC, Avro Protocol and assembled Smithy JSON selectors
-  do not establish full format validation, YAML support, or gRPC descriptor-set, Thrift,
-  Avro IDL, GraphQL, WSDL or Smithy IDL/model-assembly support. Shared API
-  dependency resolution rejects raw whitespace/control characters and malformed
-  document URI spellings before acquisition. Network-path and absolute-path
-  references use the referring document's base rather than becoming filesystem
+  OpenAPI, Swagger, OpenRPC, Avro Protocol and assembled Smithy JSON selectors
+  do not establish full format validation. OpenAPI and Swagger YAML operation
+  selection and bounded gRPC descriptor-set method resolution are implemented,
+  but complete descriptor field and option validation remains open. Bounded
+  `AvroIDL/1.12.0` parsing and exact message selection use caller-authorized
+  imports. Full grammar coverage and API document validation remain open.
+  GraphQL September 2025 SDL validation and root-field selection cover a bounded
+  object, scalar, enum, input-object and union subset, including descriptions,
+  built-in scalar, enum, list and input-object defaults, `@deprecated` and `@oneOf`.
+  Full SDL and introspection JSON remain open. Thrift, Smithy IDL and Smithy
+  model assembly remain unsupported. Shared API dependency resolution rejects raw
+  whitespace/control characters and malformed document URI spellings before
+  acquisition.
+  Network-path and absolute-path references use the referring document's base
+  rather than becoming filesystem
   URLs; caller authorization remains required. Avro message
   selection preserves the declared native message. It checks protocol/type
   declaration names, effective namespace collisions and request fields, then
@@ -293,9 +333,12 @@ vocabulary/source mapping. It does not supply their implementation.
   Protocol logical-type annotations retain their
   authored representation while selection checks the underlying wire schema
   and defaults, including unknown or invalid logical annotations. No logical
-  value conversion or comparison is performed; data-schema validation and
-  compatibility profiles retain their unsupported result. Complete protocol
-  validation and qualification remain open.
+  value conversion or comparison is performed. Avro 1.8.2 and 1.11.0
+  data-schema validation and compatibility checks also use underlying wire
+  types, including unknown logical names. Valid decimal compatibility checks
+  retain precision and scale. The shared Avro Protocol validator checks
+  transformed schemas and messages, but qualification and complete coverage of
+  the IDL grammar and profile remain open.
   OpenAPI 3.1 selection includes webhook operation IDs and inline webhook method
   pointers, with ambiguity checking across paths and webhooks. OpenAPI selection
   also traverses nested callbacks and caller-supplied Callback references within
@@ -309,8 +352,9 @@ vocabulary/source mapping. It does not supply their implementation.
   exact method-name uniqueness across all resolved method occurrences,
   parameter name uniqueness and required-before-optional ordering, and exact
   integer error-code uniqueness within each method before selection. Descriptor
-  and error references use caller-controlled acquisition; schema values remain
-  opaque. Complete OpenRPC document and JSON Schema validation remain open.
+  and error references use caller-controlled acquisition. Resolved descriptor
+  schemas receive bounded Draft-07 structural checks without following schema
+  references. Complete OpenRPC document and JSON Schema validation remain open.
   Supplied method servers, server variables, tags and documentation declarations
   have structural checks. Tag references use the same authorized retrieval;
   documentation, terms-of-service, contact and license URLs also receive
@@ -444,8 +488,9 @@ vocabulary/source mapping. It does not supply their implementation.
   String trait/node predicates support ordinal `=`, `!=`, `^=`, `$=` and `*=`
   with operand alternatives. Booleans use their lowercase text; present nulls
   and aggregates compare as empty strings, while missing attributes never
-  match. Numeric string rendering, unquoted numeric string operands and empty
-  quoted operands remain unsupported. String comparisons accept `i` for
+  match. Canonical decimal integers compare as text up to 256 source
+  characters. Other numeric spellings and empty quoted operands remain
+  unsupported. String comparisons accept `i` for
   ASCII-only values and operands; non-ASCII folding remains unsupported.
   Trait/property names remain exact. Character checks and repeated comparison
   consume the shared work budget.
@@ -477,8 +522,8 @@ vocabulary/source mapping. It does not supply their implementation.
   Quoted numeric text and unquoted numeric left operands support exact numeric
   comparisons with signed, fractional and exponent values. The same
   256-character numeric limit applies, including after an earlier match.
-  Unquoted numeric string rendering, empty text and literal property paths
-  remain unsupported.
+  String comparisons also accept canonical decimal integers as scoped left
+  operands. Empty text and literal property paths remain unsupported.
   String/numeric comparisons accept right-hand context paths mixed with literal
   alternatives. Scalar and projected values use any-pair comparisons, including
   `!=`; absent values produce no pairs. Both sides share attribute paths and

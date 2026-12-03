@@ -32,6 +32,28 @@ public sealed class OpcUaRegistryWriter
         await session.WriteValueAsync(variable, ToVariant(value), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Replaces authored ModelSource through the explicitly mapped domain String Property.</summary>
+    /// <remarks>The server validates and commits the replacement. This operation never writes the effective Model file.</remarks>
+    public async ValueTask ReplaceModelSourceAsync(NodeId registry, string modelSource,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(modelSource);
+        cancellationToken.ThrowIfCancellationRequested();
+        reader.EnsureSpecVersionValidatedForWrite();
+        var mapping = reader.RequireModelSourceMapping();
+        reader.ValidateModelSourceReplacement(modelSource);
+        var identity = session.SessionIdentity;
+        var property = await reader.ResolveModelSourcePropertyAsync(registry, mapping, cancellationToken)
+            .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (identity is not null && session.SessionIdentity != identity)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed while resolving the ModelSource Property.");
+        }
+        await session.WriteValueAsync(property, new Variant(modelSource), cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Creates a Group by calling CreateGroup on its Registry.</summary>
     public async ValueTask<NodeId> CreateGroupAsync(NodeId registry, string groupId,
         CancellationToken cancellationToken = default)

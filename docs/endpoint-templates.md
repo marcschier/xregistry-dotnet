@@ -18,7 +18,18 @@ Only authored validation is installed in server storage validation, not
 definitions use an opaque Core `any` authoring boundary. The existing
 `RegistryEngine` Endpoint marker dispatch invokes
 `RegistryDomainRules.ValidateEndpointMetadata`, which now delegates authored
-checks to this module. Core's ordinary URI, name, and enum rules remain unchanged.
+checks to this module. Core URI, name and enum validation remains separate from
+Endpoint materialization. W07 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Endpoint define these opaque authoring containers and leave resolved
+protocol checks to the consumer stage.
+
+Core `uritemplate` scalar validation checks the
+[RFC 6570 syntax](https://www.rfc-editor.org/rfc/rfc6570#section-2), including
+reserved operators, without expanding templates. RFC 6570 does not define an
+expansion for those operators. Endpoint option materialization accepts only
+the Level-1 expressions described below.
+
 The source correction was captured separately by the parent; this implementation
 does not patch model sources, resources, manifests, locks, or the corpus.
 
@@ -129,8 +140,13 @@ expanded again. Malformed braces in templateable locations fail explicitly.
 `cleansession=true`; Kafka `acks=1`. It returns a JSON `Undefined` element for an
 absent option without a default. It does not inject defaults into either JSON
 snapshot or invent serializer defaults not specified by the Endpoint tables.
-`Protocol` recognizes case-insensitive predefined names and the AMQP/MQTT
-shorthands. `IsDeployed` interprets metadata, not reachability.
+`Protocol` recognizes predefined names and the AMQP and MQTT shorthands with
+ASCII case-insensitive comparison. Unicode case mappings, such as U+017F to `S`,
+do not select a predefined protocol. W49 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Core define this comparison. W19 in the same issue proposes explicit
+Endpoint model branches for the AMQP and MQTT shorthands. `IsDeployed`
+interprets metadata, not reachability.
 Use `RegistryNumber` for semantic numeric access: `2e0` is an exact integer even
 though `JsonElement.GetInt32()` does not accept every legal integer spelling.
 

@@ -18,8 +18,9 @@ public sealed partial class RegistryEngine
             RegistryModel next;
             try
             {
-                next = await _engine.ExternalCallAsync(_ => ValueTask.FromResult(
-                    RegistryModel.Compile(source, _engine._options.ModelCompilation)), "/modelsource", _ct).ConfigureAwait(false);
+                next = await _engine.ExternalCallAsync(token => ValueTask.FromResult(
+                    RegistryModel.CompileWithCancellation(source, _engine._options.ModelCompilation, token)),
+                    "/modelsource", _ct).ConfigureAwait(false);
             }
             catch (RegistryException exception) when (exception.Diagnostic.Code != "server_busy")
             {
@@ -122,12 +123,21 @@ public sealed partial class RegistryEngine
                 else if (path.Kind == RegistryPathKind.Version)
                 {
                     versionsToValidate.Add(entity);
-                }
+                    var previousResource = previous.Groups[path.GroupType!].Resources[path.ResourceType!];
+                    var hasDocument = ResourceDefinition(path).HasDocument;
+                    if (hasDocument && !previousResource.HasDocument)
+                    {
+                        throw ServerErrors.Create("model_compliance_error", "/model",
+                            "Existing metadata-only Versions cannot be converted to Document-bearing Versions by a model update.");
+                    }
 
-                if (path.Kind == RegistryPathKind.Version && entity.HadDocument && !ResourceDefinition(path).HasDocument)
-                {
-                    throw ServerErrors.With("hasdocument_violation", entity.Key, "Existing Versions have Documents that the new model would prohibit.",
-                        ("plural", ResourceDefinition(path).Plural));
+                    if (!hasDocument && (entity.HadDocument || previousResource.HasDocument &&
+                        ServerJson.Text(entity.Attributes, previousResource.Singular + "url") is not null))
+                    {
+                        throw ServerErrors.With("hasdocument_violation", entity.Key,
+                            "Existing Versions have Documents that the new model would prohibit.",
+                            ("plural", previousResource.Plural));
+                    }
                 }
 
                 try
@@ -197,8 +207,8 @@ public sealed partial class RegistryEngine
                 }
             }
 
-            _ = RegistryModel.Compile(ServerJson.Own(frozen, _engine._options.ModelCompilation.JsonLimits),
-                _engine._options.ModelCompilation with { Resolver = null, SourceUri = null });
+            _ = RegistryModel.CompileWithCancellation(ServerJson.Own(frozen, _engine._options.ModelCompilation.JsonLimits),
+                _engine._options.ModelCompilation with { Resolver = null, SourceUri = null }, _ct);
             return frozen;
         }
     }

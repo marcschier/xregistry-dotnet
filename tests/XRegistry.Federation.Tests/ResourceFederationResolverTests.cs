@@ -101,6 +101,20 @@ public class ResourceFederationResolverTests
     }
 
     [Test]
+    public async Task CollectionCompositionChargesWorkForVisibleLabelComparisons()
+    {
+        const string collection = "/groups/main/resources";
+        var local = new Source("local", _ => Collection("""
+            {"item":{"xid":"/groups/main/resources/item","labels":{"stage":"production"}}}
+            """));
+        var resolver = new ResourceFederationResolver(local, [], static (_, _) => true, budget: new(new(maxWork: 100)));
+        var request = new FederationReadRequest(FederationOperation.Collection, collection,
+            new FederationLabelSelector("stage", new string('x', 101)));
+        var failure = await Assert.That(async () => await resolver.ReadAsync(request)).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+    }
+
+    [Test]
     public async Task ProducerMissCannotFallBackAndIncompleteCollectionsCannotClaimUniqueness()
     {
         var producer = new Source("producer", _ => throw Missing())

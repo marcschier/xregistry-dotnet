@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Numerics;
-using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace XRegistry.Publication;
@@ -41,16 +41,12 @@ public sealed class PublicationPackage
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(objects);
 
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        var buffer = RegistryJson.WriteBounded(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("format", "xregistry-publication-package/1");
             writer.WritePropertyName("context");
-            using (var contextDocument = JsonDocument.Parse(context.GetExactBytes()))
-            {
-                contextDocument.RootElement.WriteTo(writer);
-            }
+            context.WriteTo(writer);
 
             writer.WriteStartArray("objects");
             foreach (var item in objects)
@@ -66,9 +62,9 @@ public sealed class PublicationPackage
             }
             writer.WriteEndArray();
             writer.WriteEndObject();
-        }
+        }, limits: null);
 
-        return Parse(buffer.ToArray());
+        return ParseOwned(buffer.WrittenSpan.ToArray(), limits: null);
     }
 
     /// <summary>Parses and validates the package manifest without reading its local files.</summary>
@@ -76,26 +72,43 @@ public sealed class PublicationPackage
     /// <exception cref="RegistryException">The JSON is malformed or exceeds its configured limits.</exception>
     public static PublicationPackage Parse(ReadOnlySpan<byte> exactJson, RegistryJsonLimits? limits = null)
     {
+        limits ??= new RegistryJsonLimits();
+        limits.Validate();
+        if (exactJson.Length > limits.MaxBytes)
+        {
+            throw Diagnostics.Error("byte_limit", "", "The JSON exceeds its encoded byte budget.");
+        }
+        return ParseOwned(exactJson.ToArray(), limits);
+    }
+
+    private static PublicationPackage ParseOwned(byte[] exactJson, RegistryJsonLimits? limits,
+        int maxObjects = int.MaxValue, int maxPathDepth = int.MaxValue, CancellationToken cancellationToken = default)
+    {
         using var document = RegistryJson.ParseDocument(exactJson, limits);
+        cancellationToken.ThrowIfCancellationRequested();
         var root = document.RootElement;
         PublicationJson.RequireObject(root, "");
         PublicationJson.RequireOnly(root, "", "format", "context", "objects");
         PublicationJson.RequireString(root, "format", "", "xregistry-publication-package/1");
-        var contextElement = PublicationJson.RequireProperty(root, "context", "");
-        var context = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(contextElement.GetRawText()), limits);
         var values = PublicationJson.RequireArray(PublicationJson.RequireProperty(root, "objects", ""), "/objects");
-        var objects = new PublicationPackageObject[values.GetArrayLength()];
+        var objectCount = values.GetArrayLength();
+        CheckObjectCount(objectCount, maxObjects);
+        var contextElement = PublicationJson.RequireProperty(root, "context", "");
+        var context = PublicationOpenRecord.ParseValidated(contextElement, ReadContextBytes(exactJson), limits);
+        var objects = new PublicationPackageObject[objectCount];
         var references = new HashSet<string>(StringComparer.Ordinal);
         var index = 0;
         foreach (var value in values.EnumerateArray())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var path = $"/objects/{index}";
             PublicationJson.RequireObject(value, path);
             PublicationJson.RequireOnly(value, path, "reference", "path");
+            var localPath = PublicationJson.RequireNonEmptyString(value, "path", path);
+            CheckPathDepth(localPath, maxPathDepth);
+            ValidatePortablePath(localPath, path + "/path");
             var reference = PublicationByteDescriptor.ParseVersionReference(
                 PublicationJson.RequireProperty(value, "reference", path));
-            var localPath = PublicationJson.RequireNonEmptyString(value, "path", path);
-            ValidatePortablePath(localPath, path + "/path");
             if (!references.Add(PublicationReferenceComparer.GetReferenceIdentityKey(reference)))
             {
                 throw PublicationJson.Error("duplicate_reference", path + "/reference",
@@ -105,15 +118,61 @@ public sealed class PublicationPackage
             objects[index++] = new PublicationPackageObject(reference, localPath);
         }
 
-        return new PublicationPackage(exactJson.ToArray(), context, Array.AsReadOnly(objects), limits);
+        return new PublicationPackage(exactJson, context, Array.AsReadOnly(objects), limits);
+    }
+
+    private static ReadOnlySpan<byte> ReadContextBytes(ReadOnlySpan<byte> exactJson)
+    {
+        var reader = new Utf8JsonReader(exactJson, new JsonReaderOptions { MaxDepth = 256 });
+        reader.Read();
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var context = reader.ValueTextEquals("context"u8);
+            reader.Read();
+            var start = (int)reader.TokenStartIndex;
+            reader.Skip();
+            if (context) { return exactJson[start..(int)reader.BytesConsumed]; }
+        }
+        throw new InvalidOperationException("The validated package has no context bytes.");
+    }
+
+    private static void CheckObjectCount(int count, int maxObjects)
+    {
+        if (count > maxObjects)
+        {
+            throw PublicationJson.Error("object_limit", "/objects",
+                "The package object count exceeds the configured limit.");
+        }
+    }
+
+    private static void CheckPathDepth(string path, int maxPathDepth)
+    {
+        if (maxPathDepth == int.MaxValue) { return; }
+        var depth = 1;
+        foreach (var character in path)
+        {
+            if (character == '/' && ++depth > maxPathDepth)
+            {
+                throw PublicationJson.Error("path_limit", "/objects",
+                    "A package object path exceeds the configured traversal depth.");
+            }
+        }
     }
 
     /// <summary>Reads and opens publication-package.json from a local package directory.</summary>
+    /// <remarks>The package index must fit both <paramref name="maxPackageBytes"/> and the JSON byte limit.
+    /// The object count and path depth are checked while parsing the file mappings.
+    /// Set <paramref name="includeCompositionInputs"/> to retain the direct constituent inputs for later composition reads.
+    /// The policy, model, and constituent manifests must fit the remaining package budget before any are read.
+    /// All constituent pins must also be authorized before reading the policy or model.</remarks>
     public static async ValueTask<PublicationOpenedSnapshot> OpenDirectoryAsync(string directory,
         int maxDocumentBytes = 8 * 1024 * 1024, long maxTotalBytes = 512L * 1024 * 1024,
         int maxObjects = 10_000, int maxPathDepth = 32, int maxPackageBytes = 4 * 1024 * 1024,
         RegistryJsonLimits? jsonLimits = null,
         IEnumerable<IPublicationExtensionValidator>? extensionValidators = null,
+        bool requireAtomicSourceCapture = false, bool includeCompositionInputs = false,
+        Func<PublicationVersionReference, bool>? canReadVersion = null,
+        IEnumerable<string>? requiredProfileExtensions = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -122,6 +181,8 @@ public sealed class PublicationPackage
         ArgumentOutOfRangeException.ThrowIfLessThan(maxObjects, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPathDepth, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPackageBytes, 1);
+        jsonLimits ??= new RegistryJsonLimits();
+        jsonLimits.Validate();
         cancellationToken.ThrowIfCancellationRequested();
         using var tree = PublicationPackageFileTree.Open(directory);
         FileStream packageStream;
@@ -141,44 +202,66 @@ public sealed class PublicationPackage
         }
 
         await using var packageStreamLifetime = packageStream.ConfigureAwait(false);
-        if (packageStream.Length > maxPackageBytes)
-        {
-            throw PublicationJson.Error("object_limit", "publication-package.json",
-                "The package manifest exceeds the configured byte limit.");
-        }
+        var initialLength = packageStream.Length;
+        CheckIndexSize(initialLength);
 
-        using var packageBytes = new MemoryStream((int)packageStream.Length);
-        var buffer = new byte[81920];
+        var indexLimit = Math.Min(maxPackageBytes, jsonLimits.MaxBytes);
+        var packageBytes = Array.Empty<byte>();
+        var written = 0;
+        var buffer = new byte[Math.Min(81920, indexLimit)];
         while (true)
         {
-            var read = await packageStream.ReadAsync(buffer, cancellationToken)
+            var available = (int)Math.Min(buffer.Length, (long)indexLimit - written + 1);
+            var read = await packageStream.ReadAsync(buffer.AsMemory(0, available), cancellationToken)
                 .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             if (read == 0)
             {
                 break;
             }
 
-            if (packageBytes.Length > maxPackageBytes - read)
+            var end = (long)written + read;
+            CheckIndexSize(end);
+            if (end > packageBytes.Length)
+            {
+                Array.Resize(ref packageBytes, (int)Math.Min(indexLimit, Math.Max(end, 2L * packageBytes.Length)));
+            }
+            buffer.AsSpan(0, read).CopyTo(packageBytes.AsSpan(written));
+            written = (int)end;
+        }
+
+        if (written != packageBytes.Length) { Array.Resize(ref packageBytes, written); }
+        var package = ParseOwned(packageBytes, jsonLimits, maxObjects, maxPathDepth, cancellationToken);
+        return await package.OpenSnapshotAsync(tree, maxDocumentBytes, maxTotalBytes,
+            maxObjects, int.MaxValue, extensionValidators, requireAtomicSourceCapture,
+            includeCompositionInputs, canReadVersion, requiredProfileExtensions, cancellationToken)
+            .ConfigureAwait(false);
+
+        void CheckIndexSize(long size)
+        {
+            if (size > maxPackageBytes)
             {
                 throw PublicationJson.Error("object_limit", "publication-package.json",
                     "The package manifest exceeds the configured byte limit.");
             }
-
-            packageBytes.Write(buffer, 0, read);
+            if (size > jsonLimits.MaxBytes)
+            {
+                throw Diagnostics.Error("byte_limit", "", "The JSON exceeds its encoded byte budget.");
+            }
         }
-
-        var package = Parse(packageBytes.ToArray(), jsonLimits);
-        return await package.OpenSnapshotAsync(tree, maxDocumentBytes, maxTotalBytes,
-            maxObjects, maxPathDepth, extensionValidators, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Opens the package's verified snapshot from local files only. No configured network or native binding is used.
     /// </summary>
+    /// <remarks>Set <c>includeCompositionInputs</c> to retain the direct constituent inputs for later composition reads.</remarks>
     public async ValueTask<PublicationOpenedSnapshot> OpenSnapshotAsync(string directory,
         int maxDocumentBytes = 8 * 1024 * 1024, long maxTotalBytes = 512L * 1024 * 1024,
         int maxObjects = 10_000, int maxPathDepth = 32,
         IEnumerable<IPublicationExtensionValidator>? extensionValidators = null,
+        bool requireAtomicSourceCapture = false, bool includeCompositionInputs = false,
+        Func<PublicationVersionReference, bool>? canReadVersion = null,
+        IEnumerable<string>? requiredProfileExtensions = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -189,26 +272,25 @@ public sealed class PublicationPackage
         cancellationToken.ThrowIfCancellationRequested();
         using var tree = PublicationPackageFileTree.Open(directory);
         return await OpenSnapshotAsync(tree, maxDocumentBytes, maxTotalBytes, maxObjects,
-            maxPathDepth, extensionValidators, cancellationToken).ConfigureAwait(false);
+            maxPathDepth, extensionValidators, requireAtomicSourceCapture, includeCompositionInputs,
+            canReadVersion, requiredProfileExtensions, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<PublicationOpenedSnapshot> OpenSnapshotAsync(PublicationPackageFileTree tree,
         int maxDocumentBytes, long maxTotalBytes, int maxObjects, int maxPathDepth,
-        IEnumerable<IPublicationExtensionValidator>? extensionValidators, CancellationToken cancellationToken)
+        IEnumerable<IPublicationExtensionValidator>? extensionValidators, bool requireAtomicSourceCapture,
+        bool includeCompositionInputs, Func<PublicationVersionReference, bool>? canReadVersion,
+        IEnumerable<string>? requiredProfileExtensions, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (Objects.Count > maxObjects)
-        {
-            throw PublicationJson.Error("object_limit", "/objects",
-                "The package object count exceeds the configured limit.");
-        }
+        CheckObjectCount(Objects.Count, maxObjects);
 
-        foreach (var item in Objects)
+        if (maxPathDepth != int.MaxValue)
         {
-            if (item.Path.Split('/').Length > maxPathDepth)
+            foreach (var item in Objects)
             {
-                throw PublicationJson.Error("path_limit", "/objects",
-                    "A package object path exceeds the configured traversal depth.");
+                cancellationToken.ThrowIfCancellationRequested();
+                CheckPathDepth(item.Path, maxPathDepth);
             }
         }
 
@@ -216,18 +298,34 @@ public sealed class PublicationPackage
             static item => PublicationReferenceComparer.GetReferenceIdentityKey(item.Reference),
             StringComparer.Ordinal);
         var bytesByReference = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        var bytesByPath = new Dictionary<string, byte[]>(PathComparer);
+        var filesByPath = new Dictionary<string, (byte[] Bytes, byte[] Hash)>(PathComparer);
+        var retainedDescriptors = canReadVersion is null ? null : new List<PublicationByteDescriptor>();
         long totalBytes = 0;
 
-        var manifestBytes = await ReadDescriptorAsync(tree, Context.Snapshot, entries, bytesByPath,
-            maxDocumentBytes, maxTotalBytes, () => totalBytes, value => totalBytes = value, cancellationToken)
-            .ConfigureAwait(false);
-        var manifest = PublicationManifest.Parse(manifestBytes, _jsonLimits);
-        Context.ValidateAgainstManifest(manifest);
         var reader = new PublicationReadClient((access, _) =>
             ValueTask.FromResult<IPublicationReadBinding>(new PackageBinding(access, bytesByReference)),
-            maxDocumentBytes, extensionValidators);
-        reader.RequireSupportedExtensions(manifest);
+            maxDocumentBytes, extensionValidators, requireAtomicSourceCapture, canReadVersion, requiredProfileExtensions);
+        var jsonLimits = _jsonLimits ?? new RegistryJsonLimits();
+        PublicationManifest? checkedManifest = null;
+        reader.CheckJsonDescriptorSize(Context.Snapshot, jsonLimits);
+        var manifestBytes = await RetainAsync(Context.Snapshot).ConfigureAwait(false);
+        var manifest = PublicationManifest.ParseOwned(manifestBytes, jsonLimits);
+        Context.ValidateAgainstManifest(manifest);
+        reader.RequireRequestedProfile(manifest);
+        reader.RequireSupportedCaptureAndExtensions(manifest);
+        reader.PreflightRequiredExtensions(manifest, cancellationToken);
+        checkedManifest = manifest;
+
+        PublicationByteDescriptor? compositionDescriptor = null;
+        if (includeCompositionInputs)
+        {
+            if (!manifest.Extensions.TryGetValue(PublicationComposition.ExtensionUri, out compositionDescriptor))
+            {
+                throw PublicationJson.Error("object_not_found", "/extensions",
+                    "The package manifest does not declare a composition record.");
+            }
+            reader.CheckJsonDescriptorSize(compositionDescriptor, jsonLimits);
+        }
 
         var descriptors = new Dictionary<string, PublicationByteDescriptor>(StringComparer.Ordinal);
         AddDescriptor(descriptors, Context.Snapshot);
@@ -242,6 +340,27 @@ public sealed class PublicationPackage
             AddDescriptor(descriptors, descriptor);
         }
 
+        foreach (var uri in manifest.RequiredExtensions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var reference = manifest.Extensions[uri].Reference;
+            if (!entries.ContainsKey(PublicationReferenceComparer.GetReferenceIdentityKey(reference)))
+            {
+                if (manifest.Completeness == "offline-complete")
+                {
+                    throw PublicationJson.Error("bundle_object_missing", "",
+                        "The package is missing an object required by its completeness claim.");
+                }
+                throw PublicationJson.Error("unavailable", reference.Version,
+                    "The local package does not contain this exact Version reference.");
+            }
+        }
+
+        var remainingBytes = maxTotalBytes - totalBytes;
+        var knownPaths = new Dictionary<string, PublicationByteDescriptor>(PathComparer)
+        {
+            [entries[PublicationReferenceComparer.GetReferenceIdentityKey(Context.Snapshot.Reference)].Path] = Context.Snapshot
+        };
         foreach (var pair in descriptors)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -250,7 +369,7 @@ public sealed class PublicationPackage
                 continue;
             }
 
-            if (!entries.ContainsKey(pair.Key))
+            if (!entries.TryGetValue(pair.Key, out var item))
             {
                 if (pair.Key == PublicationReferenceComparer.GetReferenceIdentityKey(Context.Registry.Reference) ||
                     string.Equals(Context.Completeness, "offline-complete", StringComparison.Ordinal))
@@ -262,23 +381,194 @@ public sealed class PublicationPackage
                 continue;
             }
 
-            var bytes = await ReadDescriptorAsync(tree, pair.Value, entries, bytesByPath,
-                maxDocumentBytes, maxTotalBytes, () => totalBytes, value => totalBytes = value, cancellationToken)
-                .ConfigureAwait(false);
-            bytesByReference.Add(pair.Key, bytes);
+            PublicationReadClient.CheckCompositionObjectSize(pair.Value, maxDocumentBytes, item.Path);
+            CountUnreadPath(pair.Value, item.Path, item.Path);
+        }
+
+        if (canReadVersion is not null)
+        {
+            foreach (var pair in descriptors)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!bytesByReference.ContainsKey(pair.Key) && entries.ContainsKey(pair.Key))
+                {
+                    reader.CheckVersionPolicy(pair.Value.Reference, cancellationToken);
+                }
+            }
+        }
+
+        foreach (var pair in descriptors)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!bytesByReference.ContainsKey(pair.Key) && entries.ContainsKey(pair.Key))
+            {
+                await RetainAsync(pair.Value).ConfigureAwait(false);
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var snapshot = new PublicationOpenedSnapshot(reader, Context, manifest, manifestBytes,
-            bytesByReference[PublicationReferenceComparer.GetReferenceIdentityKey(Context.Registry.Reference)]);
+        var snapshot = new PublicationOpenedSnapshot(reader, Context, manifest,
+            bytesByReference[PublicationReferenceComparer.GetReferenceIdentityKey(Context.Registry.Reference)], _jsonLimits);
         await reader.ValidateRequiredExtensionsAsync(snapshot, cancellationToken).ConfigureAwait(false);
+        if (compositionDescriptor is { } extension)
+        {
+            var composition = PublicationComposition.Parse(await RetainAsync(extension).ConfigureAwait(false), jsonLimits);
+            Context.ValidateCompositionSources(composition);
+            remainingBytes = maxTotalBytes - totalBytes;
+            CheckCompositionInput(composition.Policy, "/policy");
+            CheckCompositionInput(composition.Model, "/model");
+            for (var index = 0; index < composition.Sources.Count; index++)
+            {
+                var pin = composition.Sources[index].Snapshot;
+                CheckCompositionInput(pin, $"/sources/{index}/snapshot");
+                reader.CheckJsonDescriptorSize(pin, jsonLimits);
+            }
+            CheckConstituentPinPolicies();
+            reader.CheckVersionPolicy(composition.Policy.Reference, cancellationToken);
+            reader.CheckVersionPolicy(composition.Model.Reference, cancellationToken);
+            Action<CancellationToken>? checkComposition = canReadVersion is null ? null :
+                token => snapshot.RecheckCompositionDefinitionPolicies(composition, token);
+            await RetainAsync(composition.Policy, checkComposition).ConfigureAwait(false);
+            await RetainAsync(composition.Model, checkComposition).ConfigureAwait(false);
+            CheckConstituentPinPolicies();
+            var visitedSources = new HashSet<string>(StringComparer.Ordinal);
+            var constituents = new List<(PublicationByteDescriptor Pin, PublicationManifest Manifest)>();
+            foreach (var source in composition.Sources)
+            {
+                var sourceBytes = await RetainAsync(source.Snapshot, checkComposition).ConfigureAwait(false);
+                if (!visitedSources.Add(PublicationReferenceComparer.GetReferenceIdentityKey(source.Snapshot.Reference)))
+                {
+                    continue;
+                }
+                var constituent = PublicationManifest.ParseOwned(sourceBytes, jsonLimits);
+                constituent.ValidateSnapshotDescriptor(source.Snapshot);
+                reader.RequireSupportedCaptureAndExtensions(constituent);
+                reader.PreflightRequiredExtensions(constituent, cancellationToken);
+                constituents.Add((source.Snapshot, constituent));
+            }
+
+            remainingBytes = maxTotalBytes - totalBytes;
+            foreach (var (_, constituent) in constituents)
+            {
+                foreach (var (descriptor, path) in ConstituentObjects(constituent))
+                {
+                    CheckCompositionInput(descriptor, path);
+                }
+            }
+            if (canReadVersion is not null)
+            {
+                CheckConstituentPinPolicies();
+                foreach (var (_, constituent) in constituents)
+                {
+                    foreach (var (descriptor, _) in ConstituentObjects(constituent))
+                    {
+                        reader.CheckVersionPolicy(descriptor.Reference, cancellationToken);
+                    }
+                }
+            }
+            foreach (var (pin, constituent) in constituents)
+            {
+                Action<CancellationToken>? checkConstituent = canReadVersion is null ? null : token =>
+                {
+                    checkComposition?.Invoke(token);
+                    reader.CheckVersionPolicy(pin.Reference, token);
+                    reader.CheckVersionPolicy(constituent.Registry.Reference, token);
+                    reader.CheckRequiredExtensionPolicies(constituent, token);
+                };
+                foreach (var (descriptor, _) in ConstituentObjects(constituent))
+                {
+                    await RetainAsync(descriptor, checkConstituent).ConfigureAwait(false);
+                }
+            }
+
+            static IEnumerable<(PublicationByteDescriptor Descriptor, string Path)> ConstituentObjects(PublicationManifest constituent)
+            {
+                yield return (constituent.Registry, "/registry");
+                foreach (var document in constituent.Documents) { yield return (document.Content, "/documents"); }
+                foreach (var extension in constituent.Extensions.Values) { yield return (extension, "/extensions"); }
+            }
+
+            void CheckConstituentPinPolicies()
+            {
+                if (canReadVersion is null) { return; }
+                foreach (var source in composition.Sources)
+                {
+                    reader.CheckVersionPolicy(source.Snapshot.Reference, cancellationToken);
+                }
+            }
+
+            void CheckCompositionInput(PublicationByteDescriptor descriptor, string path)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                PublicationReadClient.CheckCompositionObjectSize(descriptor, maxDocumentBytes, path);
+                var key = PublicationReferenceComparer.GetReferenceIdentityKey(descriptor.Reference);
+                if (!entries.TryGetValue(key, out var item))
+                {
+                    throw PublicationJson.Error("bundle_object_missing", path,
+                        "The package does not map a required Version reference to a local file.");
+                }
+                CountUnreadPath(descriptor, item.Path, path);
+            }
+        }
+        if (retainedDescriptors is not null) { reader.RecheckVersionPolicies(retainedDescriptors, cancellationToken); }
         return snapshot;
+
+        void CountUnreadPath(PublicationByteDescriptor descriptor, string filePath, string errorPath)
+        {
+            if (knownPaths.TryGetValue(filePath, out var existing))
+            {
+                if (descriptor.Size != existing.Size || !string.Equals(descriptor.Digest, existing.Digest, StringComparison.Ordinal))
+                {
+                    throw PublicationJson.Error("descriptor_conflict", errorPath,
+                        "A package file cannot represent different byte identities.");
+                }
+                return;
+            }
+            if (descriptor.Size > remainingBytes)
+            {
+                throw PublicationJson.Error("object_limit", errorPath,
+                    "The declared objects exceed the remaining package byte budget.");
+            }
+            knownPaths.Add(filePath, descriptor);
+            remainingBytes -= (long)descriptor.Size;
+        }
+
+        async ValueTask<byte[]> RetainAsync(PublicationByteDescriptor descriptor, Action<CancellationToken>? checkContext = null)
+        {
+            CheckReadPolicy(cancellationToken);
+            var key = PublicationReferenceComparer.GetReferenceIdentityKey(descriptor.Reference);
+            var bytes = await ReadDescriptorAsync(tree, descriptor, entries, filesByPath,
+                maxDocumentBytes, maxTotalBytes, () => totalBytes, value => totalBytes = value,
+                canReadVersion is null ? null : CheckReadPolicy, cancellationToken)
+                .ConfigureAwait(false);
+            CheckReadPolicy(cancellationToken);
+            if (bytesByReference.TryAdd(key, bytes))
+            {
+                retainedDescriptors?.Add(descriptor);
+            }
+            return bytes;
+
+            void CheckReadPolicy(CancellationToken token)
+            {
+                if (checkContext is not null)
+                {
+                    checkContext(token);
+                }
+                else if (checkedManifest is not null && canReadVersion is not null)
+                {
+                    reader.CheckVersionPolicy(Context.Snapshot.Reference, token);
+                    reader.CheckRequiredExtensionPolicies(checkedManifest, token);
+                }
+                reader.CheckVersionPolicy(descriptor.Reference, token);
+            }
+        }
     }
 
     private static async ValueTask<byte[]> ReadDescriptorAsync(PublicationPackageFileTree tree,
         PublicationByteDescriptor descriptor, Dictionary<string, PublicationPackageObject> entries,
-        Dictionary<string, byte[]> bytesByPath, int maxDocumentBytes, long maxTotalBytes,
-        Func<long> getTotalBytes, Action<long> setTotalBytes, CancellationToken cancellationToken)
+        Dictionary<string, (byte[] Bytes, byte[] Hash)> filesByPath, int maxDocumentBytes, long maxTotalBytes,
+        Func<long> getTotalBytes, Action<long> setTotalBytes, Action<CancellationToken>? checkReadPolicy,
+        CancellationToken cancellationToken)
     {
         if (descriptor.Size < BigInteger.Zero || descriptor.Size > maxDocumentBytes ||
             descriptor.Size > int.MaxValue)
@@ -295,8 +585,14 @@ public sealed class PublicationPackage
         }
 
         var path = item.Path;
-        if (!bytesByPath.TryGetValue(path, out var bytes))
+        if (!filesByPath.TryGetValue(path, out var file))
         {
+            var remainingBytes = maxTotalBytes - getTotalBytes();
+            if (descriptor.Size > remainingBytes)
+            {
+                throw PublicationJson.Error("object_limit", path,
+                    "Package bytes exceed the configured total or per-object limit.");
+            }
             FileStream stream;
             try
             {
@@ -313,10 +609,12 @@ public sealed class PublicationPackage
                     "A package object directory is missing from its local directory.");
             }
 
+            byte[] bytes;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             await using (stream.ConfigureAwait(false))
             {
                 var length = stream.Length;
-                if (length > maxDocumentBytes || length > maxTotalBytes - getTotalBytes())
+                if (length > maxDocumentBytes || length > remainingBytes)
                 {
                     throw PublicationJson.Error("object_limit", item.Path,
                         "Package bytes exceed the configured total or per-object limit.");
@@ -328,34 +626,57 @@ public sealed class PublicationPackage
                         "A package object does not match its declared byte size.");
                 }
 
-                bytes = new byte[(int)descriptor.Size];
+                var size = (int)descriptor.Size;
+                bytes = [];
+                var scratch = new byte[Math.Clamp(size, 1, 64 * 1024)];
                 var read = 0;
-                while (read < bytes.Length)
+                while (read < size)
                 {
-                    var count = await stream.ReadAsync(bytes.AsMemory(read), cancellationToken).ConfigureAwait(false);
+                    checkReadPolicy?.Invoke(cancellationToken);
+                    var chunk = scratch.AsMemory(0, Math.Min(size - read, scratch.Length));
+                    var count = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    checkReadPolicy?.Invoke(cancellationToken);
                     if (count == 0)
                     {
                         throw PublicationJson.Error("size_mismatch", item.Path,
                             "A package object ended before its declared byte size.");
                     }
 
-                    read += count;
+                    var end = read + count;
+                    if (end > bytes.Length)
+                    {
+                        Array.Resize(ref bytes, (int)Math.Min(size, Math.Max(end, 2L * bytes.Length)));
+                    }
+                    chunk.Span[..count].CopyTo(bytes.AsSpan(read, count));
+                    hash.AppendData(bytes, read, count);
+                    read = end;
                 }
 
-                var extra = new byte[1];
-                if (await stream.ReadAsync(extra, cancellationToken).ConfigureAwait(false) != 0)
+                checkReadPolicy?.Invoke(cancellationToken);
+                var extra = await stream.ReadAsync(scratch.AsMemory(0, 1), cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                checkReadPolicy?.Invoke(cancellationToken);
+                if (extra != 0)
                 {
                     throw PublicationJson.Error("size_mismatch", item.Path,
                         "A package object exceeds its declared byte size.");
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+            file = (bytes, hash.GetHashAndReset());
             setTotalBytes(checked(getTotalBytes() + bytes.Length));
-            bytesByPath.Add(path, bytes);
+            filesByPath.Add(path, file);
         }
 
-        PublicationIntegrity.Verify(bytes, descriptor);
-        return (byte[])bytes.Clone();
+        if (file.Bytes.Length != descriptor.Size)
+        {
+            throw PublicationJson.Error("size_mismatch", "", "The retrieved bytes do not match the descriptor size.");
+        }
+        PublicationIntegrity.VerifyDigest(file.Hash, descriptor);
+        // The package retains one private buffer per file, even when several pins reference it.
+        return file.Bytes;
     }
 
     private static void AddDescriptor(Dictionary<string, PublicationByteDescriptor> descriptors,

@@ -17,7 +17,7 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
     private readonly JsonElement registryRecord;
 
     private OciSnapshot(OciObjectSession session, OciDescriptor rootDescriptor, OciNode root,
-        JsonElement registryRecord, RegistryModel model, string? reference)
+        JsonElement registryRecord, RegistryModel model, string? reference, NativeFileOrigin? fileOrigin)
     {
         this.session = session;
         this.rootDescriptor = rootDescriptor;
@@ -29,6 +29,8 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         {
             RequestedRevision = reference,
             RootPath = selected.RootPath,
+            CatalogOrigin = selected.CatalogOrigin,
+            FileOrigin = fileOrigin,
         };
     }
 
@@ -55,7 +57,8 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         OciFormat.Reference(reference);
         budget ??= new();
         budget.ChargeSource();
-        return OpenCoreAsync(new(reader, budget), reference, null, reference, cancellationToken);
+        var session = new OciObjectSession(reader, budget);
+        return OpenCoreAsync(session, reference, null, reference, session.Selected.FileOrigin, cancellationToken);
     }
 
     /// <summary>Selects from a standard OCI layout over a safe root-relative tree without depending on File.</summary>
@@ -72,6 +75,7 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         budget ??= new();
         budget.ChargeSource();
         var selected = reader.Context;
+        var fileOrigin = selected.FileOriginFor("oci-layout");
         var layout = OciJson.Parse(await OciLayout.BootstrapAsync(reader, "oci-layout", budget, cancellationToken).ConfigureAwait(false),
             budget, cancellationToken);
         if (OciJson.Text(layout, "imageLayoutVersion") != "1.0.0")
@@ -87,35 +91,40 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
             var matches = new List<JsonElement>();
             foreach (var entry in index.GetProperty("manifests").EnumerateArray())
             {
-                OciJson.Object(entry);
-                entry.TryGetProperty("annotations", out var annotations);
-                if (reference is not null)
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!Eligible(entry)) { continue; }
+                if (reference is null ||
+                    (entry.TryGetProperty("annotations", out var annotations) &&
+                     annotations.TryGetProperty("org.opencontainers.image.ref.name", out var tag) && tag.GetString() == reference))
                 {
-                    if (annotations.ValueKind != JsonValueKind.Undefined &&
-                        annotations.TryGetProperty("org.opencontainers.image.ref.name", out var tag) && tag.GetString() == reference)
-                    {
-                        matches.Add(entry);
-                    }
+                    matches.Add(entry);
                 }
-                else if (Eligible(entry)) { matches.Add(entry); }
             }
-            if (reference is null) { matches = matches.DistinctBy(e => OciJson.Text(e, "digest"), StringComparer.Ordinal).ToList(); }
             if (matches.Count == 0) { throw new FederationException(FederationErrorCode.NotFound, "No selected Registry root is advertised."); }
-            if (matches.Count != 1) { throw new FederationException(FederationErrorCode.Ambiguous, "The OCI layout selection is ambiguous."); }
             var match = matches[0];
-            if (!Eligible(match)) { throw OciJson.Invalid("The selected layout entry is not a Registry root."); }
-            if (match.TryGetProperty("annotations", out var selectedAnnotations)) { OciFormat.Annotations(selectedAnnotations); }
             var digest = OciJson.Text(match, "digest");
+            if (reference is not null ? matches.Count != 1 : matches.Any(entry => OciJson.Text(entry, "digest") != digest))
+            {
+                throw new FederationException(FederationErrorCode.Ambiguous, "The OCI layout selection is ambiguous.");
+            }
+            var size = OciJson.Integer(match, "size");
+            if (matches.Any(entry => OciJson.Integer(entry, "size") != size))
+            {
+                throw OciObjectSession.Integrity();
+            }
+            if (match.TryGetProperty("annotations", out var selectedAnnotations)) { OciFormat.Annotations(selectedAnnotations); }
             OciFormat.Digest(digest);
-            descriptor = new(OciFormat.Index, digest, OciJson.Integer(match, "size"),
+            descriptor = new(OciFormat.Index, digest, size,
                 OciFormat.Artifact("registry"), "root", "/");
         }
         if (reader.Context != selected)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The selected layout context changed.");
         }
-        return await OpenCoreAsync(new(new OciLayout(reader), budget), descriptor?.Digest ?? reference!,
-            descriptor, reference, cancellationToken).ConfigureAwait(false);
+        var selection = descriptor?.Digest ?? reference!;
+        fileOrigin = selected.FileOriginFor("oci-layout", selection["sha256:".Length..]);
+        return await OpenCoreAsync(new(new OciLayout(reader), budget), selection,
+            descriptor, reference, fileOrigin, cancellationToken).ConfigureAwait(false);
     }
 
     private static bool Eligible(JsonElement entry) =>
@@ -124,7 +133,8 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         artifact.GetString() == OciFormat.Artifact("registry");
 
     private static async ValueTask<OciSnapshot> OpenCoreAsync(OciObjectSession session, string selection,
-        OciDescriptor? selectedDescriptor, string? requestedReference, CancellationToken cancellationToken)
+        OciDescriptor? selectedDescriptor, string? requestedReference, NativeFileOrigin? fileOrigin,
+        CancellationToken cancellationToken)
     {
         var (bytes, digest) = await session.RootAsync(selection, selectedDescriptor, cancellationToken).ConfigureAwait(false);
         var descriptor = new OciDescriptor(OciFormat.Index, digest, bytes.Length, OciFormat.Artifact("registry"), "root", "/");
@@ -132,14 +142,14 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         var manifest = await session.NodeAsync(root.Entries[0], "registry", "/", cancellationToken).ConfigureAwait(false);
         var configBytes = await session.BytesAsync(manifest.Config!, cancellationToken).ConfigureAwait(false);
         var record = OciJson.Parse(configBytes, session.Budget, cancellationToken);
-        var model = Bootstrap(record, session.Budget);
+        var model = Bootstrap(record, session.Budget, cancellationToken);
         var validated = OciRecords.Validate(record, "registry", "/", model, session.Budget, cancellationToken);
-        var snapshot = new OciSnapshot(session, descriptor, root, record, model, requestedReference);
+        var snapshot = new OciSnapshot(session, descriptor, root, record, model, requestedReference, fileOrigin);
         snapshot.CacheRecord(manifest.Config!.Digest, validated);
         return snapshot;
     }
 
-    internal static RegistryModel Bootstrap(JsonElement record, FederationReadBudget budget)
+    internal static RegistryModel Bootstrap(JsonElement record, FederationReadBudget budget, CancellationToken cancellationToken)
     {
         OciJson.Fields(record, "formatversion", "kind", "entity", "snapshot", "modelresolved");
         if (OciJson.Integer(record, "formatversion") != 1)
@@ -165,51 +175,48 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         OciJson.Object(source);
         OciJson.Object(resolved);
         OciJson.Object(full);
+        OciJson.Charge(full, budget, cancellationToken);
         if (OciJson.Includes(full))
         {
             throw OciJson.Invalid("Captured model source material is unresolved or contradictory.");
         }
         var capabilities = OciJson.Required(entity, "capabilities");
-        var available = OciJson.Required(capabilities, "available");
-        OciJson.Object(available);
-        var names = available.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (!names.IsSupersetOf(["capabilities", "entities", "model"]) || names.Count != available.EnumerateObject().Count())
+        CapturedCapabilityValidation.Validate(capabilities, budget, cancellationToken);
+        if (capabilities.TryGetProperty("flags", out var flags) && flags.GetArrayLength() != 0)
         {
-            throw OciJson.Invalid("Snapshot capabilities require unique capabilities, entities and model availability.");
-        }
-        foreach (var item in available.EnumerateObject())
-        {
-            OciJson.Object(item.Value);
-            if (OciJson.Boolean(item.Value, "mutable"))
-            {
-                throw OciJson.Invalid("An OCI snapshot cannot advertise mutable access.");
-            }
-        }
-        foreach (var name in new[] { "flags", "mutable" })
-        {
-            if (capabilities.TryGetProperty(name, out var values) &&
-                (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != 0))
-            {
-                throw OciJson.Invalid("Native OCI does not advertise HTTP flags or mutations.");
-            }
+            throw OciJson.Invalid("Native OCI does not advertise HTTP flags.");
         }
         if (capabilities.TryGetProperty("pagination", out _) && OciJson.Boolean(capabilities, "pagination"))
         {
             throw OciJson.Invalid("Native OCI collections are complete, not HTTP pages.");
         }
-        FederationCapabilities.GetResolutionOwner(capabilities);
         try
         {
-            var options = new RegistryModelCompilationOptions
+            RegistryModelCompilationOptions Options()
             {
-                MaxIncludeDocuments = 0,
-                MaxExpandedNodes = OciJson.Limits(budget).MaxNodes,
-                JsonLimits = OciJson.Limits(budget),
-            };
+                var limits = OciJson.Limits(budget);
+                return new()
+                {
+                    MaxIncludeDocuments = 0,
+                    MaxIncludeDepth = Math.Min(32, budget.Limits.MaxDepth),
+                    MaxResourceImportDepth = Math.Min(64, budget.Limits.MaxDepth),
+                    MaxExpandedNodes = limits.MaxNodes,
+                    JsonLimits = limits,
+                    ChargeWork = count =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        budget.ChargeWork(count);
+                    },
+                };
+            }
             var model = RegistryModel.CompileCaptured(RegistryJson.FromElement(source, OciJson.Limits(budget)),
-                RegistryJson.FromElement(resolved, OciJson.Limits(budget)), options);
+                RegistryJson.FromElement(resolved, OciJson.Limits(budget)), Options(), cancellationToken);
+            OciJson.Charge(model.EffectiveModel.RootElement, budget, cancellationToken);
             OciJson.ValidateSourcePolicy(source, budget);
+            OciJson.Charge(full, budget, cancellationToken);
+            OciJson.Charge(model.EffectiveModel.RootElement, budget, cancellationToken);
             RequireFullDefinitions(full, model.EffectiveModel.RootElement);
+            OciJson.Charge(full, budget, cancellationToken);
             var comparison = OciJson.Copy(full)!.AsObject();
             foreach (var group in model.Groups)
             {
@@ -226,8 +233,11 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
                     }
                 }
             }
-            var fullModel = RegistryModel.Compile(RegistryJson.Parse(comparison.ToJsonString(), OciJson.Limits(budget)), options);
-            if (!OciJson.Equal(model.EffectiveModel.RootElement, fullModel.EffectiveModel.RootElement))
+            var fullModel = RegistryModel.CompileWithCancellation(
+                RegistryJson.Parse(comparison.ToJsonString(), OciJson.Limits(budget)), Options(), cancellationToken);
+            OciJson.Charge(fullModel.EffectiveModel.RootElement, budget, cancellationToken);
+            if (!OciJson.Equal(model.EffectiveModel.RootElement, fullModel.EffectiveModel.RootElement,
+                budget, cancellationToken))
             {
                 throw OciJson.Invalid("The full model contradicts the captured resolved model source.");
             }
@@ -274,6 +284,7 @@ public sealed partial class OciSnapshot : IAsyncDisposable, IFederationReadSourc
         {
             session.Clear();
             records.Clear();
+            instanceGroups.Clear();
         }
         return ValueTask.CompletedTask;
     }

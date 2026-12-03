@@ -73,7 +73,7 @@ public sealed class ApiOperationReference
         }
 
         var fragment = reference[(hash + 1)..];
-        if (hash == 0 && fragment.StartsWith("/apigroups/", StringComparison.Ordinal))
+        if (hash == 0)
         {
             var separator = fragment.IndexOf(':');
             if (separator <= 0 || separator == fragment.Length - 1)
@@ -81,7 +81,13 @@ public sealed class ApiOperationReference
                 throw Invalid("A document-view API reference must separate its Registry pointer and operation selector with a colon.");
             }
 
-            var registryPointer = ParsePointer(PercentDecode(fragment[..separator]));
+            var decodedPointer = PercentDecode(fragment[..separator]);
+            if (!decodedPointer.StartsWith("/apigroups/", StringComparison.Ordinal))
+            {
+                throw Invalid("A document-view API reference must identify an API entity.");
+            }
+
+            var registryPointer = ParsePointer(decodedPointer);
             var selector = ParseSelector(fragment[(separator + 1)..]);
             return new(null, registryPointer, selector);
         }
@@ -91,8 +97,213 @@ public sealed class ApiOperationReference
         {
             throw Invalid("An API operation reference requires an entity reference and a non-empty operation selector.");
         }
-
+        ValidateEntityReference(entityReference);
         return new(entityReference, null, ParseSelector(fragment));
+    }
+
+    /// <summary>Formats an OpenAPI or Swagger operation reference using its decoded JSON Pointer tokens.</summary>
+    /// <remarks>Use this form for operations without an operation ID. The caller supplies the pointer
+    /// to the operation object in the referenced API Document; this method does not retrieve the Document.</remarks>
+    public static string FormatJsonPointerReference(string entityReference, IReadOnlyList<string> operationPointerTokens)
+    {
+        ArgumentNullException.ThrowIfNull(entityReference);
+        ValidateEntityReference(entityReference);
+        var reference = new StringBuilder(entityReference).Append('#');
+        AppendOperationPointer(reference, operationPointerTokens);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats an <c>operations/&lt;name&gt;</c> locator for an API Resource or Version.</summary>
+    public static string FormatNamedOperationReference(string entityReference, string operationName)
+    {
+        ArgumentNullException.ThrowIfNull(entityReference);
+        ValidateEntityReference(entityReference);
+        var reference = new StringBuilder(entityReference).Append('#');
+        AppendNamedOperation(reference, operationName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats a <c>services/&lt;service&gt;/operations/&lt;operation&gt;</c> locator.</summary>
+    /// <remarks>The caller supplies the service and operation names defined by the native API description.</remarks>
+    public static string FormatServiceOperationReference(string entityReference, string serviceName, string operationName)
+    {
+        ArgumentNullException.ThrowIfNull(entityReference);
+        ValidateEntityReference(entityReference);
+        var reference = new StringBuilder(entityReference).Append('#');
+        ArgumentException.ThrowIfNullOrEmpty(serviceName);
+        AppendScopedOperation(reference, "services", serviceName, operationName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats an interface operation locator with an optional input/output discriminator.</summary>
+    /// <remarks>Supply both input and output names to distinguish an overloaded WSDL 1.1 operation.</remarks>
+    public static string FormatInterfaceOperationReference(string entityReference, string interfaceName,
+        string operationName, string? inputName = null, string? outputName = null)
+    {
+        ArgumentNullException.ThrowIfNull(entityReference);
+        ValidateEntityReference(entityReference);
+        var reference = new StringBuilder(entityReference).Append('#');
+        AppendInterfaceOperation(reference, interfaceName, operationName, inputName, outputName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats a GraphQL root field locator for a query, mutation, or subscription.</summary>
+    public static string FormatGraphQlFieldReference(string entityReference, string operationKind, string fieldName)
+    {
+        ArgumentNullException.ThrowIfNull(entityReference);
+        ValidateEntityReference(entityReference);
+        var reference = new StringBuilder(entityReference).Append('#');
+        AppendGraphQlField(reference, operationKind, fieldName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats a document-view reference to an OpenAPI or Swagger operation object.</summary>
+    /// <remarks>The entity path must identify an included API Resource or Version in the Registry
+    /// document. The formatter does not check whether that document includes the entity.</remarks>
+    public static string FormatDocumentViewJsonPointerReference(RegistryPath apiEntity,
+        IReadOnlyList<string> operationPointerTokens)
+    {
+        var reference = DocumentViewReferencePrefix(apiEntity);
+        AppendOperationPointer(reference, operationPointerTokens);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats an <c>operations/&lt;name&gt;</c> locator for an API entity in a Registry document view.</summary>
+    public static string FormatDocumentViewNamedOperationReference(RegistryPath apiEntity, string operationName)
+    {
+        var reference = DocumentViewReferencePrefix(apiEntity);
+        AppendNamedOperation(reference, operationName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats a service operation locator for an API entity in a Registry document view.</summary>
+    public static string FormatDocumentViewServiceOperationReference(RegistryPath apiEntity, string serviceName,
+        string operationName)
+    {
+        var reference = DocumentViewReferencePrefix(apiEntity);
+        ArgumentException.ThrowIfNullOrEmpty(serviceName);
+        AppendScopedOperation(reference, "services", serviceName, operationName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats an interface operation locator for an API entity in a Registry document view.</summary>
+    /// <remarks>Supply both input and output names to distinguish an overloaded WSDL 1.1 operation.</remarks>
+    public static string FormatDocumentViewInterfaceOperationReference(RegistryPath apiEntity, string interfaceName,
+        string operationName, string? inputName = null, string? outputName = null)
+    {
+        var reference = DocumentViewReferencePrefix(apiEntity);
+        AppendInterfaceOperation(reference, interfaceName, operationName, inputName, outputName);
+        return reference.ToString();
+    }
+
+    /// <summary>Formats a GraphQL root field locator for an API entity in a Registry document view.</summary>
+    public static string FormatDocumentViewGraphQlFieldReference(RegistryPath apiEntity, string operationKind,
+        string fieldName)
+    {
+        var reference = DocumentViewReferencePrefix(apiEntity);
+        AppendGraphQlField(reference, operationKind, fieldName);
+        return reference.ToString();
+    }
+
+    private static StringBuilder DocumentViewReferencePrefix(RegistryPath apiEntity)
+    {
+        ArgumentNullException.ThrowIfNull(apiEntity);
+        if (apiEntity.IsDetails || apiEntity.GroupType != "apigroups" ||
+            apiEntity.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
+        {
+            throw new ArgumentException("The entity path must identify an API Resource or Version.", nameof(apiEntity));
+        }
+
+        var reference = new StringBuilder("#/apigroups");
+        AppendPointerToken(reference, apiEntity.GroupId!.Value);
+        AppendPointerToken(reference, apiEntity.ResourceType!);
+        AppendPointerToken(reference, apiEntity.ResourceId!.Value);
+        if (apiEntity.VersionId is { } version)
+        {
+            reference.Append("/versions");
+            AppendPointerToken(reference, version.Value);
+        }
+        return reference.Append(':');
+    }
+
+    private static void AppendNamedOperation(StringBuilder reference, string operationName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(operationName);
+        AppendPointerToken(reference.Append("operations"), operationName);
+    }
+
+    private static void AppendScopedOperation(StringBuilder reference, string scope, string scopeName, string operationName)
+    {
+        AppendPointerToken(reference.Append(scope), scopeName);
+        AppendNamedOperation(reference.Append('/'), operationName);
+    }
+
+    private static void AppendInterfaceOperation(StringBuilder reference, string interfaceName, string operationName,
+        string? inputName, string? outputName)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(interfaceName);
+        AppendScopedOperation(reference, "interfaces", interfaceName, operationName);
+        if (inputName is null && outputName is null) { return; }
+        ArgumentException.ThrowIfNullOrEmpty(inputName);
+        ArgumentException.ThrowIfNullOrEmpty(outputName);
+        AppendPointerToken(reference.Append("/input"), inputName);
+        AppendPointerToken(reference.Append("/output"), outputName);
+    }
+
+    private static void AppendGraphQlField(StringBuilder reference, string operationKind, string fieldName)
+    {
+        if (!IsGraphQlOperationKind(operationKind))
+        {
+            throw new ArgumentException("Expected query, mutation, or subscription.", nameof(operationKind));
+        }
+        ArgumentException.ThrowIfNullOrEmpty(fieldName);
+        AppendPointerToken(reference.Append("operations/").Append(operationKind), fieldName);
+    }
+
+    private static bool IsGraphQlOperationKind(string value) => value is "query" or "mutation" or "subscription";
+
+    private static void AppendOperationPointer(StringBuilder reference, IReadOnlyList<string> operationPointerTokens)
+    {
+        ArgumentNullException.ThrowIfNull(operationPointerTokens);
+        if (operationPointerTokens.Count == 0)
+        {
+            throw new ArgumentException("An operation pointer must identify an object below the document root.",
+                nameof(operationPointerTokens));
+        }
+
+        foreach (var token in operationPointerTokens)
+        {
+            AppendPointerToken(reference, token);
+        }
+    }
+
+    private static void AppendPointerToken(StringBuilder reference, string token)
+    {
+        ArgumentNullException.ThrowIfNull(token);
+        _ = s_utf8.GetByteCount(token);
+        reference.Append('/').Append(Uri.EscapeDataString(token.Replace("~", "~0", StringComparison.Ordinal)
+            .Replace("/", "~1", StringComparison.Ordinal)));
+    }
+    private static void ValidateEntityReference(string entityReference)
+    {
+        if (entityReference.Contains('#', StringComparison.Ordinal) || !ApiUriSyntax.IsReference(entityReference, out var absolute))
+        {
+            throw Invalid("An API operation reference requires an absolute URL or a Resource or Version XID.");
+        }
+        if (!absolute)
+        {
+            RegistryPath path;
+            try { path = RegistryPath.Parse(entityReference); }
+            catch (RegistryException exception)
+            {
+                throw new FormatException("The entity reference is not a valid Core XID.", exception);
+            }
+            if (path.IsDetails || path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
+            {
+                throw Invalid("The entity reference must identify a Resource or Version.");
+            }
+        }
+
     }
 
     private static ApiOperationSelector ParseSelector(string rawSelector)
@@ -131,7 +342,7 @@ public sealed class ApiOperationReference
         }
 
         if (tokens[0] == "operations" && tokens.Length == 3 &&
-            tokens[1] is "query" or "mutation" or "subscription")
+            IsGraphQlOperationKind(tokens[1]))
         {
             return Create(ApiOperationSelectorKind.GraphQlField, tokens, 2);
         }
@@ -201,6 +412,11 @@ public sealed class ApiOperationReference
 
     private static string PercentDecode(string value)
     {
+        if (!ApiUriSyntax.Fragment().IsMatch(value))
+        {
+            throw Invalid("A reference contains an invalid URI-fragment character or percent escape.");
+        }
+
         var bytes = new byte[value.Length];
         var count = 0;
         for (var index = 0; index < value.Length; index++)
@@ -218,11 +434,6 @@ public sealed class ApiOperationReference
                 bytes[count++] = decoded;
                 index += 2;
                 continue;
-            }
-
-            if (character > 0x7f || character == ' ' || character is '{' or '}')
-            {
-                throw Invalid("Non-ASCII characters, spaces, and braces must be percent-encoded.");
             }
 
             bytes[count++] = (byte)character;

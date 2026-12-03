@@ -15,6 +15,7 @@ internal sealed class DistributionHandler(MemoryLayout layout) : HttpMessageHand
     internal List<string> Accepts { get; } = [];
     internal Func<HttpRequestMessage, HttpResponseMessage?>? Override { get; set; }
     internal bool MoveTagAfterRead { get; set; }
+    internal string MovedTagDigest { get; set; } = OciBootstrapTests.Linked;
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -27,7 +28,7 @@ internal sealed class DistributionHandler(MemoryLayout layout) : HttpMessageHand
         var path = request.RequestUri!.AbsolutePath;
         var reference = path[(path.LastIndexOf('/') + 1)..];
         var digest = reference == "release" ? TagDigest : reference;
-        if (reference == "release" && MoveTagAfterRead) { TagDigest = OciBootstrapTests.Linked; }
+        if (reference == "release" && MoveTagAfterRead) { TagDigest = MovedTagDigest; }
         if (!digest.StartsWith("sha256:", StringComparison.Ordinal) ||
             !layout.Files.TryGetValue("blobs/sha256/" + digest[7..], out var bytes))
         {

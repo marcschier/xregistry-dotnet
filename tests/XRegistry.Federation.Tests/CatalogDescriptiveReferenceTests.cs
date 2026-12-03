@@ -23,6 +23,9 @@ public class CatalogDescriptiveReferenceTests
 
     [Test]
     [Arguments("HTTPS://EXAMPLE.test/%7eA?q=%2F")]
+    [Arguments("https://127.1/catalog")]
+    [Arguments("https://2130706433/catalog")]
+    [Arguments("https://0x7f000001/catalog")]
     [Arguments("urn:example:owner")]
     [Arguments("x:a")]
     public async Task AbsoluteDescriptiveReferencesRetainTheirExactSpelling(string value)
@@ -82,6 +85,56 @@ public class CatalogDescriptiveReferenceTests
     }
 
     [Test]
+    [Arguments("weburl", "https://127.1/catalog", "about?x=%2F#section", "https://127.1/catalog/about?x=%2F#section")]
+    [Arguments("authority", "https://2130706433/catalog/", "../teams", "https://2130706433/teams")]
+    [Arguments("weburl", "https://0x7f000001:8443/catalog", "about", "https://0x7f000001:8443/catalog/about")]
+    [Arguments("authority", "https://127.0.0.1/catalog", "about", "https://127.0.0.1/catalog/about")]
+    [Arguments("weburl", "https://127.1.example/catalog", "about", "https://127.1.example/catalog/about")]
+    public async Task RelativeDescriptiveReferencesRetainTheirAuthoredAuthority(
+        string attribute, string root, string reference, string expected)
+    {
+        var description = DescriptionForReference(attribute, reference);
+        var unresolved = CatalogDescriptiveReferences.Resolve(description, attribute);
+        var resolved = CatalogDescriptiveReferences.Resolve(description, attribute, new Uri(root));
+
+        await Assert.That(unresolved!.OriginalValue).IsEqualTo(reference);
+        await Assert.That(unresolved.ResolvedValue).IsNull();
+        await Assert.That(resolved!.OriginalValue).IsEqualTo(reference);
+        await Assert.That(resolved.ResolvedValue).IsEqualTo(expected);
+        await Assert.That(description.Data.GetProperty(attribute).GetString()).IsEqualTo(reference);
+    }
+
+    [Test]
+    [Arguments("https://127.1/catalog", "//other.example/exact", "https://other.example/exact")]
+    [Arguments("https://catalog.example/catalog", "//127.1/exact", "https://127.1/exact")]
+    [Arguments("https://catalog.example/catalog", "//127.0.0.1/exact", "https://127.0.0.1/exact")]
+    public async Task NetworkPathDescriptiveReferencesUseTheirOwnAuthority(string root, string reference, string expected)
+    {
+        var description = DescriptionForReference("weburl", reference);
+        var resolved = CatalogDescriptiveReferences.Resolve(description, "weburl", new Uri(root));
+
+        await Assert.That(resolved!.OriginalValue).IsEqualTo(reference);
+        await Assert.That(resolved.ResolvedValue).IsEqualTo(expected);
+        await Assert.That(description.Data.GetProperty("weburl").GetString()).IsEqualTo(reference);
+    }
+
+    [Test]
+    public async Task DescriptiveReferenceLimitCountsTheResolvedAuthoredAuthority()
+    {
+        const string expected = "https://2130706433/catalog/about";
+        var description = DescriptionForReference("weburl", "about");
+        var root = new Uri("https://2130706433/catalog");
+        var limit = System.Text.Encoding.UTF8.GetByteCount(expected);
+        var failure = await Assert.That(() => CatalogDescriptiveReferences.Resolve(description, "weburl", root, limit - 1))
+            .Throws<FederationException>() ?? throw new InvalidOperationException("Expected the resolved reference limit.");
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+
+        var resolved = CatalogDescriptiveReferences.Resolve(description, "weburl", root, limit);
+        await Assert.That(resolved!.ResolvedValue).IsEqualTo(expected);
+        await Assert.That(resolved.OriginalValue).IsEqualTo("about");
+    }
+
+    [Test]
     [Arguments("https://catalog.test/root", "https://catalog.test/root/about")]
     [Arguments("https://catalog.test/root/", "https://catalog.test/root/about")]
     [Arguments("https://catalog.test/root//", "https://catalog.test/root//about")]
@@ -91,4 +144,8 @@ public class CatalogDescriptiveReferenceTests
         var result = CatalogDescriptiveReferences.Resolve(description, "weburl", new Uri(root));
         await Assert.That(result!.ResolvedValue).IsEqualTo(expected);
     }
+
+    private static CatalogDescription DescriptionForReference(string attribute, string reference) =>
+        CatalogDescription.Parse(System.Text.Encoding.UTF8.GetBytes(
+            new System.Text.Json.Nodes.JsonObject { [attribute] = reference }.ToJsonString()));
 }

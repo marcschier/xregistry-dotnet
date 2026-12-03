@@ -7,6 +7,9 @@ namespace XRegistry.Models;
 
 public static partial class RegistryDomainRules
 {
+    /// <summary>The model-compatible-with identity of the Schema specification.</summary>
+    public const string SchemaModelUri = "https://xregistry.io/xreg/domains/schema/specs/model.json";
+
     /// <summary>Checks the type of a local base Message reference without requiring its existence or acquiring it.</summary>
     public static void ValidateMessageBaseReference(JsonElement message, RegistryModel model,
         CancellationToken cancellationToken = default)
@@ -32,7 +35,7 @@ public static partial class RegistryDomainRules
             path.VersionId?.Value is "null" or "request" ||
             !model.Groups.TryGetValue(path.GroupType!, out var group) ||
             !group.Resources.TryGetValue(path.ResourceType!, out var resource) ||
-            resource.Annotations.ModelCompatibleWith != "https://xregistry.io/xreg/domains/message/specs/model.json")
+            resource.Annotations.ModelCompatibleWith != MessageModelUri)
         {
             throw Invalid("The local base must identify a Message Resource or Version in this Registry's model.", "/basemessage");
         }
@@ -48,12 +51,46 @@ public static partial class RegistryDomainRules
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(schemaSelfUrl);
+        var target = MessageSchemaReferenceTarget(message, model, cancellationToken);
+        if (target is null)
+        {
+            return;
+        }
+
+        if (OptionalText(message, "dataschemauri", "/dataschemauri", nonempty: false) is { } uri)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var self = schemaSelfUrl(target.Value.Path, target.Value.Schema);
+            if (string.IsNullOrEmpty(self))
+            {
+                throw new InvalidOperationException("The host must supply the schema Resource's self URL.");
+            }
+            var fragmentSeparator = uri.IndexOf('#');
+            var schemaDocumentUri = fragmentSeparator < 0 ? uri : uri[..fragmentSeparator];
+            if (!string.Equals(schemaDocumentUri, self, StringComparison.Ordinal))
+            {
+                throw Invalid("dataschemauri must identify the local schema Resource's document.", "/dataschemauri");
+            }
+        }
+    }
+
+    /// <summary>Checks a Message's local Schema Resource type without resolving it or comparing its document URI.</summary>
+    public static void ValidateMessageSchemaReferenceType(JsonElement message, RegistryModel model,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        _ = MessageSchemaReferenceTarget(message, model, cancellationToken);
+    }
+
+    private static (RegistryPath Path, RegistryResourceDefinition Schema)? MessageSchemaReferenceTarget(
+        JsonElement message, RegistryModel model, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         RequireMetadataObject(message);
         var reference = OptionalText(message, "dataschemaxid", "/dataschemaxid");
         if (reference is null)
         {
-            return;
+            return null;
         }
 
         RegistryPath path;
@@ -70,26 +107,10 @@ public static partial class RegistryDomainRules
             path.GroupType is not { } groupName || path.ResourceType is not { } resourceName ||
             !model.Groups.TryGetValue(groupName, out var group) ||
             !group.Resources.TryGetValue(resourceName, out var schema) ||
-            !string.Equals(schema.Annotations.ModelCompatibleWith,
-                "https://xregistry.io/xreg/domains/schema/specs/model.json", StringComparison.Ordinal))
+            !string.Equals(schema.Annotations.ModelCompatibleWith, SchemaModelUri, StringComparison.Ordinal))
         {
             throw Invalid("The schema XID must identify a schema Resource in this Registry's model.", "/dataschemaxid");
         }
-
-        if (OptionalText(message, "dataschemauri", "/dataschemauri", nonempty: false) is { } uri)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var self = schemaSelfUrl(path, schema);
-            if (string.IsNullOrEmpty(self))
-            {
-                throw new InvalidOperationException("The host must supply the schema Resource's self URL.");
-            }
-            var fragmentSeparator = uri.IndexOf('#');
-            var schemaDocumentUri = fragmentSeparator < 0 ? uri : uri[..fragmentSeparator];
-            if (!string.Equals(schemaDocumentUri, self, StringComparison.Ordinal))
-            {
-                throw Invalid("dataschemauri must identify the local schema Resource's document.", "/dataschemauri");
-            }
-        }
+        return (path, schema);
     }
 }

@@ -28,7 +28,7 @@ public enum FederationErrorCode
     InconsistentSnapshot,
     /// <summary>A finite read or traversal budget was exhausted.</summary>
     LimitExceeded,
-    /// <summary>The selected backing source is temporarily unavailable.</summary>
+    /// <summary>The selected source or information needed from it is unavailable.</summary>
     Unavailable,
 }
 
@@ -52,6 +52,13 @@ public sealed class FederationException : Exception
 
     /// <summary>The original HTTP status when the failure came from an HTTP source.</summary>
     public int? HttpStatusCode { get; init; }
+
+    /// <summary>The opaque HTTP response transaction ID, if available and consistent with any problem body.
+    /// Treat this value as untrusted response data.</summary>
+    public string? HttpTransactionId { get; init; }
+
+    /// <summary>Whether the HTTP response supplied malformed or conflicting transaction IDs.</summary>
+    public bool HasInvalidHttpTransactionId { get; init; }
 
     /// <summary>Owned underlying Core problem details when supplied by an HTTP source; not safe for public logging.</summary>
     public JsonElement HttpProblemDetails { get; init; }

@@ -495,9 +495,12 @@ public class JsonSchemaValidationTests
     [Arguments(1, DocumentValidationStatus.Valid)]
     public async Task EmbeddedResourceRegistrationHasAnExactInclusiveWorkBudget(int delta, DocumentValidationStatus status)
     {
+        const string root = "https://schemas.test/root";
+        const string relative = "child";
+        const string child = "https://schemas.test/child";
         var bytes = """{"$id":"https://schemas.test/root","$defs":{"Value":{"$id":"child","type":"string"}}}"""u8.ToArray();
         var result = await new BuiltInDocumentValidator().ValidateAsync("JsonSchema/draft/2020-12", bytes,
-            new() { MaxWork = bytes.Length + 2 + "https://schemas.test/child".Length + delta });
+            new() { MaxWork = bytes.Length + 3L + 3L * root.Length + 2L * relative.Length + 2L * child.Length + delta });
         await Assert.That(result.Status).IsEqualTo(status);
         if (status == DocumentValidationStatus.Valid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
         else { await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("limit.work"); }

@@ -1,7 +1,21 @@
 {
   "schemaVersion": 1,
   "models": {
+    "descriptor": {
+      "sourceRepository": "https://github.com/xregistry/spec",
+      "sourceCommit": "2791038cc20d3e652492576c99a0f46718868086",
+      "sourcePath": "workingdrafts/models/descriptor/model.json",
+      "file": "tests/Conformance/DraftSources/descriptor-2791038c/model.json",
+      "sha256": "9b2ec552922a3219c749caeed575882ab9585c937b5110d6008f5864085b7bf5"
+    },
     "api": {
+      "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
+      "sourceCommit": "b6a3e1522e4cfbbb2fe6d01723a2b0c9cc025133",
+      "sourcePath": "workingdrafts/models/api/model.json",
+      "file": "tests/Conformance/DraftSources/api-b6a3e152/model.json",
+      "sha256": "11c5b5b1c76f5671c67a5d199aea7fe1ef12c156c5c63081791d250a4f7c736c"
+    },
+    "api-legacy": {
       "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
       "sourceCommit": "14c29119bdcb1a725489e6a0842dfb372b2a9d94",
       "sourcePath": "workingdrafts/models/api/model.json",
@@ -30,6 +44,13 @@
       "sha256": "4fcf905ad2ca26ea8ce03d5ee0a92338622733f313bbca8dd7543a7b2f04d8fb"
     },
     "media-endpoints-endpoint-source": {
+      "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
+      "sourceCommit": "b6a3e1522e4cfbbb2fe6d01723a2b0c9cc025133",
+      "sourcePath": "workingdrafts/models/media-endpoints/sources/endpoint-model.source.json",
+      "file": "tests/Conformance/DraftSources/media-endpoints-b6a3e152/sources/endpoint-model.source.json",
+      "sha256": "866663068e77a1a3a09489e4008f9e2ff7b7bbb5b0e1ff0c75bccec4390d3c74"
+    },
+    "media-endpoints-endpoint-source-legacy": {
       "sourceRepository": "https://github.com/xregistry/spec",
       "sourceCommit": "811de7d20711dd3edc8c676ae634adebee235188",
       "sourcePath": "workingdrafts/models/media-endpoints/sources/endpoint-model.source.json",
@@ -37,6 +58,13 @@
       "sha256": "e1acb299119866671bcc2b8561ddc240c7c85261740f91b732e13a799bd04f4b"
     },
     "media-endpoints-message-source": {
+      "sourceRepository": "https://github.com/marcschier/xregistry-drafts",
+      "sourceCommit": "b6a3e1522e4cfbbb2fe6d01723a2b0c9cc025133",
+      "sourcePath": "workingdrafts/models/media-endpoints/sources/message-model.source.json",
+      "file": "tests/Conformance/DraftSources/media-endpoints-b6a3e152/sources/message-model.source.json",
+      "sha256": "cae588db40f354f65151e55247f7025299f1fd4a24aab334962404dc8b7086f3"
+    },
+    "media-endpoints-message-source-legacy": {
       "sourceRepository": "https://github.com/xregistry/spec",
       "sourceCommit": "811de7d20711dd3edc8c676ae634adebee235188",
       "sourcePath": "workingdrafts/models/media-endpoints/sources/message-model.source.json",

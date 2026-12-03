@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Net;
 using System.Net.Http.Headers;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -12,6 +13,142 @@ namespace XRegistry.Oci.Tests;
 
 public class OciPublicationTests
 {
+    [Test]
+    [Arguments("mounted")]
+    [Arguments("fallback")]
+    [Arguments("missing-digest")]
+    [Arguments("wrong-digest")]
+    [Arguments("denied")]
+    [Arguments("outside-origin")]
+    [Arguments("same-repository")]
+    public async Task BlobMountUsesOnlyAnExplicitSameRegistryRepository(string scenario)
+    {
+        var repository = OciRepository.Parse("oci://registry.example.org/team/catalog");
+        var source = OciRepository.Parse(scenario switch
+        {
+            "outside-origin" => "oci://elsewhere.example.org/team/source",
+            "same-repository" => repository.Endpoint,
+            _ => "oci://registry.example.org/team/source"
+        });
+        var capture = GraphFixture.Capture(MemoryLayout.Load());
+        var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
+        var blob = package.Objects.Single(item => item.Size == 0);
+        using var handler = new PublicationHandler
+        {
+            Mount = _ =>
+            {
+                if (scenario == "fallback") { return null; }
+                var response = new HttpResponseMessage(scenario == "denied"
+                    ? HttpStatusCode.Forbidden : HttpStatusCode.Created);
+                if (scenario != "missing-digest")
+                {
+                    response.Headers.TryAddWithoutValidation("Docker-Content-Digest",
+                        scenario == "wrong-digest" ? OciBootstrapTests.Linked : blob.Digest);
+                }
+                return response;
+            }
+        };
+        using var http = new HttpClient(handler);
+        var options = new OciDistributionOptions { BlobMountSource = source };
+        var policy = new RegistryHttpConnectionPolicy(repository.Origin);
+        if (scenario is "outside-origin" or "same-repository")
+        {
+            var failure = await Assert.That(() => new OciDistributionClient(repository, http, policy, options))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+            await Assert.That(handler.Requests).IsEmpty();
+            return;
+        }
+
+        using var publisher = new OciDistributionClient(repository, http, policy, options);
+        if (scenario is "missing-digest" or "wrong-digest" or "denied")
+        {
+            await Check.Error(() => publisher.PutBlobAsync(blob).AsTask(), scenario == "denied"
+                ? FederationErrorCode.PolicyDenied : FederationErrorCode.IntegrityError);
+        }
+        else
+        {
+            await publisher.PutBlobAsync(blob);
+        }
+        await Assert.That(handler.Requests[0])
+            .IsEqualTo("POST /v2/team/catalog/blobs/uploads/?mount=" + blob.Digest + "&from=team%2Fsource");
+        await Assert.That(handler.Requests.Count).IsEqualTo(scenario == "fallback" ? 2 : 1);
+        if (scenario == "fallback")
+        {
+            await Assert.That(handler.Requests[1]).IsEqualTo(
+                "PUT /v2/team/catalog/blobs/uploads/session?_state=opaque&digest=" + blob.Digest);
+            await Assert.That(handler.Objects[(false, blob.Digest)]).IsEmpty();
+        }
+    }
+
+    [Test]
+    [Arguments("present")]
+    [Arguments("absent")]
+    [Arguments("unsupported")]
+    [Arguments("missing-length")]
+    [Arguments("missing-digest")]
+    [Arguments("wrong-length")]
+    [Arguments("duplicate-length")]
+    [Arguments("malformed-length")]
+    [Arguments("wrong-digest")]
+    [Arguments("redirect")]
+    [Arguments("denied")]
+    public async Task BlobReuseRequiresMatchingDestinationEvidence(string scenario)
+    {
+        var capture = GraphFixture.Capture(MemoryLayout.Load());
+        var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
+        var blob = package.Objects.Single(item => item.Digest == "sha256:" + GraphFixture.Binary);
+        using var handler = new PublicationHandler
+        {
+            BlobHead = _ =>
+            {
+                var response = new HttpResponseMessage(scenario switch
+                {
+                    "absent" => HttpStatusCode.NotFound,
+                    "unsupported" => HttpStatusCode.MethodNotAllowed,
+                    "redirect" => HttpStatusCode.TemporaryRedirect,
+                    "denied" => HttpStatusCode.Forbidden,
+                    _ => HttpStatusCode.OK
+                });
+                if (scenario is "duplicate-length" or "malformed-length")
+                {
+                    var actual = blob.Size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    response.Content.Headers.TryAddWithoutValidation("Content-Length",
+                        scenario == "duplicate-length" ? [actual, "0"] : ["invalid"]);
+                }
+                else if (scenario != "missing-length")
+                {
+                    response.Content.Headers.ContentLength = blob.Size + (scenario == "wrong-length" ? 1 : 0);
+                }
+                if (scenario != "missing-digest")
+                {
+                    response.Headers.TryAddWithoutValidation("Docker-Content-Digest",
+                        scenario == "wrong-digest" ? OciBootstrapTests.Linked : blob.Digest);
+                }
+                return response;
+            }
+        };
+        using var http = new HttpClient(handler);
+        var repository = OciRepository.Parse("oci://registry.example.org/team/catalog");
+        using var publisher = new OciDistributionClient(repository, http,
+            new RegistryHttpConnectionPolicy(repository.Origin), new() { ReuseExistingBlobs = true });
+
+        if (scenario is "wrong-length" or "duplicate-length" or "malformed-length" or "wrong-digest" or "redirect" or "denied")
+        {
+            await Check.Error(() => publisher.PutBlobAsync(blob).AsTask(), scenario is "redirect" or "denied"
+                ? FederationErrorCode.PolicyDenied : FederationErrorCode.IntegrityError);
+        }
+        else
+        {
+            await publisher.PutBlobAsync(blob);
+        }
+
+        var uploaded = scenario is "absent" or "unsupported" or "missing-length" or "missing-digest";
+        await Assert.That(handler.Requests[0]).IsEqualTo("HEAD /v2/team/catalog/blobs/" + blob.Digest);
+        await Assert.That(handler.Requests.Count).IsEqualTo(uploaded ? 3 : 1);
+        await Assert.That(handler.Objects.ContainsKey((false, blob.Digest))).IsEqualTo(uploaded);
+    }
+
     [Test]
     public async Task DistributionPublishesOrdinaryBlobsAndNestedManifestsBeforeTheSelectedTag()
     {

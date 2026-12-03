@@ -130,6 +130,25 @@ public class WotIncrementalVersionResolverTests
     }
 
     [Test]
+    public async Task UnknownStickyStatePreservesIncrementalValidationAndPins()
+    {
+        var resource = Resource(Candidate("9"), Candidate("10")) with
+        {
+            DefaultVersionId = "9", DefaultVersionSticky = null
+        };
+        var request = Request();
+
+        await Error(resource, request, "unavailable");
+        await Error(resource, request with { CompatibilityLine = null }, "compatibility-required");
+        await Error(resource, request with { CompatibilityLine = "relative" }, "invalid-line");
+        await Error(resource, request with { MinimumVersion = "not-numeric" }, "invalid-version");
+        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { VersionIdPin = "9" }))
+            .IsEqualTo("9");
+        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { DigestPin = "sha256:10" }))
+            .IsEqualTo("10");
+    }
+
+    [Test]
     public async Task ExplicitAndDigestPinsOverrideSelectionSyntaxButDigestTiesUseNumericOrder()
     {
         var resource = Resource(Candidate("9", null) with { ContentDigest = "sha256:same" },

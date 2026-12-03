@@ -16,7 +16,6 @@ public class DocumentValidationTests
     [Arguments("Avro/99")]
     [Arguments("Protobuf/2023")]
     [Arguments("gRPC/proto2")]
-    [Arguments("gRPC/descriptor-set")]
     [Arguments("gRPC/editions")]
     [Arguments("JsonStructure/rfc-0000")]
     [Arguments("XSD/1.1")]

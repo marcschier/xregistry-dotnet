@@ -15,7 +15,7 @@ public enum AdvertisementAccess
     Allow,
     /// <summary>Exclude this candidate as permitted by the caller's selection policy.</summary>
     Exclude,
-    /// <summary>Reject the operation; do not fall back.</summary>
+    /// <summary>Deny access to this candidate. An explicitly selected denial ends selection.</summary>
     Deny,
 }
 
@@ -84,7 +84,7 @@ public sealed class CatalogAdvertisement
     /// <summary>Validates the selected built-in binding's syntax, without accessing an endpoint.</summary>
     public void ValidateBinding()
     {
-        if (Name is not ("http" or "git" or "oci" or "file" or "opcua"))
+        if (Name is not ("http" or "git" or "oci" or "file" or "opcua" or "mqtt"))
         {
             return;
         }
@@ -203,9 +203,12 @@ public sealed class CatalogDescription
     }
 
     /// <summary>Selects one candidate. A selected error never retries another candidate.</summary>
-    public CatalogAdvertisement Select(AdvertisementSelectionOptions options)
+    public CatalogAdvertisement Select(AdvertisementSelectionOptions options) => Select(options, CancellationToken.None);
+
+    internal CatalogAdvertisement Select(AdvertisementSelectionOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
         var candidates = Advertisements.ToList();
         if (XregUrl is not null)
         {
@@ -214,21 +217,24 @@ public sealed class CatalogDescription
                 FederationSerializationContext.Default.DictionaryStringString);
             candidates.Add(new CatalogAdvertisement(data, candidates.Count, true));
         }
-        var eligible = new List<CatalogAdvertisement>();
+        CatalogAdvertisement? selected = null;
         var excluded = false;
         foreach (var candidate in candidates)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if ((options.ProfileName is not null && options.ProfileName != candidate.Name) ||
                 (options.OriginalIndex is not null && options.OriginalIndex != candidate.OriginalIndex))
             {
                 continue;
             }
-            var access = options.AccessPolicy?.Invoke(candidate) ?? AdvertisementAccess.Allow;
-            if (access == AdvertisementAccess.Deny)
+            var supported = options.SupportedProfiles.Contains(candidate.Name);
+            if (!supported && options.OriginalIndex is null)
             {
-                throw new FederationException(FederationErrorCode.PolicyDenied, "Advertisement access denied.");
+                continue;
             }
-            if (access == AdvertisementAccess.Exclude)
+            var access = options.AccessPolicy?.Invoke(candidate) ?? AdvertisementAccess.Allow;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (access is AdvertisementAccess.Deny or AdvertisementAccess.Exclude)
             {
                 excluded = true;
                 continue;
@@ -237,14 +243,16 @@ public sealed class CatalogDescription
             {
                 throw new ArgumentOutOfRangeException(nameof(options), "Unknown access-policy decision.");
             }
-            if (options.SupportedProfiles.Contains(candidate.Name))
+            if (supported && (selected is null || candidate.Priority < selected.Priority))
             {
-                eligible.Add(candidate);
+                selected = candidate;
             }
         }
-        var selected = eligible.OrderBy(candidate => candidate.Priority).FirstOrDefault()
-            ?? throw new FederationException(excluded ? FederationErrorCode.PolicyDenied :
+        if (selected is null)
+        {
+            throw new FederationException(excluded ? FederationErrorCode.PolicyDenied :
                 FederationErrorCode.UnsupportedBinding, "No eligible supported advertisement.");
+        }
         selected.ValidateBinding();
         return selected;
     }

@@ -7,12 +7,13 @@ namespace XRegistry.Models;
 
 /// <summary>The decoded standardized query parameters of a CloudEvents WoT source.</summary>
 /// <remarks>
-/// The caller validates the complete source URI-reference under CloudEvents Core.
-/// Query parsing does not resolve a TD, select a Version or interpret additional parameters.
+/// The complete-source methods check URI-reference syntax. They do not validate the rest of the
+/// CloudEvent, resolve a TD, select a Version, or interpret additional parameters.
 /// </remarks>
 public sealed class WotCloudEventSourceQuery
 {
-    private const int MaximumLength = 16_384;
+    internal const int MaximumLength = 16_384;
+    private const int MaximumSourceLength = 32_768;
     private static readonly UTF8Encoding s_utf8 = new(false, true);
 
     private WotCloudEventSourceQuery(string wotId, string? versionId, string additionalParameters)
@@ -30,6 +31,56 @@ public sealed class WotCloudEventSourceQuery
 
     /// <summary>Gets the uninterpreted additional query text, without its separating semicolon.</summary>
     public string AdditionalParameters { get; }
+
+    /// <summary>Reads the standardized parameters from a complete CloudEvents source URI-reference.</summary>
+    /// <remarks>Accepts absolute and relative references. The fragment is not interpreted.</remarks>
+    public static WotCloudEventSourceQuery ParseSource(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var (query, end) = SourceParts(source);
+        return Parse(query == end ? "" : source[(query + 1)..end]);
+    }
+
+    /// <summary>Adds standardized WoT parameters to a source URI-reference without normalizing it.</summary>
+    /// <remarks>An existing query is treated as additional raw parameters; it must not already contain
+    /// a standardized parameter. A fragment, including an empty fragment, is preserved.</remarks>
+    public static string EncodeSource(string source, string wotId, string? versionId = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var (queryStart, queryEnd) = SourceParts(source);
+        var query = Encode(wotId, versionId);
+        if (queryStart + 1 < queryEnd)
+        {
+            CheckLength(query.Length + queryEnd - queryStart);
+            query += ";" + source[(queryStart + 1)..queryEnd];
+            _ = Parse(query);
+        }
+
+        CheckSourceLength(queryStart + 1 + query.Length + source.Length - queryEnd);
+        return source[..queryStart] + "?" + query + source[queryEnd..];
+    }
+
+    private static (int QueryStart, int QueryEnd) SourceParts(string source)
+    {
+        CheckSourceLength(source.Length);
+        if (!UriSyntax.IsReference(source, out _))
+        {
+            throw Invalid("The CloudEvents WoT source must be a valid URI-reference.");
+        }
+        var fragment = source.IndexOf('#');
+        var end = fragment < 0 ? source.Length : fragment;
+        var query = source.IndexOf('?', 0, end);
+        return (query < 0 ? end : query, end);
+    }
+
+    private static void CheckSourceLength(int length)
+    {
+        if (length > MaximumSourceLength)
+        {
+            throw new RegistryException(new("limit.source-uri", "/source",
+                "The CloudEvents WoT source URI-reference exceeds 32,768 characters."));
+        }
+    }
 
     /// <summary>Parses the raw query without '?' or the source's fragment, within a 16,384-character limit.</summary>
     public static WotCloudEventSourceQuery Parse(string query)
@@ -88,11 +139,13 @@ public sealed class WotCloudEventSourceQuery
         return result;
     }
 
-    private static string Decode(string value)
+    private static string Decode(string value) => DecodeStandardValue(value, Invalid);
+
+    internal static string DecodeStandardValue(string value, Func<string, RegistryException> invalid)
     {
         if (value.Length == 0)
         {
-            throw Invalid("Standardized query values must be nonempty.");
+            throw invalid("Standardized query values must be nonempty.");
         }
         var bytes = new byte[value.Length];
         var count = 0;
@@ -103,13 +156,13 @@ public sealed class WotCloudEventSourceQuery
             {
                 if (index + 2 >= value.Length)
                 {
-                    throw Invalid("A standardized value contains an invalid percent escape.");
+                    throw invalid("A standardized value contains an invalid percent escape.");
                 }
                 var high = Hex(value[index + 1]);
                 var low = Hex(value[index + 2]);
                 if (high < 0 || low < 0)
                 {
-                    throw Invalid("A standardized value contains an invalid percent escape.");
+                    throw invalid("A standardized value contains an invalid percent escape.");
                 }
                 bytes[count++] = (byte)((high << 4) | low);
                 index += 2;
@@ -120,7 +173,7 @@ public sealed class WotCloudEventSourceQuery
             }
             else
             {
-                throw Invalid("A standardized value contains an unescaped forbidden character.");
+                throw invalid("A standardized value contains an unescaped forbidden character.");
             }
         }
         try
@@ -129,17 +182,19 @@ public sealed class WotCloudEventSourceQuery
         }
         catch (DecoderFallbackException)
         {
-            throw Invalid("A standardized value is not valid UTF-8.");
+            throw invalid("A standardized value is not valid UTF-8.");
         }
     }
 
-    private static string EncodeValue(string value)
+    private static string EncodeValue(string value) => EncodeStandardValue(value, Invalid, CheckLength);
+
+    internal static string EncodeStandardValue(string value, Func<string, RegistryException> invalid, Action<int> checkLength)
     {
         if (value.Length == 0)
         {
-            throw Invalid("Standardized query values must be nonempty.");
+            throw invalid("Standardized query values must be nonempty.");
         }
-        CheckLength(value.Length);
+        checkLength(value.Length);
         byte[] bytes;
         try
         {
@@ -147,7 +202,7 @@ public sealed class WotCloudEventSourceQuery
         }
         catch (EncoderFallbackException)
         {
-            throw Invalid("A standardized value contains invalid Unicode.");
+            throw invalid("A standardized value contains invalid Unicode.");
         }
         var result = new StringBuilder();
         const string hexadecimal = "0123456789ABCDEF";
@@ -161,7 +216,7 @@ public sealed class WotCloudEventSourceQuery
             {
                 result.Append('%').Append(hexadecimal[valueByte >> 4]).Append(hexadecimal[valueByte & 15]);
             }
-            CheckLength(result.Length);
+            checkLength(result.Length);
         }
         return result.ToString();
     }
