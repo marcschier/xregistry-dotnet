@@ -192,7 +192,9 @@ public class DirectoryMappingDocumentViewTests
             record["entity"]!["asseturl"] = reference;
             record["document"] = new JsonObject
             {
-                ["kind"] = "external", ["uri"] = reference, ["base"] = "https://documents.example/"
+                ["kind"] = "external",
+                ["uri"] = reference,
+                ["base"] = "https://documents.example/"
             };
         });
         await using var mapping = await DirectoryMapping.OpenAsync(tree);
@@ -214,7 +216,9 @@ public class DirectoryMappingDocumentViewTests
             record["entity"]!["asseturl"] = "api.json";
             record["document"] = new JsonObject
             {
-                ["kind"] = "external", ["uri"] = "api.json", ["base"] = documentBase
+                ["kind"] = "external",
+                ["uri"] = "api.json",
+                ["base"] = documentBase
             };
         });
         await using var mapping = await DirectoryMapping.OpenAsync(tree);

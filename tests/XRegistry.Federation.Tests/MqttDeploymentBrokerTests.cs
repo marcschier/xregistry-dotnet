@@ -53,15 +53,18 @@ public sealed class MqttDeploymentBrokerTests
                 new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "broker-test")));
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "test", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "test",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}"""))
             }, persistence, new TestPolicy());
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, context, token);
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "test", Binding = "xreg-deploy/1:qualification",
-                StagingDirectory = directory.CreateSubdirectory("staging").FullName, MaxChunkBytes = 2
+                Registry = "test",
+                Binding = "xreg-deploy/1:qualification",
+                StagingDirectory = directory.CreateSubdirectory("staging").FullName,
+                MaxChunkBytes = 2
             });
             var grant = await MqttDeploymentReceiverHost.ProvisionGrantAsync(receiver, endpoint, requests, replies,
                 new("deployer", group, "rs", ["r", "recovery"], ["name"]) { AllowReplace = true }, token);
@@ -69,7 +72,7 @@ public sealed class MqttDeploymentBrokerTests
                 new(endpoint, "xregreceiver", requests, "xregreceiver") { TrustRoot = root },
                 grant, receiverKey, _ => ValueTask.FromResult<ClaimsPrincipal?>(context.Caller), token);
             var senderConnection = new MqttDeploymentSenderConnection(endpoint, "xregsender", requests, replies, "xregsender")
-                { TrustRoot = root };
+            { TrustRoot = root };
             var journal = directory.CreateSubdirectory("journal").FullName;
             ValueTask<MqttDeploymentSender> OpenSenderAsync() => MqttDeploymentSender.OpenAsync(
                 senderConnection, senderKey, journal, grant.Generation, static (_, left, right) => left.GetRawText() == right.GetRawText(), token);

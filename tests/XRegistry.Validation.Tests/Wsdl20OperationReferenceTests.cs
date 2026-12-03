@@ -861,7 +861,8 @@ public class Wsdl20OperationReferenceTests
                 return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
                 {
                     requested => new("""<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:include schemaLocation="leaf.xsd"/></xs:schema>"""u8.ToArray(),
-                        "application/xml") { EffectiveUri = final },
+                        "application/xml")
+                    { EffectiveUri = final },
                     nested => new("""<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Payload" type="xs:string"/></xs:schema>"""u8.ToArray(),
                         "text/xml"),
                     _ => throw new InvalidOperationException(uri)

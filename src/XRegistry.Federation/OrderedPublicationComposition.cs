@@ -90,7 +90,8 @@ public static class OrderedPublicationComposition
                         model: null, budget: sourceBudget, sourceAndRegistryReserved: ReferenceEquals(sourceBudget, budget),
                         cancellationToken: token).ConfigureAwait(false);
                     return new FederationSourceLease(source, static () => ValueTask.CompletedTask);
-                }) { SourceSlotReserved = true }).ToArray();
+                })
+            { SourceSlotReserved = true }).ToArray();
             return new ProducerRegistryView(model, publicRoot, registryId, registrations, budget)
             {
                 CheckViewPolicy = snapshot.HasVersionPolicy ? CheckCompositionPolicy : null,

@@ -325,7 +325,8 @@ public class BuiltInValidationCapabilityIsolationTests
                     """{"get":{"responses":{"200":{"description":"OK"}}}}"""u8.ToArray(), "application/json"));
             },
             ResolveReference = (_, _) => throw new InvalidOperationException("The byte-only resolver must not run.")
-        }) { EnableHttpApi = optedIn };
+        })
+        { EnableHttpApi = optedIn };
         var context = CompatibilityContext(format, source, null);
         var candidate = context.Versions[0] with
         {
@@ -373,7 +374,8 @@ public class BuiltInValidationCapabilityIsolationTests
                 calls.Add(uri);
                 return ValueTask.FromResult<ReadOnlyMemory<byte>?>(imported);
             }
-        }) { EnableWsdl = optedIn };
+        })
+        { EnableWsdl = optedIn };
         var context = CompatibilityContext(format, source, null) with
         {
             EnabledFormats = enabled ? new HashSet<string>(StringComparer.Ordinal) { format } : new HashSet<string>(StringComparer.Ordinal)
@@ -412,9 +414,11 @@ public class BuiltInValidationCapabilityIsolationTests
                 imports.Add((containing, path));
                 if (denied) { throw new UnauthorizedAccessException("Internal policy detail."); }
                 return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
-                    "typedef i32 Id"u8.ToArray(), "text/plain") { EffectiveUri = "file:///idl/search/common.thrift" });
+                    "typedef i32 Id"u8.ToArray(), "text/plain")
+                { EffectiveUri = "file:///idl/search/common.thrift" });
             }
-        }) { EnableThrift = optedIn };
+        })
+        { EnableThrift = optedIn };
         var context = CompatibilityContext(format, source, null) with
         {
             EnabledFormats = enabled ? new HashSet<string>(StringComparer.Ordinal) { format } : new HashSet<string>(StringComparer.Ordinal)
@@ -455,7 +459,8 @@ public class BuiltInValidationCapabilityIsolationTests
                 if (denied) { throw new UnauthorizedAccessException("Internal policy detail."); }
                 return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"name":"Get","params":[]}"""u8.ToArray());
             }
-        }) { EnableOpenRpc = optedIn };
+        })
+        { EnableOpenRpc = optedIn };
         var context = CompatibilityContext(format, source, null) with
         {
             EnabledFormats = enabled ? new HashSet<string>(StringComparer.Ordinal) { format } : new HashSet<string>(StringComparer.Ordinal)

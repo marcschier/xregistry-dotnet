@@ -56,7 +56,10 @@ public class WotPublicationClosureTests
         root["bindings"]![0]!["href"] = href;
         root["bindings"]!.AsArray().Add((JsonNode)new JsonObject
         {
-            ["source"] = Target, ["pointer"] = "", ["operator"] = "td:ref", ["href"] = "#",
+            ["source"] = Target,
+            ["pointer"] = "",
+            ["operator"] = "td:ref",
+            ["href"] = "#",
             ["target"] = Source
         });
         var bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
@@ -359,7 +362,10 @@ public class WotPublicationClosureTests
         ["entries"] = new JsonArray(Source),
         ["bindings"] = new JsonArray(new JsonObject
         {
-            ["source"] = Source, ["pointer"] = "/links/0", ["operator"] = "tm:extends", ["href"] = "",
+            ["source"] = Source,
+            ["pointer"] = "/links/0",
+            ["operator"] = "tm:extends",
+            ["href"] = "",
             ["target"] = Target
         })
     };

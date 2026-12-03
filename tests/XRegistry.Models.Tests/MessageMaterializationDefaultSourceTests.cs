@@ -89,7 +89,8 @@ public class MessageMaterializationDefaultSourceTests
                 throw new InvalidOperationException("The mapper received an unexpected schema format.");
             }
             return "application/x-example";
-        } : null;
+        }
+        : null;
 
         var result = await MessageDefinitionMaterializer.MaterializeAsync(definition,
             options: new() { PayloadContentTypeResolver = mapping });

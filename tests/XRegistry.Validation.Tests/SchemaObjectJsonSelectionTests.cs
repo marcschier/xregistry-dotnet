@@ -26,7 +26,7 @@ public class SchemaObjectJsonSelectionTests
                     ResolveReference = (reference, _) =>
                     {
                         calls.Add(reference);
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """{"type":"string"}"""u8.ToArray());
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
                     }
                 }
             });

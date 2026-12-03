@@ -37,7 +37,9 @@ public sealed class MqttNativeResourceReadTests
 
         var configuration = new MqttVersionDeletion(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
         {
-            EnableMetadataReads = true, EnableResourceReads = true, EnableResourceMutations = true,
+            EnableMetadataReads = true,
+            EnableResourceReads = true,
+            EnableResourceMutations = true,
         };
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",

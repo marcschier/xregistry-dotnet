@@ -204,7 +204,8 @@ public class ApiCapturedDocumentViewTests
             return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
             {
                 requested => new("include 'types.thrift' service Parent { void Get(0xE: types.Request &input) throws (1: types.Fault failure) }"u8.ToArray(),
-                    "text/plain") { EffectiveUri = effective },
+                    "text/plain")
+                { EffectiveUri = effective },
                 nested => new("struct Request {} exception Fault {}"u8.ToArray(), "text/plain") { EffectiveUri = nested },
                 _ => null
             });
@@ -1080,15 +1081,27 @@ public class ApiCapturedDocumentViewTests
             var resourcePointer = groupPointer + "/apis/" + PointerToken(apiId);
             JsonObject Version(string id) => new()
             {
-                ["apiid"] = apiId, ["versionid"] = id, ["xid"] = Resource + "/versions/" + id,
-                ["self"] = resourcePointer + "/versions/" + id, ["isdefault"] = id == "1",
-                ["ancestorid"] = "1", ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-                ["format"] = "OpenAPI/3.1", ["contenttype"] = "application/json"
+                ["apiid"] = apiId,
+                ["versionid"] = id,
+                ["xid"] = Resource + "/versions/" + id,
+                ["self"] = resourcePointer + "/versions/" + id,
+                ["isdefault"] = id == "1",
+                ["ancestorid"] = "1",
+                ["epoch"] = 1,
+                ["createdat"] = Timestamp,
+                ["modifiedat"] = Timestamp,
+                ["format"] = "OpenAPI/3.1",
+                ["contenttype"] = "application/json"
             };
             _root = new()
             {
-                ["registryid"] = "captured", ["specversion"] = "1.0-rc4", ["xid"] = "/", ["self"] = "#",
-                ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+                ["registryid"] = "captured",
+                ["specversion"] = "1.0-rc4",
+                ["xid"] = "/",
+                ["self"] = "#",
+                ["epoch"] = 1,
+                ["createdat"] = Timestamp,
+                ["modifiedat"] = Timestamp,
                 ["modelsource"] = JsonNode.Parse(_model.Source.RootElement.GetRawText()),
                 ["capabilities"] = JsonNode.Parse("""
                     {"available":{"entities":{"mutable":false},"model":{"mutable":false},
@@ -1098,20 +1111,31 @@ public class ApiCapturedDocumentViewTests
                 {
                     [groupId] = new JsonObject
                     {
-                        [groupSingular + "id"] = groupId, ["xid"] = groupXid, ["self"] = groupPointer,
-                        ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+                        [groupSingular + "id"] = groupId,
+                        ["xid"] = groupXid,
+                        ["self"] = groupPointer,
+                        ["epoch"] = 1,
+                        ["createdat"] = Timestamp,
+                        ["modifiedat"] = Timestamp,
                         ["apis"] = new JsonObject
                         {
                             [apiId] = new JsonObject
                             {
-                                ["apiid"] = apiId, ["xid"] = Resource, ["self"] = resourcePointer,
+                                ["apiid"] = apiId,
+                                ["xid"] = Resource,
+                                ["self"] = resourcePointer,
                                 ["metaurl"] = resourcePointer + "/meta",
                                 ["meta"] = new JsonObject
                                 {
-                                    ["apiid"] = apiId, ["xid"] = Resource + "/meta",
-                                    ["self"] = resourcePointer + "/meta", ["epoch"] = 1,
-                                    ["createdat"] = Timestamp, ["modifiedat"] = Timestamp, ["readonly"] = false,
-                                    ["defaultversionid"] = "1", ["defaultversionsticky"] = true,
+                                    ["apiid"] = apiId,
+                                    ["xid"] = Resource + "/meta",
+                                    ["self"] = resourcePointer + "/meta",
+                                    ["epoch"] = 1,
+                                    ["createdat"] = Timestamp,
+                                    ["modifiedat"] = Timestamp,
+                                    ["readonly"] = false,
+                                    ["defaultversionid"] = "1",
+                                    ["defaultversionsticky"] = true,
                                     ["defaultversionurl"] = resourcePointer + "/versions/1"
                                 },
                                 ["versions"] = new JsonObject { ["1"] = Version("1"), ["2"] = Version("2") }
@@ -1138,10 +1162,15 @@ public class ApiCapturedDocumentViewTests
             var pointer = "#/apigroups/" + PointerToken(_groupId) + "/apis/" + PointerToken(aliasId);
             _root["apigroups"]![_groupId]!["apis"]![aliasId] = new JsonObject
             {
-                ["apiid"] = aliasId, ["xid"] = xid, ["self"] = pointer, ["metaurl"] = pointer + "/meta",
+                ["apiid"] = aliasId,
+                ["xid"] = xid,
+                ["self"] = pointer,
+                ["metaurl"] = pointer + "/meta",
                 ["meta"] = new JsonObject
                 {
-                    ["apiid"] = aliasId, ["xid"] = xid + "/meta", ["self"] = pointer + "/meta",
+                    ["apiid"] = aliasId,
+                    ["xid"] = xid + "/meta",
+                    ["self"] = pointer + "/meta",
                     ["xref"] = Resource
                 }
             };

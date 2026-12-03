@@ -216,7 +216,7 @@ public class CatalogSourceSelectionTests
         var source = new Source
         {
             Context = new("git", "https://target.example/repo", new string('a', 40), immutable)
-                { RequestedRevision = requested, RootPath = actualPath }
+            { RequestedRevision = requested, RootPath = actualPath }
         };
         var releases = 0;
         ValueTask<FederationSourceLease> Open() => CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,

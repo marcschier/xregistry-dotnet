@@ -171,7 +171,8 @@ public class DirectoryMappingInlineTests
                 case "version": reference["inline"]!["formatversion"] = "2"; break;
                 case "missing-format": reference["inline"]!.AsObject().Remove("format"); break;
                 case "missing-version": reference["inline"]!.AsObject().Remove("formatversion"); break;
-                case "count-mismatch": reference["inline"]!["count"] =
+                case "count-mismatch":
+                    reference["inline"]!["count"] =
                     reference["inline"]!["entries"]!.AsArray().Count + 1; break;
             }
         });

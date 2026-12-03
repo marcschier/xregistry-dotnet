@@ -87,8 +87,10 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         }
         Context = new(context.Binding, context.Source, context.Revision, true, digest)
         {
-            RootPath = context.RootPath, RequestedRevision = context.RequestedRevision,
-            CatalogOrigin = context.CatalogOrigin, FileOrigin = context.FileOrigin
+            RootPath = context.RootPath,
+            RequestedRevision = context.RequestedRevision,
+            CatalogOrigin = context.CatalogOrigin,
+            FileOrigin = context.FileOrigin
         };
         _root = validatedRoot.ValueKind == JsonValueKind.Undefined
             ? FederationJson.Parse(_registryBytes, _budget, cancellationToken)
@@ -1481,7 +1483,8 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         {
             data = RegistryJson.Create(write, new RegistryJsonLimits
             {
-                MaxBytes = _budget.Limits.MaxResultBytes, MaxDepth = _budget.Limits.MaxJsonDepth,
+                MaxBytes = _budget.Limits.MaxResultBytes,
+                MaxDepth = _budget.Limits.MaxJsonDepth,
                 MaxNodes = (int)Math.Min(int.MaxValue, _budget.Limits.MaxWork)
             }).RootElement;
         }
@@ -1560,7 +1563,8 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         budget.ChargeWork();
         var limits = new RegistryJsonLimits
         {
-            MaxBytes = budget.Limits.MaxObjectBytes, MaxDepth = budget.Limits.MaxJsonDepth,
+            MaxBytes = budget.Limits.MaxObjectBytes,
+            MaxDepth = budget.Limits.MaxJsonDepth,
             MaxNodes = (int)Math.Min(int.MaxValue, budget.Limits.MaxWork)
         };
         try

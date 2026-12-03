@@ -284,35 +284,54 @@ public class CapturedAliasConstraintTests
         {
             _root = new JsonObject
             {
-                ["registryid"] = "captured", ["specversion"] = "1.0-rc4", ["xid"] = "/", ["self"] = "#",
-                ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+                ["registryid"] = "captured",
+                ["specversion"] = "1.0-rc4",
+                ["xid"] = "/",
+                ["self"] = "#",
+                ["epoch"] = 1,
+                ["createdat"] = Timestamp,
+                ["modifiedat"] = Timestamp,
                 ["capabilities"] = JsonNode.Parse("""
                     {"available":{"entities":{"mutable":false},"model":{"mutable":false},"capabilities":{"mutable":false}},
                     "federation":{"resolution":"producer"}}
                     """),
-                ["setscount"] = 1, ["setsurl"] = "#/sets",
+                ["setscount"] = 1,
+                ["setsurl"] = "#/sets",
                 ["sets"] = new JsonObject
                 {
                     ["team"] = new JsonObject
                     {
-                        ["setid"] = "team", ["xid"] = "/sets/team", ["self"] = "#/sets/team",
-                        ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-                        ["thingscount"] = 1, ["thingsurl"] = "#/sets/team/things",
+                        ["setid"] = "team",
+                        ["xid"] = "/sets/team",
+                        ["self"] = "#/sets/team",
+                        ["epoch"] = 1,
+                        ["createdat"] = Timestamp,
+                        ["modifiedat"] = Timestamp,
+                        ["thingscount"] = 1,
+                        ["thingsurl"] = "#/sets/team/things",
                         ["things"] = new JsonObject
                         {
                             ["a"] = new JsonObject
                             {
-                                ["thingmodelid"] = "a", ["xid"] = Target, ["self"] = "#" + Target,
+                                ["thingmodelid"] = "a",
+                                ["xid"] = Target,
+                                ["self"] = "#" + Target,
                                 ["metaurl"] = "#" + Target + "/meta",
                                 ["meta"] = new JsonObject
                                 {
-                                    ["thingmodelid"] = "a", ["xid"] = Target + "/meta",
-                                    ["self"] = "#" + Target + "/meta", ["epoch"] = 1,
-                                    ["createdat"] = Timestamp, ["modifiedat"] = Timestamp, ["readonly"] = false,
-                                    ["defaultversionid"] = "1.0.0", ["defaultversionsticky"] = true,
+                                    ["thingmodelid"] = "a",
+                                    ["xid"] = Target + "/meta",
+                                    ["self"] = "#" + Target + "/meta",
+                                    ["epoch"] = 1,
+                                    ["createdat"] = Timestamp,
+                                    ["modifiedat"] = Timestamp,
+                                    ["readonly"] = false,
+                                    ["defaultversionid"] = "1.0.0",
+                                    ["defaultversionsticky"] = true,
                                     ["defaultversionurl"] = "#" + Target + "/versions/1.0.0"
                                 },
-                                ["versionscount"] = 2, ["versionsurl"] = "#" + Target + "/versions",
+                                ["versionscount"] = 2,
+                                ["versionsurl"] = "#" + Target + "/versions",
                                 ["versions"] = new JsonObject
                                 {
                                     ["1.0.0"] = Version("1.0.0"),
@@ -322,14 +341,20 @@ public class CapturedAliasConstraintTests
                         }
                     }
                 },
-                ["copiescount"] = 1, ["copiesurl"] = "#/copies",
+                ["copiescount"] = 1,
+                ["copiesurl"] = "#/copies",
                 ["copies"] = new JsonObject
                 {
                     ["archive"] = new JsonObject
                     {
-                        ["copyid"] = "archive", ["xid"] = "/copies/archive", ["self"] = "#/copies/archive",
-                        ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-                        ["thingscount"] = 1, ["thingsurl"] = "#/copies/archive/things",
+                        ["copyid"] = "archive",
+                        ["xid"] = "/copies/archive",
+                        ["self"] = "#/copies/archive",
+                        ["epoch"] = 1,
+                        ["createdat"] = Timestamp,
+                        ["modifiedat"] = Timestamp,
+                        ["thingscount"] = 1,
+                        ["thingsurl"] = "#/copies/archive/things",
                         ["things"] = new JsonObject { ["alias"] = AliasEntity(Alias, "alias", Target) }
                     }
                 }
@@ -357,19 +382,31 @@ public class CapturedAliasConstraintTests
 
         internal static JsonObject AliasEntity(string xid, string id, string target) => new()
         {
-            ["thingmodelid"] = id, ["xid"] = xid, ["self"] = "#" + xid, ["metaurl"] = "#" + xid + "/meta",
+            ["thingmodelid"] = id,
+            ["xid"] = xid,
+            ["self"] = "#" + xid,
+            ["metaurl"] = "#" + xid + "/meta",
             ["meta"] = new JsonObject
             {
-                ["thingmodelid"] = id, ["xid"] = xid + "/meta", ["self"] = "#" + xid + "/meta", ["xref"] = target
+                ["thingmodelid"] = id,
+                ["xid"] = xid + "/meta",
+                ["self"] = "#" + xid + "/meta",
+                ["xref"] = target
             }
         };
 
         private static JsonObject Version(string id) => new()
         {
-            ["thingmodelid"] = "a", ["versionid"] = id, ["xid"] = Target + "/versions/" + id,
-            ["self"] = "#" + Target + "/versions/" + id, ["isdefault"] = id == "1.0.0",
-            ["ancestorid"] = "1.0.0", ["stable"] = "red",
-            ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp
+            ["thingmodelid"] = "a",
+            ["versionid"] = id,
+            ["xid"] = Target + "/versions/" + id,
+            ["self"] = "#" + Target + "/versions/" + id,
+            ["isdefault"] = id == "1.0.0",
+            ["ancestorid"] = "1.0.0",
+            ["stable"] = "red",
+            ["epoch"] = 1,
+            ["createdat"] = Timestamp,
+            ["modifiedat"] = Timestamp
         };
     }
 }

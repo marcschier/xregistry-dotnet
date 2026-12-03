@@ -237,7 +237,8 @@ public class GitPublicationReadBindingTests
             record["entity"]!["asseturl"] = "../external.json";
             record["document"] = new JsonObject
             {
-                ["kind"] = "external", ["uri"] = "../external.json",
+                ["kind"] = "external",
+                ["uri"] = "../external.json",
                 ["base"] = "https://must-not-fetch.invalid/",
             };
         });

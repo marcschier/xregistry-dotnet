@@ -78,21 +78,21 @@ public sealed class ThriftDocumentValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync("Thrift",
             shorterFirst ? "include 'shared.thrift' include 'branch.thrift'"u8.ToArray()
                 : "include 'branch.thrift' include 'shared.thrift'"u8.ToArray(), new()
-            {
-                DocumentUri = new Uri("https://registry.example/idl/entry.thrift"),
-                MaxDepth = maxDepth,
-                ResolveReference = (uri, _) =>
                 {
-                    requests.Add(uri);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri switch
+                    DocumentUri = new Uri("https://registry.example/idl/entry.thrift"),
+                    MaxDepth = maxDepth,
+                    ResolveReference = (uri, _) =>
                     {
-                        "https://registry.example/idl/shared.thrift" => "include 'leaf.thrift'"u8.ToArray(),
-                        "https://registry.example/idl/leaf.thrift" => "typedef i32 Counter"u8.ToArray(),
-                        "https://registry.example/idl/branch.thrift" => "include 'shared.thrift'"u8.ToArray(),
-                        _ => throw new InvalidOperationException("Unexpected include URI.")
-                    });
-                }
-            });
+                        requests.Add(uri);
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri switch
+                        {
+                            "https://registry.example/idl/shared.thrift" => "include 'leaf.thrift'"u8.ToArray(),
+                            "https://registry.example/idl/leaf.thrift" => "typedef i32 Counter"u8.ToArray(),
+                            "https://registry.example/idl/branch.thrift" => "include 'shared.thrift'"u8.ToArray(),
+                            _ => throw new InvalidOperationException("Unexpected include URI.")
+                        });
+                    }
+                });
         await Assert.That(result.Status).IsEqualTo(expected);
         await Assert.That(result.Diagnostics.SingleOrDefault()?.Code)
             .IsEqualTo(expected == DocumentValidationStatus.Valid ? null : "limit.depth");
@@ -150,7 +150,8 @@ public sealed class ThriftDocumentValidationTests
                     requested.Add((origin, path));
                     if (denied) { throw new UnauthorizedAccessException(); }
                     return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(
-                        "typedef i32 Counter"u8.ToArray(), "text/plain") { EffectiveUri = "file:///idl/search/common.thrift" });
+                        "typedef i32 Counter"u8.ToArray(), "text/plain")
+                    { EffectiveUri = "file:///idl/search/common.thrift" });
                 }
             });
 

@@ -149,8 +149,11 @@ internal sealed partial class GraphQlSdlSyntax
             context.Work();
             ValidationContext.Require(fields.TryGetValue(name, out var field) && field.Type.Syntax == type &&
                 !field.Deprecated && (includeDeprecated
-                    ? field.Arguments is [{ Name: "includeDeprecated", Type.Syntax: "Boolean!",
-                        DefaultValue.Scalar: { Kind: TokenKind.Name, Text: "false" } }]
+                    ? field.Arguments is [
+                        {
+                            Name: "includeDeprecated", Type.Syntax: "Boolean!",
+                            DefaultValue.Scalar: { Kind: TokenKind.Name, Text: "false" }
+                        }]
                     : field.Arguments.Count == 0),
                 path + "/" + name, "graphql.introspection", "A standard introspection field must have its standard signature.");
         }

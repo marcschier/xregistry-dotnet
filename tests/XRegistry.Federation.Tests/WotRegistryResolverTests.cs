@@ -731,7 +731,8 @@ public class WotRegistryResolverTests
             ["@type"] = new JsonArray("Thing", "p:projection"),
             ["p:projects"] = new JsonArray(new JsonObject
             {
-                ["p:sourceName"] = "captured", ["href"] = "./definition.td.json",
+                ["p:sourceName"] = "captured",
+                ["href"] = "./definition.td.json",
                 ["type"] = description ? "application/td+json" : "application/tm+json"
             })
         };
@@ -977,7 +978,8 @@ public class WotRegistryResolverTests
                 """),
             ["edges"] = new JsonArray(new JsonObject
             {
-                ["relation"] = operation, ["target"] = "./definition.json#/properties/a%2Fb"
+                ["relation"] = operation,
+                ["target"] = "./definition.json#/properties/a%2Fb"
             })
         };
         var occurrences = await WotJsonLdBaseResolver.DiscoverLinkReferencesAsync(
@@ -1548,7 +1550,8 @@ public class WotRegistryResolverTests
             ["@type"] = new JsonArray("Thing", "p:projection"),
             ["p:projects"] = new JsonArray(new JsonObject
             {
-                ["p:sourceName"] = "captured", ["href"] = "source.json",
+                ["p:sourceName"] = "captured",
+                ["href"] = "source.json",
                 ["type"] = description ? "application/td+json" : "application/tm+json"
             }),
             [category] = new JsonObject
@@ -1807,7 +1810,8 @@ public class WotRegistryResolverTests
             {
                 metadata["entities"]![defaultId] = new JsonObject
                 {
-                    ["xid"] = request.Target + "/" + defaultId, ["versionid"] = defaultId,
+                    ["xid"] = request.Target + "/" + defaultId,
+                    ["versionid"] = defaultId,
                     ["wotid"] = Source.Identity
                 };
             }
@@ -1859,7 +1863,8 @@ public class WotRegistryResolverTests
             {
                 metadata["entities"]!["2.0.0-alpha"] = new JsonObject
                 {
-                    ["xid"] = request.Target + "/2.0.0-alpha", ["versionid"] = "2.0.0-alpha",
+                    ["xid"] = request.Target + "/2.0.0-alpha",
+                    ["versionid"] = "2.0.0-alpha",
                     ["wotid"] = Source.Identity
                 };
             }
@@ -2326,7 +2331,8 @@ public class WotRegistryResolverTests
             if (request.Target != source.Resource + "/versions") { return; }
             metadata["entities"]!["2.0.0-alpha"] = new JsonObject
             {
-                ["xid"] = request.Target + "/2.0.0-alpha", ["versionid"] = "2.0.0-alpha",
+                ["xid"] = request.Target + "/2.0.0-alpha",
+                ["versionid"] = "2.0.0-alpha",
                 ["wotid"] = Source.Identity
             };
         };
@@ -2923,7 +2929,8 @@ public class WotRegistryResolverTests
     {
         var source = new Source(true)
         {
-            WrongDocumentOrigin = wrongOrigin, WrongDocumentPath = !wrongOrigin
+            WrongDocumentOrigin = wrongOrigin,
+            WrongDocumentPath = !wrongOrigin
         };
         var query = WotCloudEventSourceQuery.Parse(WotCloudEventSourceQuery.Encode(Source.Identity, "2.0.0"));
         var failure = await Assert.That(async () =>
@@ -2992,8 +2999,12 @@ public class WotRegistryResolverTests
         await WotRegistryResolver.AcquireCloudEventSourceAsync(reference, reference.Collection, query, observed);
         var limit = bound switch
         {
-            0 => observed.Requests, 1 => observed.ObjectsRead, 2 => observed.BytesRead,
-            3 => observed.Work, 4 => Source.First.Length, _ => Math.Max(reference.LargestMetadataBytes, Source.First.Length)
+            0 => observed.Requests,
+            1 => observed.ObjectsRead,
+            2 => observed.BytesRead,
+            3 => observed.Work,
+            4 => Source.First.Length,
+            _ => Math.Max(reference.LargestMetadataBytes, Source.First.Length)
         };
         for (var delta = -1; delta <= 1; delta++)
         {
@@ -3094,8 +3105,10 @@ public class WotRegistryResolverTests
             {
                 versions[id] = new JsonObject
                 {
-                    ["xid"] = request.Target + "/" + id, ["versionid"] = id,
-                    ["wotid"] = Source.Identity, ["compatibilityline"] = "urn:test:line:" + id
+                    ["xid"] = request.Target + "/" + id,
+                    ["versionid"] = id,
+                    ["wotid"] = Source.Identity,
+                    ["compatibilityline"] = "urn:test:line:" + id
                 };
             }
         };
@@ -3566,7 +3579,7 @@ public class WotRegistryResolverTests
         var source = new Source();
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         var target = new Source(groupXid: "/thingmodelgroups/other")
-            { Context = new("test", "urn:test:other") };
+        { Context = new("test", "urn:test:other") };
         target.Change = (request, metadata) =>
         {
             if (request.Target == target.Resource + "/versions")
@@ -3614,7 +3627,7 @@ public class WotRegistryResolverTests
         };
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         var target = new Source(groupXid: "/thingmodelgroups/other")
-            { Context = new("test", "urn:test:other") };
+        { Context = new("test", "urn:test:other") };
         target.Change = (request, metadata) =>
         {
             if (request.Target == target.Resource + "/versions")
@@ -3821,9 +3834,9 @@ public class WotRegistryResolverTests
     {
         var first = new Source { Context = new("test", "urn:test:first") };
         var second = new Source(groupXid: "/thingmodelgroups/second")
-            { Context = new("test", "urn:test:second") };
+        { Context = new("test", "urn:test:second") };
         var unscoped = new Source(groupXid: "/thingmodelgroups/unscoped")
-            { Context = new("test", "urn:test:unscoped") };
+        { Context = new("test", "urn:test:unscoped") };
         var entries = new[]
         {
             (Uri: "http://[fe80::1%251]/api/model.json", Source: first),
@@ -3969,7 +3982,7 @@ public class WotRegistryResolverTests
         var source = new Source();
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         var target = new Source(groupXid: "/thingmodelgroups/other")
-            { Context = new("test", "urn:test:other") };
+        { Context = new("test", "urn:test:other") };
         var mapped = new WotCapturedResourceIdentity(target, "/thingmodelgroups/other",
             target.Collection, target.Resource, "thingmodel", Source.Identity);
         var identities = new WotCapturedUriIdentityIndex(
@@ -3998,7 +4011,7 @@ public class WotRegistryResolverTests
         var source = new Source();
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         var target = new Source(groupXid: "/thingmodelgroups/other")
-            { Context = new("test", "urn:test:other") };
+        { Context = new("test", "urn:test:other") };
         var containingReads = source.Reads.Count;
         var containingUri = new Uri(local
             ? "http://127.0.0.1/api/model.json" : "http://example.test/consumer.json");
@@ -4029,7 +4042,7 @@ public class WotRegistryResolverTests
         var source = new Source();
         var containing = await WotRegistryResolver.ResolveAsync(source, source.Collection, source.Request);
         var target = new Source(groupXid: "/thingmodelgroups/other")
-            { Context = new("test", "urn:test:other") };
+        { Context = new("test", "urn:test:other") };
         var targetUri = new Uri("http://[fe80::1%251]/api/root.json");
         var mapped = new WotCapturedResourceIdentity(target, "/thingmodelgroups/other",
             target.Collection, target.Resource, "thingmodel", Source.Identity);
@@ -4595,7 +4608,8 @@ public class WotRegistryResolverTests
             source.Request with { VersionIdPin = "2.0.0" });
         var request = source.Request with
         {
-            IsDocumentLocal = true, MinimumVersion = "1.0.0",
+            IsDocumentLocal = true,
+            MinimumVersion = "1.0.0",
             MinimumVersionKind = description ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription
         };
         var wrongKind = await Assert.That(async () =>
@@ -5008,7 +5022,8 @@ public class WotRegistryResolverTests
             if (request.Target != source.Collection) { return; }
             metadata["entities"]!["competitor"] = new JsonObject
             {
-                ["xid"] = source.Collection + "/competitor", ["wotid"] = Source.Identity
+                ["xid"] = source.Collection + "/competitor",
+                ["wotid"] = Source.Identity
             };
         };
         var failure = await FederationFailure(source, source.Request);
@@ -5642,8 +5657,11 @@ public class WotRegistryResolverTests
     [Arguments(true)]
     public async Task UnsupportedModelsFailBeforeAnyRead(bool missing)
     {
-        var source = new Source { Model = missing ? null : RegistryModel.Compile(RegistryJson.Parse(
-            """{"groups":{"thingmodelgroups":{"singular":"thingmodelgroup","resources":{"thingmodels":{"singular":"thingmodel"}}}}}""")) };
+        var source = new Source
+        {
+            Model = missing ? null : RegistryModel.Compile(RegistryJson.Parse(
+            """{"groups":{"thingmodelgroups":{"singular":"thingmodelgroup","resources":{"thingmodels":{"singular":"thingmodel"}}}}}"""))
+        };
         var failure = await FederationFailure(source, source.Request);
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(source.Reads.Count).IsEqualTo(0);
@@ -5667,7 +5685,9 @@ public class WotRegistryResolverTests
             model["attributes"] ??= new JsonObject();
             model["attributes"]!["wotversionprofile"] = new JsonObject
             {
-                ["type"] = "string", ["required"] = true, ["readonly"] = change == 3,
+                ["type"] = "string",
+                ["required"] = true,
+                ["readonly"] = change == 3,
                 ["default"] = change == 3 ? "incremental" : "semver"
             };
         }
@@ -5728,14 +5748,18 @@ public class WotRegistryResolverTests
             {
                 ["kind"] = record["kind"]!.DeepClone(),
                 ["xid"] = (record["xid"] ?? record["entity"]!["xid"])!.DeepClone(),
-                ["href"] = file, ["size"] = bytes.Length,
+                ["href"] = file,
+                ["size"] = bytes.Length,
                 ["sha256"] = Digest(bytes)["sha256:".Length..]
             };
         }
         static JsonObject Entity(string xid, string idName, string id) => new()
         {
-            ["xid"] = xid, [idName] = id, ["epoch"] = 1,
-            ["createdat"] = "2026-09-04T00:00:00Z", ["modifiedat"] = "2026-09-04T00:00:00Z"
+            ["xid"] = xid,
+            [idName] = id,
+            ["epoch"] = 1,
+            ["createdat"] = "2026-09-04T00:00:00Z",
+            ["modifiedat"] = "2026-09-04T00:00:00Z"
         };
         var versionReferences = new JsonArray();
         foreach (var (id, file, bytes) in new[] { ("1.0.0", "first.bin", Source.First), ("2.0.0", "second.bin", secondBytes ?? Source.Second) })
@@ -5749,18 +5773,23 @@ public class WotRegistryResolverTests
             entity["contenttype"] = "application/json";
             versionReferences.Add(Put(id + ".json", new JsonObject
             {
-                ["kind"] = "version", ["entity"] = entity,
+                ["kind"] = "version",
+                ["entity"] = entity,
                 ["document"] = new JsonObject
                 {
-                    ["kind"] = "local", ["href"] = file, ["size"] = bytes.Length,
+                    ["kind"] = "local",
+                    ["href"] = file,
+                    ["size"] = bytes.Length,
                     ["sha256"] = Digest(bytes)["sha256:".Length..]
                 }
             }));
         }
         var versions = Put("versions.json", new JsonObject
         {
-            ["kind"] = "collection", ["xid"] = resource + "/versions",
-            ["count"] = 2, ["entries"] = versionReferences
+            ["kind"] = "collection",
+            ["xid"] = resource + "/versions",
+            ["count"] = 2,
+            ["entries"] = versionReferences
         });
         var meta = Entity(resource + "/meta", idName, "assigned");
         meta["readonly"] = false;
@@ -5769,22 +5798,30 @@ public class WotRegistryResolverTests
         var metaReference = Put("meta.json", new JsonObject { ["kind"] = "meta", ["entity"] = meta });
         var resourceReference = Put("resource.json", new JsonObject
         {
-            ["kind"] = "resource", ["entity"] = new JsonObject { ["xid"] = resource, [idName] = "assigned" },
-            ["meta"] = metaReference, ["collections"] = new JsonArray(versions)
+            ["kind"] = "resource",
+            ["entity"] = new JsonObject { ["xid"] = resource, [idName] = "assigned" },
+            ["meta"] = metaReference,
+            ["collections"] = new JsonArray(versions)
         });
         var resources = Put("resources.json", new JsonObject
         {
-            ["kind"] = "collection", ["xid"] = "/gs/tenant/models",
-            ["count"] = 1, ["entries"] = new JsonArray(resourceReference)
+            ["kind"] = "collection",
+            ["xid"] = "/gs/tenant/models",
+            ["count"] = 1,
+            ["entries"] = new JsonArray(resourceReference)
         });
         var group = Put("group.json", new JsonObject
         {
-            ["kind"] = "group", ["entity"] = Entity("/gs/tenant", "gid", "tenant"),
+            ["kind"] = "group",
+            ["entity"] = Entity("/gs/tenant", "gid", "tenant"),
             ["collections"] = new JsonArray(resources)
         });
         var groups = Put("groups.json", new JsonObject
         {
-            ["kind"] = "collection", ["xid"] = "/gs", ["count"] = 1, ["entries"] = new JsonArray(group)
+            ["kind"] = "collection",
+            ["xid"] = "/gs",
+            ["count"] = 1,
+            ["entries"] = new JsonArray(group)
         });
         var root = Entity("/", "registryid", "wot");
         root["specversion"] = "1.0-rc4";
@@ -5799,7 +5836,9 @@ public class WotRegistryResolverTests
         if (description) { root["modelsource"]!["groups"]!["gs"]!["resources"]!["models"]!["singular"] = "thingdescription"; }
         Put("registry.json", new JsonObject
         {
-            ["kind"] = "registry", ["entity"] = root, ["collections"] = new JsonArray(groups),
+            ["kind"] = "registry",
+            ["entity"] = root,
+            ["collections"] = new JsonArray(groups),
             ["snapshot"] = new JsonObject { ["scope"] = "/", ["completeness"] = "offline-complete" }
         });
         return tree;
@@ -5877,7 +5916,9 @@ public class WotRegistryResolverTests
                 {
                     ["entity"] = new JsonObject
                     {
-                        ["xid"] = request.Target, ["versionid"] = versionId, ["wotid"] = Identity
+                        ["xid"] = request.Target,
+                        ["versionid"] = versionId,
+                        ["wotid"] = Identity
                     }
                 };
             }
@@ -5887,7 +5928,8 @@ public class WotRegistryResolverTests
                 {
                     ["entity"] = new JsonObject
                     {
-                        ["xid"] = request.Target, ["defaultversionid"] = "1.0.0",
+                        ["xid"] = request.Target,
+                        ["defaultversionid"] = "1.0.0",
                         ["defaultversionsticky"] = false,
                         ["deprecated"] = new JsonObject { ["alternative"] = Collection + "/successor" }
                     }
@@ -5904,15 +5946,20 @@ public class WotRegistryResolverTests
                 {
                     entities[id] = new JsonObject
                     {
-                        ["xid"] = request.Target + "/" + id, ["versionid"] = id,
-                        ["wotid"] = Identity, ["contentdigest"] = "sha256:advisory"
+                        ["xid"] = request.Target + "/" + id,
+                        ["versionid"] = id,
+                        ["wotid"] = Identity,
+                        ["contentdigest"] = "sha256:advisory"
                     };
                 }
             }
             else { throw new InvalidOperationException("Unexpected source read."); }
             return new JsonObject
             {
-                ["kind"] = "collection", ["xid"] = request.Target, ["complete"] = true, ["entities"] = entities
+                ["kind"] = "collection",
+                ["xid"] = request.Target,
+                ["complete"] = true,
+                ["entities"] = entities
             };
         }
     }

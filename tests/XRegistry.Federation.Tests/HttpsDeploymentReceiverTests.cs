@@ -3,10 +3,10 @@
 
 using System.Security.Claims;
 using System.Security.Cryptography;
-using XRegistry.Publication;
-using XRegistry.Publication.Server;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Publication;
+using XRegistry.Publication.Server;
 using XRegistry.Server;
 using XRegistry.Storage.File;
 
@@ -27,7 +27,8 @@ public sealed class HttpsDeploymentReceiverTests
             var policy = new AllowPolicy();
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""))
             }, new InMemoryRegistryPersistence(), policy);
@@ -37,8 +38,11 @@ public sealed class HttpsDeploymentReceiverTests
             var current = exceedsComparisonLimit ? "long"u8.ToArray() : "new"u8.ToArray();
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "https-deploy/1:inspection", StagingDirectory = directory.FullName,
-                MaxDocumentBytes = 3, MaxChunkBytes = 3
+                Registry = "registry",
+                Binding = "https-deploy/1:inspection",
+                StagingDirectory = directory.FullName,
+                MaxDocumentBytes = 3,
+                MaxChunkBytes = 3
             });
             _ = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], ["name"]) { AllowReplace = true });
             var inspect = new DeploymentRequest.InspectTarget(target, ["name"]);
@@ -104,7 +108,8 @@ public sealed class HttpsDeploymentReceiverTests
             var target = RegistryPath.Parse("/gs/g/rs/r/versions/v");
             var options = new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
             };
@@ -187,7 +192,9 @@ public sealed class HttpsDeploymentReceiverTests
 
             static HttpsDeploymentReceiver Open(RegistryEngine engine, string directory) => new(engine, new()
             {
-                Registry = "registry", Binding = "https-deploy/1:abort-race", StagingDirectory = directory
+                Registry = "registry",
+                Binding = "https-deploy/1:abort-race",
+                StagingDirectory = directory
             });
         }
         finally
@@ -207,7 +214,8 @@ public sealed class HttpsDeploymentReceiverTests
             var group = RegistryPath.Parse("/gs/g");
             var settings = new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
             };
@@ -284,7 +292,10 @@ public sealed class HttpsDeploymentReceiverTests
             RegistryEngine Open(IRegistryPersistence persistence) => new(settings, persistence, new AllowPolicy());
             HttpsDeploymentReceiver Receiver(RegistryEngine engine) => new(engine, new()
             {
-                Registry = "registry", Binding = binding, StagingDirectory = staging, TimeProvider = clock
+                Registry = "registry",
+                Binding = binding,
+                StagingDirectory = staging,
+                TimeProvider = clock
             });
             ValueTask<bool> Dispatch(MqttPublishPacket packet, TimeSpan queued = default) => current.DispatchMqttAsync(packet, topics.BrokerIdentity,
                 2, 4096, Resolve, (frame, _) =>
@@ -325,7 +336,8 @@ public sealed class HttpsDeploymentReceiverTests
             var persistence = new InMemoryRegistryPersistence();
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
             }, persistence, new AllowPolicy());
@@ -333,11 +345,13 @@ public sealed class HttpsDeploymentReceiverTests
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(caller));
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "xreg-deploy/1:test", StagingDirectory = directory.FullName
+                Registry = "registry",
+                Binding = "xreg-deploy/1:test",
+                StagingDirectory = directory.FullName
             });
             var grant = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], ["name"]));
             var other = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["other"], ["name"])
-                { MaxDocumentBytes = 1 });
+            { MaxDocumentBytes = 1 });
             var denied = new HttpsDeploymentReply.Error("policy_denied", null, null, null);
             await Assert.That(await SendMqtt(new DeploymentRequest.InspectTarget(target, ["name"]), asGrant: other))
                 .IsEqualTo(denied);
@@ -401,7 +415,8 @@ public sealed class HttpsDeploymentReceiverTests
             var persistence = new InMemoryRegistryPersistence();
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
             }, persistence, new AllowPolicy());
@@ -409,7 +424,9 @@ public sealed class HttpsDeploymentReceiverTests
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(caller));
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "opcua-deploy/1:test", StagingDirectory = staging.FullName
+                Registry = "registry",
+                Binding = "opcua-deploy/1:test",
+                StagingDirectory = staging.FullName
             });
             _ = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], []));
             var observed = (HttpsDeploymentReply.Inspection)await SendUa(new DeploymentRequest.InspectTarget(target, []));
@@ -582,7 +599,9 @@ public sealed class HttpsDeploymentReceiverTests
                 """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""));
             var configuration = new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"), Model = model
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
+                Model = model
             };
             var group = RegistryPath.Parse("/gs/g");
             var target = RegistryPath.Parse("/gs/g/rs/r/versions/v");
@@ -647,7 +666,8 @@ public sealed class HttpsDeploymentReceiverTests
             RegistryEngine OpenEngine(LocalRegistryPersistence persistence) => new(configuration, persistence, new AllowPolicy());
             HttpsDeploymentReceiver OpenReceiver(RegistryEngine engine, bool other = false) => new(engine, new()
             {
-                Registry = "registry", Binding = other ? "https-deploy/1:other" : "https-deploy/1:main",
+                Registry = "registry",
+                Binding = other ? "https-deploy/1:other" : "https-deploy/1:main",
                 StagingDirectory = other ? otherStagingPath : stagingPath
             });
         }
@@ -678,7 +698,8 @@ public sealed class HttpsDeploymentReceiverTests
             var stagingPath = Directory.CreateDirectory(Path.Combine(directory.FullName, "staging")).FullName;
             var options = new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     $$"""
                     {
@@ -797,9 +818,11 @@ public sealed class HttpsDeploymentReceiverTests
 
             HttpsDeploymentReceiver Open(string binding = "main", string? staging = null, RegistryEngine? retainedEngine = null) =>
                 new(retainedEngine ?? engine, new()
-            {
-                Registry = "registry", Binding = "https-deploy/1:" + binding, StagingDirectory = staging ?? stagingPath
-            });
+                {
+                    Registry = "registry",
+                    Binding = "https-deploy/1:" + binding,
+                    StagingDirectory = staging ?? stagingPath
+                });
         }
         finally
         {
@@ -822,7 +845,9 @@ public sealed class HttpsDeploymentReceiverTests
             var persistence = new InMemoryRegistryPersistence();
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"), TimeProvider = clock,
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
+                TimeProvider = clock,
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""))
             }, persistence, new AllowPolicy());
@@ -862,9 +887,17 @@ public sealed class HttpsDeploymentReceiverTests
 
             HttpsDeploymentReceiver Open(string path, string binding) => new(engine, new()
             {
-                Registry = "registry", Binding = binding, StagingDirectory = path,
-                MaxDocumentBytes = 3, MaxChunkBytes = 3, MaxStagesPerGrant = 1, MaxTotalStages = 1,
-                MaxStageBytesPerGrant = 3, MaxTotalStageBytes = 3, StageLifetimeSeconds = 30, TimeProvider = clock
+                Registry = "registry",
+                Binding = binding,
+                StagingDirectory = path,
+                MaxDocumentBytes = 3,
+                MaxChunkBytes = 3,
+                MaxStagesPerGrant = 1,
+                MaxTotalStages = 1,
+                MaxStageBytesPerGrant = 3,
+                MaxTotalStageBytes = 3,
+                StageLifetimeSeconds = 30,
+                TimeProvider = clock
             });
         }
         finally

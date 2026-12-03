@@ -40,8 +40,10 @@ public class MediaEndpointDefinitionTests
         var offer = Sdp("audio video", 9, "sendonly", "sendonly",
             muxOnlySection switch
             {
-                "audio" or "missing-tag-only" => "audio", "video-offer" => "video",
-                "offer-no-tag-mux" => "no-tag-mux", _ => ""
+                "audio" or "missing-tag-only" => "audio",
+                "video-offer" => "video",
+                "offer-no-tag-mux" => "no-tag-mux",
+                _ => ""
             });
         var session = new MediaWhipSession(new("https://media.example/session"),
             Sdp(group, audioPort, "recvonly", videoDirection, muxOnlySection), null);
@@ -2401,7 +2403,10 @@ public class MediaEndpointDefinitionTests
             "{\"endpoints\":[{\"uri\":\"" + target + "\"}],\"videocodec\":\"none\",\"audiocodec\":\"PCMU\"}"));
         var start = new ProcessStartInfo(executable)
         {
-            UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true
+            UseShellExecute = false,
+            RedirectStandardError = true,
+            RedirectStandardOutput = true,
+            CreateNoWindow = true
         };
         foreach (var argument in new[] { "-nostdin", "-hide_banner", "-loglevel", "error", "-rtsp_flags", "listen",
             "-listen_timeout", "10", "-analyzeduration", "0", "-probesize", "32", "-i", target,
@@ -2734,7 +2739,9 @@ public class MediaEndpointDefinitionTests
         {
             var start = new ProcessStartInfo(path)
             {
-                UseShellExecute = false, RedirectStandardOutput = redirectOutput, RedirectStandardError = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = redirectOutput,
+                RedirectStandardError = true,
                 CreateNoWindow = true
             };
             foreach (var argument in arguments) { start.ArgumentList.Add(argument); }
@@ -2783,7 +2790,9 @@ public class MediaEndpointDefinitionTests
             """;
         var start = new ProcessStartInfo(executable)
         {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
         start.ArgumentList.Add("-u");
         start.ArgumentList.Add("-c");

@@ -106,17 +106,17 @@ public class ProtobufUriAuthorityTests
         var result = await SchemaObjectSelector.SelectAsync("Protobuf/3", """
             syntax='proto3'; import 'https://127.0.0.1/root.proto'; message Local { Row row = 1; }
             """u8.ToArray(), "root.proto#Local", new SchemaObjectSelectionOptions
+        {
+            Validation = new DocumentValidationOptions
             {
-                Validation = new DocumentValidationOptions
+                DocumentUri = new Uri("https://127.1/root.proto"),
+                ResolveReference = (uri, _) =>
                 {
-                    DocumentUri = new Uri("https://127.1/root.proto"),
-                    ResolveReference = (uri, _) =>
-                    {
-                        calls.Add(uri);
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>("syntax='proto3'; message Row {}"u8.ToArray());
-                    }
+                    calls.Add(uri);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>("syntax='proto3'; message Row {}"u8.ToArray());
                 }
-            });
+            }
+        });
 
         await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
         await Assert.That(result.Selection!.TypeName).IsEqualTo("Local");

@@ -152,7 +152,8 @@ internal sealed class HttpsDeploymentClient : IDisposable
     internal HttpsDeploymentClient(Uri entryPoint, AuthenticationHeaderValue? authorization,
         RegistryJsonLimits controlLimits, int maxChunkBytes, TimeSpan timeout, HttpClient client)
         : this(entryPoint, authorization, controlLimits, maxChunkBytes, timeout, false,
-            client ?? throw new ArgumentNullException(nameof(client))) { }
+            client ?? throw new ArgumentNullException(nameof(client)))
+    { }
 
     private HttpsDeploymentClient(Uri entryPoint, AuthenticationHeaderValue? authorization,
         RegistryJsonLimits controlLimits, int maxChunkBytes, TimeSpan timeout, bool allowPrivateOrigin, HttpClient? client)

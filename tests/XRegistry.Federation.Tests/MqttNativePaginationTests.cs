@@ -44,14 +44,17 @@ public sealed class MqttNativePaginationTests
         {
             await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(exactDocument))
             {
-                Document = input, ContentType = "application/octet-stream",
+                Document = input,
+                ContentType = "application/octet-stream",
             }, context, token);
         }
         var modelSource = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/modelsource")), context, token);
         var captureModel = RegistryModel.Compile(modelSource.Metadata!);
         var exportEngine = new RegistryEngine(new RegistryEngineOptions
         {
-            RegistryId = "mqtt-test", PublicRoot = engine.PublicRoot, Model = captureModel,
+            RegistryId = "mqtt-test",
+            PublicRoot = engine.PublicRoot,
+            Model = captureModel,
         }, new BrokerReadOnlyProjection(persistence), policy);
         var export = await exportEngine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/export")),
             new RegistryOperationContext(caller)
@@ -202,7 +205,8 @@ public sealed class MqttNativePaginationTests
         {
             await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(exactDocument))
             {
-                Document = input, ContentType = "application/octet-stream",
+                Document = input,
+                ContentType = "application/octet-stream",
             }, context, token);
         }
         var nativeDocument = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse(
@@ -325,7 +329,9 @@ public sealed class MqttNativePaginationTests
             trustRoot: root, maxPacketBytes: 8192,
             versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
             {
-                EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true
+                EnableMetadataReads = true,
+                EnableDocumentReads = true,
+                EnableResourceReads = true
             },
             credentials: new("xregreceiver", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_RECEIVER_PASSWORD"))),
             cancellationToken: token);
@@ -368,29 +374,29 @@ public sealed class MqttNativePaginationTests
 
         ValueTask<RegistryResult> SetHead(string version, byte[] bytes) => engine.ExecuteAsync(
             new(RegistryAction.Patch, RegistryPath.Parse(channel + "/meta"))
-        {
-            Metadata = RegistryJson.Create(writer =>
             {
-                writer.WriteStartObject();
-                writer.WriteString("scope", manifest.Scope);
-                var head = Describe(version, bytes);
-                writer.WriteStartObject("head");
-                writer.WriteStartObject("reference");
-                writer.WriteStartObject("registry");
-                writer.WriteString("binding", "mqtt");
-                writer.WriteString("endpoint", address);
-                writer.WriteStartObject("parameters");
-                writer.WriteString("requesttopic", requests);
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-                writer.WriteString("version", version);
-                writer.WriteEndObject();
-                writer.WriteString("digest", head.Digest);
-                writer.WriteNumber("size", bytes.Length);
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-            })
-        }, context, token);
+                Metadata = RegistryJson.Create(writer =>
+                {
+                    writer.WriteStartObject();
+                    writer.WriteString("scope", manifest.Scope);
+                    var head = Describe(version, bytes);
+                    writer.WriteStartObject("head");
+                    writer.WriteStartObject("reference");
+                    writer.WriteStartObject("registry");
+                    writer.WriteString("binding", "mqtt");
+                    writer.WriteString("endpoint", address);
+                    writer.WriteStartObject("parameters");
+                    writer.WriteString("requesttopic", requests);
+                    writer.WriteEndObject();
+                    writer.WriteEndObject();
+                    writer.WriteString("version", version);
+                    writer.WriteEndObject();
+                    writer.WriteString("digest", head.Digest);
+                    writer.WriteNumber("size", bytes.Length);
+                    writer.WriteEndObject();
+                    writer.WriteEndObject();
+                })
+            }, context, token);
 
         PublicationByteDescriptor Describe(string version, byte[] bytes) =>
             new(new(access, version), "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), bytes.Length);
@@ -400,7 +406,8 @@ public sealed class MqttNativePaginationTests
             using var stream = new MemoryStream(bytes, writable: false);
             await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version))
             {
-                Document = stream, ContentType = "application/octet-stream"
+                Document = stream,
+                ContentType = "application/octet-stream"
             }, context, token);
         }
 

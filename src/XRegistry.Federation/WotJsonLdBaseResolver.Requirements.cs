@@ -101,7 +101,8 @@ public static partial class WotJsonLdBaseResolver
         string? minimum, WotMinimumVersionKind? minimumKind, string? line) =>
         new(containing.Version.WotId, kind, kind == WotReferenceTargetKind.ThingModel
             ? WotReferenceOperator.ThingModel : WotReferenceOperator.ThingDescription, minimum, minimumKind,
-            IsDocumentLocal: true) { CompatibilityLine = line };
+            IsDocumentLocal: true)
+        { CompatibilityLine = line };
 
     /// <summary>Derives a SemVer resolution request from an authored ordinary reference or dependency link.</summary>
     /// <remarks>
@@ -451,7 +452,8 @@ public static partial class WotJsonLdBaseResolver
         var (compatibilityLine, sourceDigest) = await readSelections().ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(dependency.Target.WotId, targetKind, operation, minimum, minimumKind, implicitFloor,
-            typeLinkCount, allTypeLinksHaveFloor, DigestPin: sourceDigest) { CompatibilityLine = compatibilityLine };
+            typeLinkCount, allTypeLinksHaveFloor, DigestPin: sourceDigest)
+        { CompatibilityLine = compatibilityLine };
     }
 
     private static bool IsMinimumVersionIri(string? iri) => iri is "https://www.w3.org/2019/wot/tm#minVersion" or

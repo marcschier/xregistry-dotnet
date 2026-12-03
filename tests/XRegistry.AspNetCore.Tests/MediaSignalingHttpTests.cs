@@ -35,7 +35,10 @@ public sealed class MediaSignalingHttpTests
         }
         var start = new ProcessStartInfo("python")
         {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardInput = true, RedirectStandardError = true
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardInput = true,
+            RedirectStandardError = true
         };
         start.Environment["PYTHONPATH"] = packages;
         const string turnUsername = "xregistry-fixture";

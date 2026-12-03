@@ -1736,7 +1736,9 @@ internal sealed class AvroIdlSyntax(ValidationContext context, Action<AvroSyntax
                     var escape = _source[_position++];
                     switch (escape)
                     {
-                        case '\\': case '"': case '\'':
+                        case '\\':
+                        case '"':
+                        case '\'':
                             Append(escape);
                             break;
                         case 'n': Append('\n'); break;

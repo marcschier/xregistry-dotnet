@@ -41,10 +41,10 @@ public static class WotThingModelTemplate
         {
             return RegistryJson.Create(writer => Write(writer, template, 1, substitute: true,
                 optionalPathIndex: optionalMember is null ? -1 : 0), new()
-            {
-                MaxBytes = outputLimit,
-                MaxDepth = budget.Limits.MaxJsonDepth
-            });
+                {
+                    MaxBytes = outputLimit,
+                    MaxDepth = budget.Limits.MaxJsonDepth
+                });
         }
         catch (RegistryException exception)
         {

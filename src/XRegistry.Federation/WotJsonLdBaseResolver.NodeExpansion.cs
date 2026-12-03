@@ -1576,9 +1576,14 @@ public static partial class WotJsonLdBaseResolver
             if (arrayBounds.TryGetValue(items, out var bound)) { return bound; }
             bound = new()
             {
-                EnclosingContainers = enclosingContainers, MinimumBytes = minimumBytes, OutsideBytes = outsideBytes,
-                DetachedSiblingBytes = detachedSiblingBytes, IsListItems = isListItems, ItemOverhead = itemOverhead,
-                IsGraphMapBatch = isGraphMapBatch, CountGeneratedMapMetadata = countGeneratedMapMetadata
+                EnclosingContainers = enclosingContainers,
+                MinimumBytes = minimumBytes,
+                OutsideBytes = outsideBytes,
+                DetachedSiblingBytes = detachedSiblingBytes,
+                IsListItems = isListItems,
+                ItemOverhead = itemOverhead,
+                IsGraphMapBatch = isGraphMapBatch,
+                CountGeneratedMapMetadata = countGeneratedMapMetadata
             };
             arrayBounds.Add(items, bound);
             return bound;

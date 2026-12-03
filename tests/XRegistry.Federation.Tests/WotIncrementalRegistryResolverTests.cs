@@ -80,10 +80,12 @@ public class WotIncrementalRegistryResolverTests
         source.Stopped = true;
         var request = source.Request with
         {
-            IsDocumentLocal = true, MinimumVersion = "10",
+            IsDocumentLocal = true,
+            MinimumVersion = "10",
             ContainingRevision = new("999", "sha256:forged", "urn:forged", "999")
             {
-                Profile = WotVersionProfile.Incremental, CompatibilityLine = OtherLine
+                Profile = WotVersionProfile.Incremental,
+                CompatibilityLine = OtherLine
             }
         };
         var local = await WotRegistryResolver.ResolveLocalAsync(acquired, request, budget);
@@ -235,7 +237,9 @@ public class WotIncrementalRegistryResolverTests
                     {
                         var version = new JsonObject
                         {
-                            ["xid"] = request.Target + "/" + id, ["versionid"] = id, ["wotid"] = Identity,
+                            ["xid"] = request.Target + "/" + id,
+                            ["versionid"] = id,
+                            ["wotid"] = Identity,
                             ["contentdigest"] = "sha256:untrusted-advisory"
                         };
                         var line = id == "999" ? OtherLine : id == "9" ? FirstLine : Line;

@@ -208,7 +208,10 @@ public class RegistryModelCompilerBudgetTests
             {
                 ["selector"] = new JsonObject
                 {
-                    ["type"] = "string", ["enum"] = values, ["ifvalues"] = branches, ["strict"] = true
+                    ["type"] = "string",
+                    ["enum"] = values,
+                    ["ifvalues"] = branches,
+                    ["strict"] = true
                 }
             }
         }.ToJsonString();

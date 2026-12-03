@@ -391,7 +391,8 @@ public class RegistryPersistenceTests
             using var content = new MemoryStream(Encoding.UTF8.GetBytes(document));
             var created = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(resource))
             {
-                Document = content, ContentType = "application/json",
+                Document = content,
+                ContentType = "application/json",
                 Metadata = RegistryJson.Parse("""{"compatibilityline":"urn:example:line:a"}""")
             }, context);
             await Assert.That(created.Path.VersionId!.Value).IsEqualTo("184467440737095516160");
@@ -421,7 +422,8 @@ public class RegistryPersistenceTests
             using var content = new MemoryStream("""{"id":"urn:example:pump"}"""u8.ToArray());
             var next = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(resource))
             {
-                Document = content, ContentType = "application/json",
+                Document = content,
+                ContentType = "application/json",
                 Metadata = RegistryJson.Parse("""{"compatibilityline":"urn:example:line:b"}""")
             }, context);
             await Assert.That(next.Path.VersionId!.Value).IsEqualTo("184467440737095516161");
@@ -519,7 +521,7 @@ public class RegistryPersistenceTests
 
         ValueTask<RegistryResult> Execute(RegistryEngine engine, RegistryAction action, string path, string? body = null) =>
             engine.ExecuteAsync(new(action, RegistryPath.Parse(path))
-                { Metadata = body is null ? null : RegistryJson.Parse(body) }, context);
+            { Metadata = body is null ? null : RegistryJson.Parse(body) }, context);
     }
 
     [Test]

@@ -53,7 +53,8 @@ public static partial class WotJsonLdBaseResolver
                 }
                 FederationJson.RequireObject(scheme.Definition);
                 var selection = new WotProjectionAffordanceSelection(origin.Owner, pointer, "securityDefinitions",
-                    scheme.Name, scheme.AuthoredDefinition, null, null, []) { DefinitionDocumentUri = origin.DocumentUri };
+                    scheme.Name, scheme.AuthoredDefinition, null, null, [])
+                { DefinitionDocumentUri = origin.DocumentUri };
                 var destination = AppendPointer(outputMapPointer, scheme.Name, readBudget, cancellationToken);
                 var relocated = (await RelocateProjectionDefinitionContextCoreAsync(selection, output, outputUri, destination,
                     capturedContexts, DefinitionAnnotations.None, readBudget, cancellationToken).ConfigureAwait(false)).RootElement;
@@ -743,7 +744,8 @@ public static partial class WotJsonLdBaseResolver
             {
                 var limits = new RegistryJsonLimits
                 {
-                    MaxBytes = readBudget.Limits.MaxResultBytes, MaxDepth = readBudget.Limits.MaxJsonDepth
+                    MaxBytes = readBudget.Limits.MaxResultBytes,
+                    MaxDepth = readBudget.Limits.MaxJsonDepth
                 };
                 var context = addedDirectContext;
                 var classes = amendedDirectTypes;

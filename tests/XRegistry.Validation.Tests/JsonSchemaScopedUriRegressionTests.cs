@@ -41,15 +41,15 @@ public class JsonSchemaScopedUriRegressionTests
                           {"$ref":"?rev=new#/definitions/Target"},
                           {"$ref":"child.json#/definitions/Target"}]}
                 """u8.ToArray(), new DocumentValidationOptions
+            {
+                DocumentUri = new Uri(root),
+                ResolveReference = (uri, _) =>
                 {
-                    DocumentUri = new Uri(root),
-                    ResolveReference = (uri, _) =>
-                    {
-                        calls.Add(uri);
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == query || uri == child
-                            ? Encoding.UTF8.GetBytes(ExternalTarget) : null);
-                    }
-                });
+                    calls.Add(uri);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == query || uri == child
+                        ? Encoding.UTF8.GetBytes(ExternalTarget) : null);
+                }
+            });
 
             await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
             await Assert.That(result.Diagnostics).IsEmpty();
@@ -93,14 +93,14 @@ public class JsonSchemaScopedUriRegressionTests
              "allOf":[{"$ref":"?rev=canonical#/definitions/Target"},
                       {"$ref":"child.json#/definitions/Target"}]}
             """u8.ToArray(), new DocumentValidationOptions
+        {
+            DocumentUri = new Uri(ScopedRoot),
+            ResolveReference = (uri, _) =>
             {
-                DocumentUri = new Uri(ScopedRoot),
-                ResolveReference = (uri, _) =>
-                {
-                    calls.Add(uri);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(ExternalTarget));
-                }
-            });
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(ExternalTarget));
+            }
+        });
 
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics).IsEmpty();

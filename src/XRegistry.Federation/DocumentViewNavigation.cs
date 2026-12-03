@@ -33,8 +33,10 @@ internal static class DocumentViewNavigation
             defaultId.TryGetValue<string>(out var id) && id is not null && versions.ContainsKey(id);
         var navigation = new Dictionary<string, bool>(StringComparer.Ordinal)
         {
-            ["self"] = true, ["shortself"] = true,
-            ["metaurl"] = entity["meta"] is JsonObject, ["defaultversionurl"] = defaultIncluded
+            ["self"] = true,
+            ["shortself"] = true,
+            ["metaurl"] = entity["meta"] is JsonObject,
+            ["defaultversionurl"] = defaultIncluded
         };
         foreach (var collection in Collections(model, parts))
         {

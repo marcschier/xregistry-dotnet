@@ -471,7 +471,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 CheckRetainedPublicationIdentity(retainedVersion, request.Target, request.Parts);
             }
             else if (LocatePublicationEntity(captured, request.Parts[..4], token) is
-                { ValueKind: JsonValueKind.Object } retainedResource && retainedResource.TryGetProperty("versions", out _))
+            { ValueKind: JsonValueKind.Object } retainedResource && retainedResource.TryGetProperty("versions", out _))
             {
                 throw FederationJson.Invalid("A Publication Document association has no Version in the retained collection.");
             }
@@ -549,8 +549,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                         "The projected Resource Meta could not be rechecked after the Document read.",
                         exception.Diagnostic, exception)
                     {
-                        HttpStatusCode = exception.HttpStatusCode, HttpProblemDetails = exception.HttpProblemDetails,
-                        HttpTransactionId = exception.HttpTransactionId, HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
+                        HttpStatusCode = exception.HttpStatusCode,
+                        HttpProblemDetails = exception.HttpProblemDetails,
+                        HttpTransactionId = exception.HttpTransactionId,
+                        HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
                     };
                 }
                 if (projectedMeta.TryGetProperty("xref", out _) != alias) { throw MetadataMismatch(); }
@@ -828,7 +830,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private static FederationException MetadataMismatch() => new(FederationErrorCode.InconsistentSnapshot,
         "The HTTP metadata does not preserve the retained Publication members or attributes.")
-        { HttpStatusCode = (int)HttpStatusCode.OK };
+    { HttpStatusCode = (int)HttpStatusCode.OK };
 
     private JsonElement CheckPublicationContext(PublicationOpenedSnapshot snapshot, CancellationToken token)
     {
@@ -1034,7 +1036,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             {
                 publication.CheckRetainedContextPolicy(readToken);
                 publication.CheckRetainedDocumentPolicy(versionXid, readToken);
-            } : null;
+            }
+            : null;
             checkPolicy?.Invoke(token);
             using var response = ifMatch is null
                 ? await CompleteReadRouteAsync(await SendAsync(path, versionXid, null, token).ConfigureAwait(false),
@@ -1148,8 +1151,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     ? new FederationException(FederationErrorCode.InconsistentSnapshot,
                         "A previously selected default Version could not complete the Document capture.", failure.Diagnostic, failure)
                     {
-                        HttpStatusCode = failure.HttpStatusCode, HttpProblemDetails = failure.HttpProblemDetails,
-                        HttpTransactionId = failure.HttpTransactionId, HasInvalidHttpTransactionId = failure.HasInvalidHttpTransactionId
+                        HttpStatusCode = failure.HttpStatusCode,
+                        HttpProblemDetails = failure.HttpProblemDetails,
+                        HttpTransactionId = failure.HttpTransactionId,
+                        HasInvalidHttpTransactionId = failure.HasInvalidHttpTransactionId
                     }
                     : failure;
             }
@@ -1213,8 +1218,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "A dependent read could not complete the previously selected default-Version capture.", exception.Diagnostic, exception)
             {
-                HttpStatusCode = exception.HttpStatusCode, HttpProblemDetails = exception.HttpProblemDetails,
-                HttpTransactionId = exception.HttpTransactionId, HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
+                HttpStatusCode = exception.HttpStatusCode,
+                HttpProblemDetails = exception.HttpProblemDetails,
+                HttpTransactionId = exception.HttpTransactionId,
+                HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
             };
         }
     }
@@ -1383,8 +1390,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                 "A dependent HTTP metadata read could not complete the capture.", exception.Diagnostic, exception)
             {
-                HttpStatusCode = exception.HttpStatusCode, HttpProblemDetails = exception.HttpProblemDetails,
-                HttpTransactionId = exception.HttpTransactionId, HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
+                HttpStatusCode = exception.HttpStatusCode,
+                HttpProblemDetails = exception.HttpProblemDetails,
+                HttpTransactionId = exception.HttpTransactionId,
+                HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
             };
         }
     }
@@ -1800,7 +1809,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     ? "The HTTP source returned Not Modified without a stored representation for this capture."
                     : "The HTTP source returned an unsolicited partial representation for this capture.")
             {
-                HttpStatusCode = (int)response.StatusCode, HttpTransactionId = transaction,
+                HttpStatusCode = (int)response.StatusCode,
+                HttpTransactionId = transaction,
                 HasInvalidHttpTransactionId = invalidTransaction
             };
         }
@@ -1841,7 +1851,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new FederationException(FederationErrorCode.PolicyDenied,
                 "The HTTP source denied the read; its problem details could not be captured.", innerException: exception)
             {
-                HttpStatusCode = (int)response.StatusCode, HttpTransactionId = transaction,
+                HttpStatusCode = (int)response.StatusCode,
+                HttpTransactionId = transaction,
                 HasInvalidHttpTransactionId = invalidTransaction
             };
         }
@@ -1855,7 +1866,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new FederationException(failureCode, exception.Message, exception.Diagnostic, exception)
             {
                 HttpStatusCode = exception.HttpStatusCode ?? (int)response.StatusCode,
-                HttpTransactionId = transaction, HasInvalidHttpTransactionId = invalidTransaction
+                HttpTransactionId = transaction,
+                HasInvalidHttpTransactionId = invalidTransaction
             };
         }
         var code = statusOutcome ?? (response.StatusCode switch

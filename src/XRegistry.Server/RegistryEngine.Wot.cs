@@ -561,7 +561,7 @@ public sealed partial class RegistryEngine
                 try
                 {
                     _ = RegistryMetadataValidator.Validate(RegistryJson.Parse(new JsonObject
-                        { ["compatibilityline"] = line }.ToJsonString()),
+                    { ["compatibilityline"] = line }.ToJsonString()),
                         new Dictionary<string, RegistryAttributeDefinition>
                         { ["compatibilityline"] = definition.Attributes["compatibilityline"] },
                         new() { Limits = _engine.Limits.Json }, _ct);

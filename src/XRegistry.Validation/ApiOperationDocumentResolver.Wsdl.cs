@@ -215,36 +215,36 @@ public static partial class ApiOperationDocumentResolver
             var partTargets = new List<(string Namespace, string Name, bool IsElement, string Path)>();
             var messages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             foreach (var document in documents)
-            foreach (var message in document.Root.Elements(ns + "message"))
-            {
-                budget.Work();
-                var partNames = new HashSet<string>(StringComparer.Ordinal);
-                ValidationContext.Require(messages.TryAdd(Expanded(document.Root.Attribute("targetNamespace")?.Value ?? "",
-                    WsdlName(message, qnameLocal: true), budget), partNames),
-                    "$/message", "wsdl.duplicate_message", "A WSDL message name must be unique.");
-                foreach (var part in message.Elements(ns + "part"))
+                foreach (var message in document.Root.Elements(ns + "message"))
                 {
-                    var partName = WsdlName(part);
-                    budget.Work(partName.Length + 1L, "$/message/part");
-                    ValidationContext.Require(partNames.Add(partName), "$/message/part", "wsdl.part",
-                        "A WSDL message cannot repeat a part name.");
-                    if (TrimWsdlToken(part.Attribute("element")) is { } element)
+                    budget.Work();
+                    var partNames = new HashSet<string>(StringComparer.Ordinal);
+                    ValidationContext.Require(messages.TryAdd(Expanded(document.Root.Attribute("targetNamespace")?.Value ?? "",
+                        WsdlName(message, qnameLocal: true), budget), partNames),
+                        "$/message", "wsdl.duplicate_message", "A WSDL message name must be unique.");
+                    foreach (var part in message.Elements(ns + "part"))
                     {
-                        ReadPartTarget(element, isElement: true);
-                    }
-                    if (TrimWsdlToken(part.Attribute("type")) is { } type)
-                    {
-                        ReadPartTarget(type, isElement: false);
-                    }
+                        var partName = WsdlName(part);
+                        budget.Work(partName.Length + 1L, "$/message/part");
+                        ValidationContext.Require(partNames.Add(partName), "$/message/part", "wsdl.part",
+                            "A WSDL message cannot repeat a part name.");
+                        if (TrimWsdlToken(part.Attribute("element")) is { } element)
+                        {
+                            ReadPartTarget(element, isElement: true);
+                        }
+                        if (TrimWsdlToken(part.Attribute("type")) is { } type)
+                        {
+                            ReadPartTarget(type, isElement: false);
+                        }
 
-                    void ReadPartTarget(string value, bool isElement)
-                    {
-                        var path = isElement ? "$/message/part/@element" : "$/message/part/@type";
-                        var (namespaceName, localName) = ReadWsdlQName(part, value, path, budget);
-                        if (schemaParts is not null) { partTargets.Add((namespaceName, localName, isElement, path)); }
+                        void ReadPartTarget(string value, bool isElement)
+                        {
+                            var path = isElement ? "$/message/part/@element" : "$/message/part/@type";
+                            var (namespaceName, localName) = ReadWsdlQName(part, value, path, budget);
+                            if (schemaParts is not null) { partTargets.Add((namespaceName, localName, isElement, path)); }
+                        }
                     }
                 }
-            }
             if (schemaParts is not null)
             {
                 Dictionary<XElement, XElement[]>? links = null;
@@ -280,47 +280,47 @@ public static partial class ApiOperationDocumentResolver
                 ? new Dictionary<(string Interface, string Operation), List<(WsdlOperationSelection Selection, XElement Element)>>()
                 : null;
             foreach (var document in documents)
-            foreach (var port in document.Root.Elements(ns + "portType"))
-            {
-                budget.Work();
-                var interfaceName = Expanded(document.Root.Attribute("targetNamespace")?.Value ?? "",
-                    WsdlName(port, qnameLocal: true), budget);
-                ValidationContext.Require(ports.Add(interfaceName), "$/portType", "wsdl.duplicate_interface",
-                    "A WSDL port type name must be unique.");
-                var identities = new HashSet<(string, string?, string?)>();
-                var messageNames = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var operation in port.Elements(ns + "operation"))
+                foreach (var port in document.Root.Elements(ns + "portType"))
                 {
                     budget.Work();
-                    var selected = ReadWsdlOperation(interfaceName, operation, messages, budget);
-                    ValidationContext.Require(identities.Add((selected.OperationName, selected.InputName, selected.OutputName)),
-                        "$/portType/operation", "wsdl.duplicate_operation",
-                        "Overloaded WSDL operations must have distinguishable effective input/output names.");
-                    foreach (var messageName in new[] { selected.InputName, selected.OutputName })
+                    var interfaceName = Expanded(document.Root.Attribute("targetNamespace")?.Value ?? "",
+                        WsdlName(port, qnameLocal: true), budget);
+                    ValidationContext.Require(ports.Add(interfaceName), "$/portType", "wsdl.duplicate_interface",
+                        "A WSDL port type name must be unique.");
+                    var identities = new HashSet<(string, string?, string?)>();
+                    var messageNames = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var operation in port.Elements(ns + "operation"))
                     {
-                        if (messageName is null) { continue; }
-                        budget.Work(messageName.Length + 1L);
-                        ValidationContext.Require(messageNames.Add(messageName), "$/portType/operation", "wsdl.message_name",
-                            "Effective input and output names must be unique within a WSDL port type.");
-                    }
-                    if (abstractOperations is not null)
-                    {
-                        var key = (interfaceName, selected.OperationName);
-                        if (!abstractOperations.TryGetValue(key, out var overloads))
+                        budget.Work();
+                        var selected = ReadWsdlOperation(interfaceName, operation, messages, budget);
+                        ValidationContext.Require(identities.Add((selected.OperationName, selected.InputName, selected.OutputName)),
+                            "$/portType/operation", "wsdl.duplicate_operation",
+                            "Overloaded WSDL operations must have distinguishable effective input/output names.");
+                        foreach (var messageName in new[] { selected.InputName, selected.OutputName })
                         {
-                            abstractOperations.Add(key, overloads = []);
+                            if (messageName is null) { continue; }
+                            budget.Work(messageName.Length + 1L);
+                            ValidationContext.Require(messageNames.Add(messageName), "$/portType/operation", "wsdl.message_name",
+                                "Effective input and output names must be unique within a WSDL port type.");
                         }
-                        overloads.Add((selected, operation));
-                    }
-                    if (selector is not null && interfaceName == selector.Tokens[1] && selected.OperationName == selector.Tokens[3] &&
-                        (selector.Kind != ApiOperationSelectorKind.InterfaceOperationInputOutput ||
-                            (selected.InputName ?? "!") == selector.Tokens[5] &&
-                            (selected.OutputName ?? "!") == selector.Tokens[7]))
-                    {
-                        operations.Add((selected, document.Origin));
+                        if (abstractOperations is not null)
+                        {
+                            var key = (interfaceName, selected.OperationName);
+                            if (!abstractOperations.TryGetValue(key, out var overloads))
+                            {
+                                abstractOperations.Add(key, overloads = []);
+                            }
+                            overloads.Add((selected, operation));
+                        }
+                        if (selector is not null && interfaceName == selector.Tokens[1] && selected.OperationName == selector.Tokens[3] &&
+                            (selector.Kind != ApiOperationSelectorKind.InterfaceOperationInputOutput ||
+                                (selected.InputName ?? "!") == selector.Tokens[5] &&
+                                (selected.OutputName ?? "!") == selector.Tokens[7]))
+                        {
+                            operations.Add((selected, document.Origin));
+                        }
                     }
                 }
-            }
             if (abstractOperations is not null) { ValidateWsdl11BindingReferences(documents, ports, abstractOperations, messages, budget); }
             return operations;
         }
@@ -523,7 +523,8 @@ public static partial class ApiOperationDocumentResolver
         budget.Bytes(bytes.Length, "$");
         var settings = new XmlReaderSettings
         {
-            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
             MaxCharactersInDocument = Capabilities.MaxDocumentBytes
         };
         string? text = null;
@@ -903,176 +904,176 @@ public static partial class ApiOperationDocumentResolver
         var soapTransports = new Dictionary<string, string>(StringComparer.Ordinal);
         var httpBindings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var document in documents)
-        foreach (var binding in document.Root.Elements(ns + "binding"))
-        {
-            const string path = "$/binding";
-            budget.Work(path: path);
-            var name = Expanded(document.Root.Attribute("targetNamespace")?.Value ?? "",
-                WsdlName(binding, qnameLocal: true), budget);
-            ValidationContext.Require(bindings.Add(name), path, "wsdl.duplicate_binding",
-                "A WSDL binding name must be unique within its namespace.");
-            var portType = CheckReference(binding, "type", path + "/@type", "wsdl.binding_type", portTypes,
-                "A WSDL binding must reference a declared port type.");
-            var soapBinding = SingleSoapExtension(binding, "binding", path);
-            var httpBinding = SingleExtension(binding, http + "binding", path + "/http:binding", "wsdl.http_duplicate");
-            ValidationContext.Require(soapBinding is null || httpBinding is null, path, "wsdl.binding_protocol",
-                "A WSDL binding cannot declare both SOAP and HTTP protocols.");
-            if (httpBinding is not null)
+            foreach (var binding in document.Root.Elements(ns + "binding"))
             {
-                var verb = TrimWsdlToken(httpBinding.Attribute("verb"));
-                var verbPath = path + "/http:binding/@verb";
-                budget.Work(1L + (verb?.Length ?? 0), verbPath);
-                ValidationContext.Require(verb is not null && IsHttpToken(verb), verbPath, "wsdl.http_verb",
-                    "A WSDL HTTP binding requires an HTTP method token.");
-                XmlConvert.VerifyNMTOKEN(verb);
-                httpBindings.Add(name);
-            }
-            string? transport = null;
-            if (soapBinding is not null)
-            {
-                transport = TrimWsdlToken(soapBinding.Attribute("transport"));
-                budget.Work(1L + (transport?.Length ?? 0), path);
-                ValidationContext.Require(transport is not null &&
-                    UriSyntax.IsReference(transport, out var absolute) && absolute, path + "/soap:binding/@transport",
-                    "wsdl.soap_transport", "A SOAP 1.1 binding requires an absolute transport URI.");
-                CheckSoapStyle(soapBinding, path + "/soap:binding", budget);
-                soapTransports.Add(name, transport);
-            }
-            var bound = new HashSet<WsdlOperationSelection>();
-            foreach (var operation in binding.Elements(ns + "operation"))
-            {
-                var namePath = path + "/operation";
-                var operationName = WsdlName(operation);
-                budget.Work(operationName.Length + 1L, namePath);
-                var input = MessageName("input", out var hasInput);
-                var output = MessageName("output", out var hasOutput);
-                (WsdlOperationSelection Selection, XElement Element)? match = null;
-                if (operations.TryGetValue((portType, operationName), out var candidates))
-                {
-                    foreach (var candidate in candidates)
-                    {
-                        budget.Work(1L + (input?.Length ?? 0) + (output?.Length ?? 0), namePath);
-                        if ((hasInput && candidate.Selection.InputName is null) ||
-                            (hasOutput && candidate.Selection.OutputName is null) ||
-                            (input is not null && input != candidate.Selection.InputName) ||
-                            (output is not null && output != candidate.Selection.OutputName))
-                        {
-                            continue;
-                        }
-                        ValidationContext.Require(match is null, namePath, "wsdl.binding_operation_ambiguous",
-                            "An overloaded WSDL binding operation must identify exactly one abstract operation.");
-                        match = candidate;
-                    }
-                }
-                ValidationContext.Require(match.HasValue, namePath, "wsdl.binding_operation",
-                    "A WSDL binding operation must match an operation on its port type.");
-                var (selection, abstractOperation) = match.Value;
-                ValidationContext.Require(bound.Add(selection), namePath, "wsdl.duplicate_binding_operation",
-                    "A WSDL binding cannot bind the same abstract operation more than once.");
-                if (operation.Element(ns + "input") is { } boundInput && selection.InputMessage is { } inputMessage)
-                {
-                    CheckWsdl11MimeParts(boundInput, messages[inputMessage], namePath + "/input", budget,
-                        soapBinding is null ? null : CheckSoapBody);
-                }
-                if (operation.Element(ns + "output") is { } boundOutput && selection.OutputMessage is { } outputMessage)
-                {
-                    CheckWsdl11MimeParts(boundOutput, messages[outputMessage], namePath + "/output", budget,
-                        soapBinding is null ? null : CheckSoapBody);
-                }
+                const string path = "$/binding";
+                budget.Work(path: path);
+                var name = Expanded(document.Root.Attribute("targetNamespace")?.Value ?? "",
+                    WsdlName(binding, qnameLocal: true), budget);
+                ValidationContext.Require(bindings.Add(name), path, "wsdl.duplicate_binding",
+                    "A WSDL binding name must be unique within its namespace.");
+                var portType = CheckReference(binding, "type", path + "/@type", "wsdl.binding_type", portTypes,
+                    "A WSDL binding must reference a declared port type.");
+                var soapBinding = SingleSoapExtension(binding, "binding", path);
+                var httpBinding = SingleExtension(binding, http + "binding", path + "/http:binding", "wsdl.http_duplicate");
+                ValidationContext.Require(soapBinding is null || httpBinding is null, path, "wsdl.binding_protocol",
+                    "A WSDL binding cannot declare both SOAP and HTTP protocols.");
                 if (httpBinding is not null)
                 {
-                    var operationPath = namePath + "/http:operation";
-                    var httpOperation = SingleExtension(operation, http + "operation", operationPath, "wsdl.http_duplicate");
-                    var location = httpOperation?.Attribute("location")?.Value;
-                    budget.Work(1L + (location?.Length ?? 0), operationPath);
-                    ValidationContext.Require(location is not null && UriSyntax.IsReference(location, out var absolute) && !absolute,
-                        operationPath + "/@location", "wsdl.http_operation_location",
-                        "A WSDL HTTP operation requires a relative location URI.");
-                    if (operation.Element(ns + "input") is { } envelope)
-                    {
-                        var inputPath = namePath + "/input";
-                        var encoded = SingleExtension(envelope, http + "urlEncoded", inputPath + "/http:urlEncoded", "wsdl.http_duplicate");
-                        var replacement = SingleExtension(envelope, http + "urlReplacement", inputPath + "/http:urlReplacement", "wsdl.http_duplicate");
-                        ValidationContext.Require(encoded is null || replacement is null, inputPath, "wsdl.http_input_encoding",
-                            "A WSDL HTTP input cannot use both URL encoding and URL replacement.");
-                    }
+                    var verb = TrimWsdlToken(httpBinding.Attribute("verb"));
+                    var verbPath = path + "/http:binding/@verb";
+                    budget.Work(1L + (verb?.Length ?? 0), verbPath);
+                    ValidationContext.Require(verb is not null && IsHttpToken(verb), verbPath, "wsdl.http_verb",
+                        "A WSDL HTTP binding requires an HTTP method token.");
+                    XmlConvert.VerifyNMTOKEN(verb);
+                    httpBindings.Add(name);
                 }
+                string? transport = null;
                 if (soapBinding is not null)
                 {
-                    var soapOperation = SingleSoapExtension(operation, "operation", namePath);
-                    var actionPath = namePath + "/soap:operation/@soapAction";
-                    var action = soapOperation?.Attribute("soapAction")?.Value;
-                    budget.Work(1L + (action?.Length ?? 0), actionPath);
-                    ValidationContext.Require(transport == soapHttpTransport
-                            ? action is not null && UriSyntax.IsReference(action, out _)
-                            : action is null,
-                        actionPath, "wsdl.soap_action",
-                        "A SOAP 1.1 HTTP operation requires a SOAP action URI reference; other transports do not use soapAction.");
-                    if (soapOperation is not null)
-                    {
-                        CheckSoapStyle(soapOperation, namePath + "/soap:operation", budget);
-                    }
-                    CheckSoapHeaders("input");
-                    CheckSoapHeaders("output");
+                    transport = TrimWsdlToken(soapBinding.Attribute("transport"));
+                    budget.Work(1L + (transport?.Length ?? 0), path);
+                    ValidationContext.Require(transport is not null &&
+                        UriSyntax.IsReference(transport, out var absolute) && absolute, path + "/soap:binding/@transport",
+                        "wsdl.soap_transport", "A SOAP 1.1 binding requires an absolute transport URI.");
+                    CheckSoapStyle(soapBinding, path + "/soap:binding", budget);
+                    soapTransports.Add(name, transport);
                 }
-                var faults = new HashSet<string>(StringComparer.Ordinal);
-                foreach (var fault in operation.Elements(ns + "fault"))
+                var bound = new HashSet<WsdlOperationSelection>();
+                foreach (var operation in binding.Elements(ns + "operation"))
                 {
-                    var faultName = WsdlName(fault);
-                    budget.Work(faultName.Length + 1L, namePath + "/fault");
-                    var abstractFault = abstractOperation.Elements(ns + "fault").FirstOrDefault(value =>
+                    var namePath = path + "/operation";
+                    var operationName = WsdlName(operation);
+                    budget.Work(operationName.Length + 1L, namePath);
+                    var input = MessageName("input", out var hasInput);
+                    var output = MessageName("output", out var hasOutput);
+                    (WsdlOperationSelection Selection, XElement Element)? match = null;
+                    if (operations.TryGetValue((portType, operationName), out var candidates))
                     {
-                        budget.Work(faultName.Length + 1L, namePath + "/fault");
-                        return TrimWsdlToken(value.Attribute("name")) == faultName;
-                    });
-                    ValidationContext.Require(faults.Add(faultName) && abstractFault is not null,
-                        namePath + "/fault", "wsdl.binding_fault",
-                        "A WSDL operation binding must not repeat a fault or bind an undeclared fault.");
-                    if (soapBinding is not null &&
-                        SingleSoapExtension(fault, "fault", namePath + "/fault") is { } soapFault)
-                    {
-                        var faultPath = namePath + "/fault/soap:fault";
-                        ValidationContext.Require(TrimWsdlToken(soapFault.Attribute("name")) == faultName,
-                            faultPath + "/@name", "wsdl.soap_fault_name", "A SOAP fault must name its enclosing WSDL fault.");
-                        CheckSoapUse(soapFault, faultPath);
-                        var message = ReadMessageParts(abstractFault, faultPath, "wsdl.soap_fault_message");
-                        ValidationContext.Require(message.Count == 1, faultPath, "wsdl.soap_fault_message",
-                            "A SOAP 1.1 fault must refer to an abstract message with exactly one part.");
-                    }
-                }
-
-                string? MessageName(string kind, out bool present)
-                {
-                    using var elements = operation.Elements(ns + kind).GetEnumerator();
-                    present = elements.MoveNext();
-                    if (!present) { return null; }
-                    var value = TrimWsdlToken(elements.Current.Attribute("name"));
-                    ValidationContext.Require(!elements.MoveNext(), namePath + "/" + kind, "wsdl.binding_message",
-                        "A WSDL operation binding cannot repeat an input or output.");
-                    if (value is not null)
-                    {
-                        budget.Work(value.Length + 1L, namePath + "/" + kind);
-                        XmlConvert.VerifyNMTOKEN(value);
-                    }
-                    return value;
-                }
-
-                void CheckSoapHeaders(string kind)
-                {
-                    var envelope = operation.Element(ns + kind);
-                    if (envelope is null) { return; }
-                    var headerPath = namePath + "/" + kind + "/soap:header";
-                    foreach (var header in envelope.Elements(soap + "header"))
-                    {
-                        CheckSoapHeader(header, headerPath);
-                        foreach (var headerFault in header.Elements(soap + "headerfault"))
+                        foreach (var candidate in candidates)
                         {
-                            CheckSoapHeader(headerFault, headerPath + "/soap:headerfault");
+                            budget.Work(1L + (input?.Length ?? 0) + (output?.Length ?? 0), namePath);
+                            if ((hasInput && candidate.Selection.InputName is null) ||
+                                (hasOutput && candidate.Selection.OutputName is null) ||
+                                (input is not null && input != candidate.Selection.InputName) ||
+                                (output is not null && output != candidate.Selection.OutputName))
+                            {
+                                continue;
+                            }
+                            ValidationContext.Require(match is null, namePath, "wsdl.binding_operation_ambiguous",
+                                "An overloaded WSDL binding operation must identify exactly one abstract operation.");
+                            match = candidate;
+                        }
+                    }
+                    ValidationContext.Require(match.HasValue, namePath, "wsdl.binding_operation",
+                        "A WSDL binding operation must match an operation on its port type.");
+                    var (selection, abstractOperation) = match.Value;
+                    ValidationContext.Require(bound.Add(selection), namePath, "wsdl.duplicate_binding_operation",
+                        "A WSDL binding cannot bind the same abstract operation more than once.");
+                    if (operation.Element(ns + "input") is { } boundInput && selection.InputMessage is { } inputMessage)
+                    {
+                        CheckWsdl11MimeParts(boundInput, messages[inputMessage], namePath + "/input", budget,
+                            soapBinding is null ? null : CheckSoapBody);
+                    }
+                    if (operation.Element(ns + "output") is { } boundOutput && selection.OutputMessage is { } outputMessage)
+                    {
+                        CheckWsdl11MimeParts(boundOutput, messages[outputMessage], namePath + "/output", budget,
+                            soapBinding is null ? null : CheckSoapBody);
+                    }
+                    if (httpBinding is not null)
+                    {
+                        var operationPath = namePath + "/http:operation";
+                        var httpOperation = SingleExtension(operation, http + "operation", operationPath, "wsdl.http_duplicate");
+                        var location = httpOperation?.Attribute("location")?.Value;
+                        budget.Work(1L + (location?.Length ?? 0), operationPath);
+                        ValidationContext.Require(location is not null && UriSyntax.IsReference(location, out var absolute) && !absolute,
+                            operationPath + "/@location", "wsdl.http_operation_location",
+                            "A WSDL HTTP operation requires a relative location URI.");
+                        if (operation.Element(ns + "input") is { } envelope)
+                        {
+                            var inputPath = namePath + "/input";
+                            var encoded = SingleExtension(envelope, http + "urlEncoded", inputPath + "/http:urlEncoded", "wsdl.http_duplicate");
+                            var replacement = SingleExtension(envelope, http + "urlReplacement", inputPath + "/http:urlReplacement", "wsdl.http_duplicate");
+                            ValidationContext.Require(encoded is null || replacement is null, inputPath, "wsdl.http_input_encoding",
+                                "A WSDL HTTP input cannot use both URL encoding and URL replacement.");
+                        }
+                    }
+                    if (soapBinding is not null)
+                    {
+                        var soapOperation = SingleSoapExtension(operation, "operation", namePath);
+                        var actionPath = namePath + "/soap:operation/@soapAction";
+                        var action = soapOperation?.Attribute("soapAction")?.Value;
+                        budget.Work(1L + (action?.Length ?? 0), actionPath);
+                        ValidationContext.Require(transport == soapHttpTransport
+                                ? action is not null && UriSyntax.IsReference(action, out _)
+                                : action is null,
+                            actionPath, "wsdl.soap_action",
+                            "A SOAP 1.1 HTTP operation requires a SOAP action URI reference; other transports do not use soapAction.");
+                        if (soapOperation is not null)
+                        {
+                            CheckSoapStyle(soapOperation, namePath + "/soap:operation", budget);
+                        }
+                        CheckSoapHeaders("input");
+                        CheckSoapHeaders("output");
+                    }
+                    var faults = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var fault in operation.Elements(ns + "fault"))
+                    {
+                        var faultName = WsdlName(fault);
+                        budget.Work(faultName.Length + 1L, namePath + "/fault");
+                        var abstractFault = abstractOperation.Elements(ns + "fault").FirstOrDefault(value =>
+                        {
+                            budget.Work(faultName.Length + 1L, namePath + "/fault");
+                            return TrimWsdlToken(value.Attribute("name")) == faultName;
+                        });
+                        ValidationContext.Require(faults.Add(faultName) && abstractFault is not null,
+                            namePath + "/fault", "wsdl.binding_fault",
+                            "A WSDL operation binding must not repeat a fault or bind an undeclared fault.");
+                        if (soapBinding is not null &&
+                            SingleSoapExtension(fault, "fault", namePath + "/fault") is { } soapFault)
+                        {
+                            var faultPath = namePath + "/fault/soap:fault";
+                            ValidationContext.Require(TrimWsdlToken(soapFault.Attribute("name")) == faultName,
+                                faultPath + "/@name", "wsdl.soap_fault_name", "A SOAP fault must name its enclosing WSDL fault.");
+                            CheckSoapUse(soapFault, faultPath);
+                            var message = ReadMessageParts(abstractFault, faultPath, "wsdl.soap_fault_message");
+                            ValidationContext.Require(message.Count == 1, faultPath, "wsdl.soap_fault_message",
+                                "A SOAP 1.1 fault must refer to an abstract message with exactly one part.");
+                        }
+                    }
+
+                    string? MessageName(string kind, out bool present)
+                    {
+                        using var elements = operation.Elements(ns + kind).GetEnumerator();
+                        present = elements.MoveNext();
+                        if (!present) { return null; }
+                        var value = TrimWsdlToken(elements.Current.Attribute("name"));
+                        ValidationContext.Require(!elements.MoveNext(), namePath + "/" + kind, "wsdl.binding_message",
+                            "A WSDL operation binding cannot repeat an input or output.");
+                        if (value is not null)
+                        {
+                            budget.Work(value.Length + 1L, namePath + "/" + kind);
+                            XmlConvert.VerifyNMTOKEN(value);
+                        }
+                        return value;
+                    }
+
+                    void CheckSoapHeaders(string kind)
+                    {
+                        var envelope = operation.Element(ns + kind);
+                        if (envelope is null) { return; }
+                        var headerPath = namePath + "/" + kind + "/soap:header";
+                        foreach (var header in envelope.Elements(soap + "header"))
+                        {
+                            CheckSoapHeader(header, headerPath);
+                            foreach (var headerFault in header.Elements(soap + "headerfault"))
+                            {
+                                CheckSoapHeader(headerFault, headerPath + "/soap:headerfault");
+                            }
                         }
                     }
                 }
             }
-        }
 
         foreach (var document in documents)
         {

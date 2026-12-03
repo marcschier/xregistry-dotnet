@@ -198,14 +198,17 @@ public sealed class HttpsDeploymentCrashTests
 
     private static RegistryEngine OpenEngine(IRegistryPersistence persistence) => new(new()
     {
-        RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+        RegistryId = "registry",
+        PublicRoot = new("https://registry.example.test"),
         Model = RegistryModel.Compile(RegistryJson.Parse(
             """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""))
     }, persistence, new AllowPolicy());
 
     private static HttpsDeploymentReceiver OpenReceiver(RegistryEngine engine, string directory) => new(engine, new()
     {
-        Registry = "registry", Binding = "https-deploy/1:crash-test", StagingDirectory = Path.Combine(directory, "spool")
+        Registry = "registry",
+        Binding = "https-deploy/1:crash-test",
+        StagingDirectory = Path.Combine(directory, "spool")
     });
 
     private static ClaimsPrincipal Caller() => new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "alice")], "test"));

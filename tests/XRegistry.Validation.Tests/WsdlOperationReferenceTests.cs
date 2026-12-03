@@ -575,8 +575,11 @@ public class WsdlOperationReferenceTests
                               {(scenario == "duplicate-after-import" ? """<element name="Local" type="string"/>""" : "")}
                             </schema>
                             """),
-                        "application/xml") { EffectiveUri = scenario == "catalog-no-base" ? null :
-                            "https://registry.example/relocated/common.xsd" },
+                        "application/xml")
+                    {
+                        EffectiveUri = scenario == "catalog-no-base" ? null :
+                            "https://registry.example/relocated/common.xsd"
+                    },
                     "https://registry.example/relocated/leaf.xsd" => new ApiOperationDependencyDocument(
                         Encoding.UTF8.GetBytes($"""
                             <schema xmlns="http://www.w3.org/2001/XMLSchema" targetNamespace="{(scenario == "namespace" ? "urn:wrong" : "urn:leaf")}">

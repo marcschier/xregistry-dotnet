@@ -347,7 +347,8 @@ public class MessageEndpointRuntimeRulesTests
     {
         var metadata = RegistryJson.Parse(new JsonObject
         {
-            ["protocol"] = protocol, ["protocoloptions"] = new JsonObject()
+            ["protocol"] = protocol,
+            ["protocoloptions"] = new JsonObject()
         }.ToJsonString());
         var completed = RegistryDomainRules.CompleteMessageMetadata(metadata);
         await Assert.That(completed.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
@@ -368,7 +369,8 @@ public class MessageEndpointRuntimeRulesTests
     {
         var metadata = RegistryJson.Parse(new JsonObject
         {
-            ["protocol"] = protocol, ["protocoloptions"] = new JsonObject()
+            ["protocol"] = protocol,
+            ["protocoloptions"] = new JsonObject()
         }.ToJsonString());
         var messageError = await Assert.That(() => RegistryDomainRules.ValidateMessageMetadata(metadata.RootElement))
             .Throws<RegistryException>();
@@ -423,7 +425,8 @@ public class MessageEndpointRuntimeRulesTests
     {
         RegistryJson Metadata(string value) => RegistryJson.Parse(new JsonObject
         {
-            ["protocol"] = protocol, ["protocoloptions"] = new JsonObject { [field] = JsonNode.Parse(value) }
+            ["protocol"] = protocol,
+            ["protocoloptions"] = new JsonObject { [field] = JsonNode.Parse(value) }
         }.ToJsonString());
         foreach (var invalid in new[] { "0", "true", "[]", "{}", """{"value":"orders"}""" })
         {
@@ -438,7 +441,8 @@ public class MessageEndpointRuntimeRulesTests
         await Assert.That(optionalNull.RootElement.GetProperty("protocoloptions").GetProperty(field).GetRawText()).IsEqualTo("null");
         var absent = RegistryDomainRules.CompleteMessageMetadata(RegistryJson.Parse(new JsonObject
         {
-            ["protocol"] = protocol, ["protocoloptions"] = new JsonObject()
+            ["protocol"] = protocol,
+            ["protocoloptions"] = new JsonObject()
         }.ToJsonString()));
         await Assert.That(absent.RootElement.GetProperty("protocoloptions").TryGetProperty(field, out _)).IsFalse();
     }
@@ -511,7 +515,8 @@ public class MessageEndpointRuntimeRulesTests
         {
             var absent = RegistryDomainRules.CompleteMessageMetadata(RegistryJson.Parse(new JsonObject
             {
-                ["protocol"] = protocol, ["protocoloptions"] = new JsonObject()
+                ["protocol"] = protocol,
+                ["protocoloptions"] = new JsonObject()
             }.ToJsonString()));
             await Assert.That(absent.RootElement.GetProperty("protocoloptions").TryGetProperty("retain", out _)).IsFalse();
             var input = RegistryJson.Parse(new JsonObject
@@ -585,7 +590,8 @@ public class MessageEndpointRuntimeRulesTests
     {
         var input = RegistryJson.Parse(new JsonObject
         {
-            ["dataschemaformat"] = "JSONSchema/draft-07", ["dataschemauri"] = reference
+            ["dataschemaformat"] = "JSONSchema/draft-07",
+            ["dataschemauri"] = reference
         }.ToJsonString());
         var error = await Assert.That(() => RegistryDomainRules.CompleteMessageMetadata(input)).Throws<RegistryException>();
         await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
@@ -604,7 +610,8 @@ public class MessageEndpointRuntimeRulesTests
     {
         var input = RegistryJson.Parse(new JsonObject
         {
-            ["dataschemaformat"] = "JSONSchema/draft-07", ["dataschemauri"] = reference
+            ["dataschemaformat"] = "JSONSchema/draft-07",
+            ["dataschemauri"] = reference
         }.ToJsonString());
         var completed = RegistryDomainRules.CompleteMessageMetadata(input);
         await Assert.That(completed.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(reference);
@@ -652,7 +659,8 @@ public class MessageEndpointRuntimeRulesTests
             {
                 ["headers"] = new JsonArray(new JsonObject
                 {
-                    ["name"] = "Content-Type", ["value"] = header
+                    ["name"] = "Content-Type",
+                    ["value"] = header
                 })
             }
         }.ToJsonString());

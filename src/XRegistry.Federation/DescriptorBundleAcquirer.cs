@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using System.Net;
-using System.Text;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using XRegistry.Client;
 using XRegistry.Models;
@@ -342,7 +342,7 @@ public static class DescriptorBundleAcquirer
         var affordance = RegistryDomainRules.SelectDescriptorAffordance(entry, view.RootElement);
         cancellationToken.ThrowIfCancellationRequested();
         return new(descriptorUrl, name, WithEffectiveDocumentBase(document, entry.GetProperty("url").GetString()!, limits), affordance)
-            { HasExactSourceBytes = exactBytes, PlanUrl = ReadPlanUrl(entry) };
+        { HasExactSourceBytes = exactBytes, PlanUrl = ReadPlanUrl(entry) };
     }
 
     private static void ValidateWotDocumentMediaType(FederationDocument document)
@@ -483,7 +483,7 @@ public static class DescriptorBundleAcquirer
         cancellationToken.ThrowIfCancellationRequested();
         var selector = entry.TryGetProperty("affordanceselector", out var authoredSelector) ? authoredSelector.GetString() : null;
         return new(selected.ToXid(), name, selector, document, hasBytes)
-            { Declaration = declaration, PlanUrl = ReadPlanUrl(entry) };
+        { Declaration = declaration, PlanUrl = ReadPlanUrl(entry) };
     }
 
     /// <summary>Selects a WoT payload schema from an event and a matching Descriptor bundle.</summary>

@@ -25,18 +25,18 @@ public class SchemaObjectProtobufSelectionTests
         var result = await SchemaObjectSelector.SelectAsync("Protobuf/3", """
             syntax='proto3'; import 'schema.proto'; message Root { Value value = 1; }
             """u8.ToArray(), "schema.proto#Root", new()
+        {
+            Validation = new()
             {
-                Validation = new()
+                DocumentUri = new Uri("https://registry.example/revisions/schema.proto"),
+                ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
+                ProtobufSourceTree = new("app/root.proto", (name, _) =>
                 {
-                    DocumentUri = new Uri("https://registry.example/revisions/schema.proto"),
-                    ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
-                    ProtobufSourceTree = new("app/root.proto", (name, _) =>
-                    {
-                        requests.Add(name);
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(supplied);
-                    })
-                }
-            });
+                    requests.Add(name);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(supplied);
+                })
+            }
+        });
 
         Array.Clear(supplied);
         await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);

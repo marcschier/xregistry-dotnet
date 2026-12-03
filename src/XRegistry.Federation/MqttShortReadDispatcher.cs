@@ -232,16 +232,22 @@ internal static class MqttShortReadDispatcher
                         when versionConfiguration is { EnableModelSourceMutation: true, EnableRegistryServiceReads: true } => resourceRoute,
                     { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Registry, Surface: "capabilities" }
                         when versionConfiguration is { EnableCapabilityMutations: true, EnableRegistryServiceReads: true } => resourceRoute,
-                    { Operation: "update" or "process" or "delete", Target.Kind: RegistryPathKind.GroupCollection or
-                        RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection }
+                    {
+                        Operation: "update" or "process" or "delete", Target.Kind: RegistryPathKind.GroupCollection or
+                        RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection
+                    }
                         when versionConfiguration is { EnableCollectionMutations: true, GroupReadRoutesEnabled: true } => resourceRoute,
                     { Operation: "read", Page: not null } => readCoreCollection,
-                    { Operation: "read" or "options", Target.Kind: RegistryPathKind.Resource or RegistryPathKind.Meta or
-                        RegistryPathKind.VersionCollection } resource when versionConfiguration?.EnableResourceReads == true &&
+                    {
+                        Operation: "read" or "options", Target.Kind: RegistryPathKind.Resource or RegistryPathKind.Meta or
+                        RegistryPathKind.VersionCollection
+                    } resource when versionConfiguration?.EnableResourceReads == true &&
                             (resource.Target.Kind != RegistryPathKind.VersionCollection ||
                              MqttNativeResourceRoute.HasOnlyVersionNegotiation(resource)) => resourceRoute,
-                    { Operation: "read" or "options", Target.Kind: RegistryPathKind.Group or RegistryPathKind.GroupCollection or
-                        RegistryPathKind.ResourceCollection } group when versionConfiguration?.EnableGroupReads == true &&
+                    {
+                        Operation: "read" or "options", Target.Kind: RegistryPathKind.Group or RegistryPathKind.GroupCollection or
+                        RegistryPathKind.ResourceCollection
+                    } group when versionConfiguration?.EnableGroupReads == true &&
                             (group.Target.Kind == RegistryPathKind.Group ||
                              MqttNativeResourceRoute.HasOnlyVersionNegotiation(group)) => resourceRoute,
                     { Operation: "read" or "options", Target.Kind: RegistryPathKind.Registry, Surface: null or "export" }

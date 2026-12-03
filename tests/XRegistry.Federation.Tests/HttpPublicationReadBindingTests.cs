@@ -1851,8 +1851,8 @@ public class HttpPublicationReadBindingTests
         {
             var fixture = new Fixture
             {
-               Registry = Encoding.UTF8.GetBytes(registryJson ?? """{"registryid":"captured"}"""),
-               Document = document ?? "retained document"u8.ToArray()
+                Registry = Encoding.UTF8.GetBytes(registryJson ?? """{"registryid":"captured"}"""),
+                Document = document ?? "retained document"u8.ToArray()
             };
             var authoredModel = ModelSource;
             if (projectionRegistryId is not null)
@@ -1929,23 +1929,23 @@ public class HttpPublicationReadBindingTests
                     app.MapGet("/mount" + (metadataXid is null ? ViewVersion + "$details" : metadataXid + metadataWireSuffix),
                         (HttpContext context) =>
                         {
-                           if (fixture.ProjectedMetadataRedirect is { } revoke && !context.Request.Query.ContainsKey("redirected"))
-                           {
-                               fixture.Track(context);
-                               revoke();
-                               return Results.Redirect("?doc&redirected=true");
-                           }
-                           if (fixture.ProjectedMetadataStatus is { } status)
-                           {
-                               if (fixture.ProjectedMetadataProblem is { } problem)
-                               {
-                                   fixture.Track(context);
-                                   fixture.OnJsonResponse?.Invoke(context.Request.Path.Value!);
-                                   return Results.Text(problem, "application/problem+json", statusCode: status);
-                               }
-                               fixture.Track(context);
-                               return Results.StatusCode(status);
-                           }
+                            if (fixture.ProjectedMetadataRedirect is { } revoke && !context.Request.Query.ContainsKey("redirected"))
+                            {
+                                fixture.Track(context);
+                                revoke();
+                                return Results.Redirect("?doc&redirected=true");
+                            }
+                            if (fixture.ProjectedMetadataStatus is { } status)
+                            {
+                                if (fixture.ProjectedMetadataProblem is { } problem)
+                                {
+                                    fixture.Track(context);
+                                    fixture.OnJsonResponse?.Invoke(context.Request.Path.Value!);
+                                    return Results.Text(problem, "application/problem+json", statusCode: status);
+                                }
+                                fixture.Track(context);
+                                return Results.StatusCode(status);
+                            }
                             if (fixture.ProjectedDefaultVersion is not { } id) { return fixture.Json(context, details.ToJsonString()); }
                             var current = details.DeepClone();
                             current["defaultversionid"] = id;

@@ -322,7 +322,8 @@ public class DescriptorBundleHttpTests
                 return fields.GetProperty("value").GetInt32() == 42;
             }, new()
             {
-                PublisherType = "UInt16", PayloadOnly = payloadOnly,
+                PublisherType = "UInt16",
+                PayloadOnly = payloadOnly,
                 ReadConfiguredDataSetName = writer =>
                 {
                     lookedUp.Add(writer);
@@ -1193,7 +1194,7 @@ public class DescriptorBundleHttpTests
     {
         await using var host = await StartAsync((_, _) => ValueTask.FromResult(
             new DescriptorBundleDocument(new RegistryDocument(Encoding.UTF8.GetBytes(document)), "application/td+json")
-                { PreserveExactBytes = preserveBytes }));
+            { PreserveExactBytes = preserveBytes }));
         await StoreAsync(host.Client, """
             {"entries":{"sensor":{"class":"thingdescription","url":"https://assets.example/sensor",
              "affordanceselector":"/properties/a~1b~01%2F"}}}
@@ -1455,7 +1456,8 @@ public class DescriptorBundleHttpTests
         {
             links++;
             return ValueTask.FromResult(new DescriptorBundleDocument(
-                new RegistryDocument(viewBytes), "application/td+json") { PreserveExactBytes = preserveBytes });
+                new RegistryDocument(viewBytes), "application/td+json")
+            { PreserveExactBytes = preserveBytes });
         });
         await StoreAsync(host.Client, """
             {"entries":{"view":{"class":"thingdescription","url":"https://assets.example/views/pump",
@@ -1787,7 +1789,8 @@ public class DescriptorBundleHttpTests
             {
                 ["sample"] = new JsonObject
                 {
-                    ["class"] = entryClass, ["url"] = "https://assets.example/sample",
+                    ["class"] = entryClass,
+                    ["url"] = "https://assets.example/sample",
                     ["document"] = new JsonObject { ["contenttype"] = contentType, ["contentbase64"] = "bnVsbA==" }
                 }
             }
@@ -1933,8 +1936,12 @@ public class DescriptorBundleHttpTests
         HttpTests.TestHost.StartAsync(model: BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor),
             limits: limits, useBoundPublicRoot: advertiseDirect || enablePaginationUpdates,
             allowCapabilityUpdates: enablePaginationUpdates,
-            httpOptions: new() { DescriptorBundleReader = reader, AdvertiseDescriptorBundleUrls = advertiseDirect,
-                AuthorizeDescriptorResponse = authorize },
+            httpOptions: new()
+            {
+                DescriptorBundleReader = reader,
+                AdvertiseDescriptorBundleUrls = advertiseDirect,
+                AuthorizeDescriptorResponse = authorize
+            },
             started: context => context.Response.Headers.Vary = "Origin");
 
     private static async Task StoreAsync(HttpClient client, string metadata = Metadata,

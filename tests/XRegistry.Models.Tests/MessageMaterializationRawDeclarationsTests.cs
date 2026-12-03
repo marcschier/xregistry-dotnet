@@ -24,7 +24,8 @@ public class MessageMaterializationRawDeclarationsTests
             var headers = map ? (JsonNode)new JsonObject { ["example"] = declaration } : new JsonArray(declaration);
             var input = RegistryJson.Parse(new JsonObject
             {
-                ["protocol"] = protocol, ["protocoloptions"] = new JsonObject { [field] = headers }
+                ["protocol"] = protocol,
+                ["protocoloptions"] = new JsonObject { [field] = headers }
             }.ToJsonString());
             if (reference is "bad uri" or "specs/%xz")
             {

@@ -29,27 +29,27 @@ public static partial class RegistryDomainRules
         var protocol = OptionalText(message, "protocol", "/protocol");
         string[] textFields = HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
             AsciiCase.ToUpper(protocol) switch
-        {
-            "MQTT/3.1.1" => ["topic_name"],
-            "MQTT/5.0" => ["topic_name", "response_topic", "content_type"],
-            "KAFKA" => ["topic", "key"],
-            "NATS" => ["subject", "reply-to"],
-            _ => []
-        };
+            {
+                "MQTT/3.1.1" => ["topic_name"],
+                "MQTT/5.0" => ["topic_name", "response_topic", "content_type"],
+                "KAFKA" => ["topic", "key"],
+                "NATS" => ["subject", "reply-to"],
+                _ => []
+            };
         foreach (var name in textFields)
         {
             _ = OptionalText(options, name, At("/protocoloptions", name), nonempty: false);
         }
         string[] fields = HttpProtocolSemantics.IsHttp(protocol) ? ["headers", "path", "method", "status"] :
             AsciiCase.ToUpper(protocol) switch
-        {
-            "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "header", "footer"],
-            "MQTT/3.1.1" => ["topic_name"],
-            "MQTT/5.0" => ["topic_name", "response_topic", "content_type", "user_properties"],
-            "KAFKA" => ["topic", "key", "headers"],
-            "NATS" => ["subject", "reply-to", "headers"],
-            _ => []
-        };
+            {
+                "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "header", "footer"],
+                "MQTT/3.1.1" => ["topic_name"],
+                "MQTT/5.0" => ["topic_name", "response_topic", "content_type", "user_properties"],
+                "KAFKA" => ["topic", "key", "headers"],
+                "NATS" => ["subject", "reply-to", "headers"],
+                _ => []
+            };
         foreach (var name in fields)
         {
             if (options.TryGetProperty(name, out var value))

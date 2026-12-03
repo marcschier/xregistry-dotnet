@@ -117,7 +117,10 @@ internal sealed record MappingPublicationFixture(
             files[documentPath] = bytes;
             documentRecord["document"] = new JsonObject
             {
-                ["kind"] = "local", ["href"] = documentPath, ["size"] = bytes.Length, ["sha256"] = Digest(bytes)[7..]
+                ["kind"] = "local",
+                ["href"] = documentPath,
+                ["size"] = bytes.Length,
+                ["sha256"] = Digest(bytes)[7..]
             };
             Store("records/" + prefix + "-version.json", documentRecord);
             Store("indexes/" + prefix + "-versions.json", Collection(xid + "/versions",
@@ -152,7 +155,9 @@ internal sealed record MappingPublicationFixture(
             {
                 ["registry"] = new JsonObject
                 {
-                    ["binding"] = access.Binding, ["endpoint"] = access.Endpoint, ["parameters"] = parameters
+                    ["binding"] = access.Binding,
+                    ["endpoint"] = access.Endpoint,
+                    ["parameters"] = parameters
                 },
                 ["version"] = version
             },
@@ -165,22 +170,36 @@ internal sealed record MappingPublicationFixture(
 
     private static JsonObject Ordinary(string xid) => new()
     {
-        ["xid"] = xid, ["epoch"] = 1, ["createdat"] = Time, ["modifiedat"] = Time
+        ["xid"] = xid,
+        ["epoch"] = 1,
+        ["createdat"] = Time,
+        ["modifiedat"] = Time
     };
 
     private static JsonObject Record(string kind, JsonObject entity) => new()
     {
-        ["format"] = "xregistry-document-tree", ["formatversion"] = "1", ["kind"] = kind, ["entity"] = entity
+        ["format"] = "xregistry-document-tree",
+        ["formatversion"] = "1",
+        ["kind"] = kind,
+        ["entity"] = entity
     };
 
     private static JsonObject Collection(string xid, JsonObject entry) => new()
     {
-        ["format"] = "xregistry-document-tree", ["formatversion"] = "1", ["kind"] = "collection",
-        ["xid"] = xid, ["count"] = 1, ["entries"] = new JsonArray(entry)
+        ["format"] = "xregistry-document-tree",
+        ["formatversion"] = "1",
+        ["kind"] = "collection",
+        ["xid"] = xid,
+        ["count"] = 1,
+        ["entries"] = new JsonArray(entry)
     };
 
     private static JsonObject Reference(string kind, string xid, string href) => new()
     {
-        ["kind"] = kind, ["xid"] = xid, ["href"] = href, ["size"] = 0, ["sha256"] = new string('0', 64)
+        ["kind"] = kind,
+        ["xid"] = xid,
+        ["href"] = href,
+        ["size"] = 0,
+        ["sha256"] = new string('0', 64)
     };
 }

@@ -245,7 +245,8 @@ public static partial class WotRegistryResolver
         var captured = containingRevision.Version;
         var revision = new WotVersionCandidate(captured.VersionId, captured.ContentDigest, captured.Origin)
         {
-            Profile = captured.Profile, CompatibilityLine = captured.CompatibilityLine
+            Profile = captured.Profile,
+            CompatibilityLine = captured.CompatibilityLine
         };
         if (request.VersionIdPin is not null || request.DigestPin is not null)
         {
@@ -720,7 +721,8 @@ public static partial class WotRegistryResolver
             budget, cancellationToken).ConfigureAwait(false);
         var request = requirement with
         {
-            VersionIdPin = versionId, DigestPin = null
+            VersionIdPin = versionId,
+            DigestPin = null
         };
         WotResolvedDocument selected;
         try
@@ -743,7 +745,8 @@ public static partial class WotRegistryResolver
                 $"Projection source '{projectionSource.SourceName}': {exception.Diagnostic.Message}";
             throw new RegistryException(exception.Diagnostic with
             {
-                Path = dependency.Reference.SourcePointer, Message = message
+                Path = dependency.Reference.SourcePointer,
+                Message = message
             }, exception);
         }
         if (projectionSource is not null) { ValidateProjectionDigest(selected, requirement, projectionSource); }
@@ -767,7 +770,8 @@ public static partial class WotRegistryResolver
         var version = selected.Version;
         var candidate = new WotVersionCandidate(version.VersionId, version.ContentDigest, version.Origin)
         {
-            Profile = version.Profile, CompatibilityLine = version.CompatibilityLine
+            Profile = version.Profile,
+            CompatibilityLine = version.CompatibilityLine
         };
         var resource = new WotVersionResource(version.WotId, selected.Kind, version.VersionId, false, [candidate])
         {
@@ -1416,7 +1420,8 @@ public static partial class WotRegistryResolver
 
             var defaultId = FederationJson.String(meta, "defaultversionid");
             var captured = new WotVersionResource(_request.TargetWotId, _request.TargetKind,
-                defaultId, sticky, candidates) { Profile = _profile };
+                defaultId, sticky, candidates)
+            { Profile = _profile };
             var matchingDocuments = new Dictionary<string, FederationDocument>(StringComparer.Ordinal);
             if (_request.DigestPin is not null && _request.VersionIdPin is null)
             {
@@ -1515,7 +1520,8 @@ public static partial class WotRegistryResolver
                 {
                     Profile = _profile,
                     CompatibilityLine = selected.CompatibilityLine
-                }, _context, document) { RetainedPolicySource = _retainedPolicySource };
+                }, _context, document)
+            { RetainedPolicySource = _retainedPolicySource };
         }
 
         private sealed record VersionInventory(List<WotVersionCandidate> Candidates, HashSet<string> ExternalIds);

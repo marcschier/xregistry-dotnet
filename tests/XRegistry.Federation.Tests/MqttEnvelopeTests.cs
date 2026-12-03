@@ -123,8 +123,11 @@ public class MqttEnvelopeTests
             "response-topic" => reply with { ResponseTopic = RequestTopic },
             "chunk" => reply with { UserProperties = [.. reply.UserProperties, new("mrpc-chunk", "1")] },
             "duplicate-status" => reply with { UserProperties = [.. reply.UserProperties, new("mrpc-status", "200")] },
-            "unknown-property" => reply with { UserProperties = [.. reply.UserProperties,
-                new("mrpc-future", "ignored"), new("broker", "ignored")] },
+            "unknown-property" => reply with
+            {
+                UserProperties = [.. reply.UserProperties,
+                new("mrpc-future", "ignored"), new("broker", "ignored")]
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(scenario))
         };
 

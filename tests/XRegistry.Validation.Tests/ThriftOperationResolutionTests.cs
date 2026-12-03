@@ -613,7 +613,7 @@ public sealed class ThriftOperationResolutionTests
             "service Child { void Get(1: shared.Result value = {'label': " + value + "}) }";
         var result = await ApiOperationDocumentResolver.ResolveAsync("Thrift", "text/plain", Encoding.UTF8.GetBytes(source),
             Reference("Child", "Get"), new Uri("https://registry.example/idl/child.thrift"),
-            (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>( """
+            (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>("""
                 const i32 Shared = 7
                 const i32 Count = Shared
                 struct Result { 1: string label }
@@ -667,7 +667,7 @@ public sealed class ThriftOperationResolutionTests
             "service Child { void Get(1: common.Result options = " + literal + ") }";
         var result = await ApiOperationDocumentResolver.ResolveAsync("Thrift", "text/plain", Encoding.UTF8.GetBytes(source),
             Reference("Child", "Get"), new Uri("https://registry.example/idl/child.thrift"),
-            (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>( """
+            (_, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>("""
                 typedef i64 Count
                 struct Entry { 1: Count count }
                 struct Result { 1: list<Entry> entries }

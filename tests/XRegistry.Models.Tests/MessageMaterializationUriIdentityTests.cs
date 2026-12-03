@@ -139,7 +139,7 @@ public class MessageMaterializationUriIdentityTests
                 calls++;
                 return ValueTask.FromResult(MessageDefinitionSourceResult.Unresolved(MessageDefinitionSourceStatus.NotFound));
             }
-            : null;
+        : null;
         var failure = await Assert.That(async () => await MessageDefinitionMaterializer.MaterializeAsync(
             new(Json(reference), new Uri("https://origin.example/child")), reader))
             .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected an invalid base URI.");

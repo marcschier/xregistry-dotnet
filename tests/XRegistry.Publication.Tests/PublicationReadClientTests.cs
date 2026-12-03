@@ -2880,7 +2880,8 @@ public class PublicationReadClientTests
         var original = fixture.Binding();
         var alternate = new FakeBinding(access, fixture.ChannelMetadata, new Dictionary<string, byte[]>
         {
-            [alternateRegistry] = fixture.RegistryBytes, [alternateDocument] = fixture.DocumentBytes
+            [alternateRegistry] = fixture.RegistryBytes,
+            [alternateDocument] = fixture.DocumentBytes
         }, int.MaxValue);
         var revoked = false;
         using var stream = new ObservedDocumentStream(fixture.DocumentBytes, () => revoked = true);

@@ -566,20 +566,29 @@ public class DirectoryMappingCapturedModelTests
 
         static JsonObject Record(string kind, JsonObject entity) => new()
         {
-            ["format"] = "xregistry-document-tree", ["formatversion"] = "1", ["kind"] = kind,
+            ["format"] = "xregistry-document-tree",
+            ["formatversion"] = "1",
+            ["kind"] = kind,
             ["entity"] = entity
         };
 
         static JsonObject Collection(string xid, JsonObject entry) => new()
         {
-            ["format"] = "xregistry-document-tree", ["formatversion"] = "1", ["kind"] = "collection",
-            ["xid"] = xid, ["count"] = 1, ["entries"] = new JsonArray(entry)
+            ["format"] = "xregistry-document-tree",
+            ["formatversion"] = "1",
+            ["kind"] = "collection",
+            ["xid"] = xid,
+            ["count"] = 1,
+            ["entries"] = new JsonArray(entry)
         };
 
         static JsonObject Entity(string xid, string idName, string id) => new()
         {
-            ["epoch"] = 1, ["createdat"] = "2026-09-04T00:00:00Z",
-            ["modifiedat"] = "2026-09-04T00:00:00Z", ["xid"] = xid, [idName] = id
+            ["epoch"] = 1,
+            ["createdat"] = "2026-09-04T00:00:00Z",
+            ["modifiedat"] = "2026-09-04T00:00:00Z",
+            ["xid"] = xid,
+            [idName] = id
         };
     }
 }

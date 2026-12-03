@@ -208,7 +208,8 @@ public static class MediaWhepSignaling
         ValidateCounterOfferAnswerResponse(response, body);
         return offer with
         {
-            CounterOfferExpiresAt = null, IsCounterOfferSdp = true,
+            CounterOfferExpiresAt = null,
+            IsCounterOfferSdp = true,
             EntityTag = MediaWhipSignaling.ReadIceTag(response) ?? offer.EntityTag
         };
     }

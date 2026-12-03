@@ -75,14 +75,14 @@ public class GrpcScopedUriRegressionTests
             syntax='proto3'; import '?rev=new'; import '#section';
             message Row {} service S { rpc Get(Row) returns(Row); }
             """u8.ToArray(), new DocumentValidationOptions
+        {
+            DocumentUri = new Uri(ScopedRoot),
+            ResolveReference = (uri, _) =>
             {
-                DocumentUri = new Uri(ScopedRoot),
-                ResolveReference = (uri, _) =>
-                {
-                    calls.Add(uri);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>("syntax='proto3';"u8.ToArray());
-                }
-            });
+                calls.Add(uri);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("syntax='proto3';"u8.ToArray());
+            }
+        });
 
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics).IsEmpty();
@@ -101,19 +101,19 @@ public class GrpcScopedUriRegressionTests
             syntax='proto3'; import 'child.proto';
             message Root { Child child=1; }
             """u8.ToArray(), "root.proto#Root", new SchemaObjectSelectionOptions
+        {
+            Validation = new DocumentValidationOptions
             {
-                Validation = new DocumentValidationOptions
+                DocumentUri = new Uri("http://user@[fe80::1%251]/api/root.proto"),
+                ResolveReference = (uri, _) =>
                 {
-                    DocumentUri = new Uri("http://user@[fe80::1%251]/api/root.proto"),
-                    ResolveReference = (uri, _) =>
-                    {
-                        calls.Add(uri);
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == dependency
-                            ? "syntax='proto3'; import 'root.proto'; message Child { Root parent=1; }"u8.ToArray()
-                            : null);
-                    }
+                    calls.Add(uri);
+                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == dependency
+                        ? "syntax='proto3'; import 'root.proto'; message Child { Root parent=1; }"u8.ToArray()
+                        : null);
                 }
-            });
+            }
+        });
 
         await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
         await Assert.That(result.Selection!.TypeName).IsEqualTo("Root");

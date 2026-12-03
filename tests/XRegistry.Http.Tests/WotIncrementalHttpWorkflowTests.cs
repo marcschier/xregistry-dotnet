@@ -447,8 +447,10 @@ public class WotIncrementalHttpWorkflowTests
         {
             var engine = new RegistryEngine(new()
             {
-                RegistryId = "wot-workflow", PublicRoot = new Uri(new Uri(app.Urls.Single()), "/registry"),
-                Model = Model, AllowAnonymousReads = true
+                RegistryId = "wot-workflow",
+                PublicRoot = new Uri(new Uri(app.Urls.Single()), "/registry"),
+                Model = Model,
+                AllowAnonymousReads = true
             }, persistence ?? new InMemoryRegistryPersistence(), new PermitPolicy());
             app.MapXRegistry(engine, new() { MountPath = "/registry" });
             transferred = true;
@@ -473,7 +475,7 @@ public class WotIncrementalHttpWorkflowTests
     private static WotVersionResolutionRequest Request(bool description) => new(Identity,
         description ? WotReferenceTargetKind.ThingDescription : WotReferenceTargetKind.ThingModel,
         description ? WotReferenceOperator.ThingDescription : WotReferenceOperator.ThingModel)
-        { CompatibilityLine = Line };
+    { CompatibilityLine = Line };
     private static XRegistryHttpClient Client(WebApplication app) =>
         new(new Uri(new Uri(app.Urls.Single()), "/registry/"), new() { AllowLoopbackHttp = true });
     private static string Digest(string document) =>

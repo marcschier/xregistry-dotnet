@@ -513,7 +513,8 @@ public static class WotVersionResolver
 
         return new(wotId, candidate.VersionId, candidate.ContentDigest, candidate.Origin)
         {
-            Profile = candidate.Profile, CompatibilityLine = candidate.CompatibilityLine
+            Profile = candidate.Profile,
+            CompatibilityLine = candidate.CompatibilityLine
         };
     }
 

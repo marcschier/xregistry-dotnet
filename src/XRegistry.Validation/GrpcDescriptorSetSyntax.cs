@@ -543,22 +543,22 @@ internal sealed class GrpcDescriptorSetSyntax(ValidationContext context)
                     file.Dependencies.Add(reader.ReadString(wire, path + "/dependency"));
                     break;
                 case 4 when wire == 2:
-                {
-                    var nested = reader.ReadEmbedded(wire, path + "/message_type");
-                    file.Messages.Add(ReadMessage(ref nested, path + "/message_type", file.Features));
-                    nested.EnsureEnd();
-                    break;
-                }
+                    {
+                        var nested = reader.ReadEmbedded(wire, path + "/message_type");
+                        file.Messages.Add(ReadMessage(ref nested, path + "/message_type", file.Features));
+                        nested.EnsureEnd();
+                        break;
+                    }
                 case 5 when wire == 2:
                     file.Enums.Add(ReadEnum(ref reader, wire, path + "/enum_type", file.EnumValues, file.Features));
                     break;
                 case 6 when wire == 2:
-                {
-                    var nested = reader.ReadEmbedded(wire, path + "/service");
-                    file.Services.Add(ReadService(ref nested, path + "/service", file.Features));
-                    nested.EnsureEnd();
-                    break;
-                }
+                    {
+                        var nested = reader.ReadEmbedded(wire, path + "/service");
+                        file.Services.Add(ReadService(ref nested, path + "/service", file.Features));
+                        nested.EnsureEnd();
+                        break;
+                    }
                 case 7 when wire == 2:
                     file.HasExtensions = true;
                     ReadExtensionFeatures(ref reader, wire, path + "/extension", file.Features);
@@ -603,30 +603,30 @@ internal sealed class GrpcDescriptorSetSyntax(ValidationContext context)
                     message.Name = reader.ReadString(wire, path + "/name");
                     break;
                 case 2 when wire == 2:
-                {
-                    var nested = reader.ReadEmbedded(wire, path + "/field");
-                    message.Fields.Add(ReadField(ref nested, path + "/field", features));
-                    nested.EnsureEnd();
-                    break;
-                }
+                    {
+                        var nested = reader.ReadEmbedded(wire, path + "/field");
+                        message.Fields.Add(ReadField(ref nested, path + "/field", features));
+                        nested.EnsureEnd();
+                        break;
+                    }
                 case 3 when wire == 2:
-                {
-                    var nested = reader.ReadEmbedded(wire, path + "/nested_type");
-                    message.Nested.Add(ReadMessage(ref nested, path + "/nested_type", features));
-                    nested.EnsureEnd();
-                    break;
-                }
+                    {
+                        var nested = reader.ReadEmbedded(wire, path + "/nested_type");
+                        message.Nested.Add(ReadMessage(ref nested, path + "/nested_type", features));
+                        nested.EnsureEnd();
+                        break;
+                    }
                 case 4 when wire == 2:
                     message.Enums.Add(ReadEnum(ref reader, wire, path + "/enum_type", message.EnumValues, features));
                     break;
                 case 5 when wire == 2:
-                {
-                    var nested = reader.ReadEmbedded(wire, path + "/extension_range");
-                    message.ExtensionRanges.Add(ReadRange(ref nested, path + "/extension_range",
-                        featureOptions: features));
-                    nested.EnsureEnd();
-                    break;
-                }
+                    {
+                        var nested = reader.ReadEmbedded(wire, path + "/extension_range");
+                        message.ExtensionRanges.Add(ReadRange(ref nested, path + "/extension_range",
+                            featureOptions: features));
+                        nested.EnsureEnd();
+                        break;
+                    }
                 case 6 when wire == 2:
                     message.HasExtensions = true;
                     ReadExtensionFeatures(ref reader, wire, path + "/extension", features);
@@ -638,12 +638,12 @@ internal sealed class GrpcDescriptorSetSyntax(ValidationContext context)
                     message.Oneofs.Add(ReadNamedSymbol(ref reader, wire, path + "/oneof_decl", features));
                     break;
                 case 9 when wire == 2:
-                {
-                    var nested = reader.ReadEmbedded(wire, path + "/reserved_range");
-                    message.ReservedRanges.Add(ReadRange(ref nested, path + "/reserved_range"));
-                    nested.EnsureEnd();
-                    break;
-                }
+                    {
+                        var nested = reader.ReadEmbedded(wire, path + "/reserved_range");
+                        message.ReservedRanges.Add(ReadRange(ref nested, path + "/reserved_range"));
+                        nested.EnsureEnd();
+                        break;
+                    }
                 case 10 when wire == 2:
                     message.ReservedNames.Add(reader.ReadString(wire, path + "/reserved_name"));
                     break;
@@ -735,19 +735,19 @@ internal sealed class GrpcDescriptorSetSyntax(ValidationContext context)
                     field.Number = reader.ReadSignedInt32(wire, path + "/number");
                     break;
                 case 4 when wire == 0:
-                {
-                    var label = reader.ReadEnum(wire, path + "/label");
-                    if (label is >= 1 and <= 3) { field.Label = label; }
-                    else { field.HasUnknownLabel = true; }
-                    break;
-                }
+                    {
+                        var label = reader.ReadEnum(wire, path + "/label");
+                        if (label is >= 1 and <= 3) { field.Label = label; }
+                        else { field.HasUnknownLabel = true; }
+                        break;
+                    }
                 case 5 when wire == 0:
-                {
-                    var type = reader.ReadEnum(wire, path + "/type");
-                    if (type is >= 1 and <= 18) { field.Type = type; }
-                    else { field.HasUnknownType = true; }
-                    break;
-                }
+                    {
+                        var type = reader.ReadEnum(wire, path + "/type");
+                        if (type is >= 1 and <= 18) { field.Type = type; }
+                        else { field.HasUnknownType = true; }
+                        break;
+                    }
                 case 6 when wire == 2:
                     field.TypeName = reader.ReadString(wire, path + "/type_name");
                     break;
@@ -1878,22 +1878,22 @@ internal sealed class GrpcDescriptorSetSyntax(ValidationContext context)
                     declaration.Name = nested.ReadString(childWire, path + "/name");
                     break;
                 case 2 when childWire == 2:
-                {
-                    var value = ReadEnumValue(ref nested, childWire, path + "/value", features);
-                    declaration.Values.Add(value);
-                    values.Add(new(value.Name, value.Path));
-                    break;
-                }
+                    {
+                        var value = ReadEnumValue(ref nested, childWire, path + "/value", features);
+                        declaration.Values.Add(value);
+                        values.Add(new(value.Name, value.Path));
+                        break;
+                    }
                 case 3 when childWire == 2:
                     ReadEnumOptions(ref nested, childWire, declaration, features);
                     break;
                 case 4 when childWire == 2:
-                {
-                    var range = nested.ReadEmbedded(childWire, path + "/reserved_range");
-                    declaration.ReservedRanges.Add(ReadRange(ref range, path + "/reserved_range"));
-                    range.EnsureEnd();
-                    break;
-                }
+                    {
+                        var range = nested.ReadEmbedded(childWire, path + "/reserved_range");
+                        declaration.ReservedRanges.Add(ReadRange(ref range, path + "/reserved_range"));
+                        range.EnsureEnd();
+                        break;
+                    }
                 case 5 when childWire == 2:
                     declaration.ReservedNames.Add(nested.ReadString(childWire, path + "/reserved_name"));
                     break;

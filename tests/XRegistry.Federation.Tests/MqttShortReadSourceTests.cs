@@ -341,7 +341,9 @@ public class MqttShortReadSourceTests
         var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "broker-native")], "fixture"));
         var engine = new RegistryEngine(new RegistryEngineOptions
         {
-            RegistryId = "live", PublicRoot = new("https://registry.example.test"), Model = source.Model,
+            RegistryId = "live",
+            PublicRoot = new("https://registry.example.test"),
+            Model = source.Model,
             AllowCapabilityUpdates = true,
         }, new InMemoryRegistryPersistence(), new IndependentBrokerPolicy());
         using (var document = new MemoryStream([0, 0x7f, 0x0d, 0x0a], writable: false))
@@ -349,7 +351,8 @@ public class MqttShortReadSourceTests
             await engine.ExecuteAsync(new(RegistryAction.Replace,
                 RegistryPath.Parse(CapturedRegistryReadSourceTests.Fixture.Resource + "/versions/1.0.0"))
             {
-                Document = document, ContentType = "application/octet-stream",
+                Document = document,
+                ContentType = "application/octet-stream",
                 Metadata = RegistryJson.Parse("""{"wotid":"urn:test:device:v1"}"""),
             }, new(caller), token);
         }
@@ -358,7 +361,8 @@ public class MqttShortReadSourceTests
             await engine.ExecuteAsync(new(RegistryAction.Replace,
                 RegistryPath.Parse(CapturedRegistryReadSourceTests.Fixture.Collection + "/b/versions/1.0.0"))
             {
-                Document = document, ContentType = "application/octet-stream",
+                Document = document,
+                ContentType = "application/octet-stream",
                 Metadata = RegistryJson.Parse("""{"wotid":"urn:test:device:other"}"""),
             }, new(caller), token);
         }
@@ -372,9 +376,15 @@ public class MqttShortReadSourceTests
             trustRoot: trustRoot, maxPacketBytes: 64 * 1024,
             versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
             {
-                EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
-                EnableGroupReads = true, EnableRegistryReads = true, EnableRegistryServiceReads = true,
-                EnableDocumentMetadataWrites = true, EnableDocumentWrites = true, EnableResourceProcess = true,
+                EnableMetadataReads = true,
+                EnableDocumentReads = true,
+                EnableResourceReads = true,
+                EnableGroupReads = true,
+                EnableRegistryReads = true,
+                EnableRegistryServiceReads = true,
+                EnableDocumentMetadataWrites = true,
+                EnableDocumentWrites = true,
+                EnableResourceProcess = true,
                 EnableCollectionMutations = true,
             },
             pagination: new(engine, (_, _) => ValueTask.FromResult<MqttPaginationCaller?>(new(caller, "broker-native"))),
@@ -421,7 +431,9 @@ public class MqttShortReadSourceTests
     {
         var start = new System.Diagnostics.ProcessStartInfo("python")
         {
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
         };
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MqttIndependentResponder.py"));
         if (mode is not null) { start.ArgumentList.Add(mode); }

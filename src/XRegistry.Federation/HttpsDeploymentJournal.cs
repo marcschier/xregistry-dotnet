@@ -118,8 +118,11 @@ internal sealed partial class HttpsDeploymentJournal
 
     internal async ValueTask<bool> HasStageAttemptAsync(HttpsDeploymentAttempt attempt, CancellationToken token) =>
         await ExistsAsync(attempt, token).ConfigureAwait(false) ||
-        await ExistsAsync(attempt with { Mode = attempt.Mode == DeploymentMode.Create
-            ? DeploymentMode.Replace : DeploymentMode.Create }, token).ConfigureAwait(false);
+        await ExistsAsync(attempt with
+        {
+            Mode = attempt.Mode == DeploymentMode.Create
+            ? DeploymentMode.Replace : DeploymentMode.Create
+        }, token).ConfigureAwait(false);
 
     internal async ValueTask<bool?> ReadAbortAsync(HttpsDeploymentAttempt attempt, CancellationToken token)
     {

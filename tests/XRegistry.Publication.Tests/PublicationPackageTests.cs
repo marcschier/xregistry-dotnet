@@ -1,10 +1,10 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Publication;

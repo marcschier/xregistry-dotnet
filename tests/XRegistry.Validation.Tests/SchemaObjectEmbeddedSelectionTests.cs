@@ -233,7 +233,8 @@ public class SchemaObjectEmbeddedSelectionTests
         var result = await SchemaObjectSelector.SelectEmbeddedAsync("Avro/1.11.0", Container(Avro),
             Reference + ":TelemetryEvent", new()
             {
-                DocumentReference = Reference, MaxSelectorSegments = 7 + delta
+                DocumentReference = Reference,
+                MaxSelectorSegments = 7 + delta
             });
         await Assert.That(result.Status).IsEqualTo(delta < 0
             ? SchemaObjectSelectionStatus.Indeterminate : SchemaObjectSelectionStatus.Selected);
@@ -247,14 +248,16 @@ public class SchemaObjectEmbeddedSelectionTests
         var work = await SchemaObjectSelector.SelectEmbeddedAsync("Avro/1.11.0", container,
             Reference + ":TelemetryEvent", new()
             {
-                DocumentReference = Reference, Validation = new() { MaxWork = container.Length }
+                DocumentReference = Reference,
+                Validation = new() { MaxWork = container.Length }
             });
         await Assert.That(work.Status).IsEqualTo(SchemaObjectSelectionStatus.Indeterminate);
         await Assert.That(work.Diagnostics[0].Code).IsEqualTo("limit.work");
         var depth = await SchemaObjectSelector.SelectEmbeddedAsync("Avro/1.11.0", container,
             Reference + ":TelemetryEvent", new()
             {
-                DocumentReference = Reference, Validation = new() { MaxDepth = 2 }
+                DocumentReference = Reference,
+                Validation = new() { MaxDepth = 2 }
             });
         await Assert.That(depth.Status).IsEqualTo(SchemaObjectSelectionStatus.Indeterminate);
         await Assert.That(depth.Diagnostics[0].Code).IsEqualTo("limit.depth");

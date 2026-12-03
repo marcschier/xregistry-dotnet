@@ -23,7 +23,8 @@ public sealed class OpcUaDeploymentMethodHandlerTests
             var group = RegistryPath.Parse("/gs/g");
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}"""))
             }, new InMemoryRegistryPersistence(), new TestPolicy());
@@ -31,7 +32,10 @@ public sealed class OpcUaDeploymentMethodHandlerTests
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(caller));
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "opcua-deploy/1:test", StagingDirectory = staging.FullName, MaxChunkBytes = 2
+                Registry = "registry",
+                Binding = "opcua-deploy/1:test",
+                StagingDirectory = staging.FullName,
+                MaxChunkBytes = 2
             });
             _ = await receiver.ProvisionGrantAsync(new("deployer", group, "rs", ["r"], []));
             var principal = new OpcUaDeploymentPrincipal("deployer", caller);

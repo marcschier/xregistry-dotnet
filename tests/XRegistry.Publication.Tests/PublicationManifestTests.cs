@@ -176,18 +176,21 @@ public class PublicationManifestTests
         var source = PublicationManifest.Parse(ValidManifest);
         var parameters = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["revision"] = new string('a', 40), ["path"] = "xregistry"
+            ["revision"] = new string('a', 40),
+            ["path"] = "xregistry"
         };
         var access = new PublicationRegistryAccess("git", "https://publisher.example.test/repository.git", parameters);
         var registry = source.Registry with { Reference = source.Registry.Reference with { Registry = access } };
         var documents = source.Documents.ToList();
         var extensions = new Dictionary<string, PublicationByteDescriptor>(StringComparer.Ordinal)
         {
-            ["urn:example:z"] = source.Registry, ["urn:example:a"] = source.Documents[0].Content
+            ["urn:example:z"] = source.Registry,
+            ["urn:example:a"] = source.Documents[0].Content
         };
         var ordered = new Dictionary<string, PublicationByteDescriptor>(StringComparer.Ordinal)
         {
-            ["urn:example:a"] = source.Documents[0].Content, ["urn:example:z"] = source.Registry
+            ["urn:example:a"] = source.Documents[0].Content,
+            ["urn:example:z"] = source.Registry
         };
         var created = PublicationManifest.Create(source.Scope, source.Capture, source.Completeness,
             registry, documents, extensions: extensions, requiredExtensions: ["urn:example:a"]);

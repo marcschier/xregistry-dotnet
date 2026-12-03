@@ -365,7 +365,12 @@ internal sealed partial class GraphQlSdlSyntax(ValidationContext context)
                 }
                 character = character switch
                 {
-                    'b' => '\b', 'f' => '\f', 'n' => '\n', 'r' => '\r', 't' => '\t', _ => character
+                    'b' => '\b',
+                    'f' => '\f',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    _ => character
                 };
             }
             result.Append(character);

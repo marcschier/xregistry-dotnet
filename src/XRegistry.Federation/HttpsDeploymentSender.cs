@@ -61,7 +61,8 @@ public sealed class HttpsDeploymentMapping
         var captured = fields.ToDictionary(static field => field.Key,
             static field => field.Value.ValueKind == JsonValueKind.Undefined ? default : field.Value.Clone(), StringComparer.Ordinal);
         return new(sourceVersion, new(mappingId, target, new(document, captured), openDocument is null ? null : OpenAuthorizedAsync,
-            continuityVerified, independentlyNew) { AuthorizeSource = RequireRedistributionAsync });
+            continuityVerified, independentlyNew)
+        { AuthorizeSource = RequireRedistributionAsync });
 
         ValueTask RequireRedistributionAsync(CancellationToken token)
         {
@@ -123,7 +124,8 @@ public sealed class HttpsDeploymentSender : IDisposable
         string grantIdentity, Func<string, JsonElement, JsonElement, bool> equivalentValue,
         bool allowPrivateOrigin = false)
         : this(() => new(entryPoint, authorization, new(), 64 * 1024, TimeSpan.FromSeconds(30), allowPrivateOrigin),
-            journalDirectory, grantIdentity, equivalentValue) { }
+            journalDirectory, grantIdentity, equivalentValue)
+    { }
 
     internal HttpsDeploymentSender(Func<HttpsDeploymentClient> createClient, string journalDirectory,
         string grantIdentity, Func<string, JsonElement, JsonElement, bool> equivalentValue)

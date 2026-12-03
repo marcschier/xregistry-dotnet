@@ -91,7 +91,9 @@ public class DirectoryMappingApiIntegrityTests
         version["entity"]!["apiurl"] = "api.json";
         var document = new JsonObject
         {
-            ["kind"] = "external", ["uri"] = "api.json", ["base"] = "https://source.example/contracts/"
+            ["kind"] = "external",
+            ["uri"] = "api.json",
+            ["base"] = "https://source.example/contracts/"
         };
         if (change != "absent")
         {
@@ -127,14 +129,21 @@ public class DirectoryMappingApiIntegrityTests
     private static JsonObject Collection(string xid, JsonObject entry) =>
         new()
         {
-            ["format"] = "xregistry-document-tree", ["formatversion"] = "1", ["kind"] = "collection",
-            ["xid"] = xid, ["count"] = 1, ["entries"] = new JsonArray(entry)
+            ["format"] = "xregistry-document-tree",
+            ["formatversion"] = "1",
+            ["kind"] = "collection",
+            ["xid"] = xid,
+            ["count"] = 1,
+            ["entries"] = new JsonArray(entry)
         };
 
     private static JsonObject Entity(string xid, string idName, string id) =>
         new()
         {
-            ["epoch"] = 1, ["createdat"] = "2026-09-04T00:00:00Z",
-            ["modifiedat"] = "2026-09-04T00:00:00Z", ["xid"] = xid, [idName] = id
+            ["epoch"] = 1,
+            ["createdat"] = "2026-09-04T00:00:00Z",
+            ["modifiedat"] = "2026-09-04T00:00:00Z",
+            ["xid"] = xid,
+            [idName] = id
         };
 }

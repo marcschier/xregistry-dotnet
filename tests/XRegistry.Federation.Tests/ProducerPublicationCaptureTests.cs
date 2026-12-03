@@ -845,7 +845,8 @@ public class ProducerPublicationCaptureTests
             var persistence = new InMemoryRegistryPersistence();
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "destination", PublicRoot = new("https://destination.test"),
+                RegistryId = "destination",
+                PublicRoot = new("https://destination.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}"""))
             }, persistence, new DeploymentTestPolicy());
@@ -854,8 +855,10 @@ public class ProducerPublicationCaptureTests
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, context);
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "destination", Binding = "https-deploy/1:publication",
-                StagingDirectory = directory.CreateSubdirectory("staging").FullName, MaxChunkBytes = 2
+                Registry = "destination",
+                Binding = "https-deploy/1:publication",
+                StagingDirectory = directory.CreateSubdirectory("staging").FullName,
+                MaxChunkBytes = 2
             });
             var grant = await receiver.ProvisionGrantAsync(new("deployer", group, "rs", ["item"], ["name"]) { AllowReplace = true });
             var handler = new DeploymentReceiverHandler(receiver, caller);

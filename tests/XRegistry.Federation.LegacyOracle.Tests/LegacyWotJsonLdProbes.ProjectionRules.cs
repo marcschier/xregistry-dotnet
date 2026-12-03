@@ -5,8 +5,8 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Newtonsoft.Json.Linq;
-using XRegistry.Models;
 using XRegistry.Federation;
+using XRegistry.Models;
 using static XRegistry.Federation.WotJsonLdBaseResolver;
 
 namespace XRegistry.Federation.Tests;

@@ -69,8 +69,11 @@ public static partial class ApiOperationDocumentResolver
                 }
                 var acquisition = await references.ResolveAsync(references.Root, dependency.Uri, dependency.Path,
                     token, schemaDocument: true).ConfigureAwait(false);
-                if (acquisition.Failure is { Status: ApiOperationResolutionStatus.Indeterminate,
-                                             Diagnostic.Code: "dependency.unresolved" } unavailable)
+                if (acquisition.Failure is
+                    {
+                        Status: ApiOperationResolutionStatus.Indeterminate,
+                        Diagnostic.Code: "dependency.unresolved"
+                    } unavailable)
                 {
                     // A schema acquired through another URI may declare this ID later in the traversal.
                     unresolved.Add(key, unavailable);

@@ -21,7 +21,8 @@ public class WotIncrementalVersionResolverTests
             Candidate("184467440737095516160"));
         var result = WotVersionResolver.Resolve(resource, Request(kind) with
         {
-            MinimumVersion = "10", ReferencingThingDescriptionModelVersion = "not-a-semver"
+            MinimumVersion = "10",
+            ReferencingThingDescriptionModelVersion = "not-a-semver"
         });
         await Assert.That(result.VersionId).IsEqualTo("184467440737095516160");
         await Assert.That(result.Profile).IsEqualTo(WotVersionProfile.Incremental);
@@ -109,7 +110,8 @@ public class WotIncrementalVersionResolverTests
     {
         var resource = Resource(Candidate("41"), Candidate("42"), Candidate("99", OtherLine)) with
         {
-            DefaultVersionId = "41", DefaultVersionSticky = true
+            DefaultVersionId = "41",
+            DefaultVersionSticky = true
         };
         var selected = WotVersionResolver.Resolve(resource, Request() with { MinimumVersion = "41" });
         await Assert.That(selected.VersionId).IsEqualTo("41");
@@ -124,7 +126,8 @@ public class WotIncrementalVersionResolverTests
     {
         var resource = Resource(Candidate("9"), Candidate("10")) with
         {
-            DefaultVersionId = "9", DefaultVersionSticky = false
+            DefaultVersionId = "9",
+            DefaultVersionSticky = false
         };
         await Assert.That(WotVersionResolver.SelectVersionId(resource, Request())).IsEqualTo("10");
     }
@@ -134,7 +137,8 @@ public class WotIncrementalVersionResolverTests
     {
         var resource = Resource(Candidate("9"), Candidate("10")) with
         {
-            DefaultVersionId = "9", DefaultVersionSticky = null
+            DefaultVersionId = "9",
+            DefaultVersionSticky = null
         };
         var request = Request();
 
@@ -154,7 +158,8 @@ public class WotIncrementalVersionResolverTests
         var resource = Resource(Candidate("9", null) with { ContentDigest = "sha256:same" },
             Candidate("10", OtherLine) with { ContentDigest = "sha256:same" }, Candidate("100")) with
         {
-            DefaultVersionId = "missing", DefaultVersionSticky = true
+            DefaultVersionId = "missing",
+            DefaultVersionSticky = true
         };
         var request = Request() with { MinimumVersion = "not numeric", CompatibilityLine = "not a URI" };
         var explicitPin = WotVersionResolver.Resolve(resource, request with { VersionIdPin = "9" });
@@ -175,7 +180,8 @@ public class WotIncrementalVersionResolverTests
         {
             Operator = WotReferenceOperator.ThingModelTypeLink,
             ReferencingThingDescriptionModelVersion = "99.0.0",
-            ThingModelTypeLinkCount = 3, AllThingModelTypeLinksHaveMinimumVersion = false
+            ThingModelTypeLinkCount = 3,
+            AllThingModelTypeLinksHaveMinimumVersion = false
         };
         await Assert.That(WotVersionResolver.Resolve(Resource(Candidate("1")), request).VersionId).IsEqualTo("1");
     }
@@ -185,7 +191,8 @@ public class WotIncrementalVersionResolverTests
     {
         var containing = Candidate("42") with
         {
-            Profile = WotVersionProfile.Incremental, AuthoredVersion = "arbitrary"
+            Profile = WotVersionProfile.Incremental,
+            AuthoredVersion = "arbitrary"
         };
         var request = Request() with { IsDocumentLocal = true, ContainingRevision = containing, MinimumVersion = "42" };
         var result = WotVersionResolver.Resolve(null, request);
@@ -204,11 +211,13 @@ public class WotIncrementalVersionResolverTests
         await Error(Resource(Candidate("1")) with { Profile = (WotVersionProfile)99 }, Request(), "unknown-profile");
         await Error(null, Request() with
         {
-            IsDocumentLocal = true, ContainingRevision = Candidate("1") with { Profile = (WotVersionProfile)99 }
+            IsDocumentLocal = true,
+            ContainingRevision = Candidate("1") with { Profile = (WotVersionProfile)99 }
         }, "unknown-profile");
         await Error(Resource(Candidate("1")), Request() with
         {
-            MinimumVersion = "1", MinimumVersionKind = WotMinimumVersionKind.ThingDescription
+            MinimumVersion = "1",
+            MinimumVersionKind = WotMinimumVersionKind.ThingDescription
         }, "invalid-floor");
         await Error(Resource(Candidate("1")), Request() with
         {
@@ -249,7 +258,8 @@ public class WotIncrementalVersionResolverTests
 
     private static WotVersionResolutionRequest Request(WotReferenceTargetKind kind = WotReferenceTargetKind.ThingModel) =>
         new("urn:example:pump", kind, kind == WotReferenceTargetKind.ThingModel ?
-            WotReferenceOperator.ThingModel : WotReferenceOperator.ThingDescription) { CompatibilityLine = Line };
+            WotReferenceOperator.ThingModel : WotReferenceOperator.ThingDescription)
+        { CompatibilityLine = Line };
 
     private static async Task Error(WotVersionResource? resource, WotVersionResolutionRequest request, string code)
     {

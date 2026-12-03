@@ -14,7 +14,8 @@ public sealed record WotPublicationGraphInputs(IReadOnlyList<WotCapturedGraphEnt
     IReadOnlyDictionary<Uri, FederationDocument> Contexts, WotCapturedUriIdentityIndex Identities)
 {
     internal (PublicationOpenedSnapshot Snapshot, FederationReadBudget Budget, CapturedRegistryReadSource Registry)?
-        RetainedRegistry { get; init; }
+        RetainedRegistry
+    { get; init; }
 
     /// <summary>Builds graph inputs from the selected snapshot and independently selected exact entry Versions.</summary>
     /// <remarks>Additional associations must describe retained URI metadata, not closure bindings. Contexts are supplied

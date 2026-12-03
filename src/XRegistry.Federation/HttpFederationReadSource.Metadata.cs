@@ -63,8 +63,10 @@ public sealed partial class HttpFederationReadSource
                         ? new FederationException(FederationErrorCode.InconsistentSnapshot,
                             "A later collection page could not complete the capture.", error.Diagnostic, error)
                         {
-                            HttpStatusCode = error.HttpStatusCode, HttpProblemDetails = error.HttpProblemDetails,
-                            HttpTransactionId = error.HttpTransactionId, HasInvalidHttpTransactionId = error.HasInvalidHttpTransactionId
+                            HttpStatusCode = error.HttpStatusCode,
+                            HttpProblemDetails = error.HttpProblemDetails,
+                            HttpTransactionId = error.HttpTransactionId,
+                            HasInvalidHttpTransactionId = error.HasInvalidHttpTransactionId
                         }
                         : error;
                 }

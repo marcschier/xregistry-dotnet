@@ -170,7 +170,8 @@ public class DescriptorServerPresetTests
             """);
         var context = new DescriptorOpcUaWotEventContext("pump.read.v1", "", "3")
         {
-            OpcUaMessageType = "ua-event", OpcUaStatus = attribute
+            OpcUaMessageType = "ua-event",
+            OpcUaStatus = attribute
         };
         DescriptorOpcUaWotBinding Bind() => RegistryDomainRules.ResolveDescriptorOpcUaWotJsonBinding(metadata, envelope, context, "UInt16");
         if (error is not null)
@@ -934,7 +935,7 @@ public class DescriptorServerPresetTests
 
         ValueTask<RegistryResult> Write(RegistryEngine target, string metadata) =>
             target.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(first))
-                { Metadata = RegistryJson.Parse(metadata, limits.Json) }, Writer());
+            { Metadata = RegistryJson.Parse(metadata, limits.Json) }, Writer());
     }
 
     [Test]
@@ -998,12 +999,12 @@ public class DescriptorServerPresetTests
     private static RegistryEngine CreateDescriptorEngine(IRegistryPersistence store, bool protect = false,
         Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? validate = null,
         RegistryLimits? limits = null) => new(new()
-    {
-        RegistryId = "descriptor-server-preset",
-        PublicRoot = new Uri("https://registry.example"),
-        Model = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor),
-        Limits = limits ?? new(),
-        ProtectPublishedDescriptors = protect,
-        DescriptorPublicationValidator = validate
-    }, store, new PermitPolicy());
+        {
+            RegistryId = "descriptor-server-preset",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor),
+            Limits = limits ?? new(),
+            ProtectPublishedDescriptors = protect,
+            DescriptorPublicationValidator = validate
+        }, store, new PermitPolicy());
 }

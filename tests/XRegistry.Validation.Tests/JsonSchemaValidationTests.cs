@@ -184,16 +184,16 @@ public class JsonSchemaValidationTests
             {"$id":"https://schemas.test/root","allOf":[{"$ref":"retrieved#name"},
               {"$ref":"child#name"},{"$ref":"child#/definitions/Named"}]}
             """u8.ToArray(), new()
+        {
+            ResolveReference = (reference, _) =>
             {
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""
                         {"$id":"https://schemas.test/canonical","definitions":{"Named":{"$id":"#name","type":"string"},
                           "Nested":{"$id":"child","definitions":{"Named":{"$id":"#name","type":"integer"}}}}}
                         """u8.ToArray());
-                }
-            });
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/retrieved"])).IsTrue();
@@ -262,13 +262,13 @@ public class JsonSchemaValidationTests
              "definitions":{"Root":{"$id":"#node","properties":{"value":{"$ref":"part"}}},
               "Nested":{"$id":"nested/","definitions":{"Value":{"$id":"#node","properties":{"value":{"$ref":"part"}}}}}}}
             """u8.ToArray(), new()
+        {
+            ResolveReference = (reference, _) =>
             {
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """{"type":"string"}"""u8.ToArray());
-                }
-            });
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/part", "https://schemas.test/nested/part"])).IsTrue();
     }
@@ -369,13 +369,13 @@ public class JsonSchemaValidationTests
                  "$defs":{"Value":{"$ref":"part"}}},
                "Right":{"$id":"right/","$anchor":"node","$ref":"part"}}}
             """u8.ToArray(), new()
+        {
+            ResolveReference = (reference, _) =>
             {
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
-                }
-            });
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/left/part", "https://schemas.test/right/part"])).IsTrue();
@@ -392,13 +392,13 @@ public class JsonSchemaValidationTests
                "Parent":{"$id":"nested/","$defs":{"Child":{"$id":"child/","$ref":"part"}}},
                "Sibling":{"$ref":"part"}}}
             """u8.ToArray(), new()
+        {
+            ResolveReference = (reference, _) =>
             {
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
-                }
-            });
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/nested/child/part", "https://schemas.test/part"])).IsTrue();
     }
@@ -428,13 +428,13 @@ public class JsonSchemaValidationTests
               "A/B":{"$id":"nested/","properties":{"value":{"$ref":"part"}}}},
              "x-custom":{"$id":"https://schemas.test/root","$anchor":"duplicate","$ref":"never"}}
             """u8.ToArray(), new()
+        {
+            ResolveReference = (reference, _) =>
             {
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """{"type":"string"}"""u8.ToArray());
-                }
-            });
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/nested/part"])).IsTrue();
@@ -474,17 +474,17 @@ public class JsonSchemaValidationTests
             {"allOf":[{"$ref":"https://schemas.test/container"},
                       {"$ref":"https://schemas.test/child#node"}]}
             """u8.ToArray(), new()
+        {
+            MaxReferences = 1,
+            ResolveReference = (reference, _) =>
             {
-                MaxReferences = 1,
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""
                         {"$id":"https://schemas.test/container","$defs":{
                           "Child":{"$id":"child","$anchor":"node","type":"string"}}}
                         """u8.ToArray());
-                }
-            });
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/container"])).IsTrue();
     }
@@ -655,15 +655,15 @@ public class JsonSchemaValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync(format, """
             {"allOf":[{"$ref":"https://schemas.test/first"},{"$ref":"https://schemas.test/second"}]}
             """u8.ToArray(), new()
+        {
+            ResolveReference = (reference, _) =>
             {
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(reference.EndsWith("first", StringComparison.Ordinal)
-                        ? """{"$id":"https://schemas.test/shared","type":"string"}"""u8.ToArray()
-                        : """{"$id":"https://schemas.test/shared#","type":"integer"}"""u8.ToArray());
-                }
-            });
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(reference.EndsWith("first", StringComparison.Ordinal)
+                    ? """{"$id":"https://schemas.test/shared","type":"string"}"""u8.ToArray()
+                    : """{"$id":"https://schemas.test/shared#","type":"integer"}"""u8.ToArray());
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
         await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("schema.duplicate_id");
         await Assert.That(result.Diagnostics.Single().Path).IsEqualTo("$/$id");
@@ -1089,9 +1089,9 @@ public class JsonSchemaValidationTests
             var result = await new BuiltInDocumentValidator().ValidateAsync(format, Encoding.UTF8.GetBytes($$$$"""
                 {"$ref":"{{{{reference}}}}","$defs":{"target":{"$anchor":"node","type":"string"}}}
                 """), new()
-                {
-                    ResolveReference = (_, _) => { calls++; throw new UnauthorizedAccessException(); }
-                });
+            {
+                ResolveReference = (_, _) => { calls++; throw new UnauthorizedAccessException(); }
+            });
             await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
             await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
             await Assert.That(calls).IsEqualTo(0);
@@ -1146,16 +1146,16 @@ public class JsonSchemaValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync("JsonSchema/draft/2020-12", """
             {"allOf":[{"$ref":"part#%6Eode"},{"$ref":"part#node"},{"$ref":"part#%2F$defs%2Ftarget"}]}
             """u8.ToArray(), new()
+        {
+            DocumentUri = new("https://schemas.test/root"),
+            MaxReferences = 1,
+            ResolveReference = (reference, _) =>
             {
-                DocumentUri = new("https://schemas.test/root"),
-                MaxReferences = 1,
-                ResolveReference = (reference, _) =>
-                {
-                    calls.Add(reference);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                        """{"$defs":{"target":{"$anchor":"node","type":"string"}}}"""u8.ToArray());
-                }
-            });
+                calls.Add(reference);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                    """{"$defs":{"target":{"$anchor":"node","type":"string"}}}"""u8.ToArray());
+            }
+        });
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
         await Assert.That(calls.SequenceEqual(["https://schemas.test/part"])).IsTrue();

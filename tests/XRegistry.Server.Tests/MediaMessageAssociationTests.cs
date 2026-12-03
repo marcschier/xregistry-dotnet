@@ -142,7 +142,8 @@ public class MediaMessageAssociationTests
         var model = JsonNode.Parse(Model)!;
         model["groups"]!["ports"]!["resources"]!["messages"] = new JsonObject
         {
-            ["singular"] = "message", ["hasdocument"] = false,
+            ["singular"] = "message",
+            ["hasdocument"] = false,
             ["modelcompatiblewith"] = "https://xregistry.io/xreg/domains/message/specs/model.json"
         };
         var store = new InMemoryRegistryPersistence();
@@ -230,7 +231,8 @@ public class MediaMessageAssociationTests
                 },
                 ["media"] = new JsonObject
                 {
-                    ["usage"] = new JsonArray("consumer"), ["protocol"] = "SRT",
+                    ["usage"] = new JsonArray("consumer"),
+                    ["protocol"] = "SRT",
                     [plural] = new JsonObject { ["m"] = new JsonObject() }
                 }
             }

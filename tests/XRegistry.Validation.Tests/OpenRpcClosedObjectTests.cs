@@ -354,7 +354,7 @@ public class OpenRpcClosedObjectTests
                 {
                     "https://registry.example/apis/read.json" => new ApiOperationDependencyDocument(
                         """{"name":"Read","params":[],"result":{"$ref":"./out.json"}}"""u8.ToArray(), importMedia)
-                        { EffectiveUri = "https://registry.example/relocated/read.json" },
+                    { EffectiveUri = "https://registry.example/relocated/read.json" },
                     "https://registry.example/relocated/out.json" => new ApiOperationDependencyDocument(
                         """{"name":"result","schema":{"type":"string"}}"""u8.ToArray(), "application/json"),
                     _ => throw new InvalidOperationException("Unexpected dependency URI.")

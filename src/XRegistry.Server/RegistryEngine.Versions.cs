@@ -108,7 +108,8 @@ public sealed partial class RegistryEngine
                     return versions.Count == 0 ? true : null;
                 }
                 versions.Add(new Entity(resource.Key + "/versions/" + Uri.EscapeDataString(versionId),
-                    new JsonObject { ["versionid"] = versionId }, true, false) { Dirty = true });
+                    new JsonObject { ["versionid"] = versionId }, true, false)
+                { Dirty = true });
             }
             if (versions.Count == 1)
             {

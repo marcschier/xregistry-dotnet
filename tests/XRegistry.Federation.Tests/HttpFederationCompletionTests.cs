@@ -1,9 +1,9 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Http;
@@ -75,7 +75,9 @@ public class HttpFederationCompletionTests
                 {
                     ["v1"] = new JsonObject
                     {
-                        ["xid"] = xid + "/versions/v1", ["versionid"] = "v1", ["self"] = "#/versions/v1"
+                        ["xid"] = xid + "/versions/v1",
+                        ["versionid"] = "v1",
+                        ["self"] = "#/versions/v1"
                     }
                 };
             }

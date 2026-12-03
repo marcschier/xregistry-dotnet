@@ -133,7 +133,7 @@ public class ApiOperationReferenceTests
                     return ValueTask.FromResult<ApiOperationDependencyDocument?>(uri switch
                     {
                         "https://registry.example/apis/component.json" => new(System.Text.Encoding.UTF8.GetBytes(component), "application/json")
-                            { EffectiveUri = "https://registry.example/retained/component.json" },
+                        { EffectiveUri = "https://registry.example/retained/component.json" },
                         "https://registry.example/retained/body.json" =>
                             new("""{"content":{"application/json":{"schema":{"type":"string"}}}}"""u8.ToArray(), "application/json"),
                         _ => throw new InvalidOperationException("An unused Link target must not be fetched.")
@@ -565,10 +565,16 @@ public class ApiOperationReferenceTests
             {
                 var scheme = new JsonObject { ["type"] = "apiKey", ["in"] = "header", ["name"] = name };
                 var operation = JsonNode.Parse("""{"operationId":"Target","security":[{"Key":[]}]}""")!;
-                var schemes = new JsonObject { ["Key"] = referenced
-                    ? JsonNode.Parse("""{"$ref":"https://allowed.test/scheme#/S"}""") : scheme.DeepClone() };
-                var document = new JsonObject { [swagger ? "swagger" : "openapi"] = version,
-                    ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = operation } } };
+                var schemes = new JsonObject
+                {
+                    ["Key"] = referenced
+                    ? JsonNode.Parse("""{"$ref":"https://allowed.test/scheme#/S"}""") : scheme.DeepClone()
+                };
+                var document = new JsonObject
+                {
+                    [swagger ? "swagger" : "openapi"] = version,
+                    ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = operation } }
+                };
                 if (swagger) { document["securityDefinitions"] = schemes; }
                 else { document["components"] = new JsonObject { ["securitySchemes"] = schemes }; }
                 foreach (var selector in new[] { "operations/Target", "/paths/~1source/get" })
@@ -608,11 +614,17 @@ public class ApiOperationReferenceTests
                 ? new[] { "!#$%&'*+-.^_`|~012AZaz", "Authorization", "Content-Type", "Accept" }
                 : new[] { "", "bad name", "bad/name", "caf\u00e9" })
             {
-                var schemes = new JsonObject { ["Key"] = new JsonObject
-                    { ["type"] = "apiKey", ["in"] = location, ["name"] = name } };
+                var schemes = new JsonObject
+                {
+                    ["Key"] = new JsonObject
+                    { ["type"] = "apiKey", ["in"] = location, ["name"] = name }
+                };
                 var operation = JsonNode.Parse("""{"operationId":"Target","security":[{"Key":[]}]}""")!;
-                var document = new JsonObject { [swagger ? "swagger" : "openapi"] = version,
-                    ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = operation } } };
+                var document = new JsonObject
+                {
+                    [swagger ? "swagger" : "openapi"] = version,
+                    ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = operation } }
+                };
                 if (swagger) { document["securityDefinitions"] = schemes; }
                 else { document["components"] = new JsonObject { ["securitySchemes"] = schemes }; }
                 var authored = document.ToJsonString();
@@ -638,11 +650,17 @@ public class ApiOperationReferenceTests
             foreach (var location in new[] { "parameter", "path-parameter", "reusable-parameter", "response", "reusable-response", "remote-parameter", "remote-response" })
             {
                 var parameter = new JsonObject { ["name"] = name, ["in"] = "header", ["type"] = "string" };
-                var response = new JsonObject { ["description"] = "",
-                    ["headers"] = new JsonObject { [name] = new JsonObject { ["type"] = "string" } } };
+                var response = new JsonObject
+                {
+                    ["description"] = "",
+                    ["headers"] = new JsonObject { [name] = new JsonObject { ["type"] = "string" } }
+                };
                 var operation = JsonNode.Parse("""{"operationId":"Target"}""")!;
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = operation } } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = operation } }
+                };
                 var headerPath = "/headers/" + name.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
                 var expectedPath = "$/paths/~1source/get/parameters/0/name";
                 switch (location)
@@ -709,8 +727,11 @@ public class ApiOperationReferenceTests
             var selected = operation.DeepClone();
             if (invalidLocation == "parameter") { selected["parameters"]![3]!["type"] = "object"; }
             if (invalidLocation == "response") { selected["responses"]!["200"]!["headers"]!["Content-Type"]!["type"] = "object"; }
-            var document = new JsonObject { ["swagger"] = "2.0",
-                ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["post"] = selected } } };
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["post"] = selected } }
+            };
             foreach (var selector in new[] { "operations/Target", "/paths/~1source/post" })
             {
                 var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
@@ -753,10 +774,17 @@ public class ApiOperationReferenceTests
         var entry = new JsonObject
         {
             [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
-            ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = new JsonObject
+            ["paths"] = new JsonObject
             {
-                ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = response }
-            } } }
+                ["/source"] = new JsonObject
+                {
+                    ["get"] = new JsonObject
+                    {
+                        ["operationId"] = "Target",
+                        ["responses"] = new JsonObject { ["200"] = response }
+                    }
+                }
+            }
         };
         var bytes = System.Text.Encoding.UTF8.GetBytes(entry.ToJsonString());
         var route = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target");
@@ -989,10 +1017,17 @@ public class ApiOperationReferenceTests
         var entry = new JsonObject
         {
             [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
-            ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = new JsonObject
+            ["paths"] = new JsonObject
             {
-                ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = response }
-            } } },
+                ["/source"] = new JsonObject
+                {
+                    ["get"] = new JsonObject
+                    {
+                        ["operationId"] = "Target",
+                        ["responses"] = new JsonObject { ["200"] = response }
+                    }
+                }
+            },
             ["x-node"] = JsonNode.Parse("""{"properties":{"child":{"$ref":"#/x-node"}},"additionalProperties":false}""")
         };
         var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
@@ -1061,9 +1096,14 @@ public class ApiOperationReferenceTests
                             var target = uri switch
                             {
                                 "https://allowed.test/parameter" => new JsonObject { ["P"] = parameter.DeepClone() },
-                                "https://allowed.test/operation" => new JsonObject { ["O"] = new JsonObject
-                                    { ["parameters"] = new JsonArray(parameter.DeepClone()),
-                                        ["responses"] = JsonNode.Parse("""{"200":{"description":""}}""") } },
+                                "https://allowed.test/operation" => new JsonObject
+                                {
+                                    ["O"] = new JsonObject
+                                    {
+                                        ["parameters"] = new JsonArray(parameter.DeepClone()),
+                                        ["responses"] = JsonNode.Parse("""{"200":{"description":""}}""")
+                                    }
+                                },
                                 _ => throw new UnauthorizedAccessException()
                             };
                             return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(target.ToJsonString()));
@@ -2198,10 +2238,17 @@ public class ApiOperationReferenceTests
         var document = new JsonObject
         {
             [swagger ? "swagger" : "openapi"] = swagger ? "2.0" : "3.0.4",
-            ["paths"] = new JsonObject { ["/source"] = new JsonObject { ["get"] = new JsonObject
+            ["paths"] = new JsonObject
             {
-                ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = response }
-            } } },
+                ["/source"] = new JsonObject
+                {
+                    ["get"] = new JsonObject
+                    {
+                        ["operationId"] = "Target",
+                        ["responses"] = new JsonObject { ["200"] = response }
+                    }
+                }
+            },
             ["x-schemas"] = new JsonObject
             {
                 ["A"] = JsonNode.Parse("""{"$ref":"#/x-schemas/B","$schema":"ignored"}"""),
@@ -2497,8 +2544,11 @@ public class ApiOperationReferenceTests
                     var target = location switch
                     {
                         "path" => new JsonObject { ["paths"] = new JsonObject { [path] = new JsonObject { ["get"] = operation } } },
-                        "reusable" => new JsonObject { ["components"] = new JsonObject
-                            { ["pathItems"] = new JsonObject { ["P"] = new JsonObject { ["get"] = operation } } } },
+                        "reusable" => new JsonObject
+                        {
+                            ["components"] = new JsonObject
+                            { ["pathItems"] = new JsonObject { ["P"] = new JsonObject { ["get"] = operation } } }
+                        },
                         _ => new JsonObject { ["O"] = operation }
                     };
                     return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(target.ToJsonString()));
@@ -3360,8 +3410,11 @@ public class ApiOperationReferenceTests
         {
             foreach (var valid in new[] { true, false, true })
             {
-                var target = new JsonObject { ["responses"] = JsonNode.Parse("""{"200":{"description":""}}"""),
-                    ["requestBody"] = valid ? JsonNode.Parse("""{"content":{"application/json":{"schema":{}}}}""") : JsonValue.Create(false) };
+                var target = new JsonObject
+                {
+                    ["responses"] = JsonNode.Parse("""{"200":{"description":""}}"""),
+                    ["requestBody"] = valid ? JsonNode.Parse("""{"content":{"application/json":{"schema":{}}}}""") : JsonValue.Create(false)
+                };
                 var external = new JsonObject();
                 var parent = external;
                 foreach (var token in tokens[..^1])
@@ -3419,12 +3472,15 @@ public class ApiOperationReferenceTests
     {
         foreach (var body in new[] { "absent", "valid", "invalid" })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["operation"] = JsonNode.Parse("""{"responses":{"200":{"description":""}}}"""),
                 ["paths"] = JsonNode.Parse("""
                     {"/target":{"get":{"operationId":"Target","responses":{"200":{"description":"",
                     "links":{"next":{"operationRef":"#/operation"}}}}}}}
-                    """) };
+                    """)
+            };
             if (body != "absent")
             {
                 document["operation"]!["requestBody"] = body == "valid"
@@ -3476,15 +3532,20 @@ public class ApiOperationReferenceTests
             {
                 foreach (var selector in new[] { "operations/Target", "/paths/~1target/get" })
                 {
-                    var document = new JsonObject { ["openapi"] = version, ["paths"] = JsonNode.Parse("""
+                    var document = new JsonObject
+                    {
+                        ["openapi"] = version,
+                        ["paths"] = JsonNode.Parse("""
                         {"/target":{"get":{"operationId":"Target","responses":{"200":{"description":"",
                         "links":{"next":{"operationRef":"#/definitions/a~1b~0c%20d","requestBody":"$response.body"}}}}}}}
-                        """), ["definitions"] = new JsonObject
+                        """),
+                        ["definitions"] = new JsonObject
                         {
                             ["a/b~c d"] = JsonNode.Parse(valid
                                 ? """{"responses":{"200":{"description":""}},"x-private":{"$ref":"https://must-not-load.test/data"}}"""
                                 : invalid.Json)
-                        } };
+                        }
+                    };
                     var authored = document["paths"]!["/target"]!["get"]!.DeepClone();
                     var calls = 0;
                     var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
@@ -3615,11 +3676,15 @@ public class ApiOperationReferenceTests
             var format = version.StartsWith("3.0", StringComparison.Ordinal) ? "OpenAPI/3.0" : "OpenAPI/3.1";
             foreach (var reference in new[] { "relative#/O", "#/O", "" })
             {
-                var document = new JsonObject { ["openapi"] = version, ["O"] = new JsonObject(),
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["O"] = new JsonObject(),
                     ["paths"] = JsonNode.Parse("""
                         {"/target":{"get":{"operationId":"Target","responses":{"200":{"description":"",
                         "links":{"next":{"operationRef":"#/O"}}}}}}}
-                        """) };
+                        """)
+                };
                 document["paths"]!["/target"]!["get"]!["responses"]!["200"]!["links"]!["next"]!["operationRef"] = reference;
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
@@ -3748,7 +3813,9 @@ public class ApiOperationReferenceTests
             {
                 await Assert.That(result.Diagnostic!.Code).IsEqualTo("dependency." + (outcome switch
                 {
-                    "missing" => "unresolved", "denied" => "denied", _ => "json"
+                    "missing" => "unresolved",
+                    "denied" => "denied",
+                    _ => "json"
                 }));
                 await Assert.That(result.Diagnostic.Path).IsEqualTo("$/paths/~1other/$ref");
                 await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
@@ -4001,13 +4068,22 @@ public class ApiOperationReferenceTests
             ("""["application/json"]""", null, "x-example", false)
         })
         {
-            var response = new JsonObject { ["description"] = "",
-                ["examples"] = new JsonObject { [key] = JsonNode.Parse("""{"$ref":"https://must-not-load.test/data","x":[null,1]}""") } };
-            var operation = new JsonObject { ["operationId"] = "Target",
-                ["responses"] = new JsonObject { ["200"] = response } };
+            var response = new JsonObject
+            {
+                ["description"] = "",
+                ["examples"] = new JsonObject { [key] = JsonNode.Parse("""{"$ref":"https://must-not-load.test/data","x":[null,1]}""") }
+            };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["responses"] = new JsonObject { ["200"] = response }
+            };
             if (local is not null) { operation["produces"] = JsonNode.Parse(local); }
-            var document = new JsonObject { ["swagger"] = "2.0",
-                ["paths"] = new JsonObject { ["/target"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["paths"] = new JsonObject { ["/target"] = new JsonObject { ["get"] = operation.DeepClone() } }
+            };
             if (root is not null) { document["produces"] = JsonNode.Parse(root); }
             foreach (var selector in new[] { "operations/Target", "/paths/~1target/get" })
             {
@@ -4039,13 +4115,22 @@ public class ApiOperationReferenceTests
             foreach (var valid in new[] { true, false, true })
             {
                 var key = valid || used ? "application/json" : "not-media";
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["responses"] = new JsonObject { ["Shared"] = new JsonObject { ["description"] = "",
-                        ["examples"] = new JsonObject { [key] = null } } },
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["responses"] = new JsonObject
+                    {
+                        ["Shared"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["examples"] = new JsonObject { [key] = null }
+                        }
+                    },
                     ["paths"] = JsonNode.Parse("""
                         {"/first":{"get":{"operationId":"Target","produces":["application/json"]}},
                         "/second":{"get":{"operationId":"Other","produces":["text/plain"]}}}
-                        """) };
+                        """)
+                };
                 if (used)
                 {
                     foreach (var path in new[] { "/first", "/second" })
@@ -4083,10 +4168,14 @@ public class ApiOperationReferenceTests
         {
             foreach (var valid in new[] { true, false, true })
             {
-                var document = new JsonObject { ["swagger"] = "2.0", ["produces"] = JsonNode.Parse("""["application/json"]"""),
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["produces"] = JsonNode.Parse("""["application/json"]"""),
                     ["paths"] = JsonNode.Parse(remotePath
                         ? """{"/target":{"$ref":"https://allowed.test/path#/P"}}"""
-                        : """{"/target":{"get":{"operationId":"Target","produces":["application/json"],"responses":{"200":{"$ref":"https://allowed.test/response#/R"}}}}}""") };
+                        : """{"/target":{"get":{"operationId":"Target","produces":["application/json"],"responses":{"200":{"$ref":"https://allowed.test/response#/R"}}}}}""")
+                };
                 var operation = JsonNode.Parse("""
                     {"operationId":"Target","produces":["application/json"],"responses":{"200":{"$ref":"response#/R"}}}
                     """)!.AsObject();
@@ -4104,8 +4193,11 @@ public class ApiOperationReferenceTests
                         calls.Add(uri);
                         var json = uri switch
                         {
-                            "https://allowed.test/path" => new JsonObject { ["P"] = new JsonObject { ["get"] = operation.DeepClone() },
-                                ["produces"] = JsonNode.Parse("""["text/plain"]""") }.ToJsonString(),
+                            "https://allowed.test/path" => new JsonObject
+                            {
+                                ["P"] = new JsonObject { ["get"] = operation.DeepClone() },
+                                ["produces"] = JsonNode.Parse("""["text/plain"]""")
+                            }.ToJsonString(),
                             "https://allowed.test/response" => """
                                 {"produces":["text/plain"],"R":{"description":"","examples":{"application/json":{"$ref":"https://must-not-load.test/value"}}}}
                                 """,
@@ -4140,10 +4232,14 @@ public class ApiOperationReferenceTests
             foreach (var selector in new[] { "operations/Target", "/paths/~1target/get" })
             {
                 var remotePath = selector == "operations/Target";
-                var document = new JsonObject { ["swagger"] = "2.0", ["produces"] = JsonNode.Parse(rootProduces),
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["produces"] = JsonNode.Parse(rootProduces),
                     ["paths"] = JsonNode.Parse(remotePath
                         ? """{"/target":{"$ref":"https://allowed.test/path#/P"}}"""
-                        : """{"/target":{"get":{"operationId":"Target","responses":{"200":{"$ref":"https://allowed.test/response#/R"}}}}}""") };
+                        : """{"/target":{"get":{"operationId":"Target","responses":{"200":{"$ref":"https://allowed.test/response#/R"}}}}}""")
+                };
                 var calls = new List<string>();
                 var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -4194,13 +4290,23 @@ public class ApiOperationReferenceTests
         {
             foreach (var empty in new[] { true, false })
             {
-                var response = new JsonObject { ["description"] = "", ["examples"] = empty
-                    ? new JsonObject() : new JsonObject { ["application/json"] = JsonNode.Parse(json) } };
-                var operation = new JsonObject { ["operationId"] = "Target",
-                    ["responses"] = new JsonObject { ["200"] = response } };
+                var response = new JsonObject
+                {
+                    ["description"] = "",
+                    ["examples"] = empty
+                    ? new JsonObject() : new JsonObject { ["application/json"] = JsonNode.Parse(json) }
+                };
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["responses"] = new JsonObject { ["200"] = response }
+                };
                 if (!empty) { operation["produces"] = JsonNode.Parse("""["application/json"]"""); }
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/target"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/target"] = new JsonObject { ["get"] = operation.DeepClone() } }
+                };
                 var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                     ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"),
@@ -4236,8 +4342,14 @@ public class ApiOperationReferenceTests
                 var path = "$/paths/~1items/get";
                 if (header)
                 {
-                    operation["responses"] = new JsonObject { ["200"] = new JsonObject { ["description"] = "",
-                        ["headers"] = new JsonObject { ["X"] = declaration } } };
+                    operation["responses"] = new JsonObject
+                    {
+                        ["200"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["headers"] = new JsonObject { ["X"] = declaration }
+                        }
+                    };
                     path += "/responses/200/headers/X/items/enum";
                 }
                 else
@@ -4246,8 +4358,11 @@ public class ApiOperationReferenceTests
                     operation["parameters"] = new JsonArray(declaration);
                     path += "/parameters/0/items/enum";
                 }
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+                };
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
                 {
                     var calls = 0;
@@ -4280,16 +4395,22 @@ public class ApiOperationReferenceTests
                 if (header && location == "path") { continue; }
                 foreach (var valid in new[] { true, false, true })
                 {
-                    var scalar = new JsonObject { ["type"] = "integer",
-                        ["enum"] = JsonNode.Parse(valid ? "[1,2]" : "[1,1.0]") };
+                    var scalar = new JsonObject
+                    {
+                        ["type"] = "integer",
+                        ["enum"] = JsonNode.Parse(valid ? "[1,2]" : "[1,1.0]")
+                    };
                     JsonObject declaration = header
                         ? new JsonObject { ["description"] = "", ["headers"] = new JsonObject { ["X"] = scalar } }
                         : scalar;
                     if (!header) { declaration["name"] = "p"; declaration["in"] = "query"; }
                     var operation = new JsonObject { ["operationId"] = "Target" };
                     var pathItem = new JsonObject { ["get"] = operation };
-                    var document = new JsonObject { ["swagger"] = "2.0",
-                        ["paths"] = new JsonObject { ["/items"] = pathItem } };
+                    var document = new JsonObject
+                    {
+                        ["swagger"] = "2.0",
+                        ["paths"] = new JsonObject { ["/items"] = pathItem }
+                    };
                     var key = header ? "responses" : "parameters";
                     var owner = location == "path" ? pathItem : operation;
                     string pointer;
@@ -4342,15 +4463,27 @@ public class ApiOperationReferenceTests
                 foreach (var count in new[] { 1, 2 })
                 {
                     var number = "1" + new string('0', length - 1);
-                    var scalar = new JsonObject { ["type"] = "string",
-                        ["enum"] = JsonNode.Parse("[" + string.Join(",", Enumerable.Repeat(number, count)) + "]") };
-                    var document = new JsonObject { ["swagger"] = "2.0",
-                        ["paths"] = JsonNode.Parse("""{"/target":{"get":{"operationId":"Target"}}}""") };
+                    var scalar = new JsonObject
+                    {
+                        ["type"] = "string",
+                        ["enum"] = JsonNode.Parse("[" + string.Join(",", Enumerable.Repeat(number, count)) + "]")
+                    };
+                    var document = new JsonObject
+                    {
+                        ["swagger"] = "2.0",
+                        ["paths"] = JsonNode.Parse("""{"/target":{"get":{"operationId":"Target"}}}""")
+                    };
                     string pointer;
                     if (header)
                     {
-                        document["responses"] = new JsonObject { ["Unused"] = new JsonObject { ["description"] = "",
-                            ["headers"] = new JsonObject { ["X~"] = scalar } } };
+                        document["responses"] = new JsonObject
+                        {
+                            ["Unused"] = new JsonObject
+                            {
+                                ["description"] = "",
+                                ["headers"] = new JsonObject { ["X~"] = scalar }
+                            }
+                        };
                         pointer = "$/responses/Unused/headers/X~0/enum";
                     }
                     else
@@ -4395,11 +4528,20 @@ public class ApiOperationReferenceTests
             var parameters = new JsonObject();
             for (var index = 0; index < count; index++)
             {
-                parameters["Unused" + index] = new JsonObject { ["name"] = "p", ["in"] = "query",
-                    ["type"] = "string", ["enum"] = values.DeepClone() };
+                parameters["Unused" + index] = new JsonObject
+                {
+                    ["name"] = "p",
+                    ["in"] = "query",
+                    ["type"] = "string",
+                    ["enum"] = values.DeepClone()
+                };
             }
-            var document = new JsonObject { ["swagger"] = "2.0", ["parameters"] = parameters,
-                ["paths"] = JsonNode.Parse("""{"/target":{"get":{"operationId":"Target"}}}""") };
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["parameters"] = parameters,
+                ["paths"] = JsonNode.Parse("""{"/target":{"get":{"operationId":"Target"}}}""")
+            };
             var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -4501,16 +4643,25 @@ public class ApiOperationReferenceTests
                 var operation = new JsonObject { ["operationId"] = "Target" };
                 if (header)
                 {
-                    operation["responses"] = new JsonObject { ["200"] = new JsonObject { ["description"] = "",
-                        ["headers"] = new JsonObject { ["X"] = declaration } } };
+                    operation["responses"] = new JsonObject
+                    {
+                        ["200"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["headers"] = new JsonObject { ["X"] = declaration }
+                        }
+                    };
                 }
                 else
                 {
                     declaration["name"] = "p"; declaration["in"] = "query"; declaration["required"] = true;
                     operation["parameters"] = new JsonArray(declaration);
                 }
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+                };
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
                 {
                     var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
@@ -4562,8 +4713,14 @@ public class ApiOperationReferenceTests
                         calls++;
                         if (uri != "https://allowed.test/r") { throw new UnauthorizedAccessException(); }
                         return ValueTask.FromResult<ReadOnlyMemory<byte>?>(System.Text.Encoding.UTF8.GetBytes(
-                            new JsonObject { ["R"] = new JsonObject { ["description"] = "",
-                                ["headers"] = new JsonObject { ["X"] = declaration.DeepClone() } } }.ToJsonString()));
+                            new JsonObject
+                            {
+                                ["R"] = new JsonObject
+                                {
+                                    ["description"] = "",
+                                    ["headers"] = new JsonObject { ["X"] = declaration.DeepClone() }
+                                }
+                            }.ToJsonString()));
                     });
                 await Assert.That(result.Status).IsEqualTo(valid
                     ? ApiOperationResolutionStatus.Selected : ApiOperationResolutionStatus.Invalid);
@@ -4584,10 +4741,23 @@ public class ApiOperationReferenceTests
     {
         foreach (var length in new[] { 255, 256, 257 })
         {
-            var document = new JsonObject { ["swagger"] = "2.0", ["paths"] = JsonNode.Parse("""
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["paths"] = JsonNode.Parse("""
                 {"/items":{"get":{"operationId":"Target"}}}
-                """), ["parameters"] = new JsonObject { ["Unused"] = new JsonObject { ["name"] = "p",
-                    ["in"] = "query", ["type"] = "integer", ["default"] = JsonNode.Parse("1" + new string('0', length - 1)) } } };
+                """),
+                ["parameters"] = new JsonObject
+                {
+                    ["Unused"] = new JsonObject
+                    {
+                        ["name"] = "p",
+                        ["in"] = "query",
+                        ["type"] = "integer",
+                        ["default"] = JsonNode.Parse("1" + new string('0', length - 1))
+                    }
+                }
+            };
             var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -4601,10 +4771,23 @@ public class ApiOperationReferenceTests
         }
         foreach (var json in new[] { "null", "\"file\"", "1", "{}", "[]" })
         {
-            var document = new JsonObject { ["swagger"] = "2.0", ["paths"] = JsonNode.Parse("""
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["paths"] = JsonNode.Parse("""
                 {"/items":{"post":{"operationId":"Target"}}}
-                """), ["parameters"] = new JsonObject { ["Unused"] = new JsonObject { ["name"] = "p",
-                    ["in"] = "formData", ["type"] = "file", ["default"] = JsonNode.Parse(json) } } };
+                """),
+                ["parameters"] = new JsonObject
+                {
+                    ["Unused"] = new JsonObject
+                    {
+                        ["name"] = "p",
+                        ["in"] = "formData",
+                        ["type"] = "file",
+                        ["default"] = JsonNode.Parse(json)
+                    }
+                }
+            };
             var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -4624,16 +4807,30 @@ public class ApiOperationReferenceTests
             {
                 foreach (var valid in new[] { true, false, true })
                 {
-                    var scalar = new JsonObject { ["type"] = "integer", ["minItems"] = valid
-                        ? JsonValue.Create(0) : JsonValue.Create(-1) };
+                    var scalar = new JsonObject
+                    {
+                        ["type"] = "integer",
+                        ["minItems"] = valid
+                        ? JsonValue.Create(0) : JsonValue.Create(-1)
+                    };
                     var declaration = header
-                        ? new JsonObject { ["description"] = "", ["headers"] = new JsonObject { ["X"] =
-                            new JsonObject { ["type"] = "array", ["items"] = scalar } } }
+                        ? new JsonObject
+                        {
+                            ["description"] = "",
+                            ["headers"] = new JsonObject
+                            {
+                                ["X"] =
+                            new JsonObject { ["type"] = "array", ["items"] = scalar }
+                            }
+                        }
                         : scalar;
                     if (!header) { declaration["name"] = "p"; declaration["in"] = "query"; }
                     var operation = new JsonObject { ["operationId"] = "Target" };
-                    var document = new JsonObject { ["swagger"] = "2.0",
-                        ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } } };
+                    var document = new JsonObject
+                    {
+                        ["swagger"] = "2.0",
+                        ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
+                    };
                     var collection = header ? "responses" : "parameters";
                     var pointer = "$/paths/~1items/get/" + collection + (header ? "/200" : "/0");
                     if (location == "reusable")
@@ -4697,8 +4894,14 @@ public class ApiOperationReferenceTests
                     string pointer;
                     if (header)
                     {
-                        operation["responses"] = new JsonObject { ["200"] = new JsonObject { ["description"] = "",
-                            ["headers"] = new JsonObject { ["X"] = scalar } } };
+                        operation["responses"] = new JsonObject
+                        {
+                            ["200"] = new JsonObject
+                            {
+                                ["description"] = "",
+                                ["headers"] = new JsonObject { ["X"] = scalar }
+                            }
+                        };
                         pointer = "$/paths/~1items/get/responses/200/headers/X/" + field;
                     }
                     else
@@ -4707,8 +4910,11 @@ public class ApiOperationReferenceTests
                         operation["parameters"] = new JsonArray(scalar);
                         pointer = "$/paths/~1items/get/parameters/0/" + field;
                     }
-                    var document = new JsonObject { ["swagger"] = "2.0",
-                        ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+                    var document = new JsonObject
+                    {
+                        ["swagger"] = "2.0",
+                        ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+                    };
                     var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
                         System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                         ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -4757,8 +4963,14 @@ public class ApiOperationReferenceTests
                     var pointer = "$/paths/~1items/get";
                     if (header)
                     {
-                        operation["responses"] = new JsonObject { ["200"] = new JsonObject { ["description"] = "",
-                            ["headers"] = new JsonObject { ["X"] = declaration } } };
+                        operation["responses"] = new JsonObject
+                        {
+                            ["200"] = new JsonObject
+                            {
+                                ["description"] = "",
+                                ["headers"] = new JsonObject { ["X"] = declaration }
+                            }
+                        };
                         pointer += "/responses/200/headers/X";
                     }
                     else
@@ -4768,8 +4980,11 @@ public class ApiOperationReferenceTests
                         operation["parameters"] = new JsonArray(declaration);
                         pointer += "/parameters/0";
                     }
-                    var document = new JsonObject { ["swagger"] = "2.0",
-                        ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } } };
+                    var document = new JsonObject
+                    {
+                        ["swagger"] = "2.0",
+                        ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
+                    };
                     foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
                     {
                         var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
@@ -4799,16 +5014,25 @@ public class ApiOperationReferenceTests
             var operation = new JsonObject { ["operationId"] = "Target" };
             if (header)
             {
-                operation["responses"] = new JsonObject { ["200"] = new JsonObject { ["description"] = "",
-                    ["headers"] = new JsonObject { ["X"] = new JsonObject { ["type"] = "array", ["items"] = scalar } } } };
+                operation["responses"] = new JsonObject
+                {
+                    ["200"] = new JsonObject
+                    {
+                        ["description"] = "",
+                        ["headers"] = new JsonObject { ["X"] = new JsonObject { ["type"] = "array", ["items"] = scalar } }
+                    }
+                };
             }
             else
             {
                 scalar["name"] = "p"; scalar["in"] = "query";
                 operation["parameters"] = new JsonArray(scalar);
             }
-            var document = new JsonObject { ["swagger"] = "2.0",
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -4964,8 +5188,12 @@ public class ApiOperationReferenceTests
     {
         foreach (var valid in new[] { true, false, true })
         {
-            var document = new JsonObject { ["swagger"] = "2.0", ["consumes"] = new JsonArray("multipart/form-data"),
-                ["paths"] = JsonNode.Parse("""{"/items/{p}":{"$ref":"https://allowed.test/paths/p#/P"}}""") };
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["consumes"] = new JsonArray("multipart/form-data"),
+                ["paths"] = JsonNode.Parse("""{"/items/{p}":{"$ref":"https://allowed.test/paths/p#/P"}}""")
+            };
             var calls = new List<string>();
             var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5041,8 +5269,11 @@ public class ApiOperationReferenceTests
                 var parameter = JsonNode.Parse(json);
                 var operation = new JsonObject { ["operationId"] = "Target" };
                 var pathItem = new JsonObject { ["get"] = operation };
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/items"] = pathItem } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/items"] = pathItem }
+                };
                 var expectedPath = "$/paths/~1items/get/parameters/0" + suffix;
                 if (location == "path")
                 {
@@ -5092,9 +5323,14 @@ public class ApiOperationReferenceTests
                 foreach (var collection in new[] { "csv", "ssv", "tsv", "pipes", "multi" })
                 {
                     if (collection == "multi" && location is not ("query" or "formData")) { continue; }
-                    var parameter = new JsonObject { ["name"] = "p", ["in"] = location,
-                        ["required"] = location == "path", ["description"] = "",
-                        ["x-private"] = new JsonObject { ["$ref"] = "https://must-not-load.test/private" } };
+                    var parameter = new JsonObject
+                    {
+                        ["name"] = "p",
+                        ["in"] = location,
+                        ["required"] = location == "path",
+                        ["description"] = "",
+                        ["x-private"] = new JsonObject { ["$ref"] = "https://must-not-load.test/private" }
+                    };
                     if (location == "body")
                     {
                         parameter["schema"] = new JsonObject { ["$ref"] = "https://must-not-load.test/schema" };
@@ -5105,16 +5341,31 @@ public class ApiOperationReferenceTests
                         parameter["format"] = "vendor-format";
                         parameter["collectionFormat"] = collection;
                         if (location is "query" or "formData") { parameter["allowEmptyValue"] = false; }
-                        if (type == "array") { parameter["items"] = new JsonObject { ["type"] = "array",
-                            ["items"] = new JsonObject { ["type"] = "string" } }; }
-                        parameter["x-examples"] = new JsonObject { ["non-native"] =
-                            new JsonObject { ["$ref"] = "https://must-not-load.test/example" } };
+                        if (type == "array")
+                        {
+                            parameter["items"] = new JsonObject
+                            {
+                                ["type"] = "array",
+                                ["items"] = new JsonObject { ["type"] = "string" }
+                            };
+                        }
+                        parameter["x-examples"] = new JsonObject
+                        {
+                            ["non-native"] =
+                            new JsonObject { ["$ref"] = "https://must-not-load.test/example" }
+                        };
                     }
                     var operation = new JsonObject { ["operationId"] = "Target", ["parameters"] = new JsonArray(parameter) };
-                    var document = new JsonObject { ["swagger"] = "2.0",
+                    var document = new JsonObject
+                    {
+                        ["swagger"] = "2.0",
                         ["consumes"] = new JsonArray("multipart/form-data"),
-                        ["paths"] = new JsonObject { [location == "path" ? "/items/{p}" : "/items"] =
-                            new JsonObject { ["post"] = operation.DeepClone() } } };
+                        ["paths"] = new JsonObject
+                        {
+                            [location == "path" ? "/items/{p}" : "/items"] =
+                            new JsonObject { ["post"] = operation.DeepClone() }
+                        }
+                    };
                     var calls = 0;
                     var result = await ApiOperationDocumentResolver.ResolveAsync("Swagger/2.0", "application/json",
                         System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5199,10 +5450,20 @@ public class ApiOperationReferenceTests
         })
         {
             var operation = new JsonObject { ["operationId"] = "Target", ["parameters"] = JsonNode.Parse(operationParameters) };
-            var document = new JsonObject { ["swagger"] = "2.0", ["consumes"] = new JsonArray("multipart/form-data"),
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["consumes"] = new JsonArray("multipart/form-data"),
                 ["Q"] = JsonNode.Parse("""{"name":"p","in":"query","type":"string"}"""),
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject {
-                    ["parameters"] = JsonNode.Parse(pathParameters), ["post"] = operation.DeepClone() } } };
+                ["paths"] = new JsonObject
+                {
+                    ["/items"] = new JsonObject
+                    {
+                        ["parameters"] = JsonNode.Parse(pathParameters),
+                        ["post"] = operation.DeepClone()
+                    }
+                }
+            };
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/post" })
             {
                 var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
@@ -5238,11 +5499,17 @@ public class ApiOperationReferenceTests
                 (null, """["APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8"]""", true)
             })
             {
-                var operation = new JsonObject { ["operationId"] = "Target",
-                    ["parameters"] = new JsonArray(new JsonObject { ["name"] = "p", ["in"] = "formData", ["type"] = type }) };
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["parameters"] = new JsonArray(new JsonObject { ["name"] = "p", ["in"] = "formData", ["type"] = type })
+                };
                 if (operationConsumes is not null) { operation["consumes"] = JsonNode.Parse(operationConsumes); }
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } }
+                };
                 if (rootConsumes is not null) { document["consumes"] = JsonNode.Parse(rootConsumes); }
                 var result = ApiOperationDocumentResolver.Resolve("Swagger/2.0", "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5274,10 +5541,15 @@ public class ApiOperationReferenceTests
         })
         {
             var operation = new JsonObject { ["operationId"] = "Other", ["parameters"] = JsonNode.Parse(operationParameters) };
-            var document = new JsonObject { ["swagger"] = "2.0",
-                ["paths"] = new JsonObject {
+            var document = new JsonObject
+            {
+                ["swagger"] = "2.0",
+                ["paths"] = new JsonObject
+                {
                     ["/target"] = JsonNode.Parse("""{"get":{"operationId":"Target"}}"""),
-                    ["/items/{p}/{p}"] = new JsonObject { ["parameters"] = JsonNode.Parse(pathParameters), ["get"] = operation.DeepClone() } } };
+                    ["/items/{p}/{p}"] = new JsonObject { ["parameters"] = JsonNode.Parse(pathParameters), ["get"] = operation.DeepClone() }
+                }
+            };
             foreach (var selector in new[] { "operations/Target", "/paths/~1target/get", "/paths/~1items~1%7Bp%7D~1%7Bp%7D/get" })
             {
                 var local = selector == "/paths/~1target/get";
@@ -5331,11 +5603,17 @@ public class ApiOperationReferenceTests
             {
                 var header = JsonNode.Parse(json);
                 var response = new JsonObject { ["description"] = "", ["headers"] = new JsonObject { ["Content-Type"] = header } };
-                var operation = new JsonObject { ["operationId"] = "Target",
-                    ["responses"] = new JsonObject { ["200"] = response.DeepClone() } };
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["responses"] = new JsonObject { ["200"] = response.DeepClone() }
+                };
                 var pathItem = new JsonObject { ["get"] = operation.DeepClone() };
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/items"] = pathItem.DeepClone() } };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/items"] = pathItem.DeepClone() }
+                };
                 var expectedPath = "$/paths/~1items/get/responses/200/headers/Content-Type" + suffix;
                 if (location == "unused-response")
                 {
@@ -5390,20 +5668,45 @@ public class ApiOperationReferenceTests
         {
             foreach (var collection in new[] { "csv", "ssv", "tsv", "pipes" })
             {
-                var header = new JsonObject { ["type"] = type, ["description"] = "",
-                    ["format"] = "vendor-format", ["collectionFormat"] = collection,
-                    ["x-private"] = new JsonObject { ["$ref"] = "https://must-not-load.test/private" } };
+                var header = new JsonObject
+                {
+                    ["type"] = type,
+                    ["description"] = "",
+                    ["format"] = "vendor-format",
+                    ["collectionFormat"] = collection,
+                    ["x-private"] = new JsonObject { ["$ref"] = "https://must-not-load.test/private" }
+                };
                 if (type == "array")
                 {
-                    header["items"] = new JsonObject { ["type"] = "array", ["collectionFormat"] = collection,
-                        ["items"] = new JsonObject { ["type"] = "integer", ["format"] = "",
-                            ["x-private"] = new JsonObject { ["$ref"] = "https://must-not-load.test/item" } } };
+                    header["items"] = new JsonObject
+                    {
+                        ["type"] = "array",
+                        ["collectionFormat"] = collection,
+                        ["items"] = new JsonObject
+                        {
+                            ["type"] = "integer",
+                            ["format"] = "",
+                            ["x-private"] = new JsonObject { ["$ref"] = "https://must-not-load.test/item" }
+                        }
+                    };
                 }
-                var operation = new JsonObject { ["operationId"] = "Target",
-                    ["responses"] = new JsonObject { ["200"] = new JsonObject { ["description"] = "",
-                        ["headers"] = new JsonObject { ["Content-Type"] = header } } } };
-                var document = new JsonObject { ["swagger"] = "2.0",
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["responses"] = new JsonObject
+                    {
+                        ["200"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["headers"] = new JsonObject { ["Content-Type"] = header }
+                        }
+                    }
+                };
+                var document = new JsonObject
+                {
+                    ["swagger"] = "2.0",
+                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+                };
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
                 {
                     var calls = 0;
@@ -5463,13 +5766,34 @@ public class ApiOperationReferenceTests
             foreach (var contentType in new[] { "text/plain", "image/*, */*",
                 "text/plain; note=\"a,\\\"b\", image/png" })
             {
-                var operation = new JsonObject { ["operationId"] = "Target", ["requestBody"] = new JsonObject {
-                    ["content"] = new JsonObject { ["application/x-www-form-urlencoded"] = new JsonObject {
-                        ["encoding"] = new JsonObject { ["p"] = new JsonObject { ["style"] = style,
-                            ["contentType"] = contentType, ["headers"] = false,
-                            ["x-opaque"] = new JsonObject { ["$ref"] = "https://not-acquired.test/encoding" } } } } } } };
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } } };
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["requestBody"] = new JsonObject
+                    {
+                        ["content"] = new JsonObject
+                        {
+                            ["application/x-www-form-urlencoded"] = new JsonObject
+                            {
+                                ["encoding"] = new JsonObject
+                                {
+                                    ["p"] = new JsonObject
+                                    {
+                                        ["style"] = style,
+                                        ["contentType"] = contentType,
+                                        ["headers"] = false,
+                                        ["x-opaque"] = new JsonObject { ["$ref"] = "https://not-acquired.test/encoding" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } }
+                };
                 var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                     ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -5483,10 +5807,15 @@ public class ApiOperationReferenceTests
             {
                 var encoding = new JsonObject { ["contentType"] = null };
                 encoding[field] = field == "style" ? JsonValue.Create("form") : JsonValue.Create(false);
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""") };
-                document["paths"]!["/items"]!["post"]!["requestBody"] = new JsonObject {
-                    ["content"] = new JsonObject { [media] = new JsonObject { ["encoding"] = new JsonObject { ["p"] = encoding } } } };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""")
+                };
+                document["paths"]!["/items"]!["post"]!["requestBody"] = new JsonObject
+                {
+                    ["content"] = new JsonObject { [media] = new JsonObject { ["encoding"] = new JsonObject { ["p"] = encoding } } }
+                };
                 var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                     ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -5510,8 +5839,11 @@ public class ApiOperationReferenceTests
     {
         foreach (var valid in new[] { true, false, true })
         {
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target","requestBody":{"$ref":"https://allowed.test/bodies/b#/B"}}}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target","requestBody":{"$ref":"https://allowed.test/bodies/b#/B"}}}}""")
+            };
             var calls = new List<string>();
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5570,13 +5902,16 @@ public class ApiOperationReferenceTests
             ("""{"H":{"$ref":"#/H"}}""", ApiOperationResolutionStatus.Indeterminate, "dependency.cycle")
         })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
                     {"/items":{"get":{"operationId":"Target"}},
                      "/parent":{"post":{"operationId":"Parent","requestBody":{"content":{"multipart/form-data":{
                      "encoding":{"p":{"headers":{"X":{"$ref":"https://allowed.test/h#/H"}}}}}}},
                      "callbacks":{"event":{"{$request.query.url}":{"post":{"operationId":"Child"}}}}}}}
-                    """) };
+                    """)
+            };
             foreach (var selector in new[] { "operations/Target", "operations/Missing", "operations/Child",
                 "/paths/~1parent/post", "/paths/~1parent/post/callbacks/event/%7B$request.query.url%7D/post", "/paths/~1items/get" })
             {
@@ -5611,11 +5946,14 @@ public class ApiOperationReferenceTests
     {
         foreach (var depth in new[] { 63, 64, 65 })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
                     {"/items":{"post":{"operationId":"Target","requestBody":{"content":{"multipart/form-data":{
                     "encoding":{"p":{"headers":{"X":{"$ref":"#/H0"}}}}}}}}}}
-                    """) };
+                    """)
+            };
             for (var index = 0; index < depth; index++)
             {
                 document["H" + index] = index == depth - 1
@@ -5670,11 +6008,22 @@ public class ApiOperationReferenceTests
         {
             foreach (var location in new[] { "inline", "component", "retrieved" })
             {
-                var body = new JsonObject { ["content"] = new JsonObject { [media] = new JsonObject {
-                    ["schema"] = JsonNode.Parse("""{"type":"object","properties":{"p":{}}}"""),
-                    ["encoding"] = new JsonObject { ["p"] = JsonNode.Parse(json) } } } };
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""") };
+                var body = new JsonObject
+                {
+                    ["content"] = new JsonObject
+                    {
+                        [media] = new JsonObject
+                        {
+                            ["schema"] = JsonNode.Parse("""{"type":"object","properties":{"p":{}}}"""),
+                            ["encoding"] = new JsonObject { ["p"] = JsonNode.Parse(json) }
+                        }
+                    }
+                };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""")
+                };
                 var pointer = "$/paths/~1items/post/requestBody";
                 if (location == "component")
                 {
@@ -5721,21 +6070,37 @@ public class ApiOperationReferenceTests
             var multipart = media.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase);
             var serialized = media == "application/x-www-form-urlencoded" ||
                 format == "OpenAPI/3.1" && media.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase);
-            var encoding = new JsonObject {
+            var encoding = new JsonObject
+            {
                 ["contentType"] = serialized && format == "OpenAPI/3.1" ? null : "text/plain; note=\"a,b\", image/*",
                 ["style"] = serialized ? JsonValue.Create("form") : JsonValue.Create(77),
                 ["explode"] = serialized ? JsonValue.Create(false) : null,
                 ["allowReserved"] = serialized ? JsonValue.Create(true) : JsonValue.Create("ignored"),
                 ["headers"] = multipart ? JsonNode.Parse("""{"Content-Type":null,"content-TYPE":{"$ref":"https://must-not-load.test/h"}}""")
                     : JsonNode.Parse("""{"X":{"$ref":"https://must-not-load.test/h"}}"""),
-                ["x-private"] = JsonNode.Parse("""{"style":null}""") };
+                ["x-private"] = JsonNode.Parse("""{"style":null}""")
+            };
             if (media == "application/json") { encoding["contentType"] = null; }
-            var operation = new JsonObject { ["operationId"] = "Target", ["requestBody"] = new JsonObject {
-                ["content"] = new JsonObject { [media] = new JsonObject {
-                    ["schema"] = JsonNode.Parse("""{"type":"object","properties":{"p":{}}}"""),
-                    ["encoding"] = new JsonObject { ["p"] = encoding } } } } };
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } } };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["requestBody"] = new JsonObject
+                {
+                    ["content"] = new JsonObject
+                    {
+                        [media] = new JsonObject
+                        {
+                            ["schema"] = JsonNode.Parse("""{"type":"object","properties":{"p":{}}}"""),
+                            ["encoding"] = new JsonObject { ["p"] = encoding }
+                        }
+                    }
+                }
+            };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5745,11 +6110,14 @@ public class ApiOperationReferenceTests
             await Assert.That(JsonNode.DeepEquals(operation, JsonNode.Parse(result.Operation.GetRawText()))).IsTrue();
             await Assert.That(calls).IsEqualTo(0);
         }
-        var responseOnly = new JsonObject { ["openapi"] = version,
+        var responseOnly = new JsonObject
+        {
+            ["openapi"] = version,
             ["paths"] = JsonNode.Parse("""
                 {"/items":{"get":{"operationId":"Target","responses":{"200":{"description":"","content":{
                 "multipart/form-data":{"encoding":{"p":null}}}}}}}}
-                """) };
+                """)
+        };
         var responseResult = ApiOperationDocumentResolver.Resolve(format, "application/json",
             System.Text.Encoding.UTF8.GetBytes(responseOnly.ToJsonString()),
             ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -5770,11 +6138,21 @@ public class ApiOperationReferenceTests
                 var encoding = new JsonObject { ["contentType"] = "text/plain" };
                 encoding[field] = field == "style" ? valid ? JsonValue.Create("form") : JsonValue.Create("simple")
                     : valid ? JsonValue.Create(false) : null;
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""") };
-                document["paths"]!["/items"]!["post"]!["requestBody"] = new JsonObject {
-                    ["content"] = new JsonObject { ["multipart/form-data"] = new JsonObject {
-                        ["encoding"] = new JsonObject { ["p"] = encoding } } } };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""")
+                };
+                document["paths"]!["/items"]!["post"]!["requestBody"] = new JsonObject
+                {
+                    ["content"] = new JsonObject
+                    {
+                        ["multipart/form-data"] = new JsonObject
+                        {
+                            ["encoding"] = new JsonObject { ["p"] = encoding }
+                        }
+                    }
+                };
                 var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                     ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -5799,12 +6177,15 @@ public class ApiOperationReferenceTests
     {
         foreach (var valid in new[] { true, false, true })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
                     {"/items/{id}":{"parameters":[{"name":"id","in":"path","required":true,"schema":{}}],
                     "post":{"operationId":"Parent","callbacks":{"event":{"{$request.query.url}":{
                     "post":{"operationId":"Child"}}}}}}}
-                    """) };
+                    """)
+            };
             if (!valid) { document["paths"]!["/items/{id}"]!["parameters"] = new JsonArray(); }
             foreach (var selector in new[] { "operations/Child",
                 "/paths/~1items~1%7Bid%7D/post/callbacks/event/%7B$request.query.url%7D/post" })
@@ -5840,12 +6221,15 @@ public class ApiOperationReferenceTests
     {
         foreach (var conflicting in new[] { false, true, false })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""{"/items/{id}/again/{id}":{"$ref":"#/P"}}"""),
                 ["P"] = JsonNode.Parse("""
                     {"parameters":[{"name":"id","in":"path","required":true,"schema":{}}],
                     "get":{"operationId":"Target","parameters":[]}}
-                    """) };
+                    """)
+            };
             if (conflicting) { document["paths"]!["/items/{id}/again/{id}"]!["parameters"] = new JsonArray(); }
             var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5880,8 +6264,13 @@ public class ApiOperationReferenceTests
                 foreach (var name in new[] { "id", "part" })
                 {
                     if (placement == "missing" && name == "part") { continue; }
-                    var parameter = new JsonObject { ["name"] = placement == "case" && name == "part" ? "Part" : name,
-                        ["in"] = "path", ["required"] = true, ["schema"] = new JsonObject() };
+                    var parameter = new JsonObject
+                    {
+                        ["name"] = placement == "case" && name == "part" ? "Part" : name,
+                        ["in"] = "path",
+                        ["required"] = true,
+                        ["schema"] = new JsonObject()
+                    };
                     var value = referenced ? new JsonObject { ["$ref"] = "#/P_" + name } : parameter.DeepClone();
                     var pathLevel = placement is "path" or "override" || placement == "split" && name == "id";
                     (pathLevel ? pathParameters : operationParameters).Add(value);
@@ -5892,13 +6281,27 @@ public class ApiOperationReferenceTests
                     operationParameters.Add(JsonNode.Parse("""{"name":"other","in":"path","required":true,"schema":{}}"""));
                 }
                 var operation = new JsonObject { ["operationId"] = "Target", ["parameters"] = operationParameters };
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items/{id}/{part}"] = new JsonObject {
-                        ["parameters"] = pathParameters, ["get"] = operation.DeepClone() } } };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject
+                    {
+                        ["/items/{id}/{part}"] = new JsonObject
+                        {
+                            ["parameters"] = pathParameters,
+                            ["get"] = operation.DeepClone()
+                        }
+                    }
+                };
                 foreach (var name in new[] { "id", "part" })
                 {
-                    document["P_" + name] = new JsonObject { ["name"] = placement == "case" && name == "part" ? "Part" : name,
-                        ["in"] = "path", ["required"] = true, ["schema"] = new JsonObject() };
+                    document["P_" + name] = new JsonObject
+                    {
+                        ["name"] = placement == "case" && name == "part" ? "Part" : name,
+                        ["in"] = "path",
+                        ["required"] = true,
+                        ["schema"] = new JsonObject()
+                    };
                 }
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items~1%7Bid%7D~1%7Bpart%7D/get" })
                 {
@@ -5929,8 +6332,11 @@ public class ApiOperationReferenceTests
     {
         foreach (var valid in new[] { true, false, true })
         {
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = JsonNode.Parse("""{"/items/{id}":{"$ref":"https://allowed.test/path#/P"}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/items/{id}":{"$ref":"https://allowed.test/path#/P"}}""")
+            };
             var calls = new List<string>();
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -5975,12 +6381,15 @@ public class ApiOperationReferenceTests
     [Arguments("OpenAPI/3.1", "3.1.1")]
     public async Task OpenApiPathParameterCorrespondenceChecksEveryReachedMethodButPreservesPointerAndEmptyPathLocality(string format, string version)
     {
-        var document = new JsonObject { ["openapi"] = version,
+        var document = new JsonObject
+        {
+            ["openapi"] = version,
             ["paths"] = JsonNode.Parse("""
                 {"/empty/{id}":{},"/items/{id}":{
                 "get":{"operationId":"Target","parameters":[{"name":"id","in":"path","required":true,"schema":{}}]},
                 "post":{"operationId":"Other","parameters":[{"name":"id","in":"query","schema":{}}]}}}
-                """) };
+                """)
+        };
         foreach (var selector in new[] { "operations/Target", "operations/Missing",
             "/paths/~1items~1%7Bid%7D/get", "/paths/~1items~1%7Bid%7D/post" })
         {
@@ -6014,9 +6423,12 @@ public class ApiOperationReferenceTests
             {
                 var item = JsonNode.Parse("""{"summary":"","description":"","post":{"operationId":"Target"}}""")!;
                 if (!valid) { item["description"] = false; }
-                var document = new JsonObject { ["openapi"] = "3.1.1",
+                var document = new JsonObject
+                {
+                    ["openapi"] = "3.1.1",
                     ["components"] = JsonNode.Parse("""{"pathItems":{"Unused":{"summary":"","description":"","$ref":"https://must-not-load.test/item"}}}"""),
-                    ["webhooks"] = new JsonObject() };
+                    ["webhooks"] = new JsonObject()
+                };
                 if (location == "webhook") { document["webhooks"]!["event"] = item; }
                 else { document["components"]!["pathItems"]!["Selected"] = item; }
                 foreach (var selector in new[] { "operations/Target",
@@ -6068,9 +6480,15 @@ public class ApiOperationReferenceTests
                 if (location == "component" && format != "OpenAPI/3.1") { continue; }
                 var pathItem = JsonNode.Parse("""{"get":{"operationId":"Target"}}""")!;
                 pathItem[field] = JsonNode.Parse(json);
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items"] = location == "path" ? pathItem.DeepClone()
-                        : JsonNode.Parse("""{"get":{"operationId":"Target"}}""") } };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject
+                    {
+                        ["/items"] = location == "path" ? pathItem.DeepClone()
+                        : JsonNode.Parse("""{"get":{"operationId":"Target"}}""")
+                    }
+                };
                 var member = field.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
                 var expectedPath = "$/paths/~1items/" + member;
                 if (location == "retrieved")
@@ -6119,9 +6537,15 @@ public class ApiOperationReferenceTests
                 "{$request.query.url}":{"summary":"","description":"","post":{"operationId":"Child"}}}}}}
                 """)!;
             if (!valid) { parent["summary"] = false; }
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/parent"] = parent,
-                    ["/items"] = JsonNode.Parse("""{"get":{"operationId":"Target","x-private":{"summary":null}}}""") } };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject
+                {
+                    ["/parent"] = parent,
+                    ["/items"] = JsonNode.Parse("""{"get":{"operationId":"Target","x-private":{"summary":null}}}""")
+                }
+            };
             foreach (var selector in new[] { "operations/Child", "/paths/~1parent/get",
                 "/paths/~1parent/get/callbacks/event/%7B$request.query.url%7D/post", "/paths/~1items/get" })
             {
@@ -6158,8 +6582,11 @@ public class ApiOperationReferenceTests
         {
             var callbackItem = JsonNode.Parse("""{"summary":"","description":"","post":{"operationId":"Child"}}""")!;
             if (!valid) { callbackItem["description"] = null; }
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = JsonNode.Parse("""{"/parent":{"get":{"operationId":"Parent","callbacks":{}}}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/parent":{"get":{"operationId":"Parent","callbacks":{}}}}""")
+            };
             document["paths"]!["/parent"]!["get"]!["callbacks"]!["event"] =
                 new JsonObject { ["{$request.query.url}"] = callbackItem.DeepClone() };
             foreach (var selector in new[] { "operations/Child",
@@ -6179,9 +6606,12 @@ public class ApiOperationReferenceTests
                 }
             }
         }
-        var referencedDocument = new JsonObject { ["openapi"] = version,
+        var referencedDocument = new JsonObject
+        {
+            ["openapi"] = version,
             ["paths"] = JsonNode.Parse("""{"/items":{"summary":"","description":"","$ref":"#/P"}}"""),
-            ["P"] = JsonNode.Parse("""{"get":{"operationId":"Target"}}""") };
+            ["P"] = JsonNode.Parse("""{"get":{"operationId":"Target"}}""")
+        };
         var referencedResult = ApiOperationDocumentResolver.Resolve(format, "application/json",
             System.Text.Encoding.UTF8.GetBytes(referencedDocument.ToJsonString()),
             ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -6202,8 +6632,11 @@ public class ApiOperationReferenceTests
                 pathItem["$ref"] = "https://must-not-load.test/path";
                 pathItem["parameters"] = JsonNode.Parse("""[{"$ref":"https://must-not-load.test/parameter"}]""");
             }
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = pathItem } };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = pathItem }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6228,8 +6661,11 @@ public class ApiOperationReferenceTests
     {
         foreach (var valid in new[] { true, false, true })
         {
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = JsonNode.Parse("""{"/items":{"$ref":"https://allowed.test/paths/p.json#/Item"}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/items":{"$ref":"https://allowed.test/paths/p.json#/Item"}}""")
+            };
             var calls = new List<string>();
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6300,12 +6736,15 @@ public class ApiOperationReferenceTests
                     "/paths/~1parent/get", "/paths/~1parent/get/callbacks/event/%7B$request.query.url%7D/post", "/paths/~1items/get" })
                 {
                     var local = selector == "/paths/~1items/get";
-                    var document = new JsonObject { ["openapi"] = version,
+                    var document = new JsonObject
+                    {
+                        ["openapi"] = version,
                         ["paths"] = JsonNode.Parse("""
                             {"/items":{"get":{"operationId":"Target"}},
                              "/parent":{"get":{"operationId":"Parent",
                              "callbacks":{"event":{"{$request.query.url}":{"post":{"operationId":"Child"}}}}}}}
-                            """) };
+                            """)
+                    };
                     var owner = location == "operation" ? document["paths"]!["/parent"]!["get"]! : document["paths"]!["/parent"]!;
                     owner["parameters"] = JsonNode.Parse("""[{"$ref":"https://allowed.test/parameter#/P"}]""");
                     var calls = 0;
@@ -6339,8 +6778,11 @@ public class ApiOperationReferenceTests
     {
         foreach (var depth in new[] { 63, 64, 65 })
         {
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","parameters":[{"$ref":"#/P0"}]}}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","parameters":[{"$ref":"#/P0"}]}}}""")
+            };
             for (var index = 0; index < depth; index++)
             {
                 document["P" + index] = index == depth - 1
@@ -6362,9 +6804,12 @@ public class ApiOperationReferenceTests
         {
             foreach (var duplicate in new[] { false, true, false })
             {
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}"""),
-                    ["P"] = JsonNode.Parse("""{"name":"p","in":"query","schema":{}}""") };
+                    ["P"] = JsonNode.Parse("""{"name":"p","in":"query","schema":{}}""")
+                };
                 var owner = location == "operation" ? document["paths"]!["/items"]!["get"]! : document["paths"]!["/items"]!;
                 owner["parameters"] = duplicate
                     ? JsonNode.Parse("""[{"$ref":"#/P"},{"name":"p","in":"query","schema":{}}]""")
@@ -6396,10 +6841,19 @@ public class ApiOperationReferenceTests
     {
         foreach (var name in new[] { "Accept", "accept", "Content-Type", "CONTENT-TYPE", "Authorization", "authorization" })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","parameters":[{"$ref":"#/P"},{"$ref":"#/P"}]}}}"""),
-                ["P"] = new JsonObject { ["in"] = "header", ["name"] = name, ["schema"] = null, ["required"] = null,
-                    ["examples"] = JsonNode.Parse("""{"e":{"$ref":"https://must-not-load.test/e"}}""") } };
+                ["P"] = new JsonObject
+                {
+                    ["in"] = "header",
+                    ["name"] = name,
+                    ["schema"] = null,
+                    ["required"] = null,
+                    ["examples"] = JsonNode.Parse("""{"e":{"$ref":"https://must-not-load.test/e"}}""")
+                }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6409,11 +6863,14 @@ public class ApiOperationReferenceTests
             await Assert.That(calls).IsEqualTo(0);
             await Assert.That(result.Operation.GetProperty("parameters").GetArrayLength()).IsEqualTo(2);
         }
-        var siblingDocument = new JsonObject { ["openapi"] = version,
+        var siblingDocument = new JsonObject
+        {
+            ["openapi"] = version,
             ["paths"] = JsonNode.Parse("""
                 {"/items":{"get":{"operationId":"Target","parameters":[{"$ref":"#/P","summary":null,"in":"invalid"}]}}}
                 """),
-            ["P"] = JsonNode.Parse("""{"name":"p","in":"query","schema":{}}""") };
+            ["P"] = JsonNode.Parse("""{"name":"p","in":"query","schema":{}}""")
+        };
         var siblingResult = ApiOperationDocumentResolver.Resolve(format, "application/json",
             System.Text.Encoding.UTF8.GetBytes(siblingDocument.ToJsonString()),
             ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -6475,8 +6932,11 @@ public class ApiOperationReferenceTests
             foreach (var (json, suffix, code) in invalid)
             {
                 var parameter = JsonNode.Parse(json);
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+                };
                 var path = "$/paths/~1items/get/parameters/0";
                 if (location == "component")
                 {
@@ -6516,8 +6976,11 @@ public class ApiOperationReferenceTests
         {
             foreach (var json in new[] { "null", "{}", """[{"name":"p","in":"query","schema":{}},{"name":"p","in":"query","schema":{}}]""" })
             {
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+                };
                 var owner = location == "operation" ? document["paths"]!["/items"]!["get"]! : document["paths"]!["/items"]!;
                 owner["parameters"] = JsonNode.Parse(json);
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
@@ -6549,22 +7012,42 @@ public class ApiOperationReferenceTests
         {
             foreach (var style in styles)
             {
-                var parameter = new JsonObject { ["name"] = "p", ["in"] = location,
-                    ["style"] = style, ["schema"] = new JsonObject(), ["required"] = location == "path",
-                    ["explode"] = false, ["example"] = null, ["x-private"] = JsonNode.Parse("""{"name":null}""") };
-                var operation = new JsonObject { ["operationId"] = "Target",
+                var parameter = new JsonObject
+                {
+                    ["name"] = "p",
+                    ["in"] = location,
+                    ["style"] = style,
+                    ["schema"] = new JsonObject(),
+                    ["required"] = location == "path",
+                    ["explode"] = false,
+                    ["example"] = null,
+                    ["x-private"] = JsonNode.Parse("""{"name":null}""")
+                };
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
                     ["parameters"] = new JsonArray(parameter.DeepClone(),
                         JsonNode.Parse("""{"name":"P","in":"query","content":{"text/plain":{}}}"""),
-                        JsonNode.Parse("""{"name":"p","in":"cookie","content":{"text/plain":{}}}""")) };
+                        JsonNode.Parse("""{"name":"p","in":"cookie","content":{"text/plain":{}}}"""))
+                };
                 if (location == "cookie") { ((JsonArray)operation["parameters"]!).RemoveAt(2); }
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items/{p}"] = new JsonObject { ["get"] = operation.DeepClone(),
-                        ["parameters"] = new JsonArray(parameter.DeepClone()) } },
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject
+                    {
+                        ["/items/{p}"] = new JsonObject
+                        {
+                            ["get"] = operation.DeepClone(),
+                            ["parameters"] = new JsonArray(parameter.DeepClone())
+                        }
+                    },
                     ["components"] = JsonNode.Parse("""
                     {"parameters":{"Ignored":{"in":"header","name":"content-TYPE","schema":null,
                     "examples":{"e":{"$ref":"https://must-not-load.test/example"}},"required":null},
                     "Unused":{"$ref":"https://must-not-load.test/unused"}}}
-                    """) };
+                    """)
+                };
                 if (location != "path")
                 {
                     document["paths"]!["/items/{p}"]!["parameters"]!.AsArray().Add(
@@ -6583,8 +7066,11 @@ public class ApiOperationReferenceTests
                 }
             }
         }
-        var booleanDocument = new JsonObject { ["openapi"] = version,
-            ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","parameters":[{"name":"","in":"query","schema":false}]}}}""") };
+        var booleanDocument = new JsonObject
+        {
+            ["openapi"] = version,
+            ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","parameters":[{"name":"","in":"query","schema":false}]}}}""")
+        };
         var booleanResult = ApiOperationDocumentResolver.Resolve(format, "application/json",
             System.Text.Encoding.UTF8.GetBytes(booleanDocument.ToJsonString()),
             ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -6628,8 +7114,11 @@ public class ApiOperationReferenceTests
             foreach (var (json, suffix, code) in invalid)
             {
                 var body = JsonNode.Parse(json);
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""") };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target"}}}""")
+                };
                 var path = "$/paths/~1items/post/requestBody";
                 if (location == "component")
                 {
@@ -6679,8 +7168,11 @@ public class ApiOperationReferenceTests
                     ? JsonNode.Parse("""{"description":"","required":false,"content":{"*/*":{"example":null}},"x-private":{"required":null}}""")
                     : JsonNode.Parse("""{"$ref":"https://must-not-load.test/body","required":null}""");
                 var operation = new JsonObject { ["operationId"] = "Target", ["requestBody"] = body };
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { [method] = operation.DeepClone() } } };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { [method] = operation.DeepClone() } }
+                };
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/" + method })
                 {
                     var calls = 0;
@@ -6712,9 +7204,12 @@ public class ApiOperationReferenceTests
     {
         foreach (var valid in new[] { true, false, true })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""{"/items":{"$ref":"https://allowed.test/paths/p.json#/Item"}}"""),
-                ["components"] = JsonNode.Parse("""{"requestBodies":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""") };
+                ["components"] = JsonNode.Parse("""{"requestBodies":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""")
+            };
             var calls = new List<string>();
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6776,12 +7271,15 @@ public class ApiOperationReferenceTests
                 "/paths/~1parent/post", "/paths/~1parent/post/callbacks/event/%7B$request.query.url%7D/post", "/paths/~1items/get" })
             {
                 var local = selector == "/paths/~1items/get";
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target"}},
                          "/parent":{"post":{"operationId":"Parent","requestBody":{"$ref":"https://allowed.test/body#/B"},
                          "callbacks":{"event":{"{$request.query.url}":{"post":{"operationId":"Child"}}}}}}}
-                        """) };
+                        """)
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6812,8 +7310,11 @@ public class ApiOperationReferenceTests
     {
         foreach (var depth in new[] { 63, 64, 65 })
         {
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target","requestBody":{"$ref":"#/B0"}}}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = JsonNode.Parse("""{"/items":{"post":{"operationId":"Target","requestBody":{"$ref":"#/B0"}}}}""")
+            };
             for (var index = 0; index < depth; index++)
             {
                 document["B" + index] = index == depth - 1
@@ -6851,9 +7352,12 @@ public class ApiOperationReferenceTests
         for (var index = 0; index < bodies.Length; index++)
         {
             var operation = new JsonObject { ["operationId"] = "Target", ["requestBody"] = JsonNode.Parse(bodies[index]) };
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["post"] = operation.DeepClone() } },
-                ["B"] = JsonNode.Parse("""{"content":{}}""") };
+                ["B"] = JsonNode.Parse("""{"content":{}}""")
+            };
             var invalid = format == "OpenAPI/3.1" && index == 2 || format == "OpenAPI/3.0" && index == 3;
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/post" })
             {
@@ -6879,9 +7383,12 @@ public class ApiOperationReferenceTests
     {
         foreach (var method in new[] { "get", "post" })
         {
-            var document = new JsonObject { ["openapi"] = "3.0.4",
+            var document = new JsonObject
+            {
+                ["openapi"] = "3.0.4",
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { [method] = JsonNode.Parse("""{"$ref":"#/O"}""") } },
-                ["O"] = JsonNode.Parse("""{"operationId":"Target","requestBody":{"$ref":"https://must-not-load.test/body"}}""") };
+                ["O"] = JsonNode.Parse("""{"operationId":"Target","requestBody":{"$ref":"https://must-not-load.test/body"}}""")
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync("OpenAPI/3.0", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6919,11 +7426,14 @@ public class ApiOperationReferenceTests
         {
             foreach (var valid in new[] { true, false, true })
             {
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target","responses":{"200":{"$ref":"https://allowed.test/responses/ok.json#/Ok"}}}}}
                         """),
-                    ["components"] = JsonNode.Parse("""{"headers":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""") };
+                    ["components"] = JsonNode.Parse("""{"headers":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""")
+                };
                 var calls = new List<string>();
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -6985,13 +7495,16 @@ public class ApiOperationReferenceTests
                 "/paths/~1parent/get", "/paths/~1parent/get/callbacks/event/%7B$request.query.url%7D/post", "/paths/~1items/get" })
             {
                 var local = selector == "/paths/~1items/get";
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target"}},
                          "/parent":{"get":{"operationId":"Parent","responses":{"200":{"description":"",
                          "headers":{"X":{"$ref":"https://allowed.test/header#/H"}}}},
                          "callbacks":{"event":{"{$request.query.url}":{"post":{"operationId":"Child"}}}}}}}
-                        """) };
+                        """)
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7022,10 +7535,13 @@ public class ApiOperationReferenceTests
     {
         foreach (var depth in new[] { 63, 64, 65 })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
                     {"/items":{"get":{"operationId":"Target","responses":{"200":{"description":"","headers":{"X":{"$ref":"#/H0"}}}}}}}
-                    """) };
+                    """)
+            };
             for (var index = 0; index < depth; index++)
             {
                 document["H" + index] = index == depth - 1
@@ -7101,8 +7617,11 @@ public class ApiOperationReferenceTests
             {
                 var header = JsonNode.Parse(json);
                 var response = new JsonObject { ["description"] = "", ["headers"] = new JsonObject { ["X~"] = header?.DeepClone() } };
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+                };
                 var path = "$/paths/~1items/get/responses/200/headers/X~0";
                 if (location == "component")
                 {
@@ -7117,8 +7636,10 @@ public class ApiOperationReferenceTests
                 else
                 {
                     document["paths"]!["/items"]!["get"]!["responses"] = new JsonObject
-                    { ["200"] = location == "inline" ? response.DeepClone()
-                        : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""") };
+                    {
+                        ["200"] = location == "inline" ? response.DeepClone()
+                        : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""")
+                    };
                     if (location == "remote-response") { path = "$/Ok/headers/X~0"; }
                 }
                 foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
@@ -7163,12 +7684,26 @@ public class ApiOperationReferenceTests
         {
             foreach (var valid in new[] { true, false, true })
             {
-                var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                    { ["200"] = new JsonObject { ["description"] = "", ["headers"] = new JsonObject
-                    { ["X-Test"] = valid ? JsonNode.Parse(json) : new JsonObject(), ["cOnTeNt-TyPe"] = null } } } };
-                var document = new JsonObject { ["openapi"] = version, ["H"] = JsonNode.Parse("""{"schema":{}}"""),
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["responses"] = new JsonObject
+                    {
+                        ["200"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["headers"] = new JsonObject
+                            { ["X-Test"] = valid ? JsonNode.Parse(json) : new JsonObject(), ["cOnTeNt-TyPe"] = null }
+                        }
+                    }
+                };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["H"] = JsonNode.Parse("""{"schema":{}}"""),
                     ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } },
-                    ["components"] = new JsonObject { ["headers"] = new JsonObject { ["H"] = JsonNode.Parse(json) } } };
+                    ["components"] = new JsonObject { ["headers"] = new JsonObject { ["H"] = JsonNode.Parse(json) } }
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7200,10 +7735,13 @@ public class ApiOperationReferenceTests
         {
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
             {
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target","responses":{"200":{"$ref":"https://allowed.test/responses/ok.json#/Ok"}}}}}
-                        """) };
+                        """)
+                };
                 var calls = new List<string>();
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7261,11 +7799,14 @@ public class ApiOperationReferenceTests
         {
             foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
             {
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target","responses":{"200":{"description":"",
                         "links":{"L":{"$ref":"https://allowed.test/link#/L"}}}}}}}
-                        """) };
+                        """)
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7292,11 +7833,14 @@ public class ApiOperationReferenceTests
     {
         foreach (var depth in new[] { 63, 64, 65 })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
                     {"/items":{"get":{"operationId":"Target","responses":{"200":{"description":"","links":{"L":{"$ref":"#/L0"}}}}}}}
                     """),
-                ["components"] = JsonNode.Parse("""{"links":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""") };
+                ["components"] = JsonNode.Parse("""{"links":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""")
+            };
             for (var index = 0; index < depth; index++)
             {
                 document["L" + index] = index == depth - 1
@@ -7329,13 +7873,16 @@ public class ApiOperationReferenceTests
     [Arguments("OpenAPI/3.1", "3.1.1")]
     public async Task OpenApiLinkReferencesFollowCallbackAncestorsAndRetainPointerLocality(string format, string version)
     {
-        var document = new JsonObject { ["openapi"] = version,
+        var document = new JsonObject
+        {
+            ["openapi"] = version,
             ["paths"] = JsonNode.Parse("""
                 {"/target":{"get":{"operationId":"Target"}},
                  "/parent":{"get":{"operationId":"Parent","responses":{"200":{"description":"",
                  "links":{"L":{"$ref":"https://allowed.test/link#/L"}}}},
                  "callbacks":{"event":{"{$request.query.url}":{"post":{"operationId":"Child"}}}}}}}
-                """) };
+                """)
+        };
         foreach (var valid in new[] { true, false, true })
         {
             foreach (var selector in new[] { "operations/Child",
@@ -7379,10 +7926,25 @@ public class ApiOperationReferenceTests
     {
         foreach (var name in new[] { "", "bad/~", "with space", "\u00e9" })
         {
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = new JsonObject
-                { ["operationId"] = "Target", ["responses"] = new JsonObject { ["200"] = new JsonObject
-                { ["description"] = "", ["links"] = new JsonObject { [name] = new JsonObject { ["operationId"] = "Target" } } } } } } } };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject
+                {
+                    ["/items"] = new JsonObject
+                    {
+                        ["get"] = new JsonObject
+                        {
+                            ["operationId"] = "Target",
+                            ["responses"] = new JsonObject
+                            {
+                                ["200"] = new JsonObject
+                                { ["description"] = "", ["links"] = new JsonObject { [name] = new JsonObject { ["operationId"] = "Target" } } }
+                            }
+                        }
+                    }
+                }
+            };
             var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -7415,11 +7977,27 @@ public class ApiOperationReferenceTests
             ("""{"url":""}""", true, "")
         })
         {
-            var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                { ["200"] = new JsonObject { ["description"] = "", ["links"] = new JsonObject { ["L"] = new JsonObject
-                { ["operationId"] = "Target", ["server"] = JsonNode.Parse(json) } } } } };
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["responses"] = new JsonObject
+                {
+                    ["200"] = new JsonObject
+                    {
+                        ["description"] = "",
+                        ["links"] = new JsonObject
+                        {
+                            ["L"] = new JsonObject
+                            { ["operationId"] = "Target", ["server"] = JsonNode.Parse(json) }
+                        }
+                    }
+                }
+            };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7457,8 +8035,11 @@ public class ApiOperationReferenceTests
                 ["200"] = new JsonObject { ["description"] = "", ["links"] = new JsonObject { ["next"] = link } }
             }
         };
-        var document = new JsonObject { ["openapi"] = "3.0.4",
-            ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } } };
+        var document = new JsonObject
+        {
+            ["openapi"] = "3.0.4",
+            ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
+        };
         foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
         {
             var calls = new List<string>();
@@ -7508,8 +8089,11 @@ public class ApiOperationReferenceTests
             {
                 var link = JsonNode.Parse(json);
                 var response = new JsonObject { ["description"] = "", ["links"] = new JsonObject { ["L"] = link?.DeepClone() } };
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+                };
                 var path = "$/paths/~1items/get/responses/200/links/L";
                 if (location == "component")
                 {
@@ -7524,8 +8108,10 @@ public class ApiOperationReferenceTests
                 else
                 {
                     document["paths"]!["/items"]!["get"]!["responses"] = new JsonObject
-                    { ["200"] = location == "inline" ? response.DeepClone()
-                        : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""") };
+                    {
+                        ["200"] = location == "inline" ? response.DeepClone()
+                        : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""")
+                    };
                     if (location == "remote-response") { path = "$/Ok/links/L"; }
                 }
                 foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
@@ -7567,12 +8153,26 @@ public class ApiOperationReferenceTests
         {
             foreach (var valid in new[] { true, false, true })
             {
-                var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                    { ["200"] = new JsonObject { ["description"] = "", ["links"] = new JsonObject
-                    { ["L"] = valid ? JsonNode.Parse(json) : JsonNode.Parse("""{"operationId":null}""") } } } };
-                var document = new JsonObject { ["openapi"] = version, ["L"] = JsonNode.Parse("""{"operationId":"Target"}"""),
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["responses"] = new JsonObject
+                    {
+                        ["200"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["links"] = new JsonObject
+                            { ["L"] = valid ? JsonNode.Parse(json) : JsonNode.Parse("""{"operationId":null}""") }
+                        }
+                    }
+                };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["L"] = JsonNode.Parse("""{"operationId":"Target"}"""),
                     ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } },
-                    ["components"] = new JsonObject { ["links"] = new JsonObject { ["L"] = JsonNode.Parse(json) } } };
+                    ["components"] = new JsonObject { ["links"] = new JsonObject { ["L"] = JsonNode.Parse(json) } }
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7611,10 +8211,16 @@ public class ApiOperationReferenceTests
             {
                 foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
                 {
-                    var response = new JsonObject { ["description"] = "",
-                        ["content"] = new JsonObject { [key] = new JsonObject() } };
-                    var document = new JsonObject { ["openapi"] = version,
-                        ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+                    var response = new JsonObject
+                    {
+                        ["description"] = "",
+                        ["content"] = new JsonObject { [key] = new JsonObject() }
+                    };
+                    var document = new JsonObject
+                    {
+                        ["openapi"] = version,
+                        ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+                    };
                     var path = "$/paths/~1items/get/responses/200";
                     if (location == "unused")
                     {
@@ -7624,8 +8230,10 @@ public class ApiOperationReferenceTests
                     else
                     {
                         document["paths"]!["/items"]!["get"]!["responses"] = new JsonObject
-                        { ["200"] = location == "inline" ? response.DeepClone()
-                            : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""") };
+                        {
+                            ["200"] = location == "inline" ? response.DeepClone()
+                            : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""")
+                        };
                         if (location == "remote") { path = "$/Ok"; }
                     }
                     var calls = 0;
@@ -7665,10 +8273,17 @@ public class ApiOperationReferenceTests
                 content[key] = new JsonObject();
             }
             if (!valid) { content["*/json"] = new JsonObject(); }
-            var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                { ["200"] = new JsonObject { ["description"] = "", ["content"] = content } } };
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["responses"] = new JsonObject
+                { ["200"] = new JsonObject { ["description"] = "", ["content"] = content } }
+            };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7698,10 +8313,13 @@ public class ApiOperationReferenceTests
         {
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
             {
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target","responses":{"200":{"$ref":"https://allowed.test/responses/ok.json#/Ok"}}}}}
-                        """) };
+                        """)
+                };
                 var response = """
                     {"Ok":{"description":"","content":{"application/json":{"examples":{
                     "first":{"$ref":"../examples/first.json#/E"},"again":{"$ref":"../examples/first.json#/E"}}}}}}
@@ -7760,11 +8378,14 @@ public class ApiOperationReferenceTests
         {
             foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
             {
-                var document = new JsonObject { ["openapi"] = version,
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
                     ["paths"] = JsonNode.Parse("""
                         {"/items":{"get":{"operationId":"Target","responses":{"200":{"description":"","content":{
                         "application/json":{"examples":{"e":{"$ref":"https://allowed.test/example#/E"}}}}}}}}}
-                        """) };
+                        """)
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -7791,12 +8412,15 @@ public class ApiOperationReferenceTests
     {
         foreach (var depth in new[] { 63, 64, 65 })
         {
-            var document = new JsonObject { ["openapi"] = version,
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
                 ["paths"] = JsonNode.Parse("""
                     {"/items":{"get":{"operationId":"Target","responses":{"200":{"description":"","content":{
                     "application/json":{"examples":{"e":{"$ref":"#/E0"}}}}}}}}}
                     """),
-                ["components"] = JsonNode.Parse("""{"examples":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""") };
+                ["components"] = JsonNode.Parse("""{"examples":{"Unused":{"$ref":"https://must-not-load.test/unused"}}}""")
+            };
             for (var index = 0; index < depth; index++)
             {
                 document["E" + index] = index == depth - 1
@@ -7830,13 +8454,16 @@ public class ApiOperationReferenceTests
     [Arguments("OpenAPI/3.1", "3.1.1")]
     public async Task OpenApiExampleReferencesFollowCallbackAncestorsAndRetainPointerLocality(string format, string version)
     {
-        var document = new JsonObject { ["openapi"] = version,
+        var document = new JsonObject
+        {
+            ["openapi"] = version,
             ["paths"] = JsonNode.Parse("""
                 {"/target":{"get":{"operationId":"Target"}},
                  "/parent":{"get":{"operationId":"Parent","responses":{"200":{"description":"","content":{
                  "application/json":{"examples":{"e":{"$ref":"https://allowed.test/example#/E"}}}}}},
                  "callbacks":{"event":{"{$request.query.url}":{"post":{"operationId":"Child"}}}}}}}
-                """) };
+                """)
+        };
         foreach (var valid in new[] { true, false, true })
         {
             foreach (var selector in new[] { "operations/Child",
@@ -7900,11 +8527,23 @@ public class ApiOperationReferenceTests
                 foreach (var selector in new[] { "operations/Target", "operations/Missing", "/paths/~1items/get" })
                 {
                     var example = JsonNode.Parse(json);
-                    var response = new JsonObject { ["description"] = "", ["content"] = new JsonObject
-                        { ["application/json"] = new JsonObject { ["examples"] = new JsonObject
-                        { ["e/~"] = example?.DeepClone() } } } };
-                    var document = new JsonObject { ["openapi"] = version,
-                        ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+                    var response = new JsonObject
+                    {
+                        ["description"] = "",
+                        ["content"] = new JsonObject
+                        {
+                            ["application/json"] = new JsonObject
+                            {
+                                ["examples"] = new JsonObject
+                                { ["e/~"] = example?.DeepClone() }
+                            }
+                        }
+                    };
+                    var document = new JsonObject
+                    {
+                        ["openapi"] = version,
+                        ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+                    };
                     var path = "$/paths/~1items/get/responses/200";
                     if (location == "component")
                     {
@@ -7921,8 +8560,10 @@ public class ApiOperationReferenceTests
                         else
                         {
                             document["paths"]!["/items"]!["get"]!["responses"] = new JsonObject
-                            { ["200"] = location == "inline" ? response.DeepClone()
-                                : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""") };
+                            {
+                                ["200"] = location == "inline" ? response.DeepClone()
+                                : JsonNode.Parse("""{"$ref":"https://allowed.test/response#/Ok"}""")
+                            };
                             if (location == "remote-response") { path = "$/Ok"; }
                         }
                         path += "/content/application~1json/examples/e~1~0";
@@ -7968,12 +8609,26 @@ public class ApiOperationReferenceTests
             foreach (var valid in new[] { true, false, true })
             {
                 var example = valid ? JsonNode.Parse(json) : JsonNode.Parse("""{"value":null,"externalValue":""}""");
-                var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                    { ["200"] = new JsonObject { ["description"] = "", ["content"] = new JsonObject
-                    { ["application/json"] = new JsonObject { ["examples"] = new JsonObject { ["e"] = example } } } } } };
-                var document = new JsonObject { ["openapi"] = version, ["Example"] = new JsonObject(),
+                var operation = new JsonObject
+                {
+                    ["operationId"] = "Target",
+                    ["responses"] = new JsonObject
+                    {
+                        ["200"] = new JsonObject
+                        {
+                            ["description"] = "",
+                            ["content"] = new JsonObject
+                            { ["application/json"] = new JsonObject { ["examples"] = new JsonObject { ["e"] = example } } }
+                        }
+                    }
+                };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["Example"] = new JsonObject(),
                     ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } },
-                    ["components"] = new JsonObject { ["examples"] = new JsonObject { ["E"] = JsonNode.Parse(json) } } };
+                    ["components"] = new JsonObject { ["examples"] = new JsonObject { ["E"] = JsonNode.Parse(json) } }
+                };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                     System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -8019,10 +8674,26 @@ public class ApiOperationReferenceTests
             {
                 var document = new JsonObject
                 {
-                    ["openapi"] = version, ["paths"] = new JsonObject { ["/items"] = new JsonObject
-                    { ["get"] = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                    { ["200"] = new JsonObject { ["description"] = "", ["content"] = new JsonObject
-                    { ["application/json"] = JsonNode.Parse(json) } } } } } }
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject
+                    {
+                        ["/items"] = new JsonObject
+                        {
+                            ["get"] = new JsonObject
+                            {
+                                ["operationId"] = "Target",
+                                ["responses"] = new JsonObject
+                                {
+                                    ["200"] = new JsonObject
+                                    {
+                                        ["description"] = "",
+                                        ["content"] = new JsonObject
+                                        { ["application/json"] = JsonNode.Parse(json) }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
@@ -8052,11 +8723,24 @@ public class ApiOperationReferenceTests
         if (format == "OpenAPI/3.1") { declarations.Add("""{"schema":false}"""); declarations.Add("""{"schema":true}"""); }
         foreach (var json in declarations)
         {
-            var operation = new JsonObject { ["operationId"] = "Target", ["responses"] = new JsonObject
-                { ["200"] = new JsonObject { ["description"] = "", ["content"] = new JsonObject
-                { ["application/json"] = JsonNode.Parse(json), ["*/*"] = new JsonObject() } } } };
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["responses"] = new JsonObject
+                {
+                    ["200"] = new JsonObject
+                    {
+                        ["description"] = "",
+                        ["content"] = new JsonObject
+                        { ["application/json"] = JsonNode.Parse(json), ["*/*"] = new JsonObject() }
+                    }
+                }
+            };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+            };
             var calls = 0;
             var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -8075,8 +8759,12 @@ public class ApiOperationReferenceTests
         {
             foreach (var valid in new[] { true, false, true })
             {
-                var response = new JsonObject { ["description"] = "", ["content"] = new JsonObject
-                    { ["application/json"] = new JsonObject { ["examples"] = valid ? new JsonObject() : JsonValue.Create(false) } } };
+                var response = new JsonObject
+                {
+                    ["description"] = "",
+                    ["content"] = new JsonObject
+                    { ["application/json"] = new JsonObject { ["examples"] = valid ? new JsonObject() : JsonValue.Create(false) } }
+                };
                 var document = JsonNode.Parse("""
                     {"openapi":"3.1.1","paths":{"/items":{"get":{"operationId":"Target"}}}}
                     """)!;
@@ -8269,7 +8957,8 @@ public class ApiOperationReferenceTests
         chain["R" + links] = new JsonObject { ["description"] = "end" };
         var document = new JsonObject
         {
-            ["openapi"] = "3.1.1", ["chain"] = chain,
+            ["openapi"] = "3.1.1",
+            ["chain"] = chain,
             ["components"] = JsonNode.Parse("""{"responses":{"Unused":{"$ref":"https://not-acquired.test"}}}"""),
             ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","responses":{"200":{"$ref":"#/chain/R1"}}}}}""")
         };
@@ -8300,9 +8989,18 @@ public class ApiOperationReferenceTests
             foreach (var valid in new[] { true, false, true })
             {
                 var target = JsonNode.Parse("""{"get":{"operationId":"Target","responses":{"200":{"description":""}}}}""")!;
-                var other = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Other",
-                    ["responses"] = new JsonObject { ["200"] = new JsonObject
-                        { ["description"] = valid ? JsonValue.Create("") : JsonValue.Create(false) } } } };
+                var other = new JsonObject
+                {
+                    ["get"] = new JsonObject
+                    {
+                        ["operationId"] = "Other",
+                        ["responses"] = new JsonObject
+                        {
+                            ["200"] = new JsonObject
+                            { ["description"] = valid ? JsonValue.Create("") : JsonValue.Create(false) }
+                        }
+                    }
+                };
                 var paths = new JsonObject();
                 if (reverse) { paths["/other"] = other; paths["/target"] = target; }
                 else { paths["/target"] = target; paths["/other"] = other; }
@@ -8342,12 +9040,18 @@ public class ApiOperationReferenceTests
                     """)!;
                 var operation = scope == "parent" ? path["get"]! :
                     path["get"]!["callbacks"]!["event"]!["{$request.query.url}"]!["post"]!;
-                operation["responses"] = new JsonObject { ["200"] = new JsonObject
-                    { ["description"] = valid ? JsonValue.Create("") : JsonValue.Create(false) } };
+                operation["responses"] = new JsonObject
+                {
+                    ["200"] = new JsonObject
+                    { ["description"] = valid ? JsonValue.Create("") : JsonValue.Create(false) }
+                };
                 var suffix = (scope == "parent" ? "/get" : "/get/callbacks/event/{$request.query.url}/post") +
                     "/responses/200/description";
-                var document = new JsonObject { ["openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items"] = path.DeepClone() } };
+                var document = new JsonObject
+                {
+                    ["openapi"] = version,
+                    ["paths"] = new JsonObject { ["/items"] = path.DeepClone() }
+                };
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/get/callbacks/event/%7B$request.query.url%7D/post" })
                 {
                     var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
@@ -8437,8 +9141,14 @@ public class ApiOperationReferenceTests
                 var document = new JsonObject
                 {
                     [format == "Swagger/2.0" ? "swagger" : "openapi"] = version,
-                    ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = new JsonObject
-                        { ["operationId"] = "Target", ["responses"] = JsonNode.Parse(json) } } }
+                    ["paths"] = new JsonObject
+                    {
+                        ["/items"] = new JsonObject
+                        {
+                            ["get"] = new JsonObject
+                            { ["operationId"] = "Target", ["responses"] = JsonNode.Parse(json) }
+                        }
+                    }
                 };
                 var calls = 0;
                 var result = await ApiOperationDocumentResolver.ResolveAsync(format, "application/json",
@@ -8569,7 +9279,8 @@ public class ApiOperationReferenceTests
             {
                 var document = new JsonObject
                 {
-                    ["swagger"] = "2.0", [field] = text,
+                    ["swagger"] = "2.0",
+                    [field] = text,
                     ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}},"/remote":{"$ref":"https://allowed.test/path"}}""")
                 };
                 var calls = 0;
@@ -8603,7 +9314,9 @@ public class ApiOperationReferenceTests
             {
                 var document = new JsonObject
                 {
-                    ["swagger"] = "2.0", ["host"] = host, ["basePath"] = basePath,
+                    ["swagger"] = "2.0",
+                    ["host"] = host,
+                    ["basePath"] = basePath,
                     ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
                 };
                 foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
@@ -8671,7 +9384,9 @@ public class ApiOperationReferenceTests
             var operation = JsonNode.Parse("""{"operationId":"Target","x-host":false,"x-basePath":null}""")!;
             var document = new JsonObject
             {
-                ["swagger"] = "2.0", ["host"] = host, ["basePath"] = basePath,
+                ["swagger"] = "2.0",
+                ["host"] = host,
+                ["basePath"] = basePath,
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } },
                 ["x-private"] = JsonNode.Parse("""{"host":"https://not-acquired.test/{host}","basePath":false}""")
             };
@@ -8691,8 +9406,13 @@ public class ApiOperationReferenceTests
         }
         foreach (var version in new[] { "3.0.4", "3.1.1" })
         {
-            var document = new JsonObject { ["openapi"] = version, ["host"] = false, ["basePath"] = 1,
-                ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""") };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["host"] = false,
+                ["basePath"] = 1,
+                ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
+            };
             var result = ApiOperationDocumentResolver.Resolve("OpenAPI/" + version[..3], "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Target"));
@@ -8708,7 +9428,8 @@ public class ApiOperationReferenceTests
         {
             var document = new JsonObject
             {
-                ["swagger"] = "2.0", ["host"] = valid ? "example.test:443" : "https://example.test",
+                ["swagger"] = "2.0",
+                ["host"] = valid ? "example.test:443" : "https://example.test",
                 ["basePath"] = "/api",
                 ["paths"] = JsonNode.Parse("""{"/items":{"$ref":"https://allowed.test/path#/item"}}""")
             };
@@ -8918,8 +9639,11 @@ public class ApiOperationReferenceTests
         {
             path["get"]!["callbacks"]!["event"]!["{$request.query.url}"]!["servers"]![0]!["variables"]!["host"]!["default"] =
                 valid ? "example.test" : "bad host";
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = path.DeepClone() } };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = path.DeepClone() }
+            };
             foreach (var selector in new[] { "operations/Child", "/paths/~1items/get/callbacks/event/%7B$request.query.url%7D/post" })
             {
                 var result = ApiOperationDocumentResolver.Resolve(format, "application/json",
@@ -8995,7 +9719,7 @@ public class ApiOperationReferenceTests
                     await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
                     await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.server_url");
                     await Assert.That(result.Diagnostic.Path).IsEqualTo((scope switch
-                        { "root" => "$", "path" => "$/paths/~1items", _ => "$/paths/~1items/get" }) + "/servers/0/url");
+                    { "root" => "$", "path" => "$/paths/~1items", _ => "$/paths/~1items/get" }) + "/servers/0/url");
                     await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                     await Assert.That(calls).IsEqualTo(0);
                 }
@@ -9020,10 +9744,17 @@ public class ApiOperationReferenceTests
             ("/", """{"Unused":{"default":"not a valid URL value"}}""")
         })
         {
-            var operation = new JsonObject { ["operationId"] = "Target", ["servers"] = new JsonArray(
-                new JsonObject { ["url"] = url, ["variables"] = JsonNode.Parse(variables) }) };
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } } };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["servers"] = new JsonArray(
+                new JsonObject { ["url"] = url, ["variables"] = JsonNode.Parse(variables) })
+            };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
+            };
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
             {
                 var calls = 0;
@@ -9047,8 +9778,11 @@ public class ApiOperationReferenceTests
         var document = new JsonObject
         {
             ["openapi"] = "3.1.1",
-            ["servers"] = new JsonArray(new JsonObject { ["url"] = "/{part}{part}",
-                ["variables"] = new JsonObject { ["part"] = new JsonObject { ["default"] = new string('a', (length - 1) / 2) } } }),
+            ["servers"] = new JsonArray(new JsonObject
+            {
+                ["url"] = "/{part}{part}",
+                ["variables"] = new JsonObject { ["part"] = new JsonObject { ["default"] = new string('a', (length - 1) / 2) } }
+            }),
             ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target"}}}""")
         };
         if (length % 2 == 0) { document["servers"]![0]!["url"] = "/{part}{part}a"; }
@@ -9080,8 +9814,11 @@ public class ApiOperationReferenceTests
             var callbackPath = parent["callbacks"]!["event"]!["{$request.query.url}"]!;
             var affected = scope switch { "path" => path, "parent" => parent, "callbackPath" => callbackPath, _ => callbackPath["post"]! };
             affected["servers"] = JsonNode.Parse("""[{"url":"/","variables":{"name":{"default":false}}}]""");
-            var document = new JsonObject { ["openapi"] = version,
-                ["paths"] = new JsonObject { ["/items"] = path.DeepClone() } };
+            var document = new JsonObject
+            {
+                ["openapi"] = version,
+                ["paths"] = new JsonObject { ["/items"] = path.DeepClone() }
+            };
             var suffix = (scope switch
             {
                 "path" => "",
@@ -9222,7 +9959,7 @@ public class ApiOperationReferenceTests
                     await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
                     await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.servers");
                     await Assert.That(result.Diagnostic.Path).IsEqualTo((scope switch
-                        { "root" => "$", "path" => "$/paths/~1items", _ => "$/paths/~1items/get" }) + "/servers" + suffix);
+                    { "root" => "$", "path" => "$/paths/~1items", _ => "$/paths/~1items/get" }) + "/servers" + suffix);
                     await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                     await Assert.That(calls).IsEqualTo(0);
                 }
@@ -9246,7 +9983,8 @@ public class ApiOperationReferenceTests
             var operation = new JsonObject { ["operationId"] = "Target", ["servers"] = JsonNode.Parse(array) };
             var document = new JsonObject
             {
-                ["openapi"] = version, ["servers"] = servers.DeepClone(),
+                ["openapi"] = version,
+                ["servers"] = servers.DeepClone(),
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["servers"] = servers.DeepClone(), ["get"] = operation } }
             };
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
@@ -9291,8 +10029,11 @@ public class ApiOperationReferenceTests
         {
             var affected = ancestor ? operation : operation["callbacks"]!["event"]!["{$request.query.url}"]!["post"]!;
             affected["externalDocs"]!["url"] = "#invalid%GG";
-            var document = new JsonObject { ["openapi"] = "3.1.1",
-                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } } };
+            var document = new JsonObject
+            {
+                ["openapi"] = "3.1.1",
+                ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
+            };
             var local = ApiOperationDocumentResolver.Resolve("OpenAPI/3.1", "application/json",
                 System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
                 ApiOperationReference.Parse("/apigroups/g/apis/a#/paths/~1items/get/callbacks/event/%7B$request.query.url%7D/post"));
@@ -9380,7 +10121,7 @@ public class ApiOperationReferenceTests
                     await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
                     await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.external_docs_uri");
                     await Assert.That(result.Diagnostic.Path).IsEqualTo((position switch
-                        { "root" => "$", "tag" => "$/tags/0", _ => "$/paths/~1items/get" }) + "/externalDocs/url");
+                    { "root" => "$", "tag" => "$/tags/0", _ => "$/paths/~1items/get" }) + "/externalDocs/url");
                     await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
                     await Assert.That(calls).IsEqualTo(0);
                 }
@@ -9433,19 +10174,36 @@ public class ApiOperationReferenceTests
         foreach (var uri in new[] { "", "#", "#part/one?two", "../docs#part", "//docs.test/path#part",
             "/docs?q=a%20b#part%2Fone", "https://docs.test:443/a%2fb?q=x#part", "urn:example:docs", "#%C3%A9" })
         {
-            var operation = new JsonObject { ["operationId"] = "Target",
-                ["externalDocs"] = new JsonObject { ["url"] = uri, ["x-private"] = new JsonObject { ["url"] = "bad path" } } };
+            var operation = new JsonObject
+            {
+                ["operationId"] = "Target",
+                ["externalDocs"] = new JsonObject { ["url"] = uri, ["x-private"] = new JsonObject { ["url"] = "bad path" } }
+            };
             var document = new JsonObject
             {
                 ["openapi"] = version,
-                ["components"] = new JsonObject { ["securitySchemes"] = new JsonObject
+                ["components"] = new JsonObject
                 {
-                    ["Ref"] = new JsonObject { ["$ref"] = uri },
-                    ["Discovery"] = new JsonObject { ["type"] = "openIdConnect", ["openIdConnectUrl"] = uri },
-                    ["OAuth"] = new JsonObject { ["type"] = "oauth2", ["flows"] = new JsonObject
-                        { ["authorizationCode"] = new JsonObject { ["authorizationUrl"] = uri, ["tokenUrl"] = uri,
-                            ["refreshUrl"] = uri, ["scopes"] = new JsonObject() } } }
-                } },
+                    ["securitySchemes"] = new JsonObject
+                    {
+                        ["Ref"] = new JsonObject { ["$ref"] = uri },
+                        ["Discovery"] = new JsonObject { ["type"] = "openIdConnect", ["openIdConnectUrl"] = uri },
+                        ["OAuth"] = new JsonObject
+                        {
+                            ["type"] = "oauth2",
+                            ["flows"] = new JsonObject
+                            {
+                                ["authorizationCode"] = new JsonObject
+                                {
+                                    ["authorizationUrl"] = uri,
+                                    ["tokenUrl"] = uri,
+                                    ["refreshUrl"] = uri,
+                                    ["scopes"] = new JsonObject()
+                                }
+                            }
+                        }
+                    }
+                },
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
             };
             var calls = 0;
@@ -9608,7 +10366,8 @@ public class ApiOperationReferenceTests
         }
         var document = new JsonObject
         {
-            ["openapi"] = "3.1.1", ["components"] = new JsonObject { ["securitySchemes"] = schemes },
+            ["openapi"] = "3.1.1",
+            ["components"] = new JsonObject { ["securitySchemes"] = schemes },
             ["paths"] = JsonNode.Parse("""{"/items":{"get":{"operationId":"Target","security":[{"S0":[]}]}}}""")
         };
         var result = ApiOperationDocumentResolver.Resolve("OpenAPI/3.1", "application/json",
@@ -9797,8 +10556,11 @@ public class ApiOperationReferenceTests
             var document = new JsonObject
             {
                 ["openapi"] = version,
-                ["components"] = new JsonObject { ["securitySchemes"] = new JsonObject
-                    { ["Unused"] = new JsonObject { ["type"] = "http", ["scheme"] = scheme } } },
+                ["components"] = new JsonObject
+                {
+                    ["securitySchemes"] = new JsonObject
+                    { ["Unused"] = new JsonObject { ["type"] = "http", ["scheme"] = scheme } }
+                },
                 ["paths"] = new JsonObject
                 {
                     ["/items"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } },
@@ -9842,8 +10604,11 @@ public class ApiOperationReferenceTests
             var document = new JsonObject
             {
                 ["openapi"] = version,
-                ["components"] = new JsonObject { ["securitySchemes"] = new JsonObject
-                    { ["Auth"] = auth } },
+                ["components"] = new JsonObject
+                {
+                    ["securitySchemes"] = new JsonObject
+                    { ["Auth"] = auth }
+                },
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
             };
             foreach (var selector in new[] { "operations/Target", "/paths/~1items/get" })
@@ -10039,7 +10804,8 @@ public class ApiOperationReferenceTests
             {
                 schemes[flow] = new JsonObject
                 {
-                    ["type"] = "oauth2", ["flow"] = flow,
+                    ["type"] = "oauth2",
+                    ["flow"] = flow,
                     ["scopes"] = JsonNode.Parse("""{"read/~":"","x-private":{"$ref":"https://not-acquired.test"}}""")
                 };
                 if (flow is "implicit" or "accessCode") { schemes[flow]!["authorizationUrl"] = "relative/auth"; }
@@ -10059,7 +10825,8 @@ public class ApiOperationReferenceTests
             {
                 var declaration = new JsonObject
                 {
-                    ["refreshUrl"] = "", ["scopes"] = JsonNode.Parse("""{"read/~":"","x-scope":"scope"}"""),
+                    ["refreshUrl"] = "",
+                    ["scopes"] = JsonNode.Parse("""{"read/~":"","x-scope":"scope"}"""),
                     ["x-private"] = new JsonObject { ["$ref"] = "https://not-acquired.test/flow-extension" }
                 };
                 if (flow is "implicit" or "authorizationCode") { declaration["authorizationUrl"] = "relative/auth"; }
@@ -10515,7 +11282,8 @@ public class ApiOperationReferenceTests
             {
                 var document = new JsonObject
                 {
-                    [versionField] = version, ["tags"] = JsonNode.Parse(json),
+                    [versionField] = version,
+                    ["tags"] = JsonNode.Parse(json),
                     ["paths"] = new JsonObject
                     {
                         ["/items"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } },
@@ -10556,7 +11324,8 @@ public class ApiOperationReferenceTests
             var operation = JsonNode.Parse("""{"operationId":"Target","tags":["undeclared","undeclared",""]}""")!;
             var document = new JsonObject
             {
-                [versionField] = version, ["tags"] = JsonNode.Parse(tags),
+                [versionField] = version,
+                ["tags"] = JsonNode.Parse(tags),
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
             };
             foreach (var hasTags in new[] { true, false })
@@ -10795,7 +11564,8 @@ public class ApiOperationReferenceTests
             operation["x-transport"] = new JsonObject { ["schemes"] = null, ["$ref"] = "https://not-acquired.test/extension" };
             var document = new JsonObject
             {
-                ["swagger"] = "2.0", ["schemes"] = new JsonArray("https"),
+                ["swagger"] = "2.0",
+                ["schemes"] = new JsonArray("https"),
                 ["consumes"] = new JsonArray("application/octet-stream"),
                 ["produces"] = new JsonArray("application/octet-stream"),
                 ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
@@ -10824,7 +11594,9 @@ public class ApiOperationReferenceTests
             var document = new JsonObject
             {
                 ["openapi"] = format == "OpenAPI/3.0" ? "3.0.4" : "3.1.1",
-                ["x-schemes"] = null, ["x-consumes"] = true, ["x-produces"] = 1,
+                ["x-schemes"] = null,
+                ["x-consumes"] = true,
+                ["x-produces"] = 1,
                 ["paths"] = new JsonObject
                 {
                     ["/items"] = new JsonObject
@@ -10909,13 +11681,15 @@ public class ApiOperationReferenceTests
     {
         var docs = new JsonObject
         {
-            ["url"] = "https://docs.test/guide%2Fsection?q=a#part", ["description"] = "",
+            ["url"] = "https://docs.test/guide%2Fsection?q=a#part",
+            ["description"] = "",
             ["x-value"] = new JsonObject { ["$ref"] = "https://not-acquired.test/extension", ["url"] = null }
         };
         var operation = new JsonObject { ["operationId"] = "Target", ["externalDocs"] = docs.DeepClone() };
         var document = new JsonObject
         {
-            [versionField] = version, ["externalDocs"] = docs.DeepClone(),
+            [versionField] = version,
+            ["externalDocs"] = docs.DeepClone(),
             ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation.DeepClone() } }
         };
         foreach (var referenced in new[] { false, true })
@@ -10961,7 +11735,8 @@ public class ApiOperationReferenceTests
             """)!;
         var document = new JsonObject
         {
-            ["openapi"] = version, ["externalDocs"] = new JsonObject { ["url"] = "/docs" },
+            ["openapi"] = version,
+            ["externalDocs"] = new JsonObject { ["url"] = "/docs" },
             ["paths"] = new JsonObject { ["/items"] = new JsonObject { ["get"] = operation } }
         };
         var reference = ApiOperationReference.Parse(
@@ -11357,7 +12132,9 @@ public class ApiOperationReferenceTests
             {
                 ["/valid"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } },
                 ["/"] = new JsonObject(),
-                ["x-null"] = null, ["x-array"] = new JsonArray(true), ["x-number"] = 1,
+                ["x-null"] = null,
+                ["x-array"] = new JsonArray(true),
+                ["x-number"] = 1,
                 ["x-reference"] = new JsonObject { ["$ref"] = "https://not-acquired.test/extension" }
             }
         };
@@ -11416,7 +12193,7 @@ public class ApiOperationReferenceTests
                     {
                         calls++;
                         if (uri != "https://approved.test/shared") { throw new UnauthorizedAccessException(); }
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """{"get":{"operationId":"Other"}}"""u8.ToArray());
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"get":{"operationId":"Other"}}"""u8.ToArray());
                     });
                 await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
                 await Assert.That(result.Diagnostic!.Code).IsEqualTo("document.operation_id_duplicate");
@@ -11662,8 +12439,11 @@ public class ApiOperationReferenceTests
     {
         var paths = new JsonObject
         {
-            ["/pets/{id}"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" },
-                ["parameters"] = JsonNode.Parse("""[{"name":"id","in":"path","required":true,"schema":{}}]""") },
+            ["/pets/{id}"] = new JsonObject
+            {
+                ["get"] = new JsonObject { ["operationId"] = "Target" },
+                ["parameters"] = JsonNode.Parse("""[{"name":"id","in":"path","required":true,"schema":{}}]""")
+            },
             ["/pets/mine"] = new JsonObject(),
             ["/pets/{id}/owners"] = new JsonObject(),
             ["/{entity}/me"] = new JsonObject(),
@@ -11750,8 +12530,13 @@ public class ApiOperationReferenceTests
                         : collection == "responses"
                         ? new JsonObject { ["description"] = "", ["x-private"] = new JsonObject { ["$ref"] = "https://not-acquired.test/unused" } }
                         : collection == "parameters"
-                        ? new JsonObject { ["name"] = "p", ["in"] = "query", ["type"] = "string",
-                            ["x-private"] = new JsonObject { ["$ref"] = "https://not-acquired.test/unused" } }
+                        ? new JsonObject
+                        {
+                            ["name"] = "p",
+                            ["in"] = "query",
+                            ["type"] = "string",
+                            ["x-private"] = new JsonObject { ["$ref"] = "https://not-acquired.test/unused" }
+                        }
                         : new JsonObject { ["$ref"] = "https://not-acquired.test/unused", ["opaque"] = false }
                 };
             }
@@ -11928,7 +12713,8 @@ public class ApiOperationReferenceTests
             {
                 var document = new JsonObject
                 {
-                    ["openapi"] = version, ["components"] = components?.DeepClone(),
+                    ["openapi"] = version,
+                    ["components"] = components?.DeepClone(),
                     ["paths"] = new JsonObject
                     {
                         ["/x"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } },
@@ -11973,7 +12759,8 @@ public class ApiOperationReferenceTests
         }
         var document = new JsonObject
         {
-            ["openapi"] = version, ["components"] = components,
+            ["openapi"] = version,
+            ["components"] = components,
             ["paths"] = new JsonObject { ["/x"] = new JsonObject { ["get"] = new JsonObject { ["operationId"] = "Target" } } }
         };
         foreach (var selector in new[] { "operations/Target", "/paths/~1x/get", "operations/Missing" })
@@ -13578,7 +14365,8 @@ public class ApiOperationReferenceTests
                 var document = openRpc
                     ? new JsonObject
                     {
-                        ["openrpc"] = "1.4.0", ["info"] = JsonNode.Parse("""{"title":"Users","version":"1"}"""),
+                        ["openrpc"] = "1.4.0",
+                        ["info"] = JsonNode.Parse("""{"title":"Users","version":"1"}"""),
                         ["methods"] = new JsonArray((JsonNode)referenceObject)
                     }
                     : new JsonObject
@@ -13905,7 +14693,8 @@ public class ApiOperationReferenceTests
     {
         var type = new JsonObject
         {
-            ["type"] = kind, ["name"] = qualification == "fullname" ? "example.Current" : "Current",
+            ["type"] = kind,
+            ["name"] = qualification == "fullname" ? "example.Current" : "Current",
             ["aliases"] = new JsonArray("Old", "example.Old")
         };
         if (qualification != "inherited")
@@ -17640,7 +18429,7 @@ public class ApiOperationReferenceTests
         else
         {
             document["shapes"]!["example#Failure"] = new JsonObject
-                { ["type"] = definition == "string" ? "string" : "structure" };
+            { ["type"] = definition == "string" ? "string" : "structure" };
         }
         var result = ResolveSmithy(document.ToJsonString());
         await Assert.That(result.Status).IsEqualTo(expected);
@@ -17952,10 +18741,16 @@ public class ApiOperationReferenceTests
             ["type"] = kind,
             ["members"] = new JsonObject
             {
-                ["a"] = new JsonObject { ["target"] = "smithy.api#String",
-                    ["traits"] = new JsonObject { ["smithy.api#jsonName"] = first } },
-                ["b"] = new JsonObject { ["target"] = "smithy.api#String",
-                    ["traits"] = new JsonObject { ["smithy.api#jsonName"] = second } }
+                ["a"] = new JsonObject
+                {
+                    ["target"] = "smithy.api#String",
+                    ["traits"] = new JsonObject { ["smithy.api#jsonName"] = first }
+                },
+                ["b"] = new JsonObject
+                {
+                    ["target"] = "smithy.api#String",
+                    ["traits"] = new JsonObject { ["smithy.api#jsonName"] = second }
+                }
             }
         };
         var result = ResolveSmithy(document.ToJsonString());
@@ -18010,8 +18805,11 @@ public class ApiOperationReferenceTests
             {"plain":{"target":"example#Time"},"list":{"target":"example#Times"},"map":{"target":"example#TimeMap"},
              "union":{"target":"example#TimeChoice"},"implicit":{"target":"smithy.api#Timestamp"}}
             """);
-        document["shapes"]!["example#Time"] = new JsonObject { ["type"] = "timestamp",
-            ["traits"] = new JsonObject { ["smithy.api#timestampFormat"] = format } };
+        document["shapes"]!["example#Time"] = new JsonObject
+        {
+            ["type"] = "timestamp",
+            ["traits"] = new JsonObject { ["smithy.api#timestampFormat"] = format }
+        };
         document["shapes"]!["example#Times"] = JsonNode.Parse("""{"type":"list","member":{"target":"example#Time"}}""");
         document["shapes"]!["example#TimeMap"] = JsonNode.Parse(
             """{"type":"map","key":{"target":"smithy.api#String"},"value":{"target":"example#Time"}}""");
@@ -19010,7 +19808,9 @@ public class ApiOperationReferenceTests
         {
             document["shapes"]!["example#Event"] = new JsonObject
             {
-                ["type"] = "map", ["key"] = JsonNode.Parse("""{"target":"smithy.api#String"}"""), ["value"] = member
+                ["type"] = "map",
+                ["key"] = JsonNode.Parse("""{"target":"smithy.api#String"}"""),
+                ["value"] = member
             };
         }
         var result = ResolveSmithy(document.ToJsonString());
@@ -23209,7 +24009,9 @@ public class ApiOperationReferenceTests
     {
         var declaration = new JsonObject
         {
-            ["failWhenMissing"] = true, ["selector"] = mismatch ? "integer" : "*", ["errorMessage"] = message
+            ["failWhenMissing"] = true,
+            ["selector"] = mismatch ? "integer" : "*",
+            ["errorMessage"] = message
         };
         var document = SmithyIdRefTraitDocument(mismatch ? "example#Target" : "example#Missing", declaration.ToJsonString());
         var result = ResolveSmithy(document.ToJsonString());
@@ -28487,8 +29289,13 @@ public class ApiOperationReferenceTests
               "example#Map":{"type":"map","key":{"target":"smithy.api#String"},"value":{"target":"smithy.api#String"}}}}
             """)!;
         var rules = document["shapes"]!["example#Custom"]!["traits"]!["smithy.api#trait"]!["breakingChanges"]!.AsArray();
-        rules.Add((JsonNode)new JsonObject { ["change"] = change, ["severity"] = severity, ["path"] = rulePath,
-            ["message"] = "https://must-not-load.example/schema" });
+        rules.Add((JsonNode)new JsonObject
+        {
+            ["change"] = change,
+            ["severity"] = severity,
+            ["path"] = rulePath,
+            ["message"] = "https://must-not-load.example/schema"
+        });
         rules.Add((JsonNode)new JsonObject { ["change"] = "presence", ["message"] = "" });
         var result = await ApiOperationDocumentResolver.ResolveAsync("Smithy/2.0", "application/json",
             System.Text.Encoding.UTF8.GetBytes(document.ToJsonString()),
@@ -29721,22 +30528,29 @@ public class ApiOperationReferenceTests
         var metadata = new JsonObject { ["url"] = authoredUrl };
         var method = new JsonObject
         {
-            ["name"] = "Target", ["params"] = new JsonArray(),
+            ["name"] = "Target",
+            ["params"] = new JsonArray(),
             ["externalDocs"] = metadata.DeepClone(),
             ["tags"] = new JsonArray((JsonNode)new JsonObject
             {
-                ["name"] = "t", ["externalDocs"] = metadata.DeepClone()
+                ["name"] = "t",
+                ["externalDocs"] = metadata.DeepClone()
             })
         };
         var native = method.ToJsonString();
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject
             {
-                ["title"] = "API", ["version"] = "1", ["termsOfService"] = authoredUrl,
-                ["contact"] = metadata.DeepClone(), ["license"] = metadata.DeepClone()
+                ["title"] = "API",
+                ["version"] = "1",
+                ["termsOfService"] = authoredUrl,
+                ["contact"] = metadata.DeepClone(),
+                ["license"] = metadata.DeepClone()
             },
-            ["externalDocs"] = metadata.DeepClone(), ["methods"] = new JsonArray(method)
+            ["externalDocs"] = metadata.DeepClone(),
+            ["methods"] = new JsonArray(method)
         };
         var calls = 0;
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
@@ -30039,7 +30853,8 @@ public class ApiOperationReferenceTests
     {
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(
                 new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() },
                 new JsonObject { ["name"] = "Other", ["params"] = new JsonArray() },
@@ -30181,7 +30996,8 @@ public class ApiOperationReferenceTests
         later["params"] = new JsonArray();
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() }, later)
         };
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
@@ -30253,10 +31069,12 @@ public class ApiOperationReferenceTests
         if (position == "result") { pairing["result"] = reference; }
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject
             {
-                ["name"] = "Target", ["params"] = new JsonArray(),
+                ["name"] = "Target",
+                ["params"] = new JsonArray(),
                 ["examples"] = new JsonArray(position == "pairing" ? reference : pairing)
             })
         };
@@ -30304,13 +31122,16 @@ public class ApiOperationReferenceTests
         }
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject
             {
-                ["name"] = "Target", ["params"] = new JsonArray(),
+                ["name"] = "Target",
+                ["params"] = new JsonArray(),
                 ["examples"] = new JsonArray(new JsonObject
                 {
-                    ["name"] = "e", ["params"] = new JsonArray(),
+                    ["name"] = "e",
+                    ["params"] = new JsonArray(),
                     ["result"] = new JsonObject { ["$ref"] = "#/x-chain/n0" }
                 })
             }),
@@ -30417,7 +31238,8 @@ public class ApiOperationReferenceTests
         later["params"] = new JsonArray();
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() }, later)
         };
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
@@ -30674,10 +31496,13 @@ public class ApiOperationReferenceTests
         var native = method.ToJsonString();
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" }, ["methods"] = new JsonArray(method,
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["methods"] = new JsonArray(method,
                 new JsonObject
                 {
-                    ["name"] = "Later", ["params"] = new JsonArray(),
+                    ["name"] = "Later",
+                    ["params"] = new JsonArray(),
                     ["links"] = new JsonArray(new JsonObject { ["method"] = "Target" })
                 })
         };
@@ -30716,7 +31541,9 @@ public class ApiOperationReferenceTests
         method["params"] = new JsonArray();
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" }, ["methods"] = new JsonArray(
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["methods"] = new JsonArray(
                 new JsonObject { ["name"] = "Target", ["params"] = new JsonArray() }, method)
         };
         var result = await ApiOperationDocumentResolver.ResolveAsync("OpenRPC/1.4", "application/json",
@@ -30910,7 +31737,8 @@ public class ApiOperationReferenceTests
         method[member] = member == "result" ? reference : new JsonArray(reference);
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(method)
         };
         var requests = new List<string>();
@@ -31034,10 +31862,12 @@ public class ApiOperationReferenceTests
         }
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject
             {
-                ["name"] = "Target", ["params"] = new JsonArray(),
+                ["name"] = "Target",
+                ["params"] = new JsonArray(),
                 ["result"] = new JsonObject { ["$ref"] = "#/x-chain/n0" }
             }),
             ["x-chain"] = chain
@@ -31161,7 +31991,7 @@ public class ApiOperationReferenceTests
                 loads++;
                 if (deny)
                 {
-                   throw new UnauthorizedAccessException("The dependency is outside the allowlist.");
+                    throw new UnauthorizedAccessException("The dependency is outside the allowlist.");
                 }
                 return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
             });
@@ -31216,7 +32046,7 @@ public class ApiOperationReferenceTests
             resolveReference: (_, _) =>
             {
                 loads++;
-                return ValueTask.FromResult<ReadOnlyMemory<byte>?>( """{"name":"Target","params":[]}"""u8.ToArray());
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"name":"Target","params":[]}"""u8.ToArray());
             });
 
         await Assert.That(loads).IsEqualTo(1);
@@ -31286,7 +32116,8 @@ public class ApiOperationReferenceTests
         }
         var document = new JsonObject
         {
-            ["openrpc"] = "1.4.0", ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
+            ["openrpc"] = "1.4.0",
+            ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject { ["$ref"] = "#/x-chain/n0" }),
             ["x-chain"] = chain,
         };

@@ -64,15 +64,21 @@ public sealed class GraphQlIntrospectionOperationTests
                 {
                     JsonNode argument = new JsonObject
                     {
-                        ["name"] = "includeDeprecated", ["type"] = TypeReference("Boolean!"),
-                        ["defaultValue"] = "false", ["isDeprecated"] = false, ["deprecationReason"] = null
+                        ["name"] = "includeDeprecated",
+                        ["type"] = TypeReference("Boolean!"),
+                        ["defaultValue"] = "false",
+                        ["isDeprecated"] = false,
+                        ["deprecationReason"] = null
                     };
                     args.Add(argument);
                 }
                 JsonNode field = new JsonObject
                 {
-                    ["name"] = parts[0].TrimEnd('*'), ["type"] = TypeReference(parts[1]), ["args"] = args,
-                    ["isDeprecated"] = false, ["deprecationReason"] = null
+                    ["name"] = parts[0].TrimEnd('*'),
+                    ["type"] = TypeReference(parts[1]),
+                    ["args"] = args,
+                    ["isDeprecated"] = false,
+                    ["deprecationReason"] = null
                 };
                 fields.Add(field);
             }
@@ -97,8 +103,13 @@ public sealed class GraphQlIntrospectionOperationTests
         {
             var text when text.EndsWith('!') => new() { ["kind"] = "NON_NULL", ["name"] = null, ["ofType"] = TypeReference(text[..^1]) },
             var text when text.StartsWith('[') => new() { ["kind"] = "LIST", ["name"] = null, ["ofType"] = TypeReference(text[1..^1]) },
-            _ => new() { ["kind"] = syntax is "__TypeKind" or "__DirectiveLocation" ? "ENUM" :
-                syntax.StartsWith("__", StringComparison.Ordinal) ? "OBJECT" : "SCALAR", ["name"] = syntax, ["ofType"] = null }
+            _ => new()
+            {
+                ["kind"] = syntax is "__TypeKind" or "__DirectiveLocation" ? "ENUM" :
+                syntax.StartsWith("__", StringComparison.Ordinal) ? "OBJECT" : "SCALAR",
+                ["name"] = syntax,
+                ["ofType"] = null
+            }
         };
     }
 
@@ -340,7 +351,10 @@ public sealed class GraphQlIntrospectionOperationTests
         var response = JsonNode.Parse(Response)!;
         JsonNode scalar = new JsonObject
         {
-            ["kind"] = "SCALAR", ["name"] = "UnitCode", ["specifiedByURL"] = url, ["fields"] = null
+            ["kind"] = "SCALAR",
+            ["name"] = "UnitCode",
+            ["specifiedByURL"] = url,
+            ["fields"] = null
         };
         response["data"]!["__schema"]!["types"]!.AsArray().Add(scalar);
         var result = Resolve(response.ToJsonString(), "query", "reading");
@@ -401,7 +415,9 @@ public sealed class GraphQlIntrospectionOperationTests
         {
             JsonNode scalar = new JsonObject
             {
-                ["kind"] = "SCALAR", ["name"] = scenario == "unused-custom" ? "Distance" : "Float", ["specifiedByURL"] = null
+                ["kind"] = "SCALAR",
+                ["name"] = scenario == "unused-custom" ? "Distance" : "Float",
+                ["specifiedByURL"] = null
             };
             schema["types"]!.AsArray().Add(scalar);
         }

@@ -953,7 +953,9 @@ public class ApiRegistryDocumentAcquirerTests
         source.Meta["xref"] = "/apigroups/g/apis/b";
         source.ExtraMeta.Add("/apigroups/g/apis/b/meta", new()
         {
-            ["xid"] = "/apigroups/g/apis/b/meta", ["apiid"] = "b", ["defaultversionid"] = "1"
+            ["xid"] = "/apigroups/g/apis/b/meta",
+            ["apiid"] = "b",
+            ["defaultversionid"] = "1"
         });
         source.SelectedPath = "/apigroups/g/apis/b/versions/1";
         source.Metadata["xid"] = source.SelectedPath;
@@ -1396,12 +1398,16 @@ public class ApiRegistryDocumentAcquirerTests
         internal string DocumentContentType { get; init; } = "application/json";
         internal JsonObject Metadata { get; } = new()
         {
-            ["xid"] = Path, ["apiid"] = "a", ["versionid"] = "1",
-            ["format"] = "openapi/3.1", ["contenttype"] = "application/json"
+            ["xid"] = Path,
+            ["apiid"] = "a",
+            ["versionid"] = "1",
+            ["format"] = "openapi/3.1",
+            ["contenttype"] = "application/json"
         };
         internal JsonObject External { get; } = new()
         {
-            ["kind"] = "external", ["uri"] = "https://must-not-fetch.invalid/api.json"
+            ["kind"] = "external",
+            ["uri"] = "https://must-not-fetch.invalid/api.json"
         };
         internal long MetadataLength => Encoding.UTF8.GetByteCount(Metadata.ToJsonString());
         internal List<FederationReadRequest> Reads { get; } = [];
@@ -1415,7 +1421,9 @@ public class ApiRegistryDocumentAcquirerTests
         internal Dictionary<string, JsonObject> ExtraMeta { get; } = new(StringComparer.Ordinal);
         internal JsonObject Meta { get; } = new()
         {
-            ["xid"] = "/apigroups/g/apis/a/meta", ["apiid"] = "a", ["defaultversionid"] = "1"
+            ["xid"] = "/apigroups/g/apis/a/meta",
+            ["apiid"] = "a",
+            ["defaultversionid"] = "1"
         };
         internal string? Failure { get; init; }
         internal string? Change { get; init; }

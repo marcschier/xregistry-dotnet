@@ -1,8 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Net;
 using System.IO.Compression;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1725,10 +1725,12 @@ public class HttpFederationReadSourceTests
                 var metaXid = (outcome == "substituted" ? target : alias) + "/meta";
                 var asset = new System.Text.Json.Nodes.JsonObject
                 {
-                    ["xid"] = alias, ["self"] = "#/assets/alias",
+                    ["xid"] = alias,
+                    ["self"] = "#/assets/alias",
                     ["meta"] = new System.Text.Json.Nodes.JsonObject
                     {
-                        ["xid"] = metaXid, ["self"] = outcome == "wrong-self" ? "#/assets/alias" : "#/assets/alias/meta",
+                        ["xid"] = metaXid,
+                        ["self"] = outcome == "wrong-self" ? "#/assets/alias" : "#/assets/alias/meta",
                         ["xref"] = target
                     }
                 };
@@ -1748,7 +1750,8 @@ public class HttpFederationReadSourceTests
                 if (projected is not null) { asset["meta"]![outcome] = projected; }
                 return Json(new System.Text.Json.Nodes.JsonObject
                 {
-                    ["xid"] = group, ["self"] = "#",
+                    ["xid"] = group,
+                    ["self"] = "#",
                     ["assets"] = new System.Text.Json.Nodes.JsonObject { ["alias"] = asset }
                 }.ToJsonString());
             });
@@ -1789,7 +1792,10 @@ public class HttpFederationReadSourceTests
         var path = "/mount" + alias + (resourceView ? "$details" : "/meta");
         var meta = new System.Text.Json.Nodes.JsonObject
         {
-            ["xid"] = alias + "/meta", ["assetid"] = "alias", ["xref"] = xref, ["self"] = resourceView ? "#/meta" : "#"
+            ["xid"] = alias + "/meta",
+            ["assetid"] = "alias",
+            ["xref"] = xref,
+            ["self"] = resourceView ? "#/meta" : "#"
         };
         var entity = resourceView
             ? new System.Text.Json.Nodes.JsonObject { ["xid"] = alias, ["assetid"] = "alias", ["self"] = "#", ["meta"] = meta }

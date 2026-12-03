@@ -413,9 +413,19 @@ public static partial class ApiOperationDocumentResolver
                     RequiredReference(shape, "key", path, depth, id, "string");
                     RequiredReference(shape, "value", path, depth, id);
                     break;
-                case "blob": case "boolean": case "document": case "string": case "byte": case "short":
-                case "integer": case "long": case "float": case "double": case "bigInteger":
-                case "bigDecimal": case "timestamp":
+                case "blob":
+                case "boolean":
+                case "document":
+                case "string":
+                case "byte":
+                case "short":
+                case "integer":
+                case "long":
+                case "float":
+                case "double":
+                case "bigInteger":
+                case "bigDecimal":
+                case "timestamp":
                     break;
                 default:
                     ValidationContext.Fail(DocumentValidationStatus.Unsupported, path, "smithy.shape_type",
@@ -541,7 +551,10 @@ public static partial class ApiOperationDocumentResolver
                         CheckSingle("output");
                         CheckArray("errors");
                         break;
-                    case "structure": case "union": case "enum": case "intEnum":
+                    case "structure":
+                    case "union":
+                    case "enum":
+                    case "intEnum":
                         CheckMap("members");
                         break;
                     case "list":
@@ -1304,8 +1317,11 @@ public static partial class ApiOperationDocumentResolver
                             memberPath + "/traits/smithy.api#default", "document.default_repeat",
                             "A structure member must repeat its primitive prelude default or explicitly override it with null.");
                     }
-                    if (hasDefault) { ValidateDefault(targetKind, target, memberDefault, memberPath, member: true,
-                        memberShape: member.Value); }
+                    if (hasDefault)
+                    {
+                        ValidateDefault(targetKind, target, memberDefault, memberPath, member: true,
+                        memberShape: member.Value);
+                    }
                 }
             }
         }

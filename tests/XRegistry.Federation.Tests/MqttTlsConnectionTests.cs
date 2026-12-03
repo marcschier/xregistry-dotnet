@@ -895,7 +895,9 @@ public sealed class MqttTlsConnectionTests
         {
             var options = new MqttDeploymentSenderConnection(endpoint, "xreg1", "deployment/request", "deployment/topic", "sender")
             {
-                MaxPacketBytes = 4096, Timeout = TimeSpan.FromSeconds(10), TrustRoot = certificate
+                MaxPacketBytes = 4096,
+                Timeout = TimeSpan.FromSeconds(10),
+                TrustRoot = certificate
             };
             using var sender = await MqttDeploymentSender.OpenAsync(options, "A1"u8.ToArray(), journal.FullName, "grant",
                 static (_, left, right) => left.GetRawText() == right.GetRawText(), token);
@@ -921,7 +923,8 @@ public sealed class MqttTlsConnectionTests
             var group = RegistryPath.Parse("/gs/g");
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
             }, new InMemoryRegistryPersistence(), new DeploymentPolicy());
@@ -929,13 +932,17 @@ public sealed class MqttTlsConnectionTests
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(caller), token);
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "xreg-deploy/1:test", StagingDirectory = staging.FullName
+                Registry = "registry",
+                Binding = "xreg-deploy/1:test",
+                StagingDirectory = staging.FullName
             });
             var grant = await MqttDeploymentReceiverHost.ProvisionGrantAsync(receiver, endpoint, "deployment/topic",
                 "deployment/reply", new("deployer", group, "rs", ["r"], []), token);
             var options = new MqttDeploymentReceiverConnection(endpoint, "xreg1", "deployment/topic", "receiver")
             {
-                MaxPacketBytes = 4096, Timeout = TimeSpan.FromSeconds(10), TrustRoot = certificate
+                MaxPacketBytes = 4096,
+                Timeout = TimeSpan.FromSeconds(10),
+                TrustRoot = certificate
             };
             ValueTask<MqttDeploymentReceiverHost> Open(HttpsDeploymentGrantHandle handle) =>
                 MqttDeploymentReceiverHost.OpenAsync(receiver, options, handle, "B2"u8.ToArray(),

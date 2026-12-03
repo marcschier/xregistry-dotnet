@@ -93,16 +93,16 @@ internal abstract record HttpsDeploymentReply
 
     internal static HttpsDeploymentReply DecodeResult(DeploymentRequest request, JsonElement value, string profile,
         bool? httpCreated, Stage? commitStage) => request switch
-    {
-        DeploymentRequest.Limits => DecodeLimits(value, profile),
-        InspectTarget inspect => DecodeInspection(value, inspect),
-        Begin begin => DecodeStage(value, begin.Target, begin.Mode, begin.Descriptor, null),
-        InspectStage inspect => DecodeStage(value, inspect.Target, null, null, inspect.Stage),
-        Append append => DecodeProgress(value, append),
-        Commit commit => DecodeCommit(value, httpCreated, commit, commitStage),
-        Abort => DecodeAbort(value),
-        _ => throw Invalid("No deployment result is defined for this operation.")
-    };
+        {
+            DeploymentRequest.Limits => DecodeLimits(value, profile),
+            InspectTarget inspect => DecodeInspection(value, inspect),
+            Begin begin => DecodeStage(value, begin.Target, begin.Mode, begin.Descriptor, null),
+            InspectStage inspect => DecodeStage(value, inspect.Target, null, null, inspect.Stage),
+            Append append => DecodeProgress(value, append),
+            Commit commit => DecodeCommit(value, httpCreated, commit, commitStage),
+            Abort => DecodeAbort(value),
+            _ => throw Invalid("No deployment result is defined for this operation.")
+        };
 
     private static Limits DecodeLimits(JsonElement value, string profile)
     {

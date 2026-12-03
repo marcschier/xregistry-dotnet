@@ -200,7 +200,8 @@ public sealed class MqttPublishPacketTests
             var group = RegistryPath.Parse("/gs/g");
             var engine = new RegistryEngine(new RegistryEngineOptions
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
             }, new InMemoryRegistryPersistence(), new DeploymentPolicy());
@@ -208,7 +209,9 @@ public sealed class MqttPublishPacketTests
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(caller));
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "xreg-deploy/1:test", StagingDirectory = staging.FullName
+                Registry = "registry",
+                Binding = "xreg-deploy/1:test",
+                StagingDirectory = staging.FullName
             });
             var topics = new MqttDeploymentTopics("broker-a", "grant/deployer/request", "grant/deployer/reply");
             _ = await receiver.ProvisionMqttGrantAsync(new("deployer", group, "rs", ["r"], []), topics);

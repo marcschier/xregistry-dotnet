@@ -141,7 +141,8 @@ public static partial class MediaRtspSignaling
 
         var (ranges, properties, mediaRange) = ReadPlaybackSetupMedia(headers, modern: true);
         return new(sessionId, sender.Rtp, sender.Rtcp, receiver.Rtp, receiver.Rtcp,
-            ranges, properties!, mediaRange, timeout) { RtcpMultiplexed = multiplexed };
+            ranges, properties!, mediaRange, timeout)
+        { RtcpMultiplexed = multiplexed };
     }
 
     /// <summary>Checks a PLAY response against the selected RTSP/2.0 UDP session and media properties.</summary>
@@ -214,7 +215,8 @@ public static partial class MediaRtspSignaling
                 case "source": source = ReadAddress(value); break;
                 case "destination": destination = ReadAddress(value); break;
                 case "mode" when string.Equals(value, "play", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(value, "\"play\"", StringComparison.OrdinalIgnoreCase): break;
+                    string.Equals(value, "\"play\"", StringComparison.OrdinalIgnoreCase):
+                    break;
                 case "unicast" or "multicast" or "interleaved" or "rtcp-mux" or "mode" or "port" or "dest_addr" or "src_addr":
                     throw InvalidUdpSelection();
             }

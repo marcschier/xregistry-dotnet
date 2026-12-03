@@ -404,8 +404,10 @@ public class OciApiFormatTests
                     {
                         ["items"] = new JsonObject
                         {
-                            ["singular"] = resourceKind, ["hasdocument"] = false,
-                            ["versionmode"] = "manual", ["singleversionroot"] = false,
+                            ["singular"] = resourceKind,
+                            ["hasdocument"] = false,
+                            ["versionmode"] = "manual",
+                            ["singleversionroot"] = false,
                             ["attributes"] = new JsonObject
                             {
                                 ["format"] = new JsonObject { ["type"] = "string" },
@@ -546,8 +548,11 @@ public class OciApiFormatTests
 
     private static JsonObject Common(string xid, string idName, string id) => new()
     {
-        ["xid"] = xid, [idName] = id, ["epoch"] = 1,
-        ["createdat"] = "2026-09-01T12:00:00Z", ["modifiedat"] = "2026-09-01T12:00:00Z",
+        ["xid"] = xid,
+        [idName] = id,
+        ["epoch"] = 1,
+        ["createdat"] = "2026-09-01T12:00:00Z",
+        ["modifiedat"] = "2026-09-01T12:00:00Z",
     };
 
     private static RegistryJson Record(string kind, JsonObject entity, string? documentMode = null)

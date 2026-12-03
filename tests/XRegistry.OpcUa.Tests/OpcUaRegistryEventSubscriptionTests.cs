@@ -1,8 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using Opc.Ua;
 using System.Reflection;
+using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.OpcUa;
@@ -1449,11 +1449,11 @@ public class OpcUaRegistryEventSubscriptionTests
 
     private static ReferenceDescription Declaration(NodeId node, NodeClass nodeClass,
         string browseName = "RegistryCreatedEventType", ushort browseNamespace = 2) => new()
-    {
-        NodeId = new ExpandedNodeId(node),
-        BrowseName = new QualifiedName(browseName, browseNamespace),
-        NodeClass = nodeClass
-    };
+        {
+            NodeId = new ExpandedNodeId(node),
+            BrowseName = new QualifiedName(browseName, browseNamespace),
+            NodeClass = nodeClass
+        };
 
     private static ISessionClient CreateSession() => DispatchProxy.Create<ISessionClient, SessionProxy>();
 
@@ -1678,10 +1678,10 @@ public class OpcUaRegistryEventSubscriptionTests
 
         private static ReferenceDescription Reference(
             ExpandedNodeId node, string browseName, NodeClass nodeClass) => new()
-        {
-            NodeId = node,
-            BrowseName = new QualifiedName(browseName, node.NamespaceIndex),
-            NodeClass = nodeClass,
-        };
+            {
+                NodeId = node,
+                BrowseName = new QualifiedName(browseName, node.NamespaceIndex),
+                NodeClass = nodeClass,
+            };
     }
 }

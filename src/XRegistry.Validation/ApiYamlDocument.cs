@@ -71,26 +71,26 @@ internal static partial class ApiYamlDocument
                     : new("$", "yaml.encoding", "The YAML document contains invalid Unicode for its detected encoding."));
         }
 
-            catch (EncoderFallbackException)
-            {
-                throw new ValidationFailure(DocumentValidationStatus.Invalid,
-                    new("$", "yaml.unicode", "A YAML scalar contains invalid Unicode."));
-            }
-        }
-
-        private static (Encoding Encoding, int PreambleLength) DetectEncoding(ReadOnlySpan<byte> bytes) => bytes switch
+        catch (EncoderFallbackException)
         {
-            [0, 0, 0xfe, 0xff, ..] => (s_utf32Be, 4),
-            [0, 0, 0, > 0 and <= 0x7f, ..] => (s_utf32Be, 0),
-            [0xff, 0xfe, 0, 0, ..] => (s_utf32Le, 4),
-            [> 0 and <= 0x7f, 0, 0, 0, ..] => (s_utf32Le, 0),
-            [0xfe, 0xff, ..] => (s_utf16Be, 2),
-            [0, > 0 and <= 0x7f, ..] => (s_utf16Be, 0),
-            [0xff, 0xfe, ..] => (s_utf16Le, 2),
-            [> 0 and <= 0x7f, 0, ..] => (s_utf16Le, 0),
-            [0xef, 0xbb, 0xbf, ..] => (s_utf8, 3),
-            _ => (s_utf8, 0)
-        };
+            throw new ValidationFailure(DocumentValidationStatus.Invalid,
+                new("$", "yaml.unicode", "A YAML scalar contains invalid Unicode."));
+        }
+    }
+
+    private static (Encoding Encoding, int PreambleLength) DetectEncoding(ReadOnlySpan<byte> bytes) => bytes switch
+    {
+        [0, 0, 0xfe, 0xff, ..] => (s_utf32Be, 4),
+        [0, 0, 0, > 0 and <= 0x7f, ..] => (s_utf32Be, 0),
+        [0xff, 0xfe, 0, 0, ..] => (s_utf32Le, 4),
+        [> 0 and <= 0x7f, 0, 0, 0, ..] => (s_utf32Le, 0),
+        [0xfe, 0xff, ..] => (s_utf16Be, 2),
+        [0, > 0 and <= 0x7f, ..] => (s_utf16Be, 0),
+        [0xff, 0xfe, ..] => (s_utf16Le, 2),
+        [> 0 and <= 0x7f, 0, ..] => (s_utf16Le, 0),
+        [0xef, 0xbb, 0xbf, ..] => (s_utf8, 3),
+        _ => (s_utf8, 0)
+    };
     private static void Write(Value value, Utf8JsonWriter writer, ValidationContext budget, int depth,
         string path, ref int expanded)
     {

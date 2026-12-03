@@ -28,8 +28,12 @@ public static class WotRegistryProfiles
         source["attributes"] ??= new JsonObject();
         source["attributes"]!["wotversionprofile"] = new JsonObject
         {
-            ["type"] = "string", ["required"] = true, ["readonly"] = true,
-            ["strict"] = true, ["enum"] = new JsonArray(JsonValue.Create(name)), ["default"] = name
+            ["type"] = "string",
+            ["required"] = true,
+            ["readonly"] = true,
+            ["strict"] = true,
+            ["enum"] = new JsonArray(JsonValue.Create(name)),
+            ["default"] = name
         };
         if (profile == WotVersionProfile.Incremental)
         {

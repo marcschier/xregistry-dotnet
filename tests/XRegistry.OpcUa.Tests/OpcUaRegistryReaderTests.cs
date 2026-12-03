@@ -1,9 +1,9 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using Opc.Ua;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.OpcUa;

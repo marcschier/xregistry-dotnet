@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
-using XRegistry.Models;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Models;
 
 namespace XRegistry.Federation.Tests;
 

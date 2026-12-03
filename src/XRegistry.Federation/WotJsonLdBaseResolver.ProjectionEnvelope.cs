@@ -1945,11 +1945,11 @@ public static partial class WotJsonLdBaseResolver
             {
                 return RegistryJson.Create(writer => WriteEditedBranch(writer, authoredRoot, path, 0, name, removedIndex),
                     new RegistryJsonLimits
-                {
-                    MaxBytes = readBudget.Limits.MaxObjectBytes,
-                    MaxDepth = readBudget.Limits.MaxJsonDepth,
-                    MaxNodes = (int)Math.Min(int.MaxValue, readBudget.Limits.MaxWork)
-                }).RootElement;
+                    {
+                        MaxBytes = readBudget.Limits.MaxObjectBytes,
+                        MaxDepth = readBudget.Limits.MaxJsonDepth,
+                        MaxNodes = (int)Math.Min(int.MaxValue, readBudget.Limits.MaxWork)
+                    }).RootElement;
             }
             catch (RegistryException exception)
             {

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Security.Cryptography;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -32,7 +32,9 @@ public class CapturedRegistryReadSourceTests
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.OpenUsd);
         var options = new RegistryEngineOptions
         {
-            RegistryId = "assets", PublicRoot = new("https://assets.example.test"), Model = model
+            RegistryId = "assets",
+            PublicRoot = new("https://assets.example.test"),
+            Model = model
         };
         var policy = new CapturedThingDescriptionPublishPolicy();
         var engine = new RegistryEngine(options, persistence, policy);
@@ -173,7 +175,9 @@ public class CapturedRegistryReadSourceTests
         var persistence = new InMemoryRegistryPersistence();
         var options = new RegistryEngineOptions
         {
-            RegistryId = "views", PublicRoot = new("https://views.example.test"), Model = model
+            RegistryId = "views",
+            PublicRoot = new("https://views.example.test"),
+            Model = model
         };
         var policy = new CapturedThingDescriptionPublishPolicy();
         var engine = new RegistryEngine(options, persistence, policy);
@@ -3239,17 +3243,17 @@ public class CapturedRegistryReadSourceTests
                         JsonNode.Parse("""[{"shape":"sample"}]""");
                 }, configureThird: root =>
                 {
-                   ConfigureSource(root);
-                   if (variableCollision)
-                   {
-                       ConfigureVariables(root, "integer");
-                       root["properties"]!["leaf"]!["parameters"] = root["parameters"]!.DeepClone();
-                   }
-                   if (contextConflict)
-                   {
-                       root["properties"]!["leaf"]!["nested"]!["parameters"] =
-                           JsonNode.Parse("""{"unrelated":{"type":"boolean"}}""");
-                   }
+                    ConfigureSource(root);
+                    if (variableCollision)
+                    {
+                        ConfigureVariables(root, "integer");
+                        root["properties"]!["leaf"]!["parameters"] = root["parameters"]!.DeepClone();
+                    }
+                    if (contextConflict)
+                    {
+                        root["properties"]!["leaf"]!["nested"]!["parameters"] =
+                            JsonNode.Parse("""{"unrelated":{"type":"boolean"}}""");
+                    }
                 })
             : await DependencyGraphFixture(first: selector.Replace("<source>", "urn:graph:2", StringComparison.Ordinal),
                 second: source, configureFirst: root =>
@@ -3500,7 +3504,8 @@ public class CapturedRegistryReadSourceTests
             root["@context"]!["policy"] = "td:hasSecurityConfiguration";
             root["@context"]!["securityDefinitions"] = new JsonObject
             {
-                ["@id"] = "td:definesSecurityScheme", ["@container"] = "@index"
+                ["@id"] = "td:definesSecurityScheme",
+                ["@container"] = "@index"
             };
             root["base"] = baseUri;
             root["security"] = "access";
@@ -3945,7 +3950,8 @@ public class CapturedRegistryReadSourceTests
         root["@context"]!["id"] = "@id";
         root["@context"]!["p:scenario"] = new JsonObject
         {
-            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario", ["@type"] = "@id"
+            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario",
+            ["@type"] = "@id"
         };
         root["p:scenario"] = "urn:example:scenario";
     }
@@ -3955,12 +3961,16 @@ public class CapturedRegistryReadSourceTests
         root["@context"]!["p"] = WotJsonLdBaseResolver.ProjectionVocabulary;
         root["@context"]!["p:projects"] = new JsonObject
         {
-            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects", ["@container"] = "@list"
+            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects",
+            ["@container"] = "@list"
         };
         root["@type"] = new JsonArray("tm:ThingModel", "p:projection");
         root["p:projects"] = new JsonArray(new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = source, ["type"] = "application/tm+json", ["p:selectAll"] = true
+            ["p:sourceName"] = "base",
+            ["href"] = source,
+            ["type"] = "application/tm+json",
+            ["p:selectAll"] = true
         });
     }
 
@@ -4414,12 +4424,14 @@ public class CapturedRegistryReadSourceTests
                 root["@context"]!["id"] = "@id";
                 root["@context"]!["p:scenario"] = new JsonObject
                 {
-                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario", ["@type"] = "@id"
+                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario",
+                    ["@type"] = "@id"
                 };
                 root["p:scenario"] = "urn:example:scenario";
                 root["@context"]![manifest] = new JsonObject
                 {
-                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects", ["@container"] = "@list"
+                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects",
+                    ["@container"] = "@list"
                 };
                 root["@type"] = new JsonArray("tm:ThingModel", "p:projection");
                 root[manifest] = JsonNode.Parse("""
@@ -4482,8 +4494,10 @@ public class CapturedRegistryReadSourceTests
         }
         var extra = new JsonObject
         {
-            ["source"] = Fixture.Resource + "/versions/1.0.0", ["pointer"] = "/properties/selected",
-            ["operator"] = "tm:ref", ["href"] = "urn:graph:2#/properties/value",
+            ["source"] = Fixture.Resource + "/versions/1.0.0",
+            ["pointer"] = "/properties/selected",
+            ["operator"] = "tm:ref",
+            ["href"] = "urn:graph:2#/properties/value",
             ["target"] = Fixture.Resource + "/versions/2.0.0"
         };
         closureJson["bindings"]!.AsArray().Add((JsonNode)extra);
@@ -6293,13 +6307,15 @@ public class CapturedRegistryReadSourceTests
                         new JsonObject { ["@id"] = first, ["@type"] = type, ["@container"] = "@set" },
                     "scoped" or "different-scope" when selected => new JsonObject
                     {
-                        ["@id"] = properties, ["@container"] = "@index",
+                        ["@id"] = properties,
+                        ["@container"] = "@index",
                         ["@context"] = new JsonObject { ["z"] = first, ["minimum"] = minimum }
                     },
                     "scoped" or "different-scope" => new JsonObject
                     {
                         ["@context"] = new JsonObject { ["minimum"] = contextKind == "scoped" ? minimum : first, ["z"] = first },
-                        ["@container"] = "@index", ["@id"] = properties
+                        ["@container"] = "@index",
+                        ["@id"] = properties
                     },
                     "model-scoped" => new JsonObject
                     {
@@ -8646,11 +8662,13 @@ public class CapturedRegistryReadSourceTests
                 context["p"] = WotJsonLdBaseResolver.ProjectionVocabulary;
                 context["p:scenario"] = new JsonObject
                 {
-                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario", ["@type"] = "@id"
+                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario",
+                    ["@type"] = "@id"
                 };
                 context["p:projects"] = new JsonObject
                 {
-                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects", ["@container"] = "@list"
+                    ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects",
+                    ["@container"] = "@list"
                 };
                 if (projection != "invalid-plan") { context["id"] = "@id"; }
                 root["@type"] = new JsonArray("tm:ThingModel", "p:projection");
@@ -9806,7 +9824,8 @@ public class CapturedRegistryReadSourceTests
                         ["@type"] = schemaVocabulary + "NumberSchema",
                         ["@context"] = new JsonObject
                         {
-                            ["minimum"] = schemaVocabulary + "minimum", ["const"] = schemaVocabulary + "const"
+                            ["minimum"] = schemaVocabulary + "minimum",
+                            ["const"] = schemaVocabulary + "const"
                         },
                         ["minimum"] = 1,
                         ["const"] = 0
@@ -11250,7 +11269,9 @@ public class CapturedRegistryReadSourceTests
 
         static void SetSubmodel(JsonNode root, string href) => root["links"] = new JsonArray(new JsonObject
         {
-            ["rel"] = "tm:submodel", ["href"] = href, ["instanceName"] = "meter"
+            ["rel"] = "tm:submodel",
+            ["href"] = href,
+            ["instanceName"] = "meter"
         });
     }
 
@@ -11289,8 +11310,11 @@ public class CapturedRegistryReadSourceTests
                 if (inheritsChildProperty) { SetLink(root, "tm:extends", "urn:child:terminal"); }
                 else if (change == "submodel-cycle") { SetLink(root, "tm:submodel", "urn:child:old", "sensor"); }
                 else if (matchesGrandchild) { SetLink(root, "tm:submodel", "urn:leaf:new", "sensor"); }
-                else { ConfigureChild(root, "lower", change.StartsWith("narrowed", StringComparison.Ordinal) ? 2 :
-                    change.StartsWith("widened", StringComparison.Ordinal) ? 0 : 1); }
+                else
+                {
+                    ConfigureChild(root, "lower", change.StartsWith("narrowed", StringComparison.Ordinal) ? 2 :
+                    change.StartsWith("widened", StringComparison.Ordinal) ? 0 : 1);
+                }
             },
             configureThird: root => ConfigureChild(root, "lower", change == "narrowed-inherited-child" ? 2 : 0));
         var associations = new List<WotCapturedUriIdentity>
@@ -11341,7 +11365,8 @@ public class CapturedRegistryReadSourceTests
             {
                 root["@context"]!["actions"] = new JsonObject
                 {
-                    ["@id"] = "https://www.w3.org/2019/wot/td#hasActionAffordance", ["@container"] = "@index"
+                    ["@id"] = "https://www.w3.org/2019/wot/td#hasActionAffordance",
+                    ["@container"] = "@index"
                 };
                 reading = new JsonObject();
                 root["actions"] = new JsonObject
@@ -13422,16 +13447,20 @@ public class CapturedRegistryReadSourceTests
             case "extra-local":
                 root["bindings"]!.AsArray().Add((JsonNode)new JsonObject
                 {
-                    ["source"] = Fixture.Resource + "/versions/1.0.0", ["pointer"] = "/properties/local",
-                    ["operator"] = "tm:ref", ["href"] = "#/properties/a~1b~0c",
+                    ["source"] = Fixture.Resource + "/versions/1.0.0",
+                    ["pointer"] = "/properties/local",
+                    ["operator"] = "tm:ref",
+                    ["href"] = "#/properties/a~1b~0c",
                     ["target"] = Fixture.Resource + "/versions/2.0.0"
                 });
                 break;
             case "extra-unreachable":
                 root["bindings"]!.AsArray().Add((JsonNode)new JsonObject
                 {
-                    ["source"] = Fixture.Resource + "/versions/3.0.0", ["pointer"] = "/properties/unused",
-                    ["operator"] = "tm:ref", ["href"] = "urn:graph:2",
+                    ["source"] = Fixture.Resource + "/versions/3.0.0",
+                    ["pointer"] = "/properties/unused",
+                    ["operator"] = "tm:ref",
+                    ["href"] = "urn:graph:2",
                     ["target"] = Fixture.Resource + "/versions/2.0.0"
                 });
                 break;
@@ -13764,14 +13793,17 @@ public class CapturedRegistryReadSourceTests
         {
             values.Add((JsonNode)new JsonObject
             {
-                ["source"] = Fixture.Resource + "/versions/" + binding.Source, ["pointer"] = binding.Pointer,
-                ["operator"] = binding.Operator, ["href"] = binding.Href,
+                ["source"] = Fixture.Resource + "/versions/" + binding.Source,
+                ["pointer"] = binding.Pointer,
+                ["operator"] = binding.Operator,
+                ["href"] = binding.Href,
                 ["target"] = Fixture.Resource + "/versions/" + binding.Target
             });
         }
         return new()
         {
-            ["format"] = WotPublicationClosure.Format, ["entries"] = new JsonArray(Fixture.Resource + "/versions/1.0.0"),
+            ["format"] = WotPublicationClosure.Format,
+            ["entries"] = new JsonArray(Fixture.Resource + "/versions/1.0.0"),
             ["bindings"] = values
         };
     }
@@ -13878,7 +13910,9 @@ public class CapturedRegistryReadSourceTests
         {
             root["p:projects"]!.AsArray().Add((JsonNode)new JsonObject
             {
-                ["p:sourceName"] = "missing", ["href"] = "urn:source:missing", ["type"] = "application/tm+json"
+                ["p:sourceName"] = "missing",
+                ["href"] = "urn:source:missing",
+                ["type"] = "application/tm+json"
             });
             containing = await RetainProjectionPlan(root);
             var failure = await Assert.That(async () => { _ = await Select(budget); }).Throws<FederationException>() ??
@@ -14017,7 +14051,9 @@ public class CapturedRegistryReadSourceTests
         root["p:projects"]![0]!["p:selectAll"] = true;
         root["p:projects"]!.AsArray().Add((JsonNode)new JsonObject
         {
-            ["p:sourceName"] = "second", ["href"] = "urn:source:second", ["type"] = "application/tm+json"
+            ["p:sourceName"] = "second",
+            ["href"] = "urn:source:second",
+            ["type"] = "application/tm+json"
         });
         root["properties"] = JsonNode.Parse("""{"same":{"tm:ref":"urn:source:second#/properties/"""
             + (missing ? "missing" : "other") + "\"}}");
@@ -14686,7 +14722,9 @@ public class CapturedRegistryReadSourceTests
         if (firstSourceWins) { root["p:projects"]![0]!["p:selectAll"] = true; }
         root["p:projects"]!.AsArray().Add((JsonNode)new JsonObject
         {
-            ["p:sourceName"] = "second", ["href"] = "urn:source:second", ["type"] = "application/tm+json"
+            ["p:sourceName"] = "second",
+            ["href"] = "urn:source:second",
+            ["type"] = "application/tm+json"
         });
         root["properties"] = JsonNode.Parse("""
             {"same":{"tm:ref":"urn:source:second#/properties/other","semantic:classification":"restricted"}}
@@ -15049,7 +15087,8 @@ public class CapturedRegistryReadSourceTests
         root["@context"]!["@vocab"] = "urn:context:";
         root["@context"]!["occupiedAlias"] = new JsonObject
         {
-            ["@id"] = "urn:context:" + marker, ["@protected"] = true
+            ["@id"] = "urn:context:" + marker,
+            ["@protected"] = true
         };
         root["@context"] = new JsonArray(root["@context"]!.DeepClone(),
             new JsonObject { ["namespace"] = "vendor:" }, JsonValue.Create(uri.AbsoluteUri));
@@ -15121,7 +15160,8 @@ public class CapturedRegistryReadSourceTests
             """);
         var probeDefinition = new JsonObject
         {
-            ["@id"] = "urn:plan:__xregistry_prefix_probe__", ["@container"] = "@language"
+            ["@id"] = "urn:plan:__xregistry_prefix_probe__",
+            ["@container"] = "@language"
         };
         var contexts = new Dictionary<Uri, FederationDocument>();
         if (owner == "plan")
@@ -15134,7 +15174,8 @@ public class CapturedRegistryReadSourceTests
             {
                 ["@context"] = new JsonObject
                 {
-                    ["vendor"] = "urn:plan:", ["vendor:__xregistry_prefix_probe__"] = probeDefinition
+                    ["vendor"] = "urn:plan:",
+                    ["vendor:__xregistry_prefix_probe__"] = probeDefinition
                 }
             };
             contexts[uri] = new(Encoding.UTF8.GetBytes(context.ToJsonString()));
@@ -15783,7 +15824,9 @@ public class CapturedRegistryReadSourceTests
 
     private static async Task<JsonNode> SelectionRuleDocument() => await ProjectionDocument(new()
     {
-        ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json"
+        ["p:sourceName"] = "base",
+        ["href"] = "urn:inventory:tm",
+        ["type"] = "application/tm+json"
     });
 
     private static ValueTask<IReadOnlyList<WotProjectionSourceSelectionRule>> ReadSelectionRules(
@@ -15820,7 +15863,9 @@ public class CapturedRegistryReadSourceTests
     {
         var root = await ProjectionDocument(new()
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json"
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json"
         });
         root["properties"] = JsonNode.Parse("""{"value":{"tm:ref":"urn:inventory:tm#/properties/a"}}""");
         var name = alias ? "requirement" : term;
@@ -15883,7 +15928,9 @@ public class CapturedRegistryReadSourceTests
         var fragment = "#" + targetPointer;
         var root = await ProjectionDocument(new()
         {
-            ["p:sourceName"] = alias, ["href"] = target, ["type"] = "application/tm+json"
+            ["p:sourceName"] = alias,
+            ["href"] = target,
+            ["type"] = "application/tm+json"
         });
         root["@context"]!["href"] = hrefIri;
         root["@context"]!["type"] = typeIri;
@@ -15953,7 +16000,9 @@ public class CapturedRegistryReadSourceTests
     {
         var root = await ProjectionDocument(new()
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json",
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json",
             ["tm:minVersion"] = "1.0.0"
         });
         root["properties"] = JsonNode.Parse("""
@@ -15993,7 +16042,9 @@ public class CapturedRegistryReadSourceTests
         var target = fixture.Open();
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json",
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json",
             ["tm:minVersion"] = floor
         };
         if (pin is not null)
@@ -16073,7 +16124,9 @@ public class CapturedRegistryReadSourceTests
         var targetSource = fixture.Open();
         var sourceEntry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = uriValue, ["type"] = "application/tm+json",
+            ["p:sourceName"] = "base",
+            ["href"] = uriValue,
+            ["type"] = "application/tm+json",
             ["tm:minVersion"] = floor
         };
         if (digestPin) { sourceEntry["p:sourceDigest"] = "sha-256:" + Digest(targetBytes); }
@@ -16120,7 +16173,9 @@ public class CapturedRegistryReadSourceTests
         var target = fixture.Open();
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json"
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json"
         };
         if (line is not null) { entry["uav:compatibilityLine"] = line; }
         if (floor is not null) { entry["uav:minVersion"] = floor; }
@@ -16167,14 +16222,16 @@ public class CapturedRegistryReadSourceTests
             {
                 fixture.Documents[Fixture.Resource + "/versions/" + id] = new(Encoding.UTF8.GetBytes(new JsonObject
                 {
-                    ["id"] = Fixture.WotId, ["version"] = new JsonObject { ["instance"] = id }
+                    ["id"] = Fixture.WotId,
+                    ["version"] = new JsonObject { ["instance"] = id }
                 }.ToJsonString()));
             }
         }
         var target = fixture.Open();
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:target",
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:target",
             ["type"] = description ? "application/td+json" : "application/tm+json",
             [description ? "td:minVersion" : "tm:minVersion"] = "1.0.0"
         };
@@ -16200,7 +16257,9 @@ public class CapturedRegistryReadSourceTests
     {
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json",
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json",
             ["p:sourceDigest"] = digest == "false" ? JsonValue.Create(false) : JsonValue.Create(digest)
         };
         var containing = await RetainProjectionPlan(await ProjectionDocument(entry));
@@ -16224,8 +16283,11 @@ public class CapturedRegistryReadSourceTests
         var target = new Fixture().Open();
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:exact", ["type"] = "application/tm+json",
-            ["tm:minVersion"] = floor, ["p:sourceDigest"] = "sha-256:" + Digest(pin == "first" ? Fixture.First : Fixture.Second)
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:exact",
+            ["type"] = "application/tm+json",
+            ["tm:minVersion"] = floor,
+            ["p:sourceDigest"] = "sha-256:" + Digest(pin == "first" ? Fixture.First : Fixture.Second)
         };
         var containing = await RetainProjectionPlan(await ProjectionDocument(entry));
         var uri = new Uri("https://example.test/plan.json");
@@ -16273,8 +16335,11 @@ public class CapturedRegistryReadSourceTests
     {
         var containing = await RetainProjectionPlan(await ProjectionDocument(new()
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json",
-            ["tm:minVersion"] = "1.0.0", ["p:sourceDigest"] = "sha-256:" + Digest(Fixture.Second)
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json",
+            ["tm:minVersion"] = "1.0.0",
+            ["p:sourceDigest"] = "sha-256:" + Digest(Fixture.Second)
         }));
         var uri = new Uri("https://example.test/plan.json");
         var contexts = new Dictionary<Uri, FederationDocument>();
@@ -16315,7 +16380,9 @@ public class CapturedRegistryReadSourceTests
     {
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json",
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json",
             ["p:sourceDigest"] = "sha-256:" + Digest(Fixture.First)
         };
         if (competing)
@@ -16342,7 +16409,9 @@ public class CapturedRegistryReadSourceTests
     {
         var entry = new JsonObject
         {
-            ["p:sourceName"] = "base", ["href"] = "urn:inventory:tm", ["type"] = "application/tm+json",
+            ["p:sourceName"] = "base",
+            ["href"] = "urn:inventory:tm",
+            ["type"] = "application/tm+json",
             ["p:sourceDigest"] = "sha-256:" + Digest(Fixture.First),
             ["digest"] = "sha-256:" + Digest(Fixture.First)
         };
@@ -16378,11 +16447,13 @@ public class CapturedRegistryReadSourceTests
         root["@context"]!["id"] = "@id";
         root["@context"]!["p:scenario"] = new JsonObject
         {
-            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario", ["@type"] = "@id"
+            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "scenario",
+            ["@type"] = "@id"
         };
         root["@context"]!["p:projects"] = new JsonObject
         {
-            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects", ["@container"] = "@list"
+            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects",
+            ["@container"] = "@list"
         };
         root["@type"] = new JsonArray("tm:ThingModel", "p:projection");
         root["id"] = "urn:example:projection";
@@ -16701,7 +16772,8 @@ public class CapturedRegistryReadSourceTests
             fixture.Documents[Fixture.Resource + "/versions/" + id] = new(Encoding.UTF8.GetBytes(
                 new JsonObject
                 {
-                    ["id"] = Fixture.WotId, ["version"] = new JsonObject { ["model"] = id }
+                    ["id"] = Fixture.WotId,
+                    ["version"] = new JsonObject { ["model"] = id }
                 }.ToJsonString()));
         }
         return fixture;
@@ -16891,8 +16963,11 @@ public class CapturedRegistryReadSourceTests
             "href" => dependency with { Reference = dependency.Reference with { Href = "urn:forged" } },
             "operator" => dependency with { Reference = dependency.Reference with { Operator = "tm:extends" } },
             "member" => dependency with { Reference = dependency.Reference with { PropertyName = "missing" } },
-            _ => dependency with { Target = new(dependency.Target.Source, "/sets/team", Fixture.Collection,
-                Fixture.Resource, "thingdescription", Fixture.WotId) }
+            _ => dependency with
+            {
+                Target = new(dependency.Target.Source, "/sets/team", Fixture.Collection,
+                Fixture.Resource, "thingdescription", Fixture.WotId)
+            }
         };
         var failure = await Assert.That(async () => await WotJsonLdBaseResolver.ReadSemVerReferenceRequirementsAsync(document,
             uri, WotReferenceTargetKind.ThingModel, dependency, contexts)).Throws<FederationException>() ??
@@ -17401,7 +17476,8 @@ public class CapturedRegistryReadSourceTests
         root["@context"]!["p"] = WotJsonLdBaseResolver.ProjectionVocabulary;
         root["@context"]!["p:projects"] = new JsonObject
         {
-            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects", ["@container"] = "@list"
+            ["@id"] = WotJsonLdBaseResolver.ProjectionVocabulary + "projects",
+            ["@container"] = "@list"
         };
         root["@type"] = new JsonArray("tm:ThingModel", "p:projection");
         root["p:projects"] = JsonNode.Parse("""[{"p:sourceName":"base","href":"urn:inventory:tm","type":"application/tm+json"}]""");
@@ -17883,7 +17959,8 @@ public class CapturedRegistryReadSourceTests
             ? JsonNode.Parse("""{"singular":"copy","ximportresources":["/sets/things"]}""")
             : new JsonObject
             {
-                ["singular"] = "copy", ["resources"] = new JsonObject
+                ["singular"] = "copy",
+                ["resources"] = new JsonObject
                 {
                     ["things"] = groups["sets"]!["resources"]!["things"]!.DeepClone()
                 }
@@ -17900,8 +17977,12 @@ public class CapturedRegistryReadSourceTests
         {
             ["archive"] = new JsonObject
             {
-                ["copyid"] = "archive", ["xid"] = "/copies/archive", ["self"] = "#/copies/archive",
-                ["epoch"] = 1, ["createdat"] = Fixture.Timestamp, ["modifiedat"] = Fixture.Timestamp,
+                ["copyid"] = "archive",
+                ["xid"] = "/copies/archive",
+                ["self"] = "#/copies/archive",
+                ["epoch"] = 1,
+                ["createdat"] = Fixture.Timestamp,
+                ["modifiedat"] = Fixture.Timestamp,
                 ["things"] = new JsonObject { ["alias"] = alias }
             }
         };
@@ -18410,21 +18491,35 @@ public class CapturedRegistryReadSourceTests
         {
             ["n"] = new JsonObject
             {
-                ["noteid"] = "n", ["xid"] = note, ["self"] = "#" + note,
+                ["noteid"] = "n",
+                ["xid"] = note,
+                ["self"] = "#" + note,
                 ["metaurl"] = "#" + note + "/meta",
                 ["meta"] = new JsonObject
                 {
-                    ["noteid"] = "n", ["xid"] = note + "/meta", ["self"] = "#" + note + "/meta",
-                    ["epoch"] = 1, ["createdat"] = Fixture.Timestamp, ["modifiedat"] = Fixture.Timestamp,
-                    ["defaultversionid"] = "v1", ["defaultversionurl"] = "#" + version, ["readonly"] = false
+                    ["noteid"] = "n",
+                    ["xid"] = note + "/meta",
+                    ["self"] = "#" + note + "/meta",
+                    ["epoch"] = 1,
+                    ["createdat"] = Fixture.Timestamp,
+                    ["modifiedat"] = Fixture.Timestamp,
+                    ["defaultversionid"] = "v1",
+                    ["defaultversionurl"] = "#" + version,
+                    ["readonly"] = false
                 },
                 ["versions"] = new JsonObject
                 {
                     ["v1"] = new JsonObject
                     {
-                        ["noteid"] = "n", ["versionid"] = "v1", ["xid"] = version, ["self"] = "#" + version,
-                        ["isdefault"] = true, ["ancestorid"] = "v1",
-                        ["epoch"] = 1, ["createdat"] = Fixture.Timestamp, ["modifiedat"] = Fixture.Timestamp
+                        ["noteid"] = "n",
+                        ["versionid"] = "v1",
+                        ["xid"] = version,
+                        ["self"] = "#" + version,
+                        ["isdefault"] = true,
+                        ["ancestorid"] = "v1",
+                        ["epoch"] = 1,
+                        ["createdat"] = Fixture.Timestamp,
+                        ["modifiedat"] = Fixture.Timestamp
                     }
                 }
             }
@@ -18653,7 +18748,9 @@ public class CapturedRegistryReadSourceTests
                 .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected exact descriptor failure.");
             await Assert.That(failure.Code).IsEqualTo(change switch
             {
-                "size" => "size_mismatch", "digest" => "digest_mismatch", _ => "object_not_found"
+                "size" => "size_mismatch",
+                "digest" => "digest_mismatch",
+                _ => "object_not_found"
             });
         }
         await Assert.That(publication.ChannelReads).IsEqualTo(1);
@@ -19343,20 +19440,29 @@ public class CapturedRegistryReadSourceTests
         fixture.Root["setscount"] = 2;
         fixture.Root["sets"]!["other"] = new JsonObject
         {
-            ["setid"] = "other", ["xid"] = "/sets/other", ["self"] = "#/sets/other",
-            ["epoch"] = 1, ["createdat"] = Fixture.Timestamp, ["modifiedat"] = Fixture.Timestamp,
-            ["thingscount"] = 1, ["thingsurl"] = "#/sets/other/things",
+            ["setid"] = "other",
+            ["xid"] = "/sets/other",
+            ["self"] = "#/sets/other",
+            ["epoch"] = 1,
+            ["createdat"] = Fixture.Timestamp,
+            ["modifiedat"] = Fixture.Timestamp,
+            ["thingscount"] = 1,
+            ["thingsurl"] = "#/sets/other/things",
             ["constraints"] = JsonNode.Parse("""{"things.stable":{"enum":["blue"]}}"""),
             ["things"] = new JsonObject
             {
                 ["alias"] = new JsonObject
                 {
-                    ["thingmodelid"] = "alias", ["xid"] = "/sets/other/things/alias",
-                    ["self"] = "#/sets/other/things/alias", ["metaurl"] = "#/sets/other/things/alias/meta",
+                    ["thingmodelid"] = "alias",
+                    ["xid"] = "/sets/other/things/alias",
+                    ["self"] = "#/sets/other/things/alias",
+                    ["metaurl"] = "#/sets/other/things/alias/meta",
                     ["meta"] = new JsonObject
                     {
-                        ["thingmodelid"] = "alias", ["xid"] = "/sets/other/things/alias/meta",
-                        ["self"] = "#/sets/other/things/alias/meta", ["xref"] = Fixture.Resource,
+                        ["thingmodelid"] = "alias",
+                        ["xid"] = "/sets/other/things/alias/meta",
+                        ["self"] = "#/sets/other/things/alias/meta",
+                        ["xref"] = Fixture.Resource,
                     },
                 },
             },
@@ -21030,9 +21136,10 @@ public class CapturedRegistryReadSourceTests
             case "duplicate-compatibility-format":
                 capabilities["formats"] = new JsonArray("avro");
                 capabilities["compatibilities"] = new JsonObject
-                    { ["avro"] = new JsonArray(), ["AVRO"] = new JsonArray() };
+                { ["avro"] = new JsonArray(), ["AVRO"] = new JsonArray() };
                 break;
-            case "compatibilities-without-formats": capabilities["compatibilities"] = new JsonObject
+            case "compatibilities-without-formats":
+                capabilities["compatibilities"] = new JsonObject
                 { ["avro"] = new JsonArray("backward") }; break;
             case "compatibilities-with-empty-formats":
                 capabilities["formats"] = new JsonArray();
@@ -21129,7 +21236,7 @@ public class CapturedRegistryReadSourceTests
         var fixture = new Fixture();
         fixture.Root["capabilities"]!["formats"] = new JsonArray(format);
         fixture.Root["capabilities"]!["compatibilities"] = new JsonObject
-            { [pattern] = new JsonArray("backward") };
+        { [pattern] = new JsonArray("backward") };
         if (valid)
         {
             var bytes = fixture.Bytes();
@@ -21208,14 +21315,14 @@ public class CapturedRegistryReadSourceTests
         var baselineFixture = new Fixture();
         baselineFixture.Root["capabilities"]!["formats"] = new JsonArray(format);
         baselineFixture.Root["capabilities"]!["compatibilities"] = new JsonObject
-            { ["*target"] = new JsonArray("backward") };
+        { ["*target"] = new JsonArray("backward") };
         var baseline = new FederationReadBudget();
         _ = baselineFixture.Open(budget: baseline);
 
         var fixture = new Fixture();
         fixture.Root["capabilities"]!["formats"] = new JsonArray(format);
         fixture.Root["capabilities"]!["compatibilities"] = new JsonObject
-            { ["*" + new string('x', 24) + "*target"] = new JsonArray("backward") };
+        { ["*" + new string('x', 24) + "*target"] = new JsonArray("backward") };
         var measured = new FederationReadBudget();
         _ = fixture.Open(budget: measured);
         await Assert.That(measured.Work).IsGreaterThan(baseline.Work + 2000);
@@ -22748,8 +22855,10 @@ public class CapturedRegistryReadSourceTests
             Objects[SecondVersion] = Fixture.Second;
             var manifest = new JsonObject
             {
-                ["format"] = "xregistry-publication/1", ["scope"] = "urn:test:scope",
-                ["capture"] = "assembled", ["completeness"] = "linked",
+                ["format"] = "xregistry-publication/1",
+                ["scope"] = "urn:test:scope",
+                ["capture"] = "assembled",
+                ["completeness"] = "linked",
                 ["registry"] = Descriptor(RegistryVersion, registry),
                 ["documents"] = new JsonArray(
                     Association("1.0.0", FirstVersion, Fixture.First),
@@ -22782,7 +22891,8 @@ public class CapturedRegistryReadSourceTests
             ["viewVersion"] = Fixture.Resource + "/versions/" + version,
             ["originRegistry"] = "urn:test:original-registry",
             ["originVersion"] = "/originals/site/models/model/versions/old",
-            ["base"] = "https://example.test/relocated/model.json", ["content"] = Descriptor(storage, bytes)
+            ["base"] = "https://example.test/relocated/model.json",
+            ["content"] = Descriptor(storage, bytes)
         };
 
         internal static JsonObject Descriptor(string version, byte[] bytes) => new()
@@ -22792,7 +22902,8 @@ public class CapturedRegistryReadSourceTests
                 ["registry"] = new JsonObject { ["binding"] = Access.Binding, ["endpoint"] = Access.Endpoint, ["parameters"] = new JsonObject() },
                 ["version"] = version
             },
-            ["digest"] = "sha256:" + Digest(bytes), ["size"] = bytes.Length
+            ["digest"] = "sha256:" + Digest(bytes),
+            ["size"] = bytes.Length
         };
 
         private sealed class Binding(PublicationFixture owner) : IPublicationReadBinding
@@ -22846,34 +22957,55 @@ public class CapturedRegistryReadSourceTests
         {
             Root = new()
             {
-                ["registryid"] = "captured", ["specversion"] = "1.0-rc4", ["xid"] = "/", ["self"] = "#",
-                ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+                ["registryid"] = "captured",
+                ["specversion"] = "1.0-rc4",
+                ["xid"] = "/",
+                ["self"] = "#",
+                ["epoch"] = 1,
+                ["createdat"] = Timestamp,
+                ["modifiedat"] = Timestamp,
                 ["modelsource"] = JsonNode.Parse(Model.Source.RootElement.GetRawText()),
                 ["capabilities"] = JsonNode.Parse("""
                     {"available":{"entities":{"mutable":false},"model":{"mutable":false},"capabilities":{"mutable":false}},
                     "federation":{"resolution":"producer"}}
                     """),
-                ["setscount"] = 1, ["setsurl"] = "#/sets", ["sets"] = new JsonObject
+                ["setscount"] = 1,
+                ["setsurl"] = "#/sets",
+                ["sets"] = new JsonObject
                 {
                     ["team"] = new JsonObject
                     {
-                        ["setid"] = "team", ["xid"] = "/sets/team", ["self"] = "#/sets/team",
-                        ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-                        ["thingscount"] = 1, ["thingsurl"] = "#/sets/team/things", ["things"] = new JsonObject
+                        ["setid"] = "team",
+                        ["xid"] = "/sets/team",
+                        ["self"] = "#/sets/team",
+                        ["epoch"] = 1,
+                        ["createdat"] = Timestamp,
+                        ["modifiedat"] = Timestamp,
+                        ["thingscount"] = 1,
+                        ["thingsurl"] = "#/sets/team/things",
+                        ["things"] = new JsonObject
                         {
                             ["a"] = new JsonObject
                             {
-                                ["thingmodelid"] = "a", ["xid"] = Resource, ["self"] = "#/sets/team/things/a",
+                                ["thingmodelid"] = "a",
+                                ["xid"] = Resource,
+                                ["self"] = "#/sets/team/things/a",
                                 ["metaurl"] = "#/sets/team/things/a/meta",
                                 ["meta"] = new JsonObject
                                 {
-                                    ["thingmodelid"] = "a", ["xid"] = Resource + "/meta", ["self"] = "#/sets/team/things/a/meta",
-                                    ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+                                    ["thingmodelid"] = "a",
+                                    ["xid"] = Resource + "/meta",
+                                    ["self"] = "#/sets/team/things/a/meta",
+                                    ["epoch"] = 1,
+                                    ["createdat"] = Timestamp,
+                                    ["modifiedat"] = Timestamp,
                                     ["readonly"] = false,
-                                    ["defaultversionid"] = "1.0.0", ["defaultversionsticky"] = true,
+                                    ["defaultversionid"] = "1.0.0",
+                                    ["defaultversionsticky"] = true,
                                     ["defaultversionurl"] = "#/sets/team/things/a/versions/1.0.0"
                                 },
-                                ["versionscount"] = 2, ["versionsurl"] = "#/sets/team/things/a/versions",
+                                ["versionscount"] = 2,
+                                ["versionsurl"] = "#/sets/team/things/a/versions",
                                 ["versions"] = new JsonObject { ["1.0.0"] = Version("1.0.0"), ["2.0.0"] = Version("2.0.0") }
                             }
                         }
@@ -22889,12 +23021,16 @@ public class CapturedRegistryReadSourceTests
             group["thingscount"] = 2;
             group["things"]!["alias"] = new JsonObject
             {
-                [idName] = "alias", ["xid"] = Collection + "/alias", ["self"] = "#/sets/team/things/alias",
+                [idName] = "alias",
+                ["xid"] = Collection + "/alias",
+                ["self"] = "#/sets/team/things/alias",
                 ["metaurl"] = "#/sets/team/things/alias/meta",
                 ["meta"] = new JsonObject
                 {
-                    [idName] = "alias", ["xid"] = Collection + "/alias/meta",
-                    ["self"] = "#/sets/team/things/alias/meta", ["xref"] = Resource
+                    [idName] = "alias",
+                    ["xid"] = Collection + "/alias/meta",
+                    ["self"] = "#/sets/team/things/alias/meta",
+                    ["xref"] = Resource
                 }
             };
         }
@@ -22972,10 +23108,16 @@ public class CapturedRegistryReadSourceTests
 
         private static JsonObject Version(string id) => new()
         {
-            ["thingmodelid"] = "a", ["versionid"] = id, ["xid"] = Resource + "/versions/" + id,
-            ["self"] = "#/sets/team/things/a/versions/" + id, ["wotid"] = WotId, ["isdefault"] = id == "1.0.0",
+            ["thingmodelid"] = "a",
+            ["versionid"] = id,
+            ["xid"] = Resource + "/versions/" + id,
+            ["self"] = "#/sets/team/things/a/versions/" + id,
+            ["wotid"] = WotId,
+            ["isdefault"] = id == "1.0.0",
             ["ancestorid"] = "1.0.0",
-            ["epoch"] = 71, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+            ["epoch"] = 71,
+            ["createdat"] = Timestamp,
+            ["modifiedat"] = Timestamp,
             ["labels"] = new JsonObject { ["release"] = id == "1.0.0" ? "v1" : "v2" }
         };
     }
@@ -23376,8 +23518,12 @@ public class CapturedRegistryReadSourceTests
             """{"singular":"apigroup","attributes":{"format":"string"},"ximportresources":["/sets/things"]}""");
         var aliasGroup = new JsonObject
         {
-            ["apigroupid"] = "archive", ["xid"] = "/copies/archive", ["self"] = "#/copies/archive",
-            ["epoch"] = 1, ["createdat"] = Fixture.Timestamp, ["modifiedat"] = Fixture.Timestamp,
+            ["apigroupid"] = "archive",
+            ["xid"] = "/copies/archive",
+            ["self"] = "#/copies/archive",
+            ["epoch"] = 1,
+            ["createdat"] = Fixture.Timestamp,
+            ["modifiedat"] = Fixture.Timestamp,
             ["things"] = new JsonObject { ["alias"] = alias },
         };
         if (groupFormat is not null) { aliasGroup["format"] = groupFormat; }
@@ -23417,9 +23563,13 @@ public class CapturedRegistryReadSourceTests
         var secondGroup = new JsonObject
         {
             [setsIsApi ? "setid" : "apigroupid"] = "team",
-            ["xid"] = "/contracts/team", ["self"] = "#/contracts/team",
-            ["epoch"] = 1, ["createdat"] = Fixture.Timestamp, ["modifiedat"] = Fixture.Timestamp,
-            ["thingscount"] = 1, ["thingsurl"] = "#/contracts/team/things",
+            ["xid"] = "/contracts/team",
+            ["self"] = "#/contracts/team",
+            ["epoch"] = 1,
+            ["createdat"] = Fixture.Timestamp,
+            ["modifiedat"] = Fixture.Timestamp,
+            ["thingscount"] = 1,
+            ["thingsurl"] = "#/contracts/team/things",
             ["things"] = new JsonObject { ["b"] = copied },
         };
         fixture.Root["contracts"] = new JsonObject { ["team"] = secondGroup };

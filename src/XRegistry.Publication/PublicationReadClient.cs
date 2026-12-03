@@ -286,7 +286,8 @@ public sealed class PublicationReadClient
             checkContext?.Invoke(token);
             CheckVersionPolicy(snapshot.Reference, token);
             CheckRequiredExtensionPolicies(manifest, token);
-        } : null);
+        }
+    : null);
 
     internal long PreflightRequiredExtensions(PublicationManifest manifest, CancellationToken cancellationToken,
         int maxObjectBytes = int.MaxValue)
@@ -360,7 +361,8 @@ public sealed class PublicationReadClient
         {
             checkContext?.Invoke(token);
             RecheckSnapshotPolicies(snapshot, token);
-        } : null;
+        }
+        : null;
         RecheckSnapshotPolicies(snapshot, cancellationToken);
         foreach (var uri in snapshot.Manifest.RequiredExtensions)
         {

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using Opc.Ua;
 using System.Reflection;
+using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.OpcUa;
@@ -1431,12 +1431,15 @@ public class OpcUaSessionAdapterTests
                 proxy.ReadValue = new Variant(new QualifiedName("FederationDeploymentType", qualified));
                 var match = new ReferenceDescription
                 {
-                    BrowseName = new QualifiedName("Deployment", qualified), NodeClass = NodeClass.Object,
-                    NodeId = new ExpandedNodeId(component), TypeDefinition = new ExpandedNodeId(type)
+                    BrowseName = new QualifiedName("Deployment", qualified),
+                    NodeClass = NodeClass.Object,
+                    NodeId = new ExpandedNodeId(component),
+                    TypeDefinition = new ExpandedNodeId(type)
                 };
                 var decoy = new ReferenceDescription
                 {
-                    BrowseName = new QualifiedName("Deployment", 1), NodeClass = NodeClass.Object,
+                    BrowseName = new QualifiedName("Deployment", 1),
+                    NodeClass = NodeClass.Object,
                     NodeId = new ExpandedNodeId(new NodeId("decoy", 1))
                 };
                 return new BrowseResult { References = scenario == "decoy-only" ? [decoy] : [decoy, match] };
@@ -1444,17 +1447,23 @@ public class OpcUaSessionAdapterTests
             if (browse.NodeId == type && browse.BrowseDirection == BrowseDirection.Inverse &&
                 browse.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
             {
-                return new BrowseResult { References = [new ReferenceDescription
+                return new BrowseResult
+                {
+                    References = [new ReferenceDescription
                 {
                     NodeClass = NodeClass.ObjectType, NodeId = new ExpandedNodeId(ObjectTypeIds.BaseObjectType)
-                }] };
+                }]
+                };
             }
             if (browse.NodeId == component && browse.ReferenceTypeId == ReferenceTypeIds.HasComponent)
             {
-                return new BrowseResult { References = [new ReferenceDescription
+                return new BrowseResult
+                {
+                    References = [new ReferenceDescription
                 {
                     BrowseName = new QualifiedName("Commit", qualified), NodeClass = NodeClass.Method, NodeId = new ExpandedNodeId(method)
-                }] };
+                }]
+                };
             }
             throw new InvalidDataException("Unexpected OPC UA deployment browse.");
         };

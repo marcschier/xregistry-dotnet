@@ -39,7 +39,8 @@ public class MessagePropertyDeclarationTests
         const string path = "/messagegroups/g/messages/m";
         string Metadata(string value) => new JsonObject
         {
-            ["envelope"] = "CloudEvents/1.0", ["envelopemetadata"] = new JsonObject(),
+            ["envelope"] = "CloudEvents/1.0",
+            ["envelopemetadata"] = new JsonObject(),
             ["envelopeoptions"] = field == "options" ? JsonNode.Parse(value) : new JsonObject { [field] = JsonNode.Parse(value) }
         }.ToJsonString();
         var valid = field switch { "options" => "{}", "mode" => "\"binary\"", _ => "\"application/cloudevents+json\"" };
@@ -232,7 +233,8 @@ public class MessagePropertyDeclarationTests
         const string path = "/messagegroups/g/messages/m";
         string Metadata(string value) => new JsonObject
         {
-            ["protocol"] = protocol, ["protocoloptions"] = new JsonObject { [field] = JsonNode.Parse(value) }
+            ["protocol"] = protocol,
+            ["protocoloptions"] = new JsonObject { [field] = JsonNode.Parse(value) }
         }.ToJsonString();
         await ExpectCode(() => Send(engine, RegistryAction.Replace, path, Metadata("1")), "invalid_attribute");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
@@ -306,7 +308,8 @@ public class MessagePropertyDeclarationTests
         const string path = "/messagegroups/g/messages/m";
         string Metadata(string value) => new JsonObject
         {
-            ["protocol"] = protocol, ["protocoloptions"] = new JsonObject { ["retain"] = JsonNode.Parse(value) }
+            ["protocol"] = protocol,
+            ["protocoloptions"] = new JsonObject { ["retain"] = JsonNode.Parse(value) }
         }.ToJsonString();
         await ExpectCode(() => Send(engine, RegistryAction.Replace, path, Metadata("1")), "invalid_attribute");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
@@ -386,7 +389,8 @@ public class MessagePropertyDeclarationTests
         const string path = "/messagegroups/g/messages/m";
         JsonObject Metadata(string value) => new()
         {
-            ["dataschemaformat"] = "JSONSchema/draft-07", ["dataschemauri"] = value
+            ["dataschemaformat"] = "JSONSchema/draft-07",
+            ["dataschemauri"] = value
         };
         await ExpectCode(() => Send(engine, RegistryAction.Replace, path, Metadata("bad uri").ToJsonString()), "invalid_attribute");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);

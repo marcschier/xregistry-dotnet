@@ -83,7 +83,8 @@ public class WotVersionResolverTests
     public async Task UnknownStickyStateDoesNotSelectTheHighestSemVer()
     {
         var resource = ResourceWithDefault(WotReferenceTargetKind.ThingModel, "1.0.0", false,
-            ("1.0.0", "sha256:a"), ("2.0.0", "sha256:b")) with { DefaultVersionSticky = null };
+            ("1.0.0", "sha256:a"), ("2.0.0", "sha256:b")) with
+        { DefaultVersionSticky = null };
         var request = Request(WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel);
 
         var failure = await Assert.That(() => WotVersionResolver.SelectVersionId(resource, request))

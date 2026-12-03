@@ -498,7 +498,8 @@ public class CapturedMediaAssociationTests
         groupType["modelcompatiblewith"] = RegistryDomainRules.EndpointModelUri;
         groupType["resources"]![plural] = new JsonObject
         {
-            ["singular"] = singular, ["hasdocument"] = false
+            ["singular"] = singular,
+            ["hasdocument"] = false
         };
         if (messageCompatible)
         {
@@ -508,16 +509,22 @@ public class CapturedMediaAssociationTests
         {
             groupType["resources"]!["messages"] = new JsonObject
             {
-                ["singular"] = "message", ["hasdocument"] = false,
+                ["singular"] = "message",
+                ["hasdocument"] = false,
                 ["modelcompatiblewith"] = RegistryDomainRules.MessageModelUri
             };
         }
 
         var group = new JsonObject
         {
-            ["endpointid"] = "e", ["xid"] = "/endpoints/e", ["self"] = "#/endpoints/e",
-            ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-            ["usage"] = new JsonArray("consumer"), ["protocol"] = protocol,
+            ["endpointid"] = "e",
+            ["xid"] = "/endpoints/e",
+            ["self"] = "#/endpoints/e",
+            ["epoch"] = 1,
+            ["createdat"] = Timestamp,
+            ["modifiedat"] = Timestamp,
+            ["usage"] = new JsonArray("consumer"),
+            ["protocol"] = protocol,
             ["notes"] = new JsonObject { ["n"] = Resource("e", "notes", "note", "n") }
         };
         group[plural] = hasMessage
@@ -542,9 +549,14 @@ public class CapturedMediaAssociationTests
         {
             var target = new JsonObject
             {
-                ["endpointid"] = "target", ["xid"] = "/endpoints/target", ["self"] = "#/endpoints/target",
-                ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-                ["usage"] = new JsonArray("consumer"), ["protocol"] = "HTTP",
+                ["endpointid"] = "target",
+                ["xid"] = "/endpoints/target",
+                ["self"] = "#/endpoints/target",
+                ["epoch"] = 1,
+                ["createdat"] = Timestamp,
+                ["modifiedat"] = Timestamp,
+                ["usage"] = new JsonArray("consumer"),
+                ["protocol"] = "HTTP",
                 ["notes"] = new JsonObject(),
                 [plural] = new JsonObject { ["m"] = Resource("target", plural, singular, "m") }
             };
@@ -560,8 +572,13 @@ public class CapturedMediaAssociationTests
         }
         var root = new JsonObject
         {
-            ["registryid"] = "captured", ["specversion"] = "1.0-rc4", ["xid"] = "/", ["self"] = "#",
-            ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
+            ["registryid"] = "captured",
+            ["specversion"] = "1.0-rc4",
+            ["xid"] = "/",
+            ["self"] = "#",
+            ["epoch"] = 1,
+            ["createdat"] = Timestamp,
+            ["modifiedat"] = Timestamp,
             ["modelsource"] = model,
             ["capabilities"] = JsonNode.Parse("""
                 {"available":{"entities":{"mutable":false},"model":{"mutable":false},"capabilities":{"mutable":false}},
@@ -580,10 +597,15 @@ public class CapturedMediaAssociationTests
         var idName = singular + "id";
         return new JsonObject
         {
-            [idName] = "m", ["xid"] = path, ["self"] = "#" + path, ["metaurl"] = "#" + path + "/meta",
+            [idName] = "m",
+            ["xid"] = path,
+            ["self"] = "#" + path,
+            ["metaurl"] = "#" + path + "/meta",
             ["meta"] = new JsonObject
             {
-                [idName] = "m", ["xid"] = path + "/meta", ["self"] = "#" + path + "/meta",
+                [idName] = "m",
+                ["xid"] = path + "/meta",
+                ["self"] = "#" + path + "/meta",
                 ["xref"] = "/endpoints/target/" + plural + "/m"
             }
         };
@@ -596,20 +618,35 @@ public class CapturedMediaAssociationTests
         var idName = singular + "id";
         return new JsonObject
         {
-            [idName] = id, ["xid"] = path, ["self"] = "#" + path, ["metaurl"] = "#" + path + "/meta",
+            [idName] = id,
+            ["xid"] = path,
+            ["self"] = "#" + path,
+            ["metaurl"] = "#" + path + "/meta",
             ["meta"] = new JsonObject
             {
-                [idName] = id, ["xid"] = path + "/meta", ["self"] = "#" + path + "/meta",
-                ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp,
-                ["readonly"] = false, ["defaultversionid"] = "v1", ["defaultversionurl"] = "#" + version
+                [idName] = id,
+                ["xid"] = path + "/meta",
+                ["self"] = "#" + path + "/meta",
+                ["epoch"] = 1,
+                ["createdat"] = Timestamp,
+                ["modifiedat"] = Timestamp,
+                ["readonly"] = false,
+                ["defaultversionid"] = "v1",
+                ["defaultversionurl"] = "#" + version
             },
             ["versions"] = new JsonObject
             {
                 ["v1"] = new JsonObject
                 {
-                    [idName] = id, ["versionid"] = "v1", ["xid"] = version, ["self"] = "#" + version,
-                    ["isdefault"] = true, ["ancestorid"] = "v1",
-                    ["epoch"] = 1, ["createdat"] = Timestamp, ["modifiedat"] = Timestamp
+                    [idName] = id,
+                    ["versionid"] = "v1",
+                    ["xid"] = version,
+                    ["self"] = "#" + version,
+                    ["isdefault"] = true,
+                    ["ancestorid"] = "v1",
+                    ["epoch"] = 1,
+                    ["createdat"] = Timestamp,
+                    ["modifiedat"] = Timestamp
                 }
             }
         };

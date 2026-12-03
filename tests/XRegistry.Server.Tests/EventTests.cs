@@ -286,7 +286,8 @@ public class EventTests
         const string root = "https://registry.example/mount";
         var engine = new RegistryEngine(new()
         {
-            RegistryId = "mounted-events", PublicRoot = new Uri(root + "/"),
+            RegistryId = "mounted-events",
+            PublicRoot = new Uri(root + "/"),
             Model = RegistryModel.Compile(RegistryJson.Parse(Model))
         }, new InMemoryRegistryPersistence(), new PermitPolicy());
         const string subject = "/teams/g/notes/n%3A1";

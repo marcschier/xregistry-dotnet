@@ -496,7 +496,10 @@ public sealed class OpenUsdDeclaredClosureTests
                 }
                 var entry = new ZipEntry(name)
                 {
-                    Size = bytes.Length, CompressionMethod = CompressionMethod.Stored, IsUnicodeText = true, ExtraData = extra
+                    Size = bytes.Length,
+                    CompressionMethod = CompressionMethod.Stored,
+                    IsUnicodeText = true,
+                    ExtraData = extra
                 };
                 zip.PutNextEntry(entry);
                 zip.Write(bytes);
@@ -1327,13 +1330,15 @@ public sealed class OpenUsdDeclaredClosureTests
         };
         var sub = Version("sub.usda", "sub", "SubLayer") with
         {
-            DigestAlgorithm = "Sha384", Digest = Hex(SHA384.HashData("sub"u8))
+            DigestAlgorithm = "Sha384",
+            Digest = Hex(SHA384.HashData("sub"u8))
         };
         var capturedPackage = Package(("image.png", [42]));
         using var packageBytes = capturedPackage.Document.OpenRead();
         var package = capturedPackage.Version with
         {
-            DigestAlgorithm = "Sha512", Digest = Hex(SHA512.HashData(packageBytes))
+            DigestAlgorithm = "Sha512",
+            Digest = Hex(SHA512.HashData(packageBytes))
         };
         var requested = new List<string>();
         var result = await OpenUsdDeclaredClosure.AcquireAsync("root.usda", [sub, package, root], (xid, _) =>

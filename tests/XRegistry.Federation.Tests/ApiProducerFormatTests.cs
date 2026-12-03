@@ -476,8 +476,11 @@ internal sealed class ApiFormatSource(string name, RegistryModel model) : IFeder
         var idName = Model.Groups[type].Resources["items"].Singular + "id";
         var resource = new JsonObject
         {
-            [idName] = id, ["xid"] = owner, ["self"] = Context.Source + owner + "$details",
-            ["metaurl"] = Context.Source + owner + "/meta", ["versionsurl"] = Context.Source + owner + "/versions",
+            [idName] = id,
+            ["xid"] = owner,
+            ["self"] = Context.Source + owner + "$details",
+            ["metaurl"] = Context.Source + owner + "/meta",
+            ["versionsurl"] = Context.Source + owner + "/versions",
             ["versionscount"] = singleton ? 1 : 2,
         };
         Entities.Add(owner, resource);
@@ -510,12 +513,16 @@ internal sealed class ApiFormatSource(string name, RegistryModel model) : IFeder
         var idName = Model.Groups[type].Resources["items"].Singular + "id";
         Entities.Add(owner, new JsonObject
         {
-            [idName] = id, ["xid"] = owner, ["self"] = Context.Source + owner + "$details",
+            [idName] = id,
+            ["xid"] = owner,
+            ["self"] = Context.Source + owner + "$details",
             ["metaurl"] = Context.Source + owner + "/meta",
         });
         Entities.Add(owner + "/meta", new JsonObject
         {
-            [idName] = id, ["xid"] = owner + "/meta", ["self"] = Context.Source + owner + "/meta",
+            [idName] = id,
+            ["xid"] = owner + "/meta",
+            ["self"] = Context.Source + owner + "/meta",
             ["xref"] = target,
         });
         Entities["/" + type + "/" + group]["itemscount"] =
@@ -537,7 +544,9 @@ internal sealed class ApiFormatSource(string name, RegistryModel model) : IFeder
             }
             return ValueTask.FromResult(Metadata(request.Target, new JsonObject
             {
-                ["complete"] = true, ["xid"] = request.Target, ["entities"] = entities,
+                ["complete"] = true,
+                ["xid"] = request.Target,
+                ["entities"] = entities,
             }));
         }
         if (request.Operation == FederationOperation.Document)
@@ -584,8 +593,12 @@ internal sealed class ApiFormatSource(string name, RegistryModel model) : IFeder
 
     private JsonObject Common(string path, string idName, string id) => new()
     {
-        ["xid"] = path, [idName] = id, ["self"] = Context.Source + (path == "/" ? "" : path),
-        ["epoch"] = 1, ["createdat"] = "2026-09-14T00:00:00Z", ["modifiedat"] = "2026-09-14T00:00:00Z",
+        ["xid"] = path,
+        [idName] = id,
+        ["self"] = Context.Source + (path == "/" ? "" : path),
+        ["epoch"] = 1,
+        ["createdat"] = "2026-09-14T00:00:00Z",
+        ["modifiedat"] = "2026-09-14T00:00:00Z",
     };
 
     private FederationReadResult Metadata(string target, JsonObject value) =>

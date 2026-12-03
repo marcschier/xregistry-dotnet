@@ -165,7 +165,7 @@ internal static partial class LegacyWotJsonLdProbes
                 context => AddMemberProbeContexts(context, probeTerm, predicate, readBudget, cancellationToken));
         }
         catch (FederationException exception) when (exception.InnerException is JsonLdProcessorException
-            { ErrorCode: JsonLdErrorCode.InvalidValueObject or JsonLdErrorCode.InvalidSetOrListObject })
+        { ErrorCode: JsonLdErrorCode.InvalidValueObject or JsonLdErrorCode.InvalidSetOrListObject })
         {
             // Value, set and list objects cannot contain the synthetic predicate. Confirm that the
             // injected contexts alone preserve semantic expansion before treating the member as a keyword.
@@ -300,7 +300,7 @@ internal static partial class LegacyWotJsonLdProbes
                 // dotNetRDF validates @index before creating a later term definition in the same context.
                 if (isContext && obj.Property("name", StringComparison.Ordinal) is { Previous: { } previous } name &&
                     (name.Value is JObject term ? term["@id"] : name.Value) is JValue
-                        { Value: "td:name" or "https://www.w3.org/2019/wot/td#name" })
+                    { Value: "td:name" or "https://www.w3.org/2019/wot/td#name" })
                 {
                     for (var earlier = obj.First; earlier is JProperty property && !ReferenceEquals(earlier, name); earlier = earlier.Next)
                     {
@@ -649,7 +649,9 @@ internal static partial class LegacyWotJsonLdProbes
     {
         [probeTerm] = new JObject
         {
-            ["@id"] = predicate, ["@type"] = "@vocab", ["@protected"] = false
+            ["@id"] = predicate,
+            ["@type"] = "@vocab",
+            ["@protected"] = false
         }
     };
 

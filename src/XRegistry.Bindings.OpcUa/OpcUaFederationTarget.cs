@@ -1,8 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using Opc.Ua;
 using System.Text.Json;
+using Opc.Ua;
 using XRegistry.Federation;
 using XRegistry.Models;
 

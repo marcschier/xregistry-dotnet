@@ -107,45 +107,45 @@ internal static partial class EndpointDefinitionSemantics
             ValidateHttpOptions(options, resolved, cancellationToken);
         }
         else switch (protocol)
-        {
-            case "AMQP/1.0":
-                Strings(options, ["node"], cancellationToken);
-                Booleans(options, ["durable", "dynamic"], cancellationToken);
-                StringMap(options, "link-properties", cancellationToken);
-                StringMap(options, "connection-properties", cancellationToken);
-                StringArray(options, "connection-capabilities", cancellationToken);
-                StringArray(options, "node-capabilities", cancellationToken);
-                OptionalKind(options, "source-filters", JsonValueKind.Object, OptionsPath);
-                Enum(options, "distribution-mode", OptionsPath, ["move", "copy"], resolved);
-                Enum(options, "terminus-durability", OptionsPath, ["none", "configuration", "unsettled-state"], resolved);
-                Enum(options, "expiry-policy", OptionsPath, ["link-detach", "session-end", "connection-close", "never"], resolved);
-                Enum(options, "sender-settle-mode", OptionsPath, ["unsettled", "settled", "mixed"], resolved);
-                Enum(options, "receiver-settle-mode", OptionsPath, ["first", "second"], resolved);
-                Integer(options, "timeout", limits, 0, validateValue: resolved);
-                break;
-            case "MQTT/3.1.1":
-                ValidateMqttTypes(options, limits, resolved, cancellationToken);
-                Boolean(options, "cleansession");
-                break;
-            case "MQTT/5.0":
-                ValidateMqttTypes(options, limits, resolved, cancellationToken);
-                Strings(options, ["sharedsubscriptiongroup"], cancellationToken);
-                Booleans(options, ["cleanstart", "nolocal", "retainaspublished"], cancellationToken);
-                Integer(options, "sessionexpiryinterval", limits, 0, uint.MaxValue, resolved);
-                Integer(options, "retainhandling", limits, 0, 2, resolved);
-                break;
-            case "KAFKA":
-                Strings(options, ["topic", "key", "consumergroup", "keyserializer", "valueserializer"], cancellationToken);
-                Integer(options, "acks", limits, -1, 1, resolved);
-                Integer(options, "partition", limits, validateValue: resolved);
-                StringMap(options, "headers", cancellationToken);
-                Enum(options, "autooffsetreset", OptionsPath, ["earliest", "latest", "none"], resolved);
-                Boolean(options, "enableautocommit");
-                break;
-            case "NATS":
-                Strings(options, ["subject", "subjectfilter", "queuegroup"], cancellationToken);
-                break;
-        }
+            {
+                case "AMQP/1.0":
+                    Strings(options, ["node"], cancellationToken);
+                    Booleans(options, ["durable", "dynamic"], cancellationToken);
+                    StringMap(options, "link-properties", cancellationToken);
+                    StringMap(options, "connection-properties", cancellationToken);
+                    StringArray(options, "connection-capabilities", cancellationToken);
+                    StringArray(options, "node-capabilities", cancellationToken);
+                    OptionalKind(options, "source-filters", JsonValueKind.Object, OptionsPath);
+                    Enum(options, "distribution-mode", OptionsPath, ["move", "copy"], resolved);
+                    Enum(options, "terminus-durability", OptionsPath, ["none", "configuration", "unsettled-state"], resolved);
+                    Enum(options, "expiry-policy", OptionsPath, ["link-detach", "session-end", "connection-close", "never"], resolved);
+                    Enum(options, "sender-settle-mode", OptionsPath, ["unsettled", "settled", "mixed"], resolved);
+                    Enum(options, "receiver-settle-mode", OptionsPath, ["first", "second"], resolved);
+                    Integer(options, "timeout", limits, 0, validateValue: resolved);
+                    break;
+                case "MQTT/3.1.1":
+                    ValidateMqttTypes(options, limits, resolved, cancellationToken);
+                    Boolean(options, "cleansession");
+                    break;
+                case "MQTT/5.0":
+                    ValidateMqttTypes(options, limits, resolved, cancellationToken);
+                    Strings(options, ["sharedsubscriptiongroup"], cancellationToken);
+                    Booleans(options, ["cleanstart", "nolocal", "retainaspublished"], cancellationToken);
+                    Integer(options, "sessionexpiryinterval", limits, 0, uint.MaxValue, resolved);
+                    Integer(options, "retainhandling", limits, 0, 2, resolved);
+                    break;
+                case "KAFKA":
+                    Strings(options, ["topic", "key", "consumergroup", "keyserializer", "valueserializer"], cancellationToken);
+                    Integer(options, "acks", limits, -1, 1, resolved);
+                    Integer(options, "partition", limits, validateValue: resolved);
+                    StringMap(options, "headers", cancellationToken);
+                    Enum(options, "autooffsetreset", OptionsPath, ["earliest", "latest", "none"], resolved);
+                    Boolean(options, "enableautocommit");
+                    break;
+                case "NATS":
+                    Strings(options, ["subject", "subjectfilter", "queuegroup"], cancellationToken);
+                    break;
+            }
         MediaEndpointSemantics.ValidateIfDraftMediaProtocol(endpoint, resolved, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
     }

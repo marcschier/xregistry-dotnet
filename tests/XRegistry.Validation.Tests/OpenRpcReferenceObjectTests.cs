@@ -129,7 +129,8 @@ public class OpenRpcReferenceObjectTests
                 {
                     FirstUri => new("""{"$ref":"./alias.json"}"""u8.ToArray(), "application/json") { EffectiveUri = effective },
                     alias => new(conflicting ? """{"name":"Target","params":[]}"""u8.ToArray() :
-                        """{"$ref":"./alias.json"}"""u8.ToArray(), "application/json") { EffectiveUri = effective },
+                        """{"$ref":"./alias.json"}"""u8.ToArray(), "application/json")
+                    { EffectiveUri = effective },
                     _ => throw new InvalidOperationException(uri)
                 });
             });
@@ -395,7 +396,8 @@ public class OpenRpcReferenceObjectTests
             ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject
             {
-                ["name"] = "Target", ["params"] = new JsonArray(),
+                ["name"] = "Target",
+                ["params"] = new JsonArray(),
                 ["examples"] = new JsonArray(position == "pairing" ? pointer : pairing)
             }),
             ["x-chain"] = chain
@@ -439,12 +441,15 @@ public class OpenRpcReferenceObjectTests
             ["info"] = new JsonObject { ["title"] = "API", ["version"] = "1" },
             ["methods"] = new JsonArray(new JsonObject
             {
-                ["name"] = "Target", ["params"] = new JsonArray(),
+                ["name"] = "Target",
+                ["params"] = new JsonArray(),
                 ["examples"] = new JsonArray(new JsonObject { ["name"] = "pair", ["params"] = parameters })
             }),
             ["x-example"] = new JsonObject
             {
-                ["$ref"] = LiteralUri, ["name"] = new string('n', 8192), ["value"] = null
+                ["$ref"] = LiteralUri,
+                ["name"] = new string('n', 8192),
+                ["value"] = null
             }
         };
         var calls = 0;

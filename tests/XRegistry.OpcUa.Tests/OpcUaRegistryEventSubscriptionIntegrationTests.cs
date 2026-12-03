@@ -2314,18 +2314,21 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             var context = new RegistryOperationContext(caller);
             var engine = new RegistryEngine(new()
             {
-                RegistryId = "registry", PublicRoot = new("https://registry.example.test"),
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
                 Model = RegistryModel.Compile(RegistryJson.Parse(
                     """{"groups":{"teams":{"singular":"team","resources":{"schemas":{"singular":"schema"}}}}}"""))
             }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
             await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, context, token);
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "opcua-deploy/1:test",
-                StagingDirectory = fixture.CreateSubdirectory("staging").FullName, MaxChunkBytes = 2
+                Registry = "registry",
+                Binding = "opcua-deploy/1:test",
+                StagingDirectory = fixture.CreateSubdirectory("staging").FullName,
+                MaxChunkBytes = 2
             });
             var grant = await receiver.ProvisionGrantAsync(new("deployer", group, "schemas", ["new", "probe"], ["name"])
-                { AllowReplace = true }, token);
+            { AllowReplace = true }, token);
             await receiver.ProvisionGrantAsync(new("other", group, "schemas", ["other"], ["name"]), token);
             var handler = new OpcUaDeploymentMethodHandler(receiver, (identity, _) =>
                 ValueTask.FromResult(identity.DisplayName switch
@@ -2419,7 +2422,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             {
                 await Assert.That(written.Write).IsNull();
                 await Assert.That(written.Failure is DeploymentCommitIndeterminateException
-                    { InnerException: NativeDeploymentCommitUnknownException }).IsTrue();
+                { InnerException: NativeDeploymentCommitUnknownException }).IsTrue();
             }
             else
             {

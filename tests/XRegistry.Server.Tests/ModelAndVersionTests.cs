@@ -2440,7 +2440,8 @@ public class ModelAndVersionTests
                     {
                         calls.Add((version.VersionId, name));
                         return ValueTask.FromResult<ReadOnlyMemory<byte>?>(dependency);
-                    } : null)
+                    }
+                : null)
         }, new InMemoryRegistryPersistence(), new PermitPolicy());
         var encoded = Convert.ToBase64String(document);
         const string api = "/apigroups/g/apis/grpc";

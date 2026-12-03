@@ -57,8 +57,12 @@ public sealed class HttpsDeploymentEndpointTests
             }, new(Principal("administrator")));
             using var receiver = new HttpsDeploymentReceiver(engine, new()
             {
-                Registry = "registry", Binding = "https-deploy/1:plant", StagingDirectory = staging.FullName,
-                MaxDocumentBytes = 8, MaxChunkBytes = 2, MaxControlBytes = 4096
+                Registry = "registry",
+                Binding = "https-deploy/1:plant",
+                StagingDirectory = staging.FullName,
+                MaxDocumentBytes = 8,
+                MaxChunkBytes = 2,
+                MaxControlBytes = 4096
             });
             var grant = await receiver.ProvisionGrantAsync(
                 new("alice", RegistryPath.Parse("/gs/g"), "rs", ["r", "recovery"], ["name"]) { AllowReplace = true });
@@ -241,7 +245,8 @@ public sealed class HttpsDeploymentEndpointTests
                 ServerCertificateCustomValidationCallback = (_, peer, _, errors) =>
                     peer is not null && peer.RawData.AsSpan().SequenceEqual(certificate.RawData) &&
                     (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None
-            }) { Timeout = TimeSpan.FromSeconds(10) };
+            })
+            { Timeout = TimeSpan.FromSeconds(10) };
 
             HttpsDeploymentSender CreateSender(string? replyFault) => new(() =>
             {
@@ -282,7 +287,9 @@ public sealed class HttpsDeploymentEndpointTests
             await File.WriteAllTextAsync(keyPath, key.ExportPkcs8PrivateKeyPem());
             var start = new ProcessStartInfo("python")
             {
-                RedirectStandardOutput = true, RedirectStandardInput = true, UseShellExecute = false
+                RedirectStandardOutput = true,
+                RedirectStandardInput = true,
+                UseShellExecute = false
             };
             foreach (var argument in new[] { "-u", "-c", ProxySource, certificatePath, keyPath, backend.Port.ToString(CultureInfo.InvariantCulture) })
             {

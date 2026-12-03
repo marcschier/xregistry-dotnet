@@ -532,16 +532,16 @@ public class ProtobufValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync(format, """
             syntax='proto3'; import 'dep/base.proto'; service S {}
             """u8.ToArray(), new()
+        {
+            DocumentUri = new Uri("https://registry.example/revisions/service.proto"),
+            ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
+            ProtobufSourceTree = new("app/service.proto", (name, _) =>
             {
-                DocumentUri = new Uri("https://registry.example/revisions/service.proto"),
-                ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
-                ProtobufSourceTree = new("app/service.proto", (name, _) =>
-                {
-                    requests.Add(name);
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                        "syntax='proto3'; import 'app/service.proto';"u8.ToArray());
-                })
-            });
+                requests.Add(name);
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                    "syntax='proto3'; import 'app/service.proto';"u8.ToArray());
+            })
+        });
 
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
         await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("dependency.cycle");
@@ -556,12 +556,12 @@ public class ProtobufValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync(format, """
             syntax='proto3'; import 'private.proto'; service S {}
             """u8.ToArray(), new()
-            {
-                ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
-                ProtobufSourceTree = new("entry.proto", (name, _) => name == "private.proto"
-                    ? throw new UnauthorizedAccessException("Internal policy detail.")
-                    : throw new InvalidOperationException("Unexpected import."))
-            });
+        {
+            ResolveReference = (_, _) => throw new InvalidOperationException("The URI resolver must not run."),
+            ProtobufSourceTree = new("entry.proto", (name, _) => name == "private.proto"
+                ? throw new UnauthorizedAccessException("Internal policy detail.")
+                : throw new InvalidOperationException("Unexpected import."))
+        });
 
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Indeterminate);
         var diagnostic = result.Diagnostics.Single();
@@ -741,15 +741,15 @@ public class ProtobufValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3",
             Encoding.UTF8.GetBytes("syntax='proto3'; package example.inner; import 'outer.proto'; import 'near.proto'; " +
                 $"message Root {{ {type} value=1; }}"), new()
-            {
-                ResolveReference = (name, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                    Encoding.UTF8.GetBytes(name switch
-                    {
-                        "outer.proto" => "syntax='proto3'; package example; message Name { message Child { message Grand {} } }",
-                        "near.proto" => "syntax='proto3'; package example.inner.Name.Child; message Other {}",
-                        _ => throw new InvalidOperationException("Unexpected import: " + name)
-                    }))
-            });
+                {
+                    ResolveReference = (name, _) => ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                        Encoding.UTF8.GetBytes(name switch
+                        {
+                            "outer.proto" => "syntax='proto3'; package example; message Name { message Child { message Grand {} } }",
+                            "near.proto" => "syntax='proto3'; package example.inner.Name.Child; message Other {}",
+                            _ => throw new InvalidOperationException("Unexpected import: " + name)
+                        }))
+                });
         await Assert.That(result.Status).IsEqualTo(expected);
         if (expected == DocumentValidationStatus.Valid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
         else { await Assert.That(result.Diagnostics[0].Code).IsEqualTo("protobuf.type"); }
@@ -874,14 +874,14 @@ public class ProtobufValidationTests
         var result = await new BuiltInDocumentValidator().ValidateAsync("Protobuf/3",
             Encoding.UTF8.GetBytes($"syntax='proto3'; package example; import 'dep.proto'; " +
                 $"message Root {{ message Name {{}} {type} value=1; }}"), new()
-            {
-                ResolveReference = (_, _) =>
                 {
-                    calls++;
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                        "syntax='proto3'; package example; message Name { message Child {} }"u8.ToArray());
-                }
-            });
+                    ResolveReference = (_, _) =>
+                    {
+                        calls++;
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                            "syntax='proto3'; package example; message Name { message Child {} }"u8.ToArray());
+                    }
+                });
         await Assert.That(calls).IsEqualTo(1);
         await Assert.That(result.Status).IsEqualTo(expected);
         if (expected == DocumentValidationStatus.Valid) { await Assert.That(result.Diagnostics.Count).IsEqualTo(0); }
@@ -2015,15 +2015,15 @@ public class ProtobufValidationTests
                 "rpc Second(Root) returns (Root) { option idempotency_level=NO_SIDE_EFFECTS; } " +
                 "rpc Third(Root) returns (Root) { option idempotency_level=IDEMPOTENCY_UNKNOWN; } " +
                 "rpc Omitted(Root) returns (Root); }"), new()
-            {
-                ResolveReference = (_, _) =>
                 {
-                    requests++;
-                    return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
-                        Encoding.UTF8.GetBytes("syntax='proto2'; package dep; message Root {} service S { " +
-                            "rpc First(Root) returns (Root) { option idempotency_level=NO_SIDE_EFFECTS; } }"));
-                }
-            });
+                    ResolveReference = (_, _) =>
+                    {
+                        requests++;
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(
+                            Encoding.UTF8.GetBytes("syntax='proto2'; package dep; message Root {} service S { " +
+                                "rpc First(Root) returns (Root) { option idempotency_level=NO_SIDE_EFFECTS; } }"));
+                    }
+                });
         await Assert.That(requests).IsEqualTo(1);
         await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
         await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
@@ -2315,15 +2315,15 @@ public class ProtobufValidationTests
                     "message Root { option no_standard_descriptor_accessor=false; " +
                     "message Child { option no_standard_descriptor_accessor=true; } } " +
                     "message Other { option no_standard_descriptor_accessor=true; }"), new()
-                {
-                    ResolveReference = (_, _) =>
                     {
-                        requests++;
-                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(
-                            $"syntax='proto{syntax}'; package dep; {options} " +
-                            "message Root { option no_standard_descriptor_accessor=true; }"));
-                    }
-                });
+                        ResolveReference = (_, _) =>
+                        {
+                            requests++;
+                            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(
+                                $"syntax='proto{syntax}'; package dep; {options} " +
+                                "message Root { option no_standard_descriptor_accessor=true; }"));
+                        }
+                    });
             await Assert.That(requests).IsEqualTo(1);
             await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
             await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
@@ -3510,15 +3510,15 @@ public class ProtobufValidationTests
                 var result = await new BuiltInDocumentValidator().ValidateAsync($"Protobuf/{syntax}",
                     Encoding.UTF8.GetBytes($"syntax=\"proto{syntax}\"; import {quote}child{spelling}.proto{quote}; " +
                         "message Root { optional Child value=1; }"), new()
-                    {
-                        ResolveReference = (name, _) =>
                         {
-                            requests.Add(name);
-                            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(name == expected
-                                ? Encoding.UTF8.GetBytes($"syntax=\"proto{syntax}\"; message Child {{}}")
-                                : (ReadOnlyMemory<byte>?)null);
-                        }
-                    });
+                            ResolveReference = (name, _) =>
+                            {
+                                requests.Add(name);
+                                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(name == expected
+                                    ? Encoding.UTF8.GetBytes($"syntax=\"proto{syntax}\"; message Child {{}}")
+                                    : (ReadOnlyMemory<byte>?)null);
+                            }
+                        });
                 await Assert.That(requests.Count).IsEqualTo(1);
                 await Assert.That(requests[0]).IsEqualTo(expected);
                 await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
