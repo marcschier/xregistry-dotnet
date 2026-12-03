@@ -11,6 +11,12 @@ The Avro IDL Unicode identifier tables use Unicode 15.0.0 data from
 DerivedCoreProperties.txt. The Unicode License v3 and copyright notice are
 retained in src\XRegistry.Validation\Resources\Unicode-LICENSE.txt.
 
+The shared WoT resolution examples and frozen implementation-regression
+fixtures under tests/XRegistry.Core.Tests/Wot/Resolution also originate from
+the Apache-2.0-licensed xRegistry specification project. See that directory's
+sources.json for their provenance and tests/Conformance/Sources/LICENSE for
+the retained license.
+
 Use of xRegistry names does not imply certification, endorsement, or complete
 conformance. Current implementation and qualification status is explicit in
 docs/conformance.md and eng/packages.json.

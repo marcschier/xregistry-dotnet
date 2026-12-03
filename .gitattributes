@@ -29,3 +29,5 @@ tests/Conformance/Successors/** -text whitespace=cr-at-eol
 tests/Conformance/Vectors/WotResolution/vectors.json -text
 tests/Conformance/Vectors/WotResolution/LICENSE -text !eol
 src/XRegistry.Models/Resources/** -text whitespace=cr-at-eol
+tests/XRegistry.Core.Tests/Wot/Resolution/regressions/** -text
+tests/XRegistry.Core.Tests/Wot/Resolution/shared/** -text

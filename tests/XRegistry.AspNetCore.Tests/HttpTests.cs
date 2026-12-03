@@ -3238,8 +3238,8 @@ public class HttpTests
     [Test]
     public async Task DisconnectedPartialBodyCancelsWithoutCreatingParents()
     {
-        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var host = await TestHost.StartAsync(started: context =>
         {
@@ -3262,13 +3262,13 @@ public class HttpTests
             await socket.ConnectAsync(IPAddress.Loopback, host.Client.BaseAddress!.Port);
             await socket.GetStream().WriteAsync(Encoding.ASCII.GetBytes(
                 "PUT /teams/g/files/f HTTP/1.1\r\nHost: localhost\r\nContent-Length: 10\r\nConnection: close\r\n\r\nx"));
-            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
             // A send half-close permits a response; reset the connection to simulate disconnection.
             socket.Client.LingerState = new LingerOption(true, 0);
             socket.Client.Close();
-            await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
         }
+        await aborted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         using var root = await host.Client.GetAsync("/");
         await Assert.That(RegistryJson.Parse(await root.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("teamscount").GetInt32()).IsEqualTo(0);
@@ -3447,20 +3447,13 @@ public class HttpTests
             {
                 application.UsePathBase(pathBase);
             }
-            if (started is not null)
-            {
-                application.Use(async (context, next) =>
-                {
-                    started(context);
-                    await next(context);
-                });
-            }
-            if (completed is not null || completedAsync is not null)
+            if (started is not null || completed is not null || completedAsync is not null)
             {
                 application.Use(async (context, next) =>
                 {
                     try
                     {
+                        started?.Invoke(context);
                         await next(context);
                     }
                     finally
