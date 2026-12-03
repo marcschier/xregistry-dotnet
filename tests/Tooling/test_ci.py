@@ -13,6 +13,12 @@ WORKFLOW = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8
 
 
 class ManagedCiWorkflowTests(unittest.TestCase):
+    def test_tooling_installs_locked_oracle_dependencies_before_running_generators(self) -> None:
+        job = WORKFLOW.split("  tooling:", 1)[1].split("  managed:", 1)[0]
+        install = "python -m pip install --require-hashes --only-binary=:all: -r eng/requirements-oracles.lock"
+        self.assertIn(install, job)
+        self.assertLess(job.index(install), job.index("python -m unittest discover -s tests/Tooling"))
+
     def test_windows_managed_tests_use_single_module_scheduling(self) -> None:
         self.assertIn("if: matrix.os == 'windows-latest'", WORKFLOW)
         self.assertIn("run: ./eng/test.ps1 -NoBuild -MaxParallelTestModules 1", WORKFLOW)
