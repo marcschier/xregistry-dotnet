@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using Microsoft.Data.Sqlite;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Server;
@@ -15,6 +16,7 @@ public sealed class HttpsDeploymentCrashTests
 {
     private const string ChildDirectory = "XREGISTRY_DEPLOYMENT_CRASH_TEST_DIRECTORY";
     private const string ChildPoint = "XREGISTRY_DEPLOYMENT_CRASH_TEST_POINT";
+    private const int SqliteIoErrTruncate = 1546;
     private static readonly RegistryPath s_group = RegistryPath.Parse("/gs/g");
     private static readonly RegistryPath s_target = RegistryPath.Parse("/gs/g/rs/r/versions/v");
     private static readonly byte[] s_document = [0xff, 0x00, 0x0a];
@@ -119,16 +121,26 @@ public sealed class HttpsDeploymentCrashTests
         while (true)
         {
             try { return LocalFileStore.Open(path); }
-            catch (StorageException exception) when (OperatingSystem.IsWindows() &&
-                exception.Failure == StorageFailure.WriterUnavailable &&
-                exception.InnerException is IOException { HResult: unchecked((int)0x80070020) } &&
+            catch (StorageException exception) when (OperatingSystem.IsWindows() && IsExitCleanupPending(exception) &&
                 Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(5))
             {
-                // Windows can signal process exit before releasing the file handle.
+                // Windows can signal process exit before releasing file handles and WAL mappings.
                 await Task.Delay(TimeSpan.FromMilliseconds(25));
             }
         }
     }
+
+    private static bool IsExitCleanupPending(StorageException exception) =>
+        exception is
+        {
+            Failure: StorageFailure.WriterUnavailable,
+            InnerException: IOException { HResult: unchecked((int)0x80070020) }
+        } ||
+        exception is
+        {
+            Failure: StorageFailure.InvalidStore,
+            InnerException: SqliteException { SqliteExtendedErrorCode: SqliteIoErrTruncate }
+        };
 
     private static async Task CrashChildAsync(string directory, string point)
     {
