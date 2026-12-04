@@ -26,15 +26,57 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
-        with:
-          msystem: ${{ inputs.rid == 'win-arm64' && 'CLANGARM64' || 'UCRT64' }}
-          update: true
-      - name: Build and verify the Windows GStreamer 1.24.2 fixture
-        shell: msys2 {0}
+      - name: Install the pinned native MSYS2 distribution
+        shell: pwsh
         env:
           FIXTURE_RID: ${{ inputs.rid }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msys = Join-Path $env:RUNNER_TEMP 'msys64'
+          switch ($env:FIXTURE_RID) {
+            'win-x64' {
+              $file = 'msys2-base-x86_64-20261120.tar.xz'
+              $digest = 'bd267f65e3656706d5e3b27d4f7d6c498e8ee3a54fcc3be200b7079bfc01f74a'
+              $env:MSYSTEM = 'UCRT64'
+            }
+            'win-arm64' {
+              $file = 'msys2-arm64-20261120.exe'
+              $digest = '727a09f3c010bacaaeb4af2f3a28f90893c3e7d6a632086dffa8d4eae2cc8759'
+              $env:MSYSTEM = 'CLANGARM64'
+            }
+            default { throw 'Unsupported MSYS2 fixture RID.' }
+          }
+          $archive = Join-Path $env:RUNNER_TEMP $file
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+            --max-time 180 --retry 3 "https://github.com/msys2/msys2-installer/releases/download/2026-11-20/$file" --output $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
+            throw 'The pinned MSYS2 distribution digest does not match.'
+          }
+          if ($env:FIXTURE_RID -eq 'win-arm64') {
+            $process = Start-Process -FilePath $archive -ArgumentList @(
+              'in', '--confirm-command', '--accept-messages', '--root', ('"' + $msys.Replace('\', '/') + '"')
+            ) -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "MSYS2 installer failed: $($process.ExitCode)." }
+          } else {
+            tar.exe -xf $archive -C $env:RUNNER_TEMP
+          }
+          $env:CHERE_INVOKING = '1'
+          $bash = Join-Path $msys 'usr\bin\bash.exe'
+          # A core upgrade can require opening a new MSYS2 shell before upgrading other packages.
+          & $bash -lc 'pacman --noconfirm -Syu'
+          & $bash -lc 'pacman --noconfirm -Syu'
+          "MSYSTEM=$env:MSYSTEM", "CHERE_INVOKING=1" >> $env:GITHUB_ENV
+      - name: Build and verify the Windows GStreamer 1.24.2 fixture
+        shell: pwsh
+        env:
+          FIXTURE_RID: ${{ inputs.rid }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bash = Join-Path $env:RUNNER_TEMP 'msys64\usr\bin\bash.exe'
+          $script = Join-Path $env:RUNNER_TEMP 'build-gstreamer.sh'
+          $body = @'
           set -euo pipefail
           case "$FIXTURE_RID" in
             win-x64)
@@ -102,6 +144,9 @@ jobs:
             printf 'mingw-patch=%s\npatch-sha256=%s\n' "$mingw_patch" "$patch_sha"
             pacman -Q
           ) > "$bundle/build-provenance.txt"
+          '@
+          [IO.File]::WriteAllText($script, $body.Replace("`r`n", "`n") + "`n")
+          & $bash -l $script
       - name: Upload the verified Windows fixture
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
