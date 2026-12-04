@@ -2794,6 +2794,11 @@ public class MediaEndpointDefinitionTests
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        if (OperatingSystem.IsWindows() && Path.IsPathFullyQualified(executable) &&
+            Path.GetDirectoryName(executable) is { } bin)
+        {
+            start.Environment["PATH"] = bin + Path.PathSeparator + start.Environment["PATH"];
+        }
         start.ArgumentList.Add("-u");
         start.ArgumentList.Add("-c");
         start.ArgumentList.Add(script);

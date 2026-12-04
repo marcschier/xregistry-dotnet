@@ -377,6 +377,23 @@ verifies the upstream source archive against its SHA-256 and records the
 source revision and build environment. Both framework cells download the
 same artifact by ID, verify its digest and archive checksum, and check that
 the fixture can load `pxr` and create an Sdf layer before running the suites.
+The same workflow builds OpenUSD from source on Windows Arm64 with pinned
+oneTBB source and a native CPython 3.13 interpreter. Both Windows architectures
+download their own GStreamer 1.24.2 and Python GI bundle from
+`gstreamer-fixture.yml`. The builder verifies the source archive and upstream
+MinGW portability patch, builds the required RTSP/RTP plugins, and records the
+MSYS2 package inventory. The
+consumer checks the archive, Python architecture, library version, plugins,
+and loopback bind before publishing the native suites. Windows Arm64 also
+downloads the same pinned FFmpeg build as Windows x64, for its own architecture,
+and builds MediaMTX 1.21.4, Mosquitto 2.1.2, and the existing TURN peer as
+native Arm64 executables. Both Windows architectures use the same authenticated
+MQTT and loopback TURN fixture launchers. `webrtc-fixture.yml` builds the four
+missing Arm64 WebRTC wheels (`aiohttp`, `av`, `cryptography`, and `google-crc32c`)
+from pinned sources. It links PyAV to the shared Arm64 build of the pinned
+FFmpeg release and builds Cryptography with pinned OpenSSL. Both Arm64
+qualification jobs download the same wheel artifact and reconstruct its
+hash-locked requirements before installing or running it.
 The retired WoT JSON-LD oracle runs
 in the managed gate only; the Federation suite exercises the production
 processor on both runtimes without loading the oracle dependencies.

@@ -13,11 +13,24 @@ permissions:
   contents: read
 
 jobs:
-  openusd-linux-arm64:
+  openusd-fixtures:
     uses: ./.github/workflows/openusd-fixture.yml
 
+  gstreamer-windows-x64:
+    uses: ./.github/workflows/gstreamer-fixture.yml
+    with:
+      rid: win-x64
+
+  gstreamer-windows-arm64:
+    uses: ./.github/workflows/gstreamer-fixture.yml
+    with:
+      rid: win-arm64
+
+  webrtc-windows-arm64:
+    uses: ./.github/workflows/webrtc-fixture.yml
+
   native-module-suites:
-    needs: openusd-linux-arm64
+    needs: [openusd-fixtures, gstreamer-windows-x64, gstreamer-windows-arm64, webrtc-windows-arm64]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -159,6 +172,114 @@ jobs:
             if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing media peer: $path." }
           }
           "XREGISTRY_TEST_FFMPEG=$ffmpegPath", "XREGISTRY_TEST_MEDIAMTX=$mediamtxPath" >> $env:GITHUB_ENV
+      - name: Provision the pinned Windows Arm64 FFmpeg peer
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $name = 'ffmpeg-n8.1.3-1018-g945159fc5b-winarm64-gpl-8.1'
+          $root = Join-Path $env:RUNNER_TEMP 'xregistry-media'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $archive = Join-Path $root "$name.zip"
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+            --max-time 120 --retry 3 "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$name.zip" `
+            --output $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Arm64 FFmpeg download failed.' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
+              '2c33782b84f6f6693a6a850a0905cfe570cc49016514c72c4c20b71ae52bfdd8') {
+            throw 'Windows Arm64 FFmpeg archive digest mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          $peer = Join-Path $root "$name\bin\ffmpeg.exe"
+          $version = & $peer -version
+          if ($LASTEXITCODE -ne 0 -or $version[0] -notmatch '^ffmpeg version n8\.1\.3-1018-g945159fc5b\b') {
+            throw 'Windows Arm64 FFmpeg version check failed.'
+          }
+          "XREGISTRY_TEST_FFMPEG=$peer" >> $env:GITHUB_ENV
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: matrix.rid == 'win-arm64'
+        with:
+          go-version: '1.27.2'
+          architecture: arm64
+          cache: false
+      - name: Build the pinned Windows Arm64 MediaMTX and TURN peers
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'xregistry-go-peers'
+          ./eng/Build-WindowsArm64GoPeers.ps1 -WorkDirectory $work
+          $media = Join-Path $work 'mediamtx.exe'
+          $turn = Join-Path $work 'turn-peer.exe'
+          $version = & $media --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -ne 'v1.21.4') {
+            throw 'Windows Arm64 MediaMTX version check failed.'
+          }
+          "XREGISTRY_TEST_MEDIAMTX=$media", "XREGISTRY_TURN_PEER=$turn" >> $env:GITHUB_ENV
+      - name: Require Windows fixture build evidence
+        id: windows-fixture-ids
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GST_X64_ARTIFACT_ID: ${{ needs.gstreamer-windows-x64.outputs.artifact-id }}
+          GST_ARM64_ARTIFACT_ID: ${{ needs.gstreamer-windows-arm64.outputs.artifact-id }}
+          OPENUSD_ARTIFACT_ID: ${{ needs.openusd-fixtures.outputs.windows-artifact-id }}
+          WEBRTC_ARTIFACT_ID: ${{ needs.webrtc-windows-arm64.outputs.artifact-id }}
+        run: |
+          $arm = '${{ matrix.rid }}' -eq 'win-arm64'
+          $gst = if ($arm) { $env:GST_ARM64_ARTIFACT_ID } else { $env:GST_X64_ARTIFACT_ID }
+          if ($gst -notmatch '^[0-9]+$' -or ($arm -and
+              ($env:OPENUSD_ARTIFACT_ID -notmatch '^[0-9]+$' -or $env:WEBRTC_ARTIFACT_ID -notmatch '^[0-9]+$'))) {
+            throw 'The Windows fixture build did not produce its required artifacts.'
+          }
+          "gstreamer=$gst" >> $env:GITHUB_OUTPUT
+      - name: Download the built Windows GStreamer peer
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.windows-fixture-ids.outputs.gstreamer }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/gstreamer-fixture
+          digest-mismatch: error
+      - name: Verify the built Windows GStreamer peer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'gstreamer-fixture'
+          $archive = Join-Path $bundle 'gstreamer.tar.gz'
+          $checksum = (Get-Content -LiteralPath (Join-Path $bundle 'SHA256') -Raw).Trim()
+          if ($checksum -notmatch '^[0-9a-fA-F]{64}$' -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'GStreamer fixture archive digest mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'gstreamer-peer'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          tar.exe -xzf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the GStreamer fixture.' }
+          $bin = Join-Path $root 'bin'
+          $peer = Join-Path $bin 'python.exe'
+          $env:PATH = "$bin;$env:PATH"
+          $env:GI_TYPELIB_PATH = Join-Path $root 'lib\girepository-1.0'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $root 'lib\gstreamer-1.0'
+          $env:GST_PLUGIN_SCANNER_1_0 = Join-Path $root 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
+          $env:GST_REGISTRY_1_0 = Join-Path $env:RUNNER_TEMP 'gstreamer-registry.bin'
+          & $peer -B eng/check-gstreamer-peer.py '${{ matrix.rid }}'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows GStreamer peer preflight failed.' }
+          "XREGISTRY_TEST_GSTREAMER_PYTHON=$peer", "GI_TYPELIB_PATH=$env:GI_TYPELIB_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0=$env:GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GST_PLUGIN_SCANNER_1_0=$env:GST_PLUGIN_SCANNER_1_0",
+            "GST_REGISTRY_1_0=$env:GST_REGISTRY_1_0" >> $env:GITHUB_ENV
+          if ('${{ matrix.rid }}' -eq 'win-arm64') {
+            $broker = Join-Path $bin 'mosquitto.exe'
+            $passwordTool = Join-Path $bin 'mosquitto_passwd.exe'
+            if (!(Test-Path -LiteralPath $broker -PathType Leaf) -or
+                !(Test-Path -LiteralPath $passwordTool -PathType Leaf)) {
+              throw 'The Windows Arm64 fixture archive lacks its pinned MQTT broker.'
+            }
+            $version = & $broker -h
+            if ($LASTEXITCODE -ne 0 -or $version[0] -notmatch '^mosquitto version 2\.1\.2$') {
+              throw 'The Windows Arm64 MQTT broker version check failed.'
+            }
+            "XREGISTRY_MQTT_BROKER_DIRECTORY=$bin" >> $env:GITHUB_ENV
+          }
       - name: Provision the isolated Linux WebRTC peer
         if: runner.os == 'Linux'
         shell: bash
@@ -216,7 +337,7 @@ jobs:
         if: matrix.rid == 'linux-arm64'
         shell: bash
         env:
-          OPENUSD_ARTIFACT_ID: ${{ needs.openusd-linux-arm64.outputs.artifact-id }}
+          OPENUSD_ARTIFACT_ID: ${{ needs.openusd-fixtures.outputs.artifact-id }}
         run: |
           if [[ ! "$OPENUSD_ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
             echo 'The pinned Linux Arm64 OpenUSD fixture build did not produce an artifact.' >&2
@@ -226,7 +347,7 @@ jobs:
         if: matrix.rid == 'linux-arm64'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.openusd-linux-arm64.outputs.artifact-id }}
+          artifact-ids: ${{ needs.openusd-fixtures.outputs.artifact-id }}
           merge-multiple: true
           path: ${{ runner.temp }}/openusd-fixture
           digest-mismatch: error
@@ -250,6 +371,67 @@ jobs:
           chmod +x "$peer"
           "$peer" -c 'from pxr import Sdf, Usd; assert Usd.GetVersion() == (0, 26, 5); assert Sdf.Layer.CreateAnonymous("fixture.usda")'
           printf 'XREGISTRY_TEST_OPENUSD_PYTHON=%s\n' "$peer" >> "$GITHUB_ENV"
+      - name: Download the built Windows Arm64 OpenUSD peer
+        if: matrix.rid == 'win-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.openusd-fixtures.outputs.windows-artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openusd-windows-fixture
+          digest-mismatch: error
+      - name: Verify the built Windows Arm64 OpenUSD peer
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'openusd-windows-fixture'
+          $archive = Join-Path $bundle 'openusd.tar.gz'
+          $checksum = (Get-Content -LiteralPath (Join-Path $bundle 'SHA256') -Raw).Trim()
+          if ($checksum -notmatch '^[0-9a-fA-F]{64}$' -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'OpenUSD fixture archive digest mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'openusd-peer'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          tar.exe -xzf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the OpenUSD fixture.' }
+          ./eng/Initialize-OpenUsdWindowsFixture.ps1 -InstallDirectory $root `
+            -EnvironmentDirectory (Join-Path $env:RUNNER_TEMP 'openusd-python')
+      - name: Provision Windows Arm64 Paho
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'xregistry-paho'
+          python -m pip install --require-hashes --only-binary=:all: --target $packages -r eng/requirements-mqtt-peer.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install pinned Windows Arm64 Paho.' }
+          python -c 'import sys; sys.path.insert(0, sys.argv[1]); import paho.mqtt.client' $packages
+          if ($LASTEXITCODE -ne 0) { throw 'Could not import pinned Windows Arm64 Paho.' }
+          "XREGISTRY_TEST_MQTT_PAHO=$packages" >> $env:GITHUB_ENV
+      - name: Download the built Windows Arm64 WebRTC wheels
+        if: matrix.rid == 'win-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.webrtc-windows-arm64.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/webrtc-fixture
+          digest-mismatch: error
+      - name: Provision Windows Arm64 WebRTC Python peers
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c 'import sysconfig; assert sysconfig.get_platform() == "win-arm64"'
+          $bundle = Join-Path $env:RUNNER_TEMP 'webrtc-fixture'
+          $lock = Join-Path $env:RUNNER_TEMP 'webrtc-runtime.lock'
+          $packages = Join-Path $env:RUNNER_TEMP 'xregistry-webrtc'
+          python -B eng/lock-built-webrtc-wheels.py $bundle $lock
+          if ((Get-FileHash -LiteralPath $lock).Hash -ne
+              (Get-FileHash -LiteralPath (Join-Path $bundle 'runtime.lock')).Hash) {
+            throw 'Windows Arm64 WebRTC wheels do not match the retained producer lock.'
+          }
+          python -m pip install --require-hashes --only-binary=:all: --find-links $bundle --target $packages -r $lock
+          python -c 'import sys; sys.path.insert(0, sys.argv[1]); import aiohttp, aiortc; from av import Codec; Codec("libx264", "w")' $packages
+          "XREGISTRY_TEST_AIORTC=$packages" >> $env:GITHUB_ENV
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         if: matrix.rid == 'win-x64'
         with:
@@ -301,7 +483,7 @@ jobs:
             $turnCommand = @('eng/test-webrtc-turn.py', '--', 'python') + $suiteCommand
             ./eng/test-mqtt-deployment.ps1 -ContainerRuntime docker -Image $env:XREGISTRY_MQTT_FIXTURE_IMAGE `
               -ScratchRoot $work -FixtureCommand python -FixtureArguments $turnCommand
-          } elseif ('${{ matrix.rid }}' -eq 'win-x64') {
+          } elseif ($IsWindows) {
             $turnCommand = @('--', 'python') + $suiteCommand
             ./eng/test-mqtt-deployment.ps1 -BrokerDirectory $env:XREGISTRY_MQTT_BROKER_DIRECTORY `
               -ScratchRoot $work -FixtureCommand $env:XREGISTRY_TURN_PEER -FixtureArguments $turnCommand
