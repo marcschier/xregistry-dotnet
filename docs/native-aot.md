@@ -370,7 +370,14 @@ summary qualifies that cell.
 
 The `native-module-suites` job in `aot.yml` schedules all eight framework/RID
 cells and uploads evidence after failure as well as success. Linux jobs
-provision a separate ext4 test-data volume. The retired WoT JSON-LD oracle runs
+provision a separate ext4 test-data volume. The Linux Arm64 cells use the
+OpenUSD 26.5 Python fixture built on a native Arm64 runner by
+`openusd-fixture.yml`, because PyPI does not publish that wheel. The builder
+verifies the upstream source archive against its SHA-256 and records the
+source revision and build environment. Both framework cells download the
+same artifact by ID, verify its digest and archive checksum, and check that
+the fixture can load `pxr` and create an Sdf layer before running the suites.
+The retired WoT JSON-LD oracle runs
 in the managed gate only; the Federation suite exercises the production
 processor on both runtimes without loading the oracle dependencies.
 OPC UA, sample-hosting and bridge tests are also outside this generic-library
