@@ -114,7 +114,7 @@ jobs:
           }
           $tbb = Join-Path $install 'tbb'
           cmake -S "$work\oneTBB-$tbbVersion" -B "$work\tbb-build" -A ARM64 `
-            "-DCMAKE_INSTALL_PREFIX=$tbb" -DCMAKE_POLICY_VERSION_MINIMUM=3.10 -DTBB_TEST=OFF -DTBB_STRICT=OFF
+            "-DCMAKE_INSTALL_PREFIX=$tbb" '-DCMAKE_POLICY_VERSION_MINIMUM=3.10' -DTBB_TEST=OFF -DTBB_STRICT=OFF
           cmake --build "$work\tbb-build" --config Release --parallel 2
           cmake --install "$work\tbb-build" --config Release
           cmake -S "$work\OpenUSD-$revision" -B "$work\usd-build" -A ARM64 `
