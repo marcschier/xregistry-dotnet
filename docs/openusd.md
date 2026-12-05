@@ -173,6 +173,8 @@ retained and must stay unchanged until resolution completes.
 
 Source bytes are limited before normalization. `MaxMetadataBytes` is cumulative
 across both responses; payload length is checked before JSON parsing/copying.
+`MaxMetadataNodes` caps the total JSON values parsed across those responses;
+Core's per-response JSON limits still apply.
 `MaxProbes` accepts 0-2 and cannot allow a third lookup. An already shortened
 candidate has only one distinct location. Zero or exhausted quotas fail before
 a required callback. Cancellation is observed before/after callbacks and before
@@ -319,13 +321,38 @@ identity cannot be inspected are rejected without fetching the remote URI.
 Ordinary delegated artifacts without a digest remain subject to the existing
 explicit Document-reference policy.
 
-Opaque artifacts never reach format validators and never acquire fabricated
-format/compatibility success flags. Mixed opaque/inspectable Versions cannot
-claim cross-Version compatibility from an incomplete validator input. Similar
-custom models without the domain compatibility markers retain ordinary Core
-behavior and their configured validators.
+When no media type is supplied or retained, local `USDZ/1.0` writes use
+`model/vnd.usdz+zip`. Local `OpenUSD/1.0` writes use `model/vnd.usda` for
+`.usda` identifiers, `model/vnd.usdc` for `.usdc`, and `model/vnd.usd`
+otherwise. The host preserves explicit media types and does not inspect
+Document bytes to choose these defaults. Format matching is case-insensitive,
+including when resolving package members; the authored spelling is retained.
+`SchemaPlugin` artifacts require `USD-PlugInfo/1.0`, and `GeneratedSchema`
+artifacts require `USD-GeneratedSchema/1.0`, in either Group type. Closure
+acquisition checks these declarations before reading any artifact bytes.
+The closure reader checks local and delegated Document lengths against the
+remaining byte budgets before validating their media types. For a delegated
+Document with a pinned length, a length mismatch is reported before origin
+validation or digest computation.
+For USDZ packages, the reader reserves the ZIP or ZIP64 directory entries
+from the shared object budget before opening the archive. A rejected
+reservation does not consume any object slots. The reader also rejects an
+entry count that cannot fit in the supplied archive bytes.
+Before verifying selected members, it checks that their checksum work
+and that of pending siblings fit the shared work budget.
 
-Forward graph checks require access to the needed metadata. Changes to a target
+Opaque artifacts never reach format validators. In the advisory OpenUSD
+model, `formatvalidated` is `false` with a reason; the same applies to
+`compatibilityvalidated` when the Resource has a compatibility policy. A
+verified digest does not change those results. Mixed opaque and inspectable
+Versions cannot claim cross-Version compatibility from an incomplete
+validator input. Custom models without the OpenUSD domain markers retain
+ordinary Core behavior and their configured validators.
+
+Forward graph checks require access to the needed metadata. A dependency
+declared by any retained Version must still resolve in its Group, even if the
+default Version no longer declares it. A modeled Version XID is not a
+valid authored dependency identifier. Changes to a target
 also revalidate Groups borrowing that Resource through one-hop aliases. These
 reverse invariant checks neither require caller read access to private referring
 Groups nor expose their identity in errors. Traversal uses indexed collections

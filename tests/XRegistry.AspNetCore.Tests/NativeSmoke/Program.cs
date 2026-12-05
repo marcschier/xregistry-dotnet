@@ -62,7 +62,8 @@ try
     using var created = await client.SendAsync(put);
     if (created.StatusCode != HttpStatusCode.Created ||
         Convert.ToBase64String(await created.Content.ReadAsByteArrayAsync()) != "AP97AA==" ||
-        created.Headers.Location?.AbsoluteUri != "https://native.example/registry/schemagroups/g/schemas/s")
+        created.Headers.Location?.AbsoluteUri != "https://native.example/registry/schemagroups/g/schemas/s$details" ||
+        created.Content.Headers.ContentLocation?.AbsoluteUri != "https://native.example/registry/schemagroups/g/schemas/s/versions/1$details")
     {
         throw new InvalidOperationException("Native exact-byte creation failed: " + await created.Content.ReadAsStringAsync());
     }

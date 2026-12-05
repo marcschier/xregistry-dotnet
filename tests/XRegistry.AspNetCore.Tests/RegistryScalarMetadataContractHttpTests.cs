@@ -4,6 +4,8 @@
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Server;
@@ -184,6 +186,151 @@ public class RegistryScalarMetadataContractHttpTests
         await Assert.That(stored.Headers.GetValues("xRegistry-description").Single()).IsEqualTo(wire);
         using var afterSnapshot = await store.ReadSnapshotAsync();
         await Assert.That(afterSnapshot.Generation).IsEqualTo(beforeSnapshot.Generation);
+    }
+
+    [Test]
+    [Arguments("5")]
+    [Arguments("false")]
+    public async Task HttpAnyScalarAndMapHeadersDefaultToStrings(string wire)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","attributes":{
+                "value":{"type":"any"},"values":{"type":"map","item":{"type":"any"}}
+            }}}}}}
+            """));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model);
+        const string path = "/gs/g/rs/r";
+        using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent([1, 2, 3]) };
+        request.Headers.Add("xRegistry-value", wire);
+        request.Headers.Add("xRegistry-values.member", wire);
+
+        using var created = await host.Client.SendAsync(request);
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var entity = RegistryJson.Parse(await host.Client.GetStringAsync(path + "$details")).RootElement;
+        await Assert.That(entity.GetProperty("value").GetString()).IsEqualTo(wire);
+        await Assert.That(entity.GetProperty("values").GetProperty("member").GetString()).IsEqualTo(wire);
+
+        using var document = await host.Client.GetAsync(path);
+        await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(document.Headers.GetValues("xRegistry-value").Single()).IsEqualTo(wire);
+        await Assert.That(document.Headers.GetValues("xRegistry-values.member").Single()).IsEqualTo(wire);
+    }
+
+    [Test]
+    [Arguments("a%")]
+    [Arguments("a%G1")]
+    [Arguments("a%C3%28")]
+    public async Task HttpMapMemberHeadersRejectMalformedEncodingWithoutReplacingDocument(string invalidKey)
+    {
+        const string path = "/gs/g/rs/r";
+        var store = new InMemoryRegistryPersistence();
+        await using var host = await HttpTests.TestHost.StartAsync(model: DocumentModel(), persistence: store);
+        using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent([1, 2, 3]) };
+        await Assert.That(request.Headers.TryAddWithoutValidation("xRegistry-labels.%61%3ab.c", "original")).IsTrue();
+        using var created = await host.Client.SendAsync(request);
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var before = await host.Client.GetStringAsync(path + "$details");
+        var labels = RegistryJson.Parse(before).RootElement.GetProperty("labels");
+        await Assert.That(labels.GetProperty("a:b.c").GetString()).IsEqualTo("original");
+        using var beforeSnapshot = await store.ReadSnapshotAsync();
+
+        using var next = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent([4, 5, 6]) };
+        await Assert.That(next.Headers.TryAddWithoutValidation("xRegistry-labels." + invalidKey, "rejected")).IsTrue();
+        using var rejected = await host.Client.SendAsync(next);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("header_error");
+        await Assert.That(await host.Client.GetStringAsync(path + "$details")).IsEqualTo(before);
+        using var stored = await host.Client.GetAsync(path);
+        await Assert.That(stored.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(stored.Headers.GetValues("xRegistry-labels.a%3Ab.c").Single()).IsEqualTo("original");
+        await Assert.That(Convert.ToHexString(await stored.Content.ReadAsByteArrayAsync())).IsEqualTo("010203");
+        using var afterSnapshot = await store.ReadSnapshotAsync();
+        await Assert.That(afterSnapshot.Generation).IsEqualTo(beforeSnapshot.Generation);
+    }
+
+    [Test]
+    [Arguments("documentation", "text/plain", "fixture documentation")]
+    [Arguments("icon", "image/svg+xml", """<svg xmlns="http://www.w3.org/2000/svg"/>""")]
+    public async Task CorePresentationUrlsRetainThePublishedTargetAndRejectMalformedValues(
+        string field, string mediaType, string content)
+    {
+        const string path = "/teams/g";
+        const string target = "/presentation-asset";
+        await using var host = await HttpTests.TestHost.StartAsync(
+            configureEndpoints: app => app.MapGet(target, () => Results.Text(content, mediaType)));
+        var url = new Uri(host.Client.BaseAddress!, target);
+        using var created = await host.Client.PutAsync(path, Json($$"""{"{{field}}":"{{url}}"}"""));
+        created.EnsureSuccessStatusCode();
+        var before = await host.Client.GetStringAsync(path);
+        var stored = RegistryJson.Parse(before).RootElement.GetProperty(field).GetString();
+        await Assert.That(stored).IsEqualTo(url.AbsoluteUri);
+
+        using var asset = await host.Client.GetAsync(stored);
+        await Assert.That(asset.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(asset.Content.Headers.ContentType!.MediaType).IsEqualTo(mediaType);
+        await Assert.That(await asset.Content.ReadAsStringAsync()).IsEqualTo(content);
+
+        foreach (var invalid in new[] { "", "https://example.test/%ZZ" })
+        {
+            using var rejected = await host.Client.PatchAsync(path, Json($$"""{"{{field}}":"{{invalid}}"}"""));
+            await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+            var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+            await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        }
+        await Assert.That(await host.Client.GetStringAsync(path)).IsEqualTo(before);
+    }
+
+    [Test]
+    [Arguments("createdat", "2030-04-31T12:00:00Z")]
+    [Arguments("modifiedat", "2030-04-30T12:00:00")]
+    public async Task CoreTimestampsNormalizeOffsetsAndRejectInvalidInputWithoutUpdating(string field, string invalid)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync();
+        const string path = "/teams/g";
+        using var created = await host.Client.PutAsync(path, Json("""
+            {"createdat":"2030-04-30T12:00:00.123456789+02:00","modifiedat":"2030-04-30T12:00:00.987654321-02:00"}
+            """));
+        created.EnsureSuccessStatusCode();
+        var before = await host.Client.GetStringAsync(path);
+        var metadata = RegistryJson.Parse(before).RootElement;
+        await Assert.That(metadata.GetProperty("createdat").GetString()).IsEqualTo("2030-04-30T10:00:00.123456789Z");
+        await Assert.That(metadata.GetProperty("modifiedat").GetString()).IsEqualTo("2030-04-30T14:00:00.987654321Z");
+
+        using var rejected = await host.Client.PatchAsync(path, Json($$"""{"{{field}}":"{{invalid}}","name":"not written"}"""));
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        await Assert.That(await host.Client.GetStringAsync(path)).IsEqualTo(before);
+    }
+
+    [Test]
+    [Arguments("[]")]
+    [Arguments("""{"": "value"}""")]
+    [Arguments("""{"owner": 1}""")]
+    public async Task CoreLabelsRequireNonemptyKeysAndStringValues(string invalidLabels)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync();
+        const string path = "/teams/g";
+        using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = Json("""{"labels":{}}""") };
+        using var created = await host.Client.SendAsync(request);
+        created.EnsureSuccessStatusCode();
+        var empty = RegistryJson.Parse(await host.Client.GetStringAsync(path)).RootElement.GetProperty("labels");
+        await Assert.That(empty.EnumerateObject().Count()).IsZero();
+
+        using var filled = await host.Client.PatchAsync(path, Json("""{"labels":{"empty":"","owner":"team"}}"""));
+        filled.EnsureSuccessStatusCode();
+        var before = await host.Client.GetStringAsync(path);
+        var labels = RegistryJson.Parse(before).RootElement.GetProperty("labels");
+        await Assert.That(labels.GetProperty("empty").GetString()).IsEqualTo("");
+        await Assert.That(labels.GetProperty("owner").GetString()).IsEqualTo("team");
+
+        using var rejected = await host.Client.PatchAsync(path, Json("{\"labels\":" + invalidLabels + "}"));
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        await Assert.That(await host.Client.GetStringAsync(path)).IsEqualTo(before);
     }
 
     [Test]

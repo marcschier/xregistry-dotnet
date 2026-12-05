@@ -55,17 +55,7 @@ public sealed class GitDocumentTreeReader : IDocumentTreeReader
         }
         catch (GitDataException exception)
         {
-            var code = exception.Failure switch
-            {
-                GitFailure.MissingObject => FederationErrorCode.InconsistentSnapshot,
-                GitFailure.PolicyDenied => FederationErrorCode.PolicyDenied,
-                GitFailure.UnsupportedIndirection or GitFailure.UnsupportedFormat => FederationErrorCode.UnsupportedOperation,
-                GitFailure.LimitExceeded => FederationErrorCode.LimitExceeded,
-                GitFailure.IntegrityMismatch => FederationErrorCode.IntegrityError,
-                _ => FederationErrorCode.InvalidPackage
-            };
-            throw new FederationException(code, "The selected Git snapshot cannot provide the requested object.",
-                innerException: exception);
+            throw GitBindingErrors.Convert(exception, "The selected Git snapshot cannot provide the requested object.");
         }
     }
 }

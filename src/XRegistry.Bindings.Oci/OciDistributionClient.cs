@@ -59,6 +59,12 @@ public sealed partial class OciDistributionClient : IOciObjectReader, IOciPublis
         {
             throw new FederationException(FederationErrorCode.PolicyDenied, "The shared HTTP policy does not authorize this OCI origin.");
         }
+        if (options?.BlobMountSource is { } source &&
+            (source.Origin != repository.Origin || source.Name == repository.Name))
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied,
+                "The OCI blob mount source must be a different repository on the destination origin.");
+        }
     }
 
     private static HttpClient CreateClient(OciRepository repository, RegistryHttpConnectionPolicy policy, OciDistributionOptions? options)

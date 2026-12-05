@@ -57,10 +57,11 @@ public static class CatalogSourceSelection
         budget.CheckHops(hops);
         for (var ancestor = catalogContext.CatalogOrigin; ancestor is not null; ancestor = ancestor.CatalogContext.CatalogOrigin)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             budget.CheckHops(++hops);
         }
         budget.ChargeWork(description.Advertisements.Count + 1L);
-        var advertisement = description.Select(selection);
+        var advertisement = description.Select(selection, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeSource();
         var lease = await acquire(advertisement, budget, cancellationToken).ConfigureAwait(false)
@@ -75,6 +76,23 @@ public static class CatalogSourceSelection
             {
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot,
                     "The acquired source does not describe the selected binding and Registry locator.");
+            }
+            if (advertisement.Name == "git" && !MatchesGitSelection(advertisement.Parameters, context))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The acquired Git source does not retain the selected revision, mapping path, and immutable commit.");
+            }
+            if (advertisement.Name == "file" &&
+                context.FileOrigin?.Layout != FederationJson.String(advertisement.Parameters, "layout"))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The acquired File source does not retain the selected layout.");
+            }
+            if ((advertisement.Name == "oci" || (advertisement.Name == "file" && context.FileOrigin?.Layout == "oci-layout")) &&
+                !MatchesOciSelection(advertisement.Parameters, context))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The acquired OCI source does not retain the selected reference and immutable root digest.");
             }
             if (source.Model is not { } model)
             {
@@ -96,6 +114,25 @@ public static class CatalogSourceSelection
         }
     }
 
+    private static bool MatchesGitSelection(JsonElement parameters, NativeRegistryContext context)
+    {
+        var revision = FederationJson.String(parameters, "revision");
+        var path = parameters.TryGetProperty("path", out _) ? FederationJson.String(parameters, "path", true) : "xregistry";
+        return context.IsImmutable && context.Revision is { Length: 40 or 64 } commit && commit.All(char.IsAsciiHexDigit) &&
+            string.Equals(context.RequestedRevision, revision,
+                revision.StartsWith("refs/", StringComparison.Ordinal) ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(context.RootPath, path, StringComparison.Ordinal);
+    }
+
+    private static bool MatchesOciSelection(JsonElement parameters, NativeRegistryContext context)
+    {
+        var reference = FederationJson.String(parameters, "reference");
+        return context.IsImmutable && context.RequestedRevision == reference &&
+            context.Revision is { Length: 71 } digest && digest.StartsWith("sha256:", StringComparison.Ordinal) &&
+            digest.AsSpan(7).IndexOfAnyExcept("0123456789abcdef".AsSpan()) < 0 &&
+            (!reference.StartsWith("sha256:", StringComparison.Ordinal) || reference == digest);
+    }
+
     private static bool SameEndpoint(CatalogAdvertisement advertisement, string actual)
     {
         if (advertisement.Name is not ("http" or "file" or "git" or "oci"))
@@ -113,7 +150,10 @@ public static class CatalogSourceSelection
             if (!expectedUri.AbsoluteUri.EndsWith('/')) { expectedUri = new Uri(expectedUri.AbsoluteUri + "/", UriKind.Absolute); }
             if (!actualUri.AbsoluteUri.EndsWith('/')) { actualUri = new Uri(actualUri.AbsoluteUri + "/", UriKind.Absolute); }
         }
-        return expectedUri.Equals(actualUri);
+        return expectedUri.Equals(actualUri) &&
+            (!(DocumentUriReference.ReinterpretsIpv4Host(advertisement.Endpoint, expectedUri) ||
+               DocumentUriReference.ReinterpretsIpv4Host(actual, actualUri)) ||
+             DocumentUriReference.SameAuthoredIpv4Host(advertisement.Endpoint, actual));
     }
 
     private sealed class SelectedSource : IFederationReadSource

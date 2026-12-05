@@ -16,11 +16,17 @@ public sealed partial class OciSnapshot
         var pointer = "";
         if (request.Operation == FederationOperation.Model)
         {
+            var model = registryRecord.GetProperty("entity").GetProperty("model");
+            var source = ModelSource;
+            var resolved = ResolvedModelSource;
+            OciJson.Charge(model, session.Budget, cancellationToken);
+            OciJson.Charge(source, session.Budget, cancellationToken);
+            OciJson.Charge(resolved, session.Budget, cancellationToken);
             value = new()
             {
-                ["model"] = OciJson.Copy(registryRecord.GetProperty("entity").GetProperty("model")),
-                ["modelsource"] = OciJson.Copy(ModelSource),
-                ["resolvedmodelsource"] = OciJson.Copy(ResolvedModelSource),
+                ["model"] = OciJson.Copy(model),
+                ["modelsource"] = OciJson.Copy(source),
+                ["resolvedmodelsource"] = OciJson.Copy(resolved),
             };
         }
         else if (request.Operation == FederationOperation.Capabilities)
@@ -202,9 +208,14 @@ public sealed partial class OciSnapshot
         if (kind == "resource")
         {
             OciResourceState state;
-            try { state = await DocumentSourceAsync(descriptor.Xid, cancellationToken).ConfigureAwait(false); }
+            OciResourceState? alias;
+            try { (state, alias) = await DocumentSourceAsync(descriptor.Xid, cancellationToken).ConfigureAwait(false); }
             catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { return default; }
             (_, record, _) = await VersionAsync(state, OciJson.Text(state.Meta.Entity, "defaultversionid"), cancellationToken).ConfigureAwait(false);
+            if (alias is not null)
+            {
+                await ValidateSelectedApiAliasVersionAsync(alias, state, record, cancellationToken).ConfigureAwait(false);
+            }
         }
         else if (kind == "version")
         {

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
@@ -11,6 +12,47 @@ namespace XRegistry.Server.Tests;
 
 public class MessageEndpointRuntimeTests
 {
+    [Test]
+    [Arguments(false, false, false)]
+    [Arguments(false, false, true)]
+    [Arguments(false, true, false)]
+    [Arguments(false, true, true)]
+    [Arguments(true, false, false)]
+    [Arguments(true, false, true)]
+    [Arguments(true, true, false)]
+    [Arguments(true, true, true)]
+    public async Task MessageEnvelopeProtocolAndPayloadCanBeDeclaredIndependently(
+        bool envelope, bool protocol, bool payload)
+    {
+        var engine = CreateDomain(RegistryModelKind.Message);
+        var metadata = new JsonObject();
+        if (envelope)
+        {
+            metadata["envelope"] = "CloudEvents/1.0";
+            metadata["envelopemetadata"] = new JsonObject();
+        }
+        if (protocol)
+        {
+            metadata["protocol"] = "HTTP";
+            metadata["protocoloptions"] = new JsonObject();
+        }
+        if (payload)
+        {
+            metadata["dataschemaformat"] = "JSONSchema/draft-07";
+            metadata["dataschema"] = new JsonObject { ["type"] = "object" };
+        }
+
+        var created = await Send(engine, RegistryAction.Replace, "/messagegroups/g/messages/m", metadata.ToJsonString());
+        await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
+        var retained = created.Metadata!.RootElement;
+        await Assert.That(retained.TryGetProperty("envelope", out _)).IsEqualTo(envelope);
+        await Assert.That(retained.TryGetProperty("envelopemetadata", out _)).IsEqualTo(envelope);
+        await Assert.That(retained.TryGetProperty("protocol", out _)).IsEqualTo(protocol);
+        await Assert.That(retained.TryGetProperty("protocoloptions", out _)).IsEqualTo(protocol);
+        await Assert.That(retained.TryGetProperty("dataschemaformat", out _)).IsEqualTo(payload);
+        await Assert.That(retained.TryGetProperty("dataschema", out _)).IsEqualTo(payload);
+    }
+
     [Test]
     public async Task MessageConditionalOptionsAlreadyHaveObjectShape()
     {
@@ -111,6 +153,9 @@ public class MessageEndpointRuntimeTests
     [Arguments(RegistryModelKind.Message, "/messagegroups/g", """{"envelope":""}""", """{"envelope":"CloudEvents/1.0"}""", "envelope", "CloudEvents/1.0")]
     [Arguments(RegistryModelKind.Message, "/messagegroups/g", """{"protocol":""}""", """{"protocol":"MQTT/5.0"}""", "protocol", "MQTT/5.0")]
     [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m", """{"dataschemaformat":""}""", """{"dataschemaformat":"JSONSchema/draft-07"}""", "dataschemaformat", "JSONSchema/draft-07")]
+    [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m", """{"dataschemaformat":"JSONSchema"}""", """{"dataschemaformat":"JSONSchema/draft-07"}""", "dataschemaformat", "JSONSchema/draft-07")]
+    [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m", """{"dataschemaformat":"/R2"}""", """{"dataschemaformat":"VendorSchema/R2"}""", "dataschemaformat", "VendorSchema/R2")]
+    [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m", """{"dataschemaformat":"VendorSchema/"}""", """{"dataschemaformat":"VendorSchema/R2"}""", "dataschemaformat", "VendorSchema/R2")]
     [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m",
         """{"envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{"description":""}}}""",
         """{"envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{"description":" "}}}""", "envelopemetadata/subject/description", " ")]
@@ -216,6 +261,8 @@ public class MessageEndpointRuntimeTests
 
     [Test]
     [Arguments("""{"datacontenttype":"not a media type"}""")]
+    [Arguments("""{"datacontenttype":"*/*"}""")]
+    [Arguments("""{"datacontenttype":"text/*"}""")]
     [Arguments("""{"datacontenttype":"application/json","protocol":"HTTP","protocoloptions":{"headers":[{"name":"Content-Type","value":"application/xml"}]}}""")]
     [Arguments("""{"datacontenttype":"application/example; profile=A","protocol":"HTTP","protocoloptions":{"headers":[{"name":"Content-Type","value":"APPLICATION/EXAMPLE; PROFILE=a"}]}}""")]
     [Arguments("""{"datacontenttype":"application/json","envelope":"CloudEvents/1.0","envelopeoptions":{"mode":"binary"},"envelopemetadata":{"datacontenttype":{"value":"application/xml"}}}""")]
@@ -321,6 +368,40 @@ public class MessageEndpointRuntimeTests
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/messagegroups/g/messages/m",
             """{"dataschemauri":"https://unrelated.example/other"}"""), "invalid_attribute");
         await Assert.That((await Send(engine, RegistryAction.Read, "/messagegroups/g/messages/m")).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
+    }
+
+    [Test]
+    public async Task LocalSchemaFragmentIdentitySurvivesAtomicPatchesAndRestartWithoutTargetAcquisition()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CreateDomain(RegistryModelKind.CloudEvents, store);
+        var schema = await Send(engine, RegistryAction.Replace, "/schemagroups/g/schemas/s$details",
+            """{"format":"JSONSchema/draft-07","schema":{"definitions":{"Event":{"type":"object"}}}}""");
+        var self = schema.Metadata!.RootElement.GetProperty("self").GetString()!;
+        const string path = "/messagegroups/g/messages/m";
+        string Metadata(string reference) => new System.Text.Json.Nodes.JsonObject
+        {
+            ["dataschemaxid"] = "/schemagroups/g/schemas/s",
+            ["dataschemaformat"] = "JSONSchema/draft-07",
+            ["dataschemauri"] = reference
+        }.ToJsonString();
+        var selected = self + "#/definitions/Event";
+        var created = await Send(engine, RegistryAction.Replace, path, Metadata(selected));
+        await Assert.That(created.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(selected);
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        foreach (var reference in new[] { self + "?other=1#/definitions/Event", "https://other.example/s#/definitions/Event" })
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, Metadata(reference)), "invalid_attribute");
+            await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
+            await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        }
+        var restarted = CreateDomain(RegistryModelKind.CloudEvents, store);
+        await Assert.That((await Send(restarted, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
+        var unselected = await Send(engine, RegistryAction.Patch, path, Metadata(self));
+        await Assert.That(unselected.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(self);
+        var restored = await Send(engine, RegistryAction.Patch, path, Metadata(selected));
+        await Assert.That(restored.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(selected);
     }
 
     [Test]

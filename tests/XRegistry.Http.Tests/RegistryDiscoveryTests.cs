@@ -42,6 +42,85 @@ public class RegistryDiscoveryTests
     }
 
     [Test]
+    [Arguments(200, 200)]
+    [Arguments(200, 200, true)]
+    [Arguments(404, 200)]
+    [Arguments(200, 404)]
+    [Arguments(404, 404)]
+    [Arguments(403, 200)]
+    public async Task OptInDiscoveryDistinguishesMissingEndpointsFromEmptyAdvertisements(
+        int registryStatus, int hostStatus, bool overlapping = false)
+    {
+        var requests = new List<string>();
+        await using var app = await XRegistryHttpClientTests.StartAsync(app =>
+        {
+            app.MapGet("/mount/.xregistry", () => Reply("registry", registryStatus,
+                """{"registries":["https://other.invalid/root","https://other.invalid/root"]}"""));
+            app.MapGet("/.well-known/xregistry", () => Reply("host", hostStatus, overlapping
+                ? """{"registries":["https://other.invalid/root","https://other.invalid/host-only"]}"""
+                : """{"registries":[]}"""));
+        });
+        using var client = new XRegistryHttpClient(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        if (registryStatus == 403)
+        {
+            var failure = await Assert.That(async () => await client.DiscoverBothAsync()).Throws<HttpRequestException>();
+            await Assert.That(failure!.StatusCode).IsEqualTo((HttpStatusCode?)HttpStatusCode.Forbidden);
+            await Assert.That(requests.SequenceEqual(["registry"])).IsTrue();
+            return;
+        }
+
+        var discovery = await client.DiscoverBothAsync(maxRegistries: 2);
+        await Assert.That(requests.SequenceEqual(["registry", "host"])).IsTrue();
+        await Assert.That(discovery.Registry is null).IsEqualTo(registryStatus == 404);
+        await Assert.That(discovery.Host is null).IsEqualTo(hostStatus == 404);
+        if (discovery.Registry is { } registry)
+        {
+            await Assert.That(registry.Registries.Select(uri => uri.OriginalString)
+                .SequenceEqual(["https://other.invalid/root", "https://other.invalid/root"])).IsTrue();
+        }
+        if (discovery.Host is { } host)
+        {
+            string[] expected = overlapping ? ["https://other.invalid/root", "https://other.invalid/host-only"] : [];
+            await Assert.That(host.Registries.Select(uri => uri.OriginalString).SequenceEqual(expected)).IsTrue();
+        }
+
+        IResult Reply(string route, int status, string body)
+        {
+            requests.Add(route);
+            return status == 200 ? Results.Text(body, "application/json") : Results.StatusCode(status);
+        }
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("text/plain")]
+    [Arguments("application/json; charset=utf-16")]
+    [Arguments("application/json; charset=utf-8; CHARSET=utf-16")]
+    public async Task DiscoveryRejectsInvalidMediaTypeWithoutProbingTheOtherEndpoint(string? contentType)
+    {
+        var hostRequests = 0;
+        await using var app = await XRegistryHttpClientTests.StartAsync(app =>
+        {
+            app.MapGet("/mount/.xregistry", async (HttpContext context) =>
+            {
+                if (contentType is not null) { context.Response.Headers.ContentType = contentType; }
+                await context.Response.Body.WriteAsync("""{"registries":[]}"""u8.ToArray(), context.RequestAborted);
+            });
+            app.MapGet("/.well-known/xregistry", () =>
+            {
+                Interlocked.Increment(ref hostRequests);
+                return Results.Text("""{"registries":[]}""", "application/json");
+            });
+        });
+        using var client = new XRegistryHttpClient(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var error = await Assert.That(async () => await client.DiscoverBothAsync()).Throws<InvalidDataException>();
+        await Assert.That(error!.Message).Contains("application/json Content-Type");
+        await Assert.That(hostRequests).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task AdvertisementsRemainOrderedOpaqueDataNotNetworkPermissions()
     {
         var requests = 0;
@@ -69,6 +148,8 @@ public class RegistryDiscoveryTests
     [Arguments("""{"registries":[null]}""")]
     [Arguments("""{"registries":["relative/path"]}""")]
     [Arguments("""{"registries":["https://example.invalid/%"]}""")]
+    [Arguments("""{"registries":["https://fixture-user@example.invalid/root"]}""")]
+    [Arguments("""{"registries":["https://@example.invalid/root"]}""")]
     public async Task MalformedDiscoveryDoesNotBecomeAnEmptySuccess(string body)
     {
         await using var app = await XRegistryHttpClientTests.StartAsync(app =>

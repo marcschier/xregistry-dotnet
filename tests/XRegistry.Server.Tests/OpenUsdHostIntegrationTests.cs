@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using TUnit.Assertions;
@@ -15,20 +16,38 @@ namespace XRegistry.Server.Tests;
 public class OpenUsdHostIntegrationTests
 {
     [Test]
-    public async Task OpaqueArtifactsNeverReachTheFormatValidatorOrReceiveFabricatedValidationFlags()
+    [Arguments("image/png", "textures/surface.png")]
+    [Arguments("application/octet-stream; profile=Volume", "volumes/cache.vdb")]
+    public async Task OpaqueArtifactsNeverReachTheFormatValidatorOrReceiveFabricatedValidationFlags(
+        string mediaType, string identifier)
     {
         var validator = new RecordingValidator();
         var engine = CreateOpenUsd(validator: validator);
         await Seed(engine);
         validator.Calls = 0;
         validator.FormatsSeen.Clear();
-        var result = await Send(engine, RegistryAction.Replace, "/usdassetgroups/g/usdassets/texture.png$details",
-            Artifact("texture.png", "Texture", "Opaque/1.0").ToJsonString());
+        var metadata = Artifact(identifier, "Texture", "Opaque/1.0");
+        metadata["contenttype"] = mediaType;
+        metadata["usdassetbase64"] = "/wAB";
+        var assigned = OpenUsdIdentifiers.CreateSymbolicIdCandidate(identifier, 4096);
+        var path = "/usdassetgroups/g/usdassets/" + assigned;
+        var result = await Send(engine, RegistryAction.Replace, path + "$details", metadata.ToJsonString());
 
         await Assert.That(validator.Calls).IsEqualTo(0);
         await Assert.That(validator.FormatsSeen.Count).IsEqualTo(0);
-        await Assert.That(result.Metadata!.RootElement.TryGetProperty("formatvalidated", out _)).IsFalse();
+        await Assert.That(result.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsFalse();
+        await Assert.That(result.Metadata.RootElement.GetProperty("formatvalidatedreason").GetString()).Contains("does not permit format validation");
         await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidated", out _)).IsFalse();
+        await Assert.That(result.Metadata.RootElement.TryGetProperty("compatibilityvalidatedreason", out _)).IsFalse();
+        await Assert.That(result.Metadata.RootElement.GetProperty("contenttype").GetString()).IsEqualTo(mediaType);
+        var stored = await Send(engine, RegistryAction.Read, path + "/versions/1");
+        await Assert.That(stored.IsDocument).IsTrue();
+        await Assert.That(stored.ContentType).IsEqualTo(mediaType);
+        using var content = stored.Document!.OpenRead();
+        await Assert.That(content.ReadByte()).IsEqualTo(255);
+        await Assert.That(content.ReadByte()).IsEqualTo(0);
+        await Assert.That(content.ReadByte()).IsEqualTo(1);
+        await Assert.That(content.ReadByte()).IsEqualTo(-1);
     }
 
     [Test]
@@ -53,10 +72,53 @@ public class OpenUsdHostIntegrationTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RevisionsKeepTheSymbolicResourceIdentityAndTheirOwnDigests(bool sticky)
+    {
+        var engine = CreateOpenUsd();
+        await Seed(engine);
+        const string identifier = "textures/a.png";
+        const string resource = "/usdassetgroups/g/usdassets/textures.a.png";
+        var first = Revision([0, 255]);
+        var second = Revision([255, 0]);
+        await Send(engine, RegistryAction.Replace, resource + "$details", first.ToJsonString());
+        await Send(engine, RegistryAction.Post, resource + "$details", second.ToJsonString());
+        if (sticky)
+        {
+            await Send(engine, RegistryAction.Patch, resource + "/meta", """{"defaultversionid":"1","defaultversionsticky":true}""");
+        }
+
+        foreach (var (version, revision) in new[] { ("1", first), ("2", second) })
+        {
+            var path = resource + "/versions/" + version;
+            var metadata = (await Send(engine, RegistryAction.Read, path + "$details")).Metadata!.RootElement;
+            await Assert.That(metadata.GetProperty("xid").GetString()).IsEqualTo(path);
+            await Assert.That(metadata.GetProperty("usdassetid").GetString()).IsEqualTo("textures.a.png");
+            await Assert.That(metadata.GetProperty("assetidentifier").GetString()).IsEqualTo(identifier);
+            await Assert.That(metadata.GetProperty("digest").GetString()).IsEqualTo(revision["digest"]!.GetValue<string>());
+        }
+        var current = await Send(engine, RegistryAction.Read, resource);
+        using var document = current.Document!.OpenRead();
+        await Assert.That(Convert.ToHexString(await SHA256.HashDataAsync(document)).ToLowerInvariant())
+            .IsEqualTo((sticky ? first : second)["digest"]!.GetValue<string>());
+
+        static JsonObject Revision(byte[] bytes)
+        {
+            var artifact = Artifact(identifier, "Texture", "Opaque/1.0");
+            artifact["usdassetbase64"] = Convert.ToBase64String(bytes);
+            artifact["digest"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            artifact["digestalg"] = "Sha256";
+            return artifact;
+        }
+    }
+
+    [Test]
     [Arguments("wrong-id")]
     [Arguments("wrong-name")]
     [Arguments("unnormalized")]
     [Arguments("missing-name")]
+    [Arguments("missing-identifier")]
     public async Task AssetIdentityAndVerbatimNamesAreValidatedBeforePublishing(string mutation)
     {
         var engine = CreateOpenUsd();
@@ -67,10 +129,36 @@ public class OpenUsdHostIntegrationTests
         if (mutation == "wrong-name") { artifact["name"] = "display name"; }
         if (mutation == "unnormalized") { artifact["assetidentifier"] = "./textures/a.png"; artifact["name"] = "./textures/a.png"; }
         if (mutation == "missing-name") { artifact.Remove("name"); }
+        if (mutation == "missing-identifier") { artifact.Remove("assetidentifier"); }
 
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/g/usdassets/" + id + "$details",
-            artifact.ToJsonString()), "invalid_attribute");
+            artifact.ToJsonString()), mutation == "missing-identifier" ? "required_attribute_missing" : "invalid_attribute");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
         await Assert.That((await Send(engine, RegistryAction.Read, "/usdassetgroups/g")).Metadata!.RootElement.GetProperty("usdassetscount").GetInt32()).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task SymbolicOpenUsdIdsDoNotReplaceAuthoredNamesInGenericMetadata()
+    {
+        var engine = CreateOpenUsd();
+        const string groupPath = "/usdassetgroups/a.b";
+        const string artifactPath = groupPath + "/usdassets/textures.a.png";
+        var group = Group();
+        group["name"] = "a/b";
+        group["usdassets"]!["textures.a.png"] = Artifact("textures/a.png", "Texture", "Opaque/1.0");
+        await Send(engine, RegistryAction.Replace, groupPath, group.ToJsonString());
+
+        var container = (await Send(engine, RegistryAction.Read, groupPath)).Metadata!.RootElement;
+        await Assert.That(container.GetProperty("usdassetgroupid").GetString()).IsEqualTo("a.b");
+        await Assert.That(container.GetProperty("name").GetString()).IsEqualTo("a/b");
+        foreach (var path in new[] { artifactPath + "$details", artifactPath + "/versions/1$details" })
+        {
+            var artifact = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+            await Assert.That(artifact.GetProperty("usdassetid").GetString()).IsEqualTo("textures.a.png");
+            await Assert.That(artifact.GetProperty("assetidentifier").GetString()).IsEqualTo("textures/a.png");
+            await Assert.That(artifact.GetProperty("name").GetString()).IsEqualTo("textures/a.png");
+        }
     }
 
     [Test]
@@ -138,14 +226,170 @@ public class OpenUsdHostIntegrationTests
     }
 
     [Test]
-    public async Task ACanonicalPackageSatisfiesItsUnlistedMemberDependencies()
+    [Arguments(false, null)]
+    [Arguments(true, null)]
+    [Arguments(false, "application/zip")]
+    [Arguments(true, "application/zip")]
+    [Arguments(false, null, "UsDz/1.0")]
+    public Task UsdzWritesUseTheRecommendedMediaTypeUnlessTheCallerSuppliesOne(
+        bool raw, string? contentType, string format = "USDZ/1.0") =>
+        AssertOpenUsdMediaTypeAsync("assets.usdz", "Package", format, raw, contentType, contentType ?? "model/vnd.usdz+zip");
+
+    [Test]
+    [Arguments("layers/detail.usda", false, null, "model/vnd.usda")]
+    [Arguments("layers/detail.USDC", true, null, "model/vnd.usdc")]
+    [Arguments("https://assets.example/detail.usdc?revision=one", false, null, "model/vnd.usdc")]
+    [Arguments("layers/detail.usd", true, null, "model/vnd.usd")]
+    [Arguments("layers/detail", false, null, "model/vnd.usd")]
+    [Arguments("layers/detail.usda", true, "application/octet-stream", "application/octet-stream")]
+    [Arguments("layers/detail.usda", false, null, "model/vnd.usda", "openusd/1.0")]
+    public Task UsdLayerWritesUseTheAuthoredSuffixForTheMediaTypeDefault(
+        string identifier, bool raw, string? contentType, string expected, string format = "OpenUSD/1.0") =>
+        AssertOpenUsdMediaTypeAsync(identifier, "SubLayer", format, raw, contentType, expected);
+
+    private static async Task AssertOpenUsdMediaTypeAsync(
+        string identifier, string kind, string format, bool raw, string? contentType, string expected)
+    {
+        var engine = CreateOpenUsd();
+        await Seed(engine);
+        var path = "/usdassetgroups/g/usdassets/" + OpenUsdIdentifiers.CreateSymbolicIdCandidate(identifier, 4096);
+        var submitted = Artifact(identifier, kind, format);
+        submitted.Remove("contenttype");
+        using var bytes = new MemoryStream([0, 255, 1]);
+        if (raw)
+        {
+            submitted.Remove("usdassetbase64");
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path))
+            {
+                Metadata = RegistryJson.Parse(submitted.ToJsonString()),
+                Document = bytes,
+                ContentType = contentType
+            }, Writer());
+        }
+        else
+        {
+            if (contentType is not null) { submitted["contenttype"] = contentType; }
+            submitted["usdassetbase64"] = "AP8B";
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path + "$details"))
+            {
+                Metadata = RegistryJson.Parse(submitted.ToJsonString()),
+                ContentType = "application/json; charset=utf-8"
+            }, Writer());
+        }
+        var metadata = await Send(engine, RegistryAction.Read, path + "/versions/1$details");
+        await Assert.That(metadata.Metadata!.RootElement.GetProperty("contenttype").GetString()).IsEqualTo(expected);
+        await Assert.That(metadata.Metadata.RootElement.GetProperty("format").GetString()).IsEqualTo(format);
+        var document = await Send(engine, RegistryAction.Read, path + "/versions/1");
+        await Assert.That(document.ContentType).IsEqualTo(expected);
+        using var stored = document.Document!.OpenRead();
+        using var actual = new MemoryStream();
+        await stored.CopyToAsync(actual);
+        await Assert.That(Convert.ToBase64String(actual.ToArray())).IsEqualTo("AP8B");
+    }
+
+    [Test]
+    [Arguments("Package")]
+    [Arguments("Reference")]
+    [Arguments("Reference", "usdz/1.0")]
+    public async Task ACanonicalPackageSatisfiesItsUnlistedMemberDependencies(string assetKind, string format = "USDZ/1.0")
+    {
+        var engine = CreateOpenUsd();
+        var group = Group();
+        group["usdassets"]!["assets.usdz"] = Artifact("assets.usdz", assetKind, format);
+        group["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray("assets.usdz[tex/a.png]");
+        await Send(engine, RegistryAction.Replace, "/usdassetgroups/g", group.ToJsonString());
+        await Assert.That((await Send(engine, RegistryAction.Read, "/usdassetgroups/g")).Metadata!.RootElement.GetProperty("usdassetscount").GetInt32()).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DeclaredDependencyRequiresTheAuthoredIdentifierInTheSameGroup(bool useSymbolicId)
+    {
+        const string authored = "textures/a.png";
+        const string symbolic = "textures.a.png";
+        const string consumer = "/usdassetgroups/g";
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = CreateOpenUsd(persistence);
+        var vendor = Group();
+        vendor["name"] = "vendor";
+        vendor["usdassets"]![symbolic] = Artifact(authored, "Texture", "Opaque/1.0");
+        await Send(engine, RegistryAction.Replace, "/usdassetgroups/vendor", vendor.ToJsonString());
+
+        var group = Group();
+        if (useSymbolicId)
+        {
+            group["usdassets"]![symbolic] = Artifact(authored, "Texture", "Opaque/1.0");
+        }
+        group["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray(useSymbolicId ? symbolic : authored);
+        using var before = await persistence.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, consumer, group.ToJsonString()), "invalid_attribute");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, consumer), "not_found");
+
+        group["usdassets"]![symbolic] = Artifact(authored, "Texture", "Opaque/1.0");
+        group["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray(authored);
+        await Send(engine, RegistryAction.Replace, consumer, group.ToJsonString());
+        var scene = (await Send(engine, RegistryAction.Read, consumer + "/usdassets/scene.usda$details")).Metadata!.RootElement;
+        await Assert.That(scene.GetProperty("dependson")[0].GetString()).IsEqualTo(authored);
+    }
+
+    [Test]
+    public async Task RemovingAnArtifactCannotBreakADependencyOfARetainedVersion()
+    {
+        var engine = CreateOpenUsd();
+        const string container = "/usdassetgroups/g";
+        const string layer = container + "/usdassets/scene.usda";
+        const string texture = container + "/usdassets/texture.png";
+        var group = Group();
+        group["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray("./texture.png", "another.png", "texture.png");
+        group["usdassets"]!["texture.png"] = Artifact("texture.png", "Texture", "Opaque/1.0");
+        group["usdassets"]!["another.png"] = Artifact("another.png", "Texture", "Opaque/1.0");
+        await Send(engine, RegistryAction.Replace, container, group.ToJsonString());
+        await Send(engine, RegistryAction.Post, layer + "$details",
+            Artifact("scene.usda", "RootLayer", "OpenUSD/1.0").ToJsonString());
+
+        var current = (await Send(engine, RegistryAction.Read, layer + "$details")).Metadata!.RootElement;
+        await Assert.That(current.GetProperty("versionid").GetString()).IsEqualTo("2");
+        await Assert.That(current.TryGetProperty("dependson", out _)).IsFalse();
+        var historical = (await Send(engine, RegistryAction.Read, layer + "/versions/1$details")).Metadata!.RootElement;
+        await Assert.That(historical.GetProperty("dependson").EnumerateArray().Select(static item => item.GetString())
+            .SequenceEqual(["./texture.png", "another.png", "texture.png"])).IsTrue();
+        var before = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, texture), "invalid_attribute");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(before);
+        var retained = (await Send(engine, RegistryAction.Read, texture + "/versions/1$details")).Metadata!.RootElement;
+        await Assert.That(retained.GetProperty("assetidentifier").GetString()).IsEqualTo("texture.png");
+
+        await Send(engine, RegistryAction.Delete, layer + "/versions/1");
+        await Send(engine, RegistryAction.Delete, texture);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, texture + "$details"), "not_found");
+    }
+
+    [Test]
+    [Arguments("assets.usdz[]")]
+    [Arguments("assets.usdz[tex/]")]
+    [Arguments("assets.usdz[tex.png[image.png]]")]
+    [Arguments("")]
+    [Arguments("././")]
+    [Arguments(".//usdassetgroups/g/usdassets/assets.usdz/versions/1")]
+    public async Task MalformedDependencyDoesNotCommit(string selector)
     {
         var engine = CreateOpenUsd();
         var group = Group();
         group["usdassets"]!["assets.usdz"] = Artifact("assets.usdz", "Package", "USDZ/1.0");
         group["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray("assets.usdz[tex/a.png]");
         await Send(engine, RegistryAction.Replace, "/usdassetgroups/g", group.ToJsonString());
-        await Assert.That((await Send(engine, RegistryAction.Read, "/usdassetgroups/g")).Metadata!.RootElement.GetProperty("usdassetscount").GetInt32()).IsEqualTo(2);
+        var before = (await engine.ReadEventBatchesAsync(Writer())).Count;
+
+        group["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray(selector);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/g", group.ToJsonString()),
+            "invalid_attribute");
+
+        var retained = (await Send(engine, RegistryAction.Read, "/usdassetgroups/g/usdassets/scene.usda$details")).Metadata!.RootElement;
+        await Assert.That(retained.GetProperty("dependson")[0].GetString()).IsEqualTo("assets.usdz[tex/a.png]");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(before);
     }
 
     [Test]
@@ -228,7 +472,7 @@ public class OpenUsdHostIntegrationTests
         var result = await Send(engine, RegistryAction.Replace, "/usdassetgroups/g/usdassets/empty.bin$details", artifact.ToJsonString());
 
         await Assert.That(result.Metadata!.RootElement.GetProperty("digest").GetString()).IsEqualTo("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        await Assert.That(result.Metadata.RootElement.TryGetProperty("formatvalidated", out _)).IsFalse();
+        await Assert.That(result.Metadata.RootElement.GetProperty("formatvalidated").GetBoolean()).IsFalse();
     }
 
     [Test]
@@ -250,7 +494,103 @@ public class OpenUsdHostIntegrationTests
         await Assert.That(result.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
         await Assert.That(result.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
         var old = (await Send(engine, RegistryAction.Read, "/usdassetgroups/g/usdassets/texture.png/versions/1$details")).Metadata!.RootElement;
-        await Assert.That(old.TryGetProperty("formatvalidated", out _)).IsFalse();
+        await Assert.That(old.GetProperty("formatvalidated").GetBoolean()).IsFalse();
+        await Assert.That(old.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
+        await Assert.That(old.GetProperty("compatibilityvalidatedreason").GetString()).Contains("opaque OpenUSD artifact");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task IncompatibleDependencyChangeRequiresAnExplicitNewResource(bool explicitVersion)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = CreateOpenUsd(persistence, new RecordingValidator { RejectDependencyChanges = true });
+        await Seed(engine);
+        const string collection = "/usdassetgroups/g/usdassets/";
+        var original = Artifact("layer.usda", "Reference", "OpenUSD/1.0");
+        await Send(engine, RegistryAction.Replace, collection + "layer.usda$details", original.ToJsonString());
+        await Send(engine, RegistryAction.Patch, collection + "layer.usda/meta", """{"compatibility":"backward"}""");
+        await Send(engine, RegistryAction.Replace, collection + "texture.png$details",
+            Artifact("texture.png", "Texture", "Opaque/1.0").ToJsonString());
+        var changed = Artifact("layer.usda", "Reference", "OpenUSD/1.0");
+        changed["dependson"] = new JsonArray("texture.png");
+
+        using var before = await persistence.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, explicitVersion ? RegistryAction.Replace : RegistryAction.Post,
+            collection + (explicitVersion ? "layer.usda/versions/2$details" : "layer.usda$details"), changed.ToJsonString()),
+            "compatibility_violation");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var kept = (await Send(engine, RegistryAction.Read, collection + "layer.usda$details")).Metadata!.RootElement;
+        await Assert.That(kept.GetProperty("versionid").GetString()).IsEqualTo("1");
+        await Assert.That(kept.TryGetProperty("dependson", out _)).IsFalse();
+        await ExpectCode(() => Send(engine, RegistryAction.Read, collection + "layer.usda/versions/2$details"), "not_found");
+
+        changed["assetidentifier"] = "replacement.usda";
+        changed["name"] = "replacement.usda";
+        var created = (await Send(engine, RegistryAction.Replace, collection + "replacement.usda$details",
+            changed.ToJsonString())).Metadata!.RootElement;
+        await Assert.That(created.GetProperty("usdassetid").GetString()).IsEqualTo("replacement.usda");
+        await Assert.That(created.GetProperty("dependson")[0].GetString()).IsEqualTo("texture.png");
+    }
+
+    [Test]
+    public async Task DelegatingARegistryArtifactPreservesTheAuthoredIdentifierAndSceneBytes()
+    {
+        const string identifier = "assets/turbine.usda";
+        const string assetPath = "/usdassetgroups/g/usdassets/assets.turbine.usda";
+        const string vendorUri = "https://documents.example/vendor" + assetPath + "/versions/1";
+        const string scene = """
+            #usda 1.0
+            (subLayers = [@assets/turbine.usda@])
+            """;
+        const string turbine = """
+            #usda 1.0
+            def Xform "Turbine" {}
+            """;
+        var vendor = Registry("vendor", "https://documents.example/vendor");
+        var integrator = Registry("integrator", "https://registry.example/integrator");
+        var vendorGroup = Group();
+        var vendorAsset = Artifact(identifier, "SubLayer", "OpenUSD/1.0");
+        vendorAsset["usdassetbase64"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(turbine));
+        vendorGroup["usdassets"]!["assets.turbine.usda"] = vendorAsset;
+        await Send(vendor, RegistryAction.Replace, "/usdassetgroups/g", vendorGroup.ToJsonString());
+
+        var localGroup = Group();
+        localGroup["usdassets"]!["scene.usda"]!["dependson"] = new JsonArray(identifier);
+        localGroup["usdassets"]!["scene.usda"]!["usdassetbase64"] =
+            Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(scene));
+        var delegated = Artifact(identifier, "SubLayer", "OpenUSD/1.0");
+        delegated.Remove("usdassetbase64");
+        delegated["usdasseturl"] = vendorUri;
+        localGroup["usdassets"]!["assets.turbine.usda"] = delegated;
+        await Send(integrator, RegistryAction.Replace, "/usdassetgroups/g", localGroup.ToJsonString());
+
+        var remote = (await Send(vendor, RegistryAction.Read, assetPath + "/versions/1$details")).Metadata!.RootElement;
+        var local = (await Send(integrator, RegistryAction.Read, assetPath + "$details")).Metadata!.RootElement;
+        await Assert.That(remote.GetProperty("self").GetString()).IsEqualTo(vendorUri + "$details");
+        await Assert.That(remote.GetProperty("assetidentifier").GetString()).IsEqualTo(identifier);
+        await Assert.That(local.GetProperty("assetidentifier").GetString()).IsEqualTo(identifier);
+        await Assert.That(local.GetProperty("usdasseturl").GetString()).IsEqualTo(vendorUri);
+        var redirect = await Send(integrator, RegistryAction.Read, assetPath);
+        await Assert.That(redirect.AuthoredDocumentRedirect).IsEqualTo(vendorUri);
+        var vendorResult = await Send(vendor, RegistryAction.Read, assetPath + "/versions/1");
+        using var turbineBytes = vendorResult.Document!.OpenRead();
+        using var turbineText = new StreamReader(turbineBytes);
+        await Assert.That(await turbineText.ReadToEndAsync()).IsEqualTo(turbine);
+        var sceneResult = await Send(integrator, RegistryAction.Read, "/usdassetgroups/g/usdassets/scene.usda");
+        using var sceneBytes = sceneResult.Document!.OpenRead();
+        using var text = new StreamReader(sceneBytes);
+        await Assert.That(await text.ReadToEndAsync()).IsEqualTo(scene);
+
+        static RegistryEngine Registry(string id, string root) => new(new()
+        {
+            RegistryId = id,
+            PublicRoot = new Uri(root),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.OpenUsd),
+            DocumentReferencePolicy = new ValidationIntegrationTests.ReferencePolicy()
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
     }
 
     [Test]
@@ -305,30 +645,121 @@ public class OpenUsdHostIntegrationTests
 
     [Test]
     [Arguments("root")]
+    [Arguments("root-attribute")]
     [Arguments("manifest-format")]
     [Arguments("schema-format")]
     [Arguments("manifest-name")]
+    [Arguments("manifest-name-case")]
+    [Arguments("manifest-first-plugin")]
+    [Arguments("group-id")]
     public async Task PluginGroupsEnforceTheirDistinctRolesAndDeclaredPluginName(string mutation)
     {
         var engine = CreateOpenUsd();
         var group = Plugin();
         if (mutation == "root") { group["usdassets"]!["generatedSchema.usda"]!["assetkind"] = "RootLayer"; }
+        if (mutation == "root-attribute") { group["rootlayer"] = "generatedSchema.usda"; }
         if (mutation == "manifest-format") { group["usdassets"]!["plugInfo.json"]!["format"] = "OpenUSD/1.0"; }
         if (mutation == "schema-format") { group["usdassets"]!["generatedSchema.usda"]!["format"] = "OpenUSD/1.0"; }
-        if (mutation == "manifest-name") { group["usdassets"]!["plugInfo.json"]!["usdassetbase64"] = Convert.ToBase64String("""{"Plugins":[{"Name":"Other"}]}"""u8); }
+        var manifest = mutation switch
+        {
+            "manifest-name" => """{"Plugins":[{"Name":"Other"}]}""",
+            "manifest-name-case" => """{"Plugins":[{"Name":"vendor"}]}""",
+            "manifest-first-plugin" => """{"Plugins":[{"Name":"Other"},{"Name":"Vendor"}]}""",
+            _ => null
+        };
+        if (manifest is not null)
+        {
+            group["usdassets"]!["plugInfo.json"]!["usdassetbase64"] =
+                Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(manifest));
+        }
 
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdschemaplugingroups/Vendor", group.ToJsonString()), "invalid_attribute");
+        var path = mutation == "group-id" ? "/usdschemaplugingroups/Other" : "/usdschemaplugingroups/Vendor";
+        var failure = await Assert.That(async () =>
+            await Send(engine, RegistryAction.Replace, path, group.ToJsonString()))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        if (mutation == "root-attribute")
+        {
+            await Assert.That(failure.Diagnostic.Message).Contains("Schema Plugin Groups do not define a root layer.");
+        }
+        if (manifest is not null)
+        {
+            await Assert.That(failure.Diagnostic.Message).Contains("Plugins[0].Name");
+        }
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path), "not_found");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnknownOpenUsdExtensionsSurviveReopeningTheRegistry(bool plugin)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = CreateOpenUsd(persistence);
+        var group = plugin ? Plugin() : Group();
+        var path = plugin ? "/usdschemaplugingroups/Vendor" : "/usdassetgroups/g";
+        var asset = plugin ? "generatedSchema.usda" : "scene.usda";
+        const string extension = "vendorhints";
+        group[extension] = JsonNode.Parse("""{"revision":7,"values":[true,"vendor"]}""");
+        group["usdassets"]![asset]![extension] = JsonNode.Parse("""{"object":{"value":null},"text":"Preserve Case"}""");
+        await Send(engine, RegistryAction.Replace, path, group.ToJsonString());
+
+        var reopened = CreateOpenUsd(persistence);
+        var storedGroup = (await Send(reopened, RegistryAction.Read, path)).Metadata!.RootElement.GetProperty(extension);
+        var storedVersion = (await Send(reopened, RegistryAction.Read, $"{path}/usdassets/{asset}/versions/1$details"))
+            .Metadata!.RootElement.GetProperty(extension);
+        await Assert.That(storedGroup.GetProperty("revision").GetInt32()).IsEqualTo(7);
+        await Assert.That(storedGroup.GetProperty("values")[0].GetBoolean()).IsTrue();
+        await Assert.That(storedGroup.GetProperty("values")[1].GetString()).IsEqualTo("vendor");
+        await Assert.That(storedVersion.GetProperty("object").GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(storedVersion.GetProperty("text").GetString()).IsEqualTo("Preserve Case");
     }
 
     [Test]
     public async Task AValidPluginRetainsExactManifestIdentityAndBothArtifactRoles()
     {
         var engine = CreateOpenUsd();
-        await Send(engine, RegistryAction.Replace, "/usdschemaplugingroups/Vendor", Plugin().ToJsonString());
-        var result = (await Send(engine, RegistryAction.Read, "/usdschemaplugingroups/Vendor")).Metadata!.RootElement;
+        const string group = "/usdschemaplugingroups/Vendor";
+        await Send(engine, RegistryAction.Replace, group, Plugin().ToJsonString());
+        var result = (await Send(engine, RegistryAction.Read, group)).Metadata!.RootElement;
         await Assert.That(result.GetProperty("name").GetString()).IsEqualTo("Vendor");
         await Assert.That(result.GetProperty("usdassetscount").GetInt32()).IsEqualTo(2);
+        await Assert.That(result.TryGetProperty("rootlayer", out _)).IsFalse();
+        foreach (var (identifier, kind, format) in new[]
+        {
+            ("plugInfo.json", "SchemaPlugin", "USD-PlugInfo/1.0"),
+            ("generatedSchema.usda", "GeneratedSchema", "USD-GeneratedSchema/1.0")
+        })
+        {
+            var artifact = (await Send(engine, RegistryAction.Read, $"{group}/usdassets/{identifier}$details"))
+                .Metadata!.RootElement;
+            await Assert.That(artifact.GetProperty("assetkind").GetString()).IsEqualTo(kind);
+            await Assert.That(artifact.GetProperty("format").GetString()).IsEqualTo(format);
+        }
+    }
+
+    [Test]
+    [Arguments("generatedSchema.usda", "GeneratedSchema", "usd-generatedschema/1.0")]
+    [Arguments("plugInfo.json", "SchemaPlugin", "usd-pluginfo/1.0")]
+    public async Task PluginArtifactsRequireTheirOwnFormatsEvenWhenStoredInAnAssetContainer(
+        string identifier, string kind, string format)
+    {
+        var engine = CreateOpenUsd();
+        await Seed(engine);
+        var path = "/usdassetgroups/g/usdassets/" + identifier;
+        var mislabeled = Artifact(identifier, kind, "OpenUSD/1.0");
+        var before = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, path + "$details", mislabeled.ToJsonString()),
+            "invalid_attribute");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(before);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path + "$details"), "not_found");
+
+        mislabeled["format"] = format;
+        await Send(engine, RegistryAction.Replace, path + "$details", mislabeled.ToJsonString());
+        var version = (await Send(engine, RegistryAction.Read, path + "/versions/1$details")).Metadata!.RootElement;
+        await Assert.That(version.GetProperty("format").GetString()).IsEqualTo(format);
+        await Assert.That(version.GetProperty("assetkind").GetString()).IsEqualTo(kind);
     }
 
     [Test]
@@ -404,22 +835,30 @@ public class OpenUsdHostIntegrationTests
     private sealed class RecordingValidator : IRegistryResourceValidator
     {
         internal int Calls { get; set; }
+        internal bool RejectDependencyChanges { get; init; }
         internal List<string> FormatsSeen { get; } = [];
         public IReadOnlyList<string> Formats => ["OpenUSD/1.0", "Opaque/1.0", "ImageTest/1.0"];
         public IReadOnlyDictionary<string, IReadOnlyList<string>> Compatibilities { get; } =
-            new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["ImageTest/1.0"] = new[] { "backward" } };
+            new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+            {
+                ["ImageTest/1.0"] = new[] { "backward" },
+                ["OpenUSD/1.0"] = new[] { "backward" }
+            };
 
         public ValueTask<IReadOnlyDictionary<string, RegistryVersionValidation>> ValidateAsync(
             RegistryResourceValidationContext context, CancellationToken cancellationToken = default)
         {
             Calls++;
+            var dependencyChange = RejectDependencyChanges && context.Versions.Count > 1 &&
+                context.Versions.Any(static version => version.Metadata.RootElement.TryGetProperty("dependson", out _)) &&
+                context.Versions.Any(static version => !version.Metadata.RootElement.TryGetProperty("dependson", out _));
             var result = new Dictionary<string, RegistryVersionValidation>(StringComparer.Ordinal);
             foreach (var version in context.Versions)
             {
                 var format = version.Metadata.RootElement.GetProperty("format").GetString()!;
                 FormatsSeen.Add(format);
                 result.Add(version.VersionId, new(format == "Opaque/1.0" ? RegistryValidationStatus.Invalid : RegistryValidationStatus.Valid,
-                    RegistryValidationStatus.Valid));
+                    dependencyChange ? RegistryValidationStatus.Invalid : RegistryValidationStatus.Valid));
             }
             return ValueTask.FromResult<IReadOnlyDictionary<string, RegistryVersionValidation>>(result);
         }

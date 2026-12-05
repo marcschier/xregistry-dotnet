@@ -27,6 +27,7 @@ public static class BridgeRuntimeInfo
             json.WriteString("application", "XRegistry.FederationBridge");
             json.WriteString("framework", "net10.0");
             json.WriteString("runtimeDescription", RuntimeInformation.FrameworkDescription);
+            json.WriteNumber("runtimeMajor", Environment.Version.Major);
             json.WriteString("runtimeIdentifier", platform + "-" + process);
             json.WriteString("processArchitecture", process);
             json.WriteString("osArchitecture", os);

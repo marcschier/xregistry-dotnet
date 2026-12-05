@@ -5,6 +5,7 @@ using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
@@ -39,6 +40,7 @@ public sealed class FederationSourceRegistration
     /// policy state in the credential/access-profile stamp used for retained reads.
     /// </summary>
     public ProducerTargetValidator? ValidateTarget { get; }
+    internal bool SourceSlotReserved { get; init; }
 }
 
 /// <summary>An exclusively owned read session and its complete disposal action.</summary>
@@ -77,11 +79,16 @@ public sealed record FederationViewOrigin(string Name, NativeRegistryContext Con
 /// <summary>A source-local path used by a capture, for current retained-page authorization checks.</summary>
 public sealed record FederationViewDependency(string Source, RegistryPath Path);
 
+/// <summary>The immediate authorized source and exact Version selected for a document response.</summary>
+/// <remarks>This is not necessarily the document's original Registry identity.</remarks>
+public sealed record FederationViewDocumentSelection(FederationViewOrigin Source, string VersionXid);
+
 /// <summary>A complete, detached producer response and optional exact Document or external descriptor.</summary>
 public sealed class ProducerRegistryResult
 {
     internal ProducerRegistryResult(string selectedXid, JsonElement metadata, FederationDocument? document,
-        JsonElement external, IEnumerable<FederationViewOrigin> origins, IEnumerable<FederationViewDependency> dependencies)
+        JsonElement external, IEnumerable<FederationViewOrigin> origins, IEnumerable<FederationViewDependency> dependencies,
+        FederationViewDocumentSelection? documentSelection)
     {
         SelectedXid = selectedXid;
         Metadata = metadata.ValueKind == JsonValueKind.Undefined ? default : metadata.Clone();
@@ -89,6 +96,7 @@ public sealed class ProducerRegistryResult
         ExternalDocument = external.ValueKind == JsonValueKind.Undefined ? default : external.Clone();
         Origins = Array.AsReadOnly(origins.ToArray());
         Dependencies = Array.AsReadOnly(dependencies.ToArray());
+        DocumentSelection = documentSelection;
     }
 
     /// <summary>The selected logical entity or Version, not a mutable fallback selector.</summary>
@@ -105,6 +113,8 @@ public sealed class ProducerRegistryResult
     public ReadOnlyCollection<FederationViewOrigin> Origins { get; }
     /// <summary>Captured source-local authorization dependencies, separate from the Core representation.</summary>
     public ReadOnlyCollection<FederationViewDependency> Dependencies { get; }
+    /// <summary>The immediate source and its exact Version for acquired bytes or an external descriptor, if any.</summary>
+    public FederationViewDocumentSelection? DocumentSelection { get; }
 }
 
 /// <summary>Bounded request-scoped producer materialization over ordered, caller-authorized sources.</summary>
@@ -124,7 +134,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         "federation":{"resolution":"producer"}}
         """);
     private readonly RegistryModel _model;
-    private readonly Uri _publicRoot;
+    private readonly string _publicRoot;
     private readonly string _registryId;
     private readonly FederationReadBudget _budget;
     private readonly JsonElement _capabilities;
@@ -135,6 +145,8 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
     private readonly Dictionary<(string Source, string Target), FederationViewDependency> _dependencies = [];
     private int _reading;
     private bool _disposed;
+    internal Action<CancellationToken>? CheckViewPolicy { get; init; }
+    internal bool CompareIncludeResolvedSource { get; init; }
 
     /// <summary>Creates a finite operation; authorization must precede constructing its eligible source list.</summary>
     public ProducerRegistryView(RegistryModel model, Uri publicRoot, string registryId,
@@ -143,17 +155,13 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(publicRoot);
         ArgumentNullException.ThrowIfNull(sources);
-        if (!publicRoot.IsAbsoluteUri || publicRoot.Scheme is not ("http" or "https") ||
-            publicRoot.UserInfo.Length != 0 || publicRoot.Query.Length != 0 || publicRoot.Fragment.Length != 0)
-        {
-            throw new ArgumentException("An explicit credential-free public HTTP root is required.", nameof(publicRoot));
-        }
+        var rootIdentity = ValidatePublicRoot(publicRoot);
         if (sources.Count is < 1 or > 8 || sources.Select(source => source.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != sources.Count)
         {
             throw new ArgumentException("One to eight uniquely named, ordered sources are required.", nameof(sources));
         }
         _model = model;
-        _publicRoot = new Uri(publicRoot.AbsoluteUri.TrimEnd('/'));
+        _publicRoot = rootIdentity.TrimEnd('/');
         _registryId = RegistryId.Parse(registryId).Value;
         _budget = budget ?? new();
         _capabilities = capabilities?.Clone() ?? Capabilities;
@@ -162,6 +170,24 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             throw new ArgumentException("The enabled view capabilities must retain producer ownership.", nameof(capabilities));
         }
         _slots = sources.Select(source => new Slot(this, source)).ToArray();
+    }
+
+    internal static string ValidatePublicRoot(Uri publicRoot)
+    {
+        if (!publicRoot.IsAbsoluteUri || publicRoot.Scheme is not ("http" or "https") ||
+            publicRoot.UserInfo.Length != 0 || publicRoot.Query.Length != 0 || publicRoot.Fragment.Length != 0)
+        {
+            throw new ArgumentException("An explicit credential-free public HTTP root is required.", nameof(publicRoot));
+        }
+        if (DocumentUriReference.HasIpv6Scope(publicRoot))
+        {
+            throw new ArgumentException("Scoped IPv6 Registry roots are not supported for producer views.", nameof(publicRoot));
+        }
+        if (!DocumentUriReference.TrySerializeRegistryIdentity(publicRoot, int.MaxValue, out var rootIdentity))
+        {
+            throw new ArgumentException("The public Registry root cannot be represented without changing its identity.", nameof(publicRoot));
+        }
+        return rootIdentity;
     }
 
     /// <summary>The enabled bounded read-only producer profile; unsupported flags are not advertised.</summary>
@@ -238,13 +264,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             if (document)
             {
                 var selected = await SelectAsync(Owner(target), cancellationToken).ConfigureAwait(false);
-                var read = await selected.ReadAsync(new(FederationOperation.Document, target), cancellationToken).ConfigureAwait(false);
-                CheckDocumentIdentity(target, read.SelectedXid);
-                var metadata = await selected.ReadAsync(new(FederationOperation.Entity, read.SelectedXid), cancellationToken).ConfigureAwait(false);
-                var value = Entity(metadata);
-                var selectedPath = PathFor(read.SelectedXid, details: true);
-                value = await NormalizeAsync(selected, value, selectedPath, cancellationToken).ConfigureAwait(false);
-                return Result(read.SelectedXid, Element(value), read.Document, read.ExternalDocument);
+                return await ReadDocumentAsync(selected, path, target, cancellationToken).ConfigureAwait(false);
             }
             if (collection)
             {
@@ -256,6 +276,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                 {
                     _budget.ChargeWork();
                     var memberPath = PathFor(target + "/" + item.Key, details: true);
+                    TrackModelDependency(item.Value.Slot, memberPath);
                     map[item.Key] = await MaterializeAsync(item.Value.Slot, item.Value.Result, memberPath, cancellationToken).ConfigureAwait(false);
                 }
                 return Result(target, Element(map));
@@ -278,27 +299,24 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
     private async ValueTask<ProducerRegistryResult> DirectAsync(Slot source, RegistryPath path, string target,
         bool collection, bool document, CancellationToken token)
     {
-        var operation = document ? FederationOperation.Document : collection ? FederationOperation.Collection : FederationOperation.Entity;
         if (document || path.ResourceId is not null && source.Representation == FederationRepresentation.DocumentView)
         {
             var alias = await AliasAsync(source, Owner(target), token).ConfigureAwait(false);
             if (alias is not null) { return await ReadAliasAsync(alias, path, document, token).ConfigureAwait(false); }
         }
-        var result = await source.ReadAsync(new(operation, target), token).ConfigureAwait(false);
         if (document)
         {
-            CheckDocumentIdentity(target, result.SelectedXid);
-            var metadata = await source.ReadAsync(new(FederationOperation.Entity, result.SelectedXid), token).ConfigureAwait(false);
-            return Result(result.SelectedXid, Element(await NormalizeAsync(source, Entity(metadata),
-                PathFor(result.SelectedXid, true), token).ConfigureAwait(false)),
-                result.Document, result.ExternalDocument);
+            return await ReadDocumentAsync(source, path, target, token).ConfigureAwait(false);
         }
+        var operation = collection ? FederationOperation.Collection : FederationOperation.Entity;
+        var result = await source.ReadAsync(new(operation, target), token).ConfigureAwait(false);
         if (collection)
         {
             var map = new JsonObject();
             foreach (var item in Complete(source, target, result))
             {
                 var memberPath = PathFor(target + "/" + item.Key, true);
+                TrackModelDependency(item.Value.Slot, memberPath);
                 var entity = Entity(item.Value.Result);
                 if (memberPath.Kind == RegistryPathKind.Resource && HasAlias(entity))
                 {
@@ -309,7 +327,8 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                 else
                 {
                     var projection = await CapturedProjectionAsync(source, entity, memberPath, token).ConfigureAwait(false);
-                    map[item.Key] = await NormalizeAsync(source, projection, memberPath, token).ConfigureAwait(false);
+                    map[item.Key] = await NormalizeAsync(source, projection, memberPath, token,
+                        requireCollectionCounts: false).ConfigureAwait(false);
                 }
             }
             return Result(target, Element(map));
@@ -320,7 +339,8 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             if (alias is not null) { return await ReadAliasAsync(alias, path, false, token).ConfigureAwait(false); }
         }
         var projected = await CapturedProjectionAsync(source, Entity(result), path, token).ConfigureAwait(false);
-        return Result(target, Element(await NormalizeAsync(source, projected, path, token).ConfigureAwait(false)));
+        return Result(target, Element(await NormalizeAsync(source, projected, path, token,
+            requireCollectionCounts: false).ConfigureAwait(false)));
     }
 
     private async ValueTask<JsonObject> CapturedProjectionAsync(Slot source, JsonObject value, RegistryPath path, CancellationToken token)
@@ -405,8 +425,10 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         var resource = Entity(await source.ReadAsync(new(FederationOperation.Entity, owner), token).ConfigureAwait(false));
         var ownerPath = PathFor(owner);
         var definition = Resource(ownerPath)!;
-        var modelChecks = MatchingAttributes(definition, token).Count != 0 ||
-            _model.Groups[ownerPath.GroupType!].Constraints.Values.Any(c => c.ResourceType == definition.Plural);
+        var group = (await GroupContextAsync(ownerPath, token).ConfigureAwait(false)).Definition;
+        var modelChecks = RegistryMetadataValidator.IsApiResource(group, definition) ||
+            MatchingAttributes(definition, token).Count != 0 ||
+            group.Constraints.Values.Any(c => c.ResourceType == definition.Plural);
         FederationReadResult result;
         if (resource["versions"] is JsonObject captured &&
             (source.Representation == FederationRepresentation.DocumentView || modelChecks))
@@ -416,7 +438,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                 throw Invalid("A captured Version set disagrees with its complete count.");
             }
             result = FederationReadResult.FromMetadata(owner + "/versions", source.Context,
-                RegistryJson.Parse(new JsonObject { ["complete"] = true, ["entities"] = captured.DeepClone() }.ToJsonString(), JsonLimits()).RootElement);
+                Element(new JsonObject { ["complete"] = true, ["entities"] = captured.DeepClone() }));
         }
         else
         {
@@ -443,7 +465,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             metadata.Add(item.Key, value);
             TrackModelDependency(source, PathFor(owner + "/versions/" + item.Key));
         }
-        CheckMatchingSet(Resource(PathFor(owner))!, metadata.Values, token);
+        CheckMatchingSet(group, definition, metadata.Values, token);
         _modelVersions.Add((source, owner), metadata);
         _collections.Add(key, values);
         return values;
@@ -561,7 +583,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
     }
 
     private async ValueTask<JsonObject> NormalizeAsync(Slot source, JsonObject entity, RegistryPath path, CancellationToken token,
-        bool checkUnit = true)
+        bool checkUnit = true, bool requireCollectionCounts = true)
     {
         _budget.ChargeWork();
         var target = LogicalPath(path);
@@ -586,9 +608,9 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         {
             if (RequiredString(entity, "specversion") != "1.0-rc4") { throw Invalid("The producer requires Core 1.0-rc4."); }
             entity["registryid"] = _registryId;
-            entity["modelsource"] = JsonNode.Parse(_model.Source.RootElement.GetRawText());
-            entity["model"] = JsonNode.Parse(_model.EffectiveModel.RootElement.GetRawText());
-            entity["capabilities"] = JsonNode.Parse(_capabilities.GetRawText());
+            entity["modelsource"] = JsonObject.Create(_model.Source.RootElement);
+            entity["model"] = JsonObject.Create(_model.EffectiveModel.RootElement);
+            entity["capabilities"] = JsonObject.Create(_capabilities);
         }
         else if (path.Kind == RegistryPathKind.Resource)
         {
@@ -608,17 +630,35 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             RegistryPathKind.Resource => Merge(resource!.Attributes, resource.ResourceAttributes),
             _ => throw Unsupported("The selected route is not an entity.")
         };
+        if (!requireCollectionCounts && path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group)
+        {
+            var omitted = collections
+                .Select(name => name + "count").Where(name => !entity.ContainsKey(name))
+                .ToHashSet(StringComparer.Ordinal);
+            if (omitted.Count != 0)
+            {
+                definitions = definitions.Where(pair => !omitted.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal);
+            }
+        }
         var group = path.GroupType is null ? null : _model.Groups[path.GroupType];
         var versioned = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version;
+        var groupContext = versioned ? await GroupContextAsync(path, token).ConfigureAwait(false) : null;
+        if (groupContext is not null) { group = groupContext.Definition; }
         var constrained = versioned && group!.Constraints.Values.Any(c => c.ResourceType == resource!.Plural);
-        var groupMetadata = constrained ? await GroupContextAsync(path, token).ConfigureAwait(false) : default;
+        var apiVersioned = versioned && RegistryMetadataValidator.IsApiResource(group!, resource!);
+        var groupMetadata = constrained ? groupContext!.Metadata : default;
+        JsonNode? modelSource = null;
+        if (path.Kind == RegistryPathKind.Registry)
+        {
+            modelSource = entity["modelsource"];
+            entity.Remove("modelsource");
+        }
         RegistryMetadataValidationResult normalized;
         try
         {
-            if (constrained) { ChargeGroupConstraintWork(group!, resource!, token); }
-            var input = RegistryJson.Parse(entity.ToJsonString(), JsonLimits());
+            var input = EncodeMetadata(entity);
             FederationJson.CountWork(input.RootElement, _budget, token);
-            _budget.ChargeWork(definitions.Count);
+            if (modelSource is not null) { FederationJson.CountWork(_model.Source.RootElement, _budget, token); }
             normalized = RegistryMetadataValidator.Validate(input,
                 definitions, new RegistryMetadataValidationOptions
                 {
@@ -627,14 +667,34 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                     Group = constrained ? group : null,
                     Resource = constrained ? resource : null,
                     GroupMetadata = groupMetadata,
+                    ChargeWork = _budget.ChargeWork,
                 }, token);
             FederationJson.CountWork(normalized.Metadata.RootElement, _budget, token);
+            if (modelSource is not null) { FederationJson.CountWork(_model.Source.RootElement, _budget, token); }
+            if (path.Kind == RegistryPathKind.Group && group!.Singular == "apigroup")
+            {
+                FederationJson.ChargeDomainField(normalized.Metadata.RootElement, "format", _budget, token);
+                RegistryDomainRules.ValidateApiGroupMetadata(normalized.Metadata.RootElement, token);
+            }
+            else if (apiVersioned)
+            {
+                var apiGroupMetadata = groupContext!.Metadata;
+                FederationJson.ChargeDomainField(normalized.Metadata.RootElement, "format", _budget, token);
+                FederationJson.ChargeDomainField(apiGroupMetadata, "format", _budget, token);
+                RegistryDomainRules.ValidateApiVersionMetadata(
+                    normalized.Metadata.RootElement, apiGroupMetadata, token);
+            }
         }
         catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
+        if (path.Kind == RegistryPathKind.Group)
+        {
+            _ = InstanceGroup(source, path, normalized.Metadata.RootElement, token);
+        }
         await ValidateTargetsAsync(source, path, normalized, token).ConfigureAwait(false);
-        var output = JsonNode.Parse(normalized.Metadata.RootElement.GetRawText())!.AsObject();
+        var output = JsonObject.Create(normalized.Metadata.RootElement)!;
+        if (modelSource is not null) { output["modelsource"] = modelSource; }
         if (versioned) { await ValidationEvidenceAsync(source, output, path, token).ConfigureAwait(false); }
-        if (versioned && checkUnit && (constrained || MatchingAttributes(resource!, token).Count != 0))
+        if (versioned && checkUnit && (constrained || apiVersioned || MatchingAttributes(resource!, token).Count != 0))
         {
             await VersionsAsync(source, Owner(target), token).ConfigureAwait(false);
             var id = path.VersionId?.Value ?? RequiredString(output, "versionid");
@@ -642,7 +702,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             {
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The selected Version is absent from its own complete Resource.");
             }
-            CheckMatchingSet(resource!, [member, output], token);
+            CheckMatchingSet(group!, resource!, [member, output], token);
         }
         return output;
     }
@@ -669,17 +729,28 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         MaxNodes = (int)Math.Min(int.MaxValue, _budget.Limits.MaxWork)
     };
 
-    private JsonElement Element(JsonObject value)
-    {
-        var json = RegistryJson.Parse(value.ToJsonString(), JsonLimits());
-        _budget.CheckResultBytes(Encoding.UTF8.GetByteCount(json.RootElement.GetRawText()));
-        return json.RootElement;
-    }
+    private RegistryJson EncodeMetadata(JsonObject value) =>
+        RegistryJson.Create(writer => value.WriteTo(writer), JsonLimits());
 
-    private ProducerRegistryResult Result(string xid, JsonElement metadata, FederationDocument? document = null, JsonElement external = default) =>
+    private JsonElement Element(JsonObject value) => EncodeMetadata(value).RootElement;
+
+    private ProducerRegistryResult Result(string xid, JsonElement metadata, FederationDocument? document = null,
+        JsonElement external = default, FederationViewDocumentSelection? documentSelection = null) =>
         new(xid, metadata, document, external, _origins.Values.OrderBy(origin => origin.Name, StringComparer.Ordinal),
             _dependencies.Values.OrderBy(dependency => dependency.Source, StringComparer.Ordinal)
-                .ThenBy(dependency => dependency.Path.EscapedPath, StringComparer.Ordinal));
+                .ThenBy(dependency => dependency.Path.EscapedPath, StringComparer.Ordinal), documentSelection);
+
+    private ProducerRegistryResult DocumentResult(Slot source, FederationReadResult read, JsonElement metadata,
+        CancellationToken token, string? selectedXid = null)
+    {
+        if (read.Document is null && read.ExternalDocument.ValueKind != JsonValueKind.Object)
+        {
+            throw Invalid("The source document operation returned neither bytes nor an external descriptor.");
+        }
+        source.CheckDocumentPolicy(read, token);
+        return Result(selectedXid ?? read.SelectedXid, metadata, read.Document, read.ExternalDocument,
+            new FederationViewDocumentSelection(_origins[source.Name], read.SelectedXid));
+    }
 
     private static Dictionary<string, RegistryAttributeDefinition> Merge(
         IReadOnlyDictionary<string, RegistryAttributeDefinition> version, IReadOnlyDictionary<string, RegistryAttributeDefinition> resource)
@@ -690,18 +761,21 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
     }
 
     private string Url(string target, bool details = false) =>
-        _publicRoot.AbsoluteUri + (target == "/" ? "" : "/" + string.Join('/', target[1..].Split('/')
+        _publicRoot + (target == "/" ? "" : "/" + string.Join('/', target[1..].Split('/')
             .Select(segment => Uri.EscapeDataString(RegistryId.ParseEscaped(segment).Value)))) +
         (details ? "$details" : "");
 
-    private static JsonObject Entity(FederationReadResult value)
+    private static JsonElement EntityElement(FederationReadResult value)
     {
         var data = value.Metadata;
         if (data.ValueKind != JsonValueKind.Object) { throw Invalid("The source returned no entity metadata."); }
         if (!data.TryGetProperty("xid", out _) && data.TryGetProperty("entity", out var inner)) { data = inner; }
         if (data.ValueKind != JsonValueKind.Object) { throw Invalid("The entity envelope is malformed."); }
-        return JsonNode.Parse(data.GetRawText())!.AsObject();
+        return data;
     }
+
+    private static JsonObject Entity(FederationReadResult value) =>
+        JsonObject.Create(EntityElement(value))!;
 
     private static string RequiredString(JsonObject value, string name) =>
         value[name] is JsonValue item && item.TryGetValue<string>(out var text) && text.Length != 0
@@ -715,7 +789,58 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         }
     }
 
-    private static void CheckDocumentIdentity(string requested, string selected)
+    private async ValueTask<ProducerRegistryResult> ReadDocumentAsync(Slot source, RegistryPath path, string requested,
+        CancellationToken token)
+    {
+        var selected = requested;
+        if (path.Kind == RegistryPathKind.Resource)
+        {
+            var meta = await ReadUnitMetaAsync(source, Owner(requested), token).ConfigureAwait(false);
+            selected = Owner(requested) + "/versions/" + Uri.EscapeDataString(RequiredString(meta, "defaultversionid"));
+        }
+        var metadata = await source.ReadAsync(new(FederationOperation.Entity, selected), token).ConfigureAwait(false);
+        var value = await NormalizeAsync(source, Entity(metadata), PathFor(selected, details: true), token).ConfigureAwait(false);
+        var result = await source.ReadAsync(new(FederationOperation.Document, requested), token).ConfigureAwait(false);
+        CheckDocumentIdentity(selected, result.SelectedXid);
+        if (path.Kind == RegistryPathKind.Resource)
+        {
+            value = await ProjectResourceDocumentAsync(value, path, token).ConfigureAwait(false);
+        }
+        return DocumentResult(source, result, Element(value), token);
+    }
+
+    private async ValueTask<JsonObject> ProjectResourceDocumentAsync(JsonObject version, RegistryPath path, CancellationToken token)
+    {
+        var projection = await ReadBaseAsync(PathFor(LogicalPath(path), details: true), token).ConfigureAwait(false);
+        var metadata = projection.Metadata;
+        if (!metadata.TryGetProperty("versionid", out var selected) || selected.ValueKind != JsonValueKind.String ||
+            selected.GetString() != RequiredString(version, "versionid") ||
+            version["isdefault"] is not JsonValue flag || !flag.TryGetValue<bool>(out var isDefault) || !isDefault)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The Resource projection disagrees with its selected default Version.");
+        }
+
+        foreach (var attribute in Resource(path)!.ResourceAttributes)
+        {
+            token.ThrowIfCancellationRequested();
+            version.Remove(attribute.Key);
+            if (metadata.TryGetProperty(attribute.Key, out var value))
+            {
+                var raw = value.GetRawText();
+                _budget.ChargeWork(1L + attribute.Key.Length + raw.Length);
+                version[attribute.Key] = JsonNode.Parse(raw);
+            }
+            else
+            {
+                _budget.ChargeWork(1L + attribute.Key.Length);
+            }
+        }
+
+        return version;
+    }
+
+    private static string CheckDocumentIdentity(string requested, string selected)
     {
         var expected = FederationSyntax.Xid(requested);
         var actual = FederationSyntax.Xid(selected);
@@ -724,6 +849,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The selected Document escaped its retained Resource or Version.");
         }
+        return actual[5];
     }
 
     private static RegistryPath PathFor(string target, bool details = false)
@@ -757,10 +883,11 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
 
     private void CheckCaptures(CancellationToken token)
     {
+        CheckViewPolicy?.Invoke(token);
         foreach (var slot in _slots)
         {
             token.ThrowIfCancellationRequested();
-            slot.CheckRetainedCapture();
+            slot.CheckRetainedCapture(token);
         }
     }
 
@@ -786,6 +913,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         _origins.Clear();
         _dependencies.Clear();
         _groupContexts.Clear();
+        _instanceGroups.Clear();
         _modelVersions.Clear();
         _modelMeta.Clear();
         _matchingAttributes.Clear();
@@ -796,6 +924,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
 
     private sealed class Slot(ProducerRegistryView view, FederationSourceRegistration registration) : IFederationReadSource, IAsyncDisposable
     {
+        private static readonly int s_compiledModelBytes = new RegistryJsonLimits().MaxBytes;
         private FederationSourceLease? _lease;
         private NativeRegistryContext? _context;
         private RegistryModel? _model;
@@ -812,15 +941,17 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
 
         internal async ValueTask<Slot> GetAsync(CancellationToken token)
         {
-            if (_lease is not null) { Check(); return this; }
-            view._budget.ChargeSource();
+            if (_lease is not null) { CheckRetainedCapture(token); return this; }
+            if (!registration.SourceSlotReserved) { view._budget.ChargeSource(); }
             _lease = await registration.Open(view._budget, token).ConfigureAwait(false)
                 ?? throw Invalid("The source factory returned no owned session.");
             _context = _lease.Source.Context;
             _model = _lease.Source.Model;
-            if (_model is null ||
-                !JsonNode.DeepEquals(JsonNode.Parse(_model.Source.RootElement.GetRawText()), JsonNode.Parse(view._model.Source.RootElement.GetRawText())) ||
-                !JsonNode.DeepEquals(JsonNode.Parse(_model.EffectiveModel.RootElement.GetRawText()), JsonNode.Parse(view._model.EffectiveModel.RootElement.GetRawText())))
+            if (_model is null || !ReferenceEquals(_model, view._model) &&
+                (!FederationJson.EqualBounded((view.CompareIncludeResolvedSource ? _model.ResolvedSource : _model.Source)
+                    .RootElement, view._model.Source.RootElement, view._budget, token) ||
+                 !FederationJson.EqualBounded(_model.EffectiveModel.RootElement, view._model.EffectiveModel.RootElement,
+                     view._budget, token, maxBytes: Math.Max(view._budget.Limits.MaxObjectBytes, s_compiledModelBytes))))
             {
                 throw Invalid("The source model/import identity is incompatible with the configured view model.");
             }
@@ -841,8 +972,14 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             if (request.Selector is not null) { throw Unsupported("This bounded view does not enable selectors."); }
             await GetAsync(cancellationToken).ConfigureAwait(false);
             Check();
+            cancellationToken.ThrowIfCancellationRequested();
             var key = (request.Operation, request.Target);
-            if (_cache.TryGetValue(key, out var existing) && (!requireDirect || _directReads.Contains(key))) { return existing; }
+            if (_cache.TryGetValue(key, out var existing) && (!requireDirect || _directReads.Contains(key)))
+            {
+                CheckDocumentPolicy(existing, cancellationToken);
+                view._dependencies.TryAdd((Name, request.Target), new(Name, PathFor(request.Target)));
+                return existing;
+            }
             view._budget.ChargeRequest();
             var result = await _lease!.Source.ReadAsync(
                 new(request.Operation, request.Target, representation: registration.Representation), cancellationToken).ConfigureAwait(false);
@@ -852,8 +989,8 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             view._dependencies.TryAdd((Name, request.Target), new(Name, PathFor(request.Target)));
             if (result.Metadata.ValueKind != JsonValueKind.Undefined)
             {
-                var raw = RegistryJson.FromElement(result.Metadata, view.JsonLimits());
-                view._budget.ChargeBytes(Encoding.UTF8.GetByteCount(raw.RootElement.GetRawText()));
+                var encodedBytes = RegistryJson.ValidateElement(result.Metadata, view.JsonLimits());
+                view._budget.ChargeBytes(encodedBytes);
             }
             if (result.Document is { } document)
             {
@@ -874,9 +1011,14 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         {
             if (_cache.ContainsKey((FederationOperation.Entity, xid))) { return; }
             view._budget.ChargeObject();
-            var envelope = new JsonObject { ["entity"] = JsonNode.Parse(result.Metadata.GetRawText()) };
             _cache.Add((FederationOperation.Entity, xid),
-                FederationReadResult.FromMetadata(xid, result.Context, RegistryJson.Parse(envelope.ToJsonString()).RootElement));
+                FederationReadResult.FromMetadata(xid, result.Context, RegistryJson.Create(writer =>
+                {
+                    writer.WriteStartObject();
+                    writer.WritePropertyName("entity");
+                    result.Metadata.WriteTo(writer);
+                    writer.WriteEndObject();
+                }).RootElement));
         }
 
         private void Check()
@@ -888,9 +1030,19 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             }
         }
 
-        internal void CheckRetainedCapture()
+        internal void CheckRetainedCapture(CancellationToken token)
         {
-            if (_lease is not null) { Check(); }
+            if (_lease is null) { return; }
+            Check();
+            if (_lease.Source is CapturedRegistryReadSource captured) { captured.CheckRetainedContextPolicy(token); }
+        }
+
+        internal void CheckDocumentPolicy(FederationReadResult result, CancellationToken token)
+        {
+            if (result.Document is not null && _lease?.Source is CapturedRegistryReadSource captured)
+            {
+                captured.CheckRetainedDocumentPolicy(result.SelectedXid, token);
+            }
         }
 
         public async ValueTask DisposeAsync()

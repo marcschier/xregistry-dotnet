@@ -14,6 +14,7 @@ preparation/publication, built-in model compilation and document validation.
 ```powershell
 dotnet run --project samples\XRegistry.Client -- --help
 dotnet run --project samples\XRegistry.Client -- model cloudevents
+dotnet run --project samples\XRegistry.Client -- model media
 dotnet run --project samples\XRegistry.Client -- inspect https://registry.example/xreg
 dotnet run --project samples\XRegistry.Client -- get https://registry.example/xreg /schemagroups
 dotnet run --project samples\XRegistry.Client -- pages https://registry.example/xreg /schemagroups --query limit=100
@@ -87,9 +88,9 @@ are not fetched automatically.
 
 ## Native fixture qualification
 
-`runtime-info` reports native flags and the actual JIT compilation count, not
-merely the executable's filename. `eng/verify_client_sample.py` checks those
-values and uses the immutable
+`runtime-info` reports the OS, process and OS architectures, runtime major,
+native flags, and actual JIT compilation count. `eng/verify_client_sample.py`
+requires a .NET 10 native process on the selected host and uses the immutable
 independent OCI corpus to verify exact graph counts, binary/empty/default and
 aliased Documents, producer preparation and failure/containment cases:
 

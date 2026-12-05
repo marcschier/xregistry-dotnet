@@ -46,6 +46,38 @@ public class CatalogSourceSelectionTests
     }
 
     [Test]
+    public async Task DirectoryMappingRetainsAnExistingCatalogOriginInItsCaptureAndResults()
+    {
+        await using var catalogSelection = await CatalogSourceSelection.OpenAsync(Description(), Catalog, DescriptionXid,
+            new(["http"]), (_, _, _) => ValueTask.FromResult(
+                new FederationSourceLease(new Source(), static () => ValueTask.CompletedTask)));
+        var origin = catalogSelection.Source.Context.CatalogOrigin!;
+        var tree = MemoryTreeReader.Load();
+        tree.Context = new("git", "https://source.example/repository", "source-commit", true)
+        {
+            CatalogOrigin = origin,
+            RequestedRevision = "stable",
+            RootPath = "mapping"
+        };
+
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var result = await mapping.ReadAsync(new(FederationOperation.Entity, "/"));
+        await Assert.That(ReferenceEquals(mapping.Context.CatalogOrigin, origin)).IsTrue();
+        await Assert.That(ReferenceEquals(result.Context.CatalogOrigin, origin)).IsTrue();
+        await Assert.That(result.Context.Source).IsEqualTo("https://source.example/repository");
+        await Assert.That(result.Context.Revision).IsEqualTo("source-commit");
+        await Assert.That(result.Context.RequestedRevision).IsEqualTo("stable");
+        await Assert.That(result.Context.RootPath).IsEqualTo("mapping");
+        await Assert.That(result.Context.CatalogOrigin!.CatalogContext.Revision).IsEqualTo("catalog-commit");
+        await Assert.That(result.Context.CatalogOrigin.DescriptionVersionXid).IsEqualTo(DescriptionXid);
+        await Assert.That(result.Metadata.GetProperty("entity").TryGetProperty("catalogorigin", out _)).IsFalse();
+
+        tree.Context = tree.Context with { CatalogOrigin = null };
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, "/")).AsTask(),
+            FederationErrorCode.InconsistentSnapshot);
+    }
+
+    [Test]
     public async Task APolicyDenialCannotOpenOrFallBackToAnotherAdvertisement()
     {
         var opened = 0;
@@ -57,6 +89,40 @@ public class CatalogSourceSelectionTests
             })).Throws<FederationException>() ?? throw new InvalidOperationException("Expected policy denial.");
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
         await Assert.That(opened).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task CancellationDuringPolicyStopsBeforeEvaluatingOrOpeningAnotherAdvertisement()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var checkedPositions = new List<int>();
+        var selection = new AdvertisementSelectionOptions(["http"], accessPolicy: candidate =>
+        {
+            checkedPositions.Add(candidate.OriginalIndex);
+            cancellation.Cancel();
+            return AdvertisementAccess.Deny;
+        });
+
+        await Assert.That(async () => await CatalogSourceSelection.OpenAsync(Description(), Catalog, DescriptionXid, selection,
+            (_, _, _) => throw new InvalidOperationException("Cancellation must stop acquisition."),
+            cancellationToken: cancellation.Token)).Throws<OperationCanceledException>();
+        await Assert.That(checkedPositions.SequenceEqual([0])).IsTrue();
+    }
+
+    [Test]
+    public async Task APermittedAdvertisementCanBeOpenedWhenAnotherCandidateIsDenied()
+    {
+        var acquired = new List<string>();
+        await using var lease = await CatalogSourceSelection.OpenAsync(Description(), Catalog, DescriptionXid,
+            new(["http"], accessPolicy: candidate => candidate.OriginalIndex == 0 ? AdvertisementAccess.Deny : AdvertisementAccess.Allow),
+            (advertisement, _, _) =>
+            {
+                acquired.Add(advertisement.Endpoint);
+                var source = new Source { Context = new("http", advertisement.Endpoint) };
+                return ValueTask.FromResult(new FederationSourceLease(source, static () => ValueTask.CompletedTask));
+            });
+        await Assert.That(acquired.Single()).IsEqualTo("https://fallback.example/registry");
+        await Assert.That(lease.Source.Context.CatalogOrigin!.Advertisement.OriginalIndex).IsEqualTo(1);
     }
 
     [Test]
@@ -90,6 +156,87 @@ public class CatalogSourceSelectionTests
     }
 
     [Test]
+    [Arguments("oci", "tag", true)]
+    [Arguments("oci", "wrong-tag", false)]
+    [Arguments("oci", "wrong-digest", false)]
+    [Arguments("oci", "digest", true)]
+    [Arguments("file", "tag", true)]
+    [Arguments("file", "wrong-layout", false)]
+    public async Task CatalogAcquisitionMustRetainSelectedOciIdentity(string binding, string scenario, bool accepted)
+    {
+        var digest = "sha256:" + new string('a', 64);
+        var reference = scenario is "digest" or "wrong-digest" ? digest : "release";
+        var endpoint = binding == "file" ? "file:///fixtures/oci/" : "oci://target.example/repository";
+        var layout = binding == "file" ? ",\"layout\":\"oci-layout\"" : "";
+        var description = CatalogDescription.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"versionid":"catalog-v2","federationprofiles":[{"binding":"{{{{binding}}}}","endpoint":"{{{{endpoint}}}}",
+             "parameters":{"reference":"{{{{reference}}}}"{{{{layout}}}}}}]}
+            """));
+        var source = new Source
+        {
+            Context = new(binding, endpoint, scenario == "wrong-digest" ? "sha256:" + new string('b', 64) : digest, true)
+            {
+                RequestedRevision = scenario == "wrong-tag" ? "other" : reference,
+                FileOrigin = binding == "file" ? new(scenario == "wrong-layout" ? "document-tree" : "oci-layout", false) : null
+            }
+        };
+        var releases = 0;
+        ValueTask<FederationSourceLease> Open() => CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+            new([binding]), (_, _, _) => ValueTask.FromResult(new FederationSourceLease(source,
+                () => { releases++; return ValueTask.CompletedTask; })));
+        if (accepted)
+        {
+            await using var lease = await Open();
+            await Assert.That(lease.Source.Context.RequestedRevision).IsEqualTo(reference);
+            await Assert.That(lease.Source.Context.Revision).IsEqualTo(digest);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Open()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        await Assert.That(releases).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(null, "xregistry", "refs/tags/release", "refs/tags/release", true, true)]
+    [Arguments("", "", "refs/tags/release", "refs/tags/release", true, true)]
+    [Arguments(null, "other", "refs/tags/release", "refs/tags/release", true, false)]
+    [Arguments(null, "xregistry", "refs/tags/release", "refs/tags/Release", true, false)]
+    [Arguments(null, "xregistry", "refs/tags/release", "refs/tags/release", false, false)]
+    [Arguments(null, "xregistry", "ABCDEF0123456789ABCDEF0123456789ABCDEF01", "abcdef0123456789abcdef0123456789abcdef01", true, true)]
+    public async Task GitAcquisitionMustRetainSelectedPathRevisionAndImmutableCommit(string? path, string actualPath,
+        string revision, string requested, bool immutable, bool accepted)
+    {
+        var pathMember = path is null ? "" : ",\"path\":" + FederationTestJson.Serialize(path);
+        var description = CatalogDescription.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"versionid":"catalog-v2","federationprofiles":[{"binding":"git","endpoint":"https://target.example/repo",
+             "parameters":{"revision":"{{{{revision}}}}"{{{{pathMember}}}}}}]}
+            """));
+        var source = new Source
+        {
+            Context = new("git", "https://target.example/repo", new string('a', 40), immutable)
+            { RequestedRevision = requested, RootPath = actualPath }
+        };
+        var releases = 0;
+        ValueTask<FederationSourceLease> Open() => CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+            new(["git"]), (_, _, _) => ValueTask.FromResult(new FederationSourceLease(source,
+                () => { releases++; return ValueTask.CompletedTask; })));
+        if (accepted)
+        {
+            await using var lease = await Open();
+            await Assert.That(lease.Source.Context.RequestedRevision).IsEqualTo(requested);
+            await Assert.That(lease.Source.Context.RootPath).IsEqualTo(actualPath);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Open()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        await Assert.That(releases).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments("http", "https://another.example/registry")]
     [Arguments("http", "https://target.example/registry//")]
     [Arguments("git", "https://target.example/registry")]
@@ -102,6 +249,57 @@ public class CatalogSourceSelectionTests
                 () => { releases++; return ValueTask.CompletedTask; })))).Throws<FederationException>()
             ?? throw new InvalidOperationException("Expected a different acquired source to fail.");
         await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(releases).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("https://127.1/registry", "https://127.0.0.1/registry")]
+    [Arguments("https://127.0.0.1/registry", "https://127.1/registry")]
+    [Arguments("https://0x7f000001/registry", "https://127.0.0.1/registry")]
+    [Arguments("https://127.0.0.1/registry", "https://2130706433/registry")]
+    public async Task NumericRegisteredNameAndIpv4CannotIdentifyTheSameSelectedSource(string advertised, string actual)
+    {
+        var source = new Source { Context = new("http", actual) };
+        var acquisitions = 0;
+        var releases = 0;
+        string? selected = null;
+        var failure = await Assert.That(async () =>
+        {
+            await using var unexpected = await CatalogSourceSelection.OpenAsync(DescriptionForEndpoint(advertised),
+                Catalog, DescriptionXid, new(["http"]), (advertisement, _, _) =>
+                {
+                    acquisitions++;
+                    selected = advertisement.Endpoint;
+                    return ValueTask.FromResult(new FederationSourceLease(source,
+                        () => { releases++; return ValueTask.CompletedTask; }));
+                });
+            await Assert.That(unexpected.Source.Context.Source).IsEqualTo(actual);
+        }).Throws<FederationException>() ?? throw new InvalidOperationException("Expected a different source identity.");
+
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(selected).IsEqualTo(advertised);
+        await Assert.That(acquisitions).IsEqualTo(1);
+        await Assert.That(releases).IsEqualTo(1);
+        await Assert.That(source.Reads).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("https://127.1/registry", "https://127.1/registry/")]
+    [Arguments("https://127.0.0.1/registry", "https://127.0.0.1/registry/")]
+    [Arguments("https://127.1.example/registry", "https://127.1.example/registry/")]
+    [Arguments("https://TARGET.example:443/registry", "https://target.example/registry/")]
+    public async Task EquivalentSelectedSourcesRetainTheirAuthoredLocator(string advertised, string actual)
+    {
+        var source = new Source { Context = new("http", actual) };
+        var releases = 0;
+        await using (var lease = await CatalogSourceSelection.OpenAsync(DescriptionForEndpoint(advertised), Catalog,
+            DescriptionXid, new(["http"]), (_, _, _) => ValueTask.FromResult(new FederationSourceLease(source,
+                () => { releases++; return ValueTask.CompletedTask; }))))
+        {
+            await Assert.That(lease.Source.Context.Source).IsEqualTo(actual);
+            await Assert.That(lease.Source.Context.CatalogOrigin!.Advertisement.Endpoint).IsEqualTo(advertised);
+            await Assert.That(releases).IsEqualTo(0);
+        }
         await Assert.That(releases).IsEqualTo(1);
     }
 
@@ -254,7 +452,7 @@ public class CatalogSourceSelectionTests
         });
         var root = new Uri(new Uri(app.Urls.Single()), "/mount/");
         var description = CatalogDescription.Parse(Encoding.UTF8.GetBytes(
-            $$$"""{"versionid":"catalog-v2","federationprofiles":[{"name":"http","endpoint":"{{{root}}}"}]}"""));
+            $$$"""{"versionid":"catalog-v2","federationprofiles":[{"binding":"http","endpoint":"{{{root}}}"}]}"""));
         var budget = new FederationReadBudget(new(maxSources: 2, maxRequests: 5));
         await using var lease = await CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
             new(["http"]), async (advertisement, shared, token) =>
@@ -292,9 +490,13 @@ public class CatalogSourceSelectionTests
 
     private static CatalogDescription Description() => CatalogDescription.Parse(Encoding.UTF8.GetBytes("""
         {"versionid":"catalog-v2","registryid":"description-id","federationprofiles":[
-          {"name":"http","endpoint":"https://target.example/registry"},
-          {"name":"http","endpoint":"https://fallback.example/registry","priority":2}]}
+          {"binding":"http","endpoint":"https://target.example/registry"},
+          {"binding":"http","endpoint":"https://fallback.example/registry","priority":2}]}
         """));
+
+    private static CatalogDescription DescriptionForEndpoint(string endpoint) =>
+        CatalogDescription.Parse(Encoding.UTF8.GetBytes(
+            $$$"""{"versionid":"catalog-v2","federationprofiles":[{"binding":"http","endpoint":"{{{endpoint}}}"}]}"""));
 
     private sealed class Source : IFederationReadSource
     {

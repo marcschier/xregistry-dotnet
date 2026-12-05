@@ -75,14 +75,41 @@ public sealed record RegistryOperation
     public RegistryPath Path { get; }
     /// <summary>Gets owned submitted metadata, or null for an absent metadata body.</summary>
     public RegistryJson? Metadata { get; init; }
+    /// <summary>
+    /// Gets Document-request metadata header fields that the engine decodes inside the mutation snapshot.
+    /// </summary>
+    /// <remarks>
+    /// Absent conditional discriminators resolve from the target Version's retained metadata in that same snapshot.
+    /// This input is exclusive with <see cref="Metadata"/> and applies only to Document-form Resource and Version writes.
+    /// </remarks>
+    public IReadOnlyList<KeyValuePair<string, IReadOnlyList<string?>>>? MetadataHeaders { get; init; }
     /// <summary>Gets the caller-owned input Document, consumed only during execution and never disposed by the engine.</summary>
     public Stream? Document { get; init; }
     /// <summary>Gets the input media type; null is distinct from application/octet-stream.</summary>
     public string? ContentType { get; init; }
     /// <summary>Gets ordered parameters, preserving repetitions and absent versus empty values.</summary>
     public IReadOnlyList<KeyValuePair<string, string?>> Parameters { get; init; } = [];
+    /// <summary>Gets discrete filter expressions grouped as OR branches of AND clauses, without HTTP comma splitting.</summary>
+    /// <remarks>Do not combine with textual filter or cursor parameters.</remarks>
+    public IReadOnlyList<IReadOnlyList<string>> FilterGroups { get; init; } = [];
+    /// <summary>Gets discrete inline paths, without HTTP comma splitting.</summary>
+    /// <remarks>Do not combine with textual inline or cursor parameters.</remarks>
+    public IReadOnlyList<string> InlinePaths { get; init; } = [];
     /// <summary>Gets an optional model revision pin from DescribeAsync, preventing stale header type decoding.</summary>
     public string? ExpectedModelRevision { get; init; }
+
+    /// <summary>Rejects explicitly requested flags that the enabled capability profile does not support.</summary>
+    /// <remarks>Bindings whose contract requires flag support can opt in without changing HTTP's handling of disabled flags.</remarks>
+    public bool RequireEnabledFlags { get; init; }
+
+    /// <summary>Starts pagination only when a collection read supplies a limit, without changing cursor continuation.</summary>
+    public bool RequireExplicitPageLimit { get; init; }
+    /// <summary>Retains a cursor even for a single page when the binding needs a replayable self link.</summary>
+    public bool RetainSinglePageCursor { get; init; }
+    internal bool CreateResolvedWotDescriptionVersion { get; init; }
+    internal string? WotClosureFingerprint { get; init; }
+    internal WotPublicationPrecondition? WotPublicationPrecondition { get; init; }
+    internal RegistryDeploymentCommit? DeploymentCommit { get; init; }
 }
 
 /// <summary>A request-scoped lifetime shared across host authorization, route description, execution and cleanup.</summary>
@@ -106,6 +133,20 @@ public sealed class RegistryOperationContext
     public ClaimsPrincipal Caller { get; }
     /// <summary>Gets the optional host-owned scope retained through the complete request operation.</summary>
     public IRegistryRequestScope? RequestScope { get; init; }
+    /// <summary>Rejects relative external Document references when preparing a redirect.</summary>
+    public bool RequireAbsoluteDocumentRedirect { get; init; }
+    /// <summary>Keeps the separate Document in a Document-address response even when doc metadata is requested.</summary>
+    /// <remarks>The returned Document is not also inlined into the accompanying metadata.</remarks>
+    public bool SeparateDocumentResponse { get; init; }
+    internal bool CaptureInlineDocumentDigests { get; init; }
+    internal bool CaptureNestedDescriptorMetadata { get; init; }
+    /// <summary>Gets an optional trusted encoder for unqualified metadata navigation in the response.</summary>
+    /// <remarks>Does not change external Document references, creation results, or query-bearing collection links.</remarks>
+    public Func<RegistryPath, string>? EncodeReadNavigation { get; init; }
+    /// <summary>Gets an optional trusted response projection of enabled or offered capabilities for the binding.</summary>
+    /// <remarks>The Boolean is true for offered capabilities. This does not change validation or persisted capabilities.</remarks>
+    public Func<RegistryJson, bool, RegistryJson>? ProjectReadCapabilities { get; init; }
+    internal Func<IRegistrySnapshot, RegistryJson, RegistryJson>? ProjectEnabledCapabilities { get; init; }
     /// <summary>
     /// Gets a hook invoked after full response/lifecycle preparation but before persistence preparation
     /// or publication. Throwing rejects a mutation. HTTP uses it for bounded serialization and headers.
@@ -143,9 +184,18 @@ public sealed class RegistryDocument
     internal ReadOnlyMemory<byte> Bytes => _bytes;
 }
 
+/// <summary>An advisory about a successful operation, not a validation failure or a wire metadata field.</summary>
+/// <param name="Code">The machine-readable advisory code.</param>
+/// <param name="Path">The affected Registry-relative entity path.</param>
+/// <param name="Message">The advisory without Document content or rejected values.</param>
+public sealed record RegistryOperationNotice(string Code, string Path, string Message);
+
 /// <summary>A fully prepared result. A mutation result is returned only after its atomic commit succeeds.</summary>
 public sealed class RegistryResult
 {
+    /// <summary>Gets the exact authored absolute Document redirect URI, when available.</summary>
+    public string? AuthoredDocumentRedirect { get; internal init; }
+
     /// <summary>Creates a fully prepared result for a custom host backend.</summary>
     /// <param name="kind">The semantic operation outcome.</param>
     /// <param name="path">The actual represented Registry path.</param>
@@ -154,15 +204,17 @@ public sealed class RegistryResult
     /// <param name="isDocument">Whether metadata is represented in HTTP headers.</param>
     /// <param name="contentType">The Document media type, when declared.</param>
     /// <param name="location">The creation or external Document URL, when applicable.</param>
-    /// <param name="contentLocation">The affected Version's representation URL, when applicable.</param>
+    /// <param name="contentLocation">The URL supplied in the Content-Location response header, when applicable.</param>
     /// <param name="allowedActions">The supported actions for OPTIONS or method discovery.</param>
     /// <param name="resourceDefinition">The compiled Resource definition for model-aware representation encoding.</param>
     /// <param name="correlationId">The interaction ID shared by committed change events.</param>
     /// <param name="page">The frozen collection pagination metadata, when applicable.</param>
+    /// <param name="notices">Operation advisories, copied independently of the caller's collection.</param>
     public RegistryResult(RegistryResultKind kind, RegistryPath path, RegistryJson? metadata = null,
         RegistryDocument? document = null, bool isDocument = false, string? contentType = null, Uri? location = null,
         Uri? contentLocation = null, IReadOnlyList<RegistryAction>? allowedActions = null,
-        RegistryResourceDefinition? resourceDefinition = null, string? correlationId = null, RegistryPageInfo? page = null)
+        RegistryResourceDefinition? resourceDefinition = null, string? correlationId = null, RegistryPageInfo? page = null,
+        IReadOnlyList<RegistryOperationNotice>? notices = null)
     {
         if (!Enum.IsDefined(kind))
         {
@@ -182,6 +234,7 @@ public sealed class RegistryResult
         ResourceDefinition = resourceDefinition;
         CorrelationId = correlationId;
         Page = page;
+        Notices = notices is null ? [] : Array.AsReadOnly(notices.ToArray());
     }
 
     /// <summary>Gets the semantic outcome.</summary>
@@ -192,13 +245,17 @@ public sealed class RegistryResult
     public RegistryJson? Metadata { get; }
     /// <summary>Gets owned Document bytes, or null for a metadata representation.</summary>
     public RegistryDocument? Document { get; internal init; }
+    /// <summary>Gets the exact Version that supplied the Document bytes or redirect, including through an alias.</summary>
+    public RegistryPath? DocumentVersion { get; init; }
+    internal IReadOnlyList<InlinedRegistryDocument> InlinedDocuments { get; init; } = [];
+    internal IReadOnlyList<NestedDescriptorMetadata> NestedDescriptors { get; init; } = [];
     /// <summary>Gets whether metadata belongs in headers rather than in the response body.</summary>
     public bool IsDocument { get; internal init; }
     /// <summary>Gets the Document media type, if declared.</summary>
     public string? ContentType { get; internal init; }
     /// <summary>Gets the creation or external Document URL, if applicable.</summary>
     public Uri? Location { get; internal set; }
-    /// <summary>Gets the affected Version's representation URL, if applicable.</summary>
+    /// <summary>Gets the URL for the Content-Location response header, if applicable.</summary>
     public Uri? ContentLocation { get; internal set; }
     /// <summary>Gets the supported actions for OPTIONS or method discovery.</summary>
     public IReadOnlyList<RegistryAction> AllowedActions { get; internal init; } = [];
@@ -208,7 +265,15 @@ public sealed class RegistryResult
     public string? CorrelationId { get; internal set; }
     /// <summary>Gets frozen collection pagination metadata, if this is a paged collection read.</summary>
     public RegistryPageInfo? Page { get; internal init; }
+    /// <summary>
+    /// Gets immutable operation advisories. Preparation hooks see proposed advisories before commit;
+    /// callers must not report them as committed until ExecuteAsync succeeds.
+    /// </summary>
+    public IReadOnlyList<RegistryOperationNotice> Notices { get; internal set; } = [];
 }
+
+internal readonly record struct InlinedRegistryDocument(string VersionXid, long Length, string? Digest);
+internal readonly record struct NestedDescriptorMetadata(RegistryPath Path, string Pointer);
 
 /// <summary>The public engine operation boundary.</summary>
 public interface IRegistryEngine
@@ -222,6 +287,12 @@ public interface IRegistryEngine
 public sealed record RegistryRouteDescription(
     RegistryPath Path, string ModelRevision, RegistryResourceDefinition? ResourceDefinition,
     IReadOnlyList<RegistryAction> AllowedActions);
+
+/// <summary>An authorized, not-yet-published Descriptor Version and its completed portable metadata.</summary>
+/// <param name="Version">The exact Version path.</param>
+/// <param name="Metadata">Owned prospective Version metadata.</param>
+/// <param name="Caller">The trusted writer.</param>
+public sealed record RegistryDescriptorPublicationCheck(RegistryPath Version, RegistryJson Metadata, ClaimsPrincipal Caller);
 
 /// <summary>Trusted configuration, independent of request Host or forwarding headers.</summary>
 public sealed record RegistryEngineOptions
@@ -240,6 +311,13 @@ public sealed record RegistryEngineOptions
     public bool AllowAnonymousReads { get; init; }
     /// <summary>Gets whether authenticated, authorized clients may edit capabilities. Defaults to false and cannot be enabled by capability data.</summary>
     public bool AllowCapabilityUpdates { get; init; }
+    /// <summary>Treats committed Descriptor Versions as published for use and retains their identities and entries after deletion.</summary>
+    /// <remarks>Enable before exposing a Descriptor Registry to catalog readers and keep enabled across restarts.</remarks>
+    public bool ProtectPublishedDescriptors { get; init; }
+    /// <summary>Checks required Descriptor dependencies before publishing or restoring a protected local Version.</summary>
+    /// <remarks>Requires <see cref="ProtectPublishedDescriptors"/>. The host owns dependency selection,
+    /// retrieval authorization, and validation; a false result prevents publication. No network access is implicit.</remarks>
+    public Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? DescriptorPublicationValidator { get; init; }
     /// <summary>Gets the operation budgets.</summary>
     public RegistryLimits Limits { get; init; } = new();
     /// <summary>Gets bounded query evaluation and retained-pagination limits.</summary>
@@ -247,6 +325,7 @@ public sealed record RegistryEngineOptions
     /// <summary>Gets the injected clock; one timestamp is used throughout each interaction.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     /// <summary>Gets advertised Registry-based discovery peers. Empty advertises this Registry.</summary>
+    /// <remarks>The engine snapshots up to 1024 absolute URLs without user information and preserves their original spelling.</remarks>
     public IReadOnlyList<Uri> DiscoveryRegistries { get; init; } = [];
     /// <summary>Gets the optional format/compatibility implementation; absence is reported as unsupported, not valid.</summary>
     public IRegistryResourceValidator? ResourceValidator { get; init; }

@@ -29,6 +29,12 @@ public class RegistryCompletionHttpTests
         var capabilities = RegistryJson.Parse(await enabled.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(capabilities.GetProperty("shortself").GetBoolean()).IsTrue();
         await Assert.That(capabilities.GetProperty("available").GetProperty("capabilities").GetProperty("mutable").GetBoolean()).IsTrue();
+        using var root = await host.Client.GetAsync("/registry");
+        var rootShort = RegistryJson.Parse(await root.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("shortself").GetString()!;
+        using var invalidRootDetails = await host.Client.GetAsync(new Uri(rootShort).AbsolutePath + "$details");
+        await Assert.That(invalidRootDetails.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(RegistryJson.Parse(await invalidRootDetails.Content.ReadAsByteArrayAsync()).RootElement
+            .GetProperty("code").GetString()).IsEqualTo("bad_details");
         using var request = new HttpRequestMessage(HttpMethod.Put, "/registry/teams/g/files/f") { Content = new ByteArrayContent([0, 255, 123, 0]) };
         request.Headers.Host = "attacker.invalid";
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");

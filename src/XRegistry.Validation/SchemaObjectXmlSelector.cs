@@ -22,6 +22,11 @@ internal sealed class SchemaObjectXmlSelector(ValidationContext context, SchemaO
         var document = XDocument.Load(reader);
         context.CancellationToken.ThrowIfCancellationRequested();
         var root = document.Root!;
+        if (context.Options.DocumentUri is { } origin &&
+            XmlSchemaFragment.ParseReference(DocumentUriReference.Serialize(origin), context) is { } pointer)
+        {
+            root = XmlSchemaFragment.Select(root, pointer, context, "$", "xsd.schema_fragment_duplicate");
+        }
         var matches = steps.Count == 0 ? DefaultDeclarations(root) : Evaluate(root, descendants, steps);
         if (matches.Count == 0)
         {

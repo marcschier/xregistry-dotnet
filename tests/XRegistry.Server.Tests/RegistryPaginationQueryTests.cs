@@ -36,11 +36,92 @@ public class RegistryPaginationQueryTests
     }
 
     [Test]
+    public async Task PaginationWithoutSortReturnsEntityIdsAscendingAcrossPages()
+    {
+        var engine = await Seed();
+        var first = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("limit", "2"));
+        await Assert.That(string.Join(',', Ids(first.Metadata!.RootElement))).IsEqualTo("a,b");
+        var next = first.Page!.Links.Single(static link => link.Relation == "next").Target;
+
+        var second = await Follow(engine, next);
+        await Assert.That(string.Join(',', Ids(second.Metadata!.RootElement))).IsEqualTo("c,d");
+        await Assert.That(second.Page!.TotalCount).IsEqualTo(4UL);
+        await Assert.That(second.Page.Links.Any(static link => link.Relation == "next")).IsFalse();
+    }
+
+    [Test]
+    public async Task PaginationKeepsIdCollationWhenPunctuationChangesPageBoundaries()
+    {
+        var engine = await Configured(new());
+        await Send(engine, RegistryAction.Replace, "/fleets/punct-b", """{"rank":1}""");
+        await Send(engine, RegistryAction.Replace, "/fleets/punct_b", """{"rank":1}""");
+        var filter = new KeyValuePair<string, string?>("filter", "fleetid=punct*");
+        var explicitOrder = await Send(engine, RegistryAction.Read, "/fleets", null,
+            filter, new("sort", "fleetid"));
+        var expected = Ids(explicitOrder.Metadata!.RootElement).ToArray();
+        await Assert.That(expected.Length).IsEqualTo(2);
+
+        var first = await Send(engine, RegistryAction.Read, "/fleets", null,
+            filter, new("limit", "1"));
+        var next = first.Page!.Links.Single(static link => link.Relation == "next").Target;
+        var second = await Follow(engine, next);
+        await Assert.That(Ids(first.Metadata!.RootElement).Single()).IsEqualTo(expected[0]);
+        await Assert.That(Ids(second.Metadata!.RootElement).Single()).IsEqualTo(expected[1]);
+        await Assert.That(second.Page!.Links.Any(static link => link.Relation == "next")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("100", 100UL)]
+    [Arguments("18446744073709551615", ulong.MaxValue)]
+    public async Task SelfLinksIdentifyFrozenPagesAndPreserveTheRequestedLimit(string requested, ulong limit)
+    {
+        var engine = await Configured(new() { MaxPageRecords = 2 });
+        var first = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("limit", requested));
+        var firstSelf = first.Page!.Links.Single(static link => link.Relation == "self");
+        await Assert.That(firstSelf.Offset).IsEqualTo((ulong?)0);
+        await Assert.That(firstSelf.Limit).IsEqualTo((ulong?)limit);
+        await Assert.That(firstSelf.Target).IsEqualTo(first.Page.Links.Single(static link => link.Relation == "first").Target);
+
+        await Send(engine, RegistryAction.Patch, "/fleets/a", """{"name":"changed"}""");
+        var replay = await Follow(engine, firstSelf.Target);
+        await Assert.That(Ids(replay.Metadata!.RootElement)).IsEquivalentTo(["a", "b"], StringComparer.Ordinal);
+        await Assert.That(replay.Metadata.RootElement.GetProperty("a").GetProperty("name").GetString()).IsEqualTo("Alpha");
+        await Assert.That(replay.Page!.Links.Single(static link => link.Relation == "self").Target).IsEqualTo(firstSelf.Target);
+        await Assert.That(replay.Page.ExpiresAt).IsEqualTo(first.Page.ExpiresAt);
+
+        var second = await Follow(engine, first.Page.Links.Single(static link => link.Relation == "next").Target);
+        var secondSelf = second.Page!.Links.Single(static link => link.Relation == "self");
+        await Assert.That(secondSelf.Offset).IsEqualTo((ulong?)2);
+        await Assert.That(secondSelf.Limit).IsEqualTo((ulong?)limit);
+        await Assert.That(secondSelf.Target).IsEqualTo(second.Page.Links.Single(static link => link.Relation == "last").Target);
+        await Assert.That(Ids((await Follow(engine, secondSelf.Target)).Metadata!.RootElement))
+            .IsEquivalentTo(["c", "d"], StringComparer.Ordinal);
+    }
+
+    [Test]
+    public async Task ServerInitiatedPaginationReportsItsConfiguredLimitOnEverySelfLink()
+    {
+        var engine = await Configured(new() { MaxPageRecords = 2 });
+        var first = await Send(engine, RegistryAction.Read, "/fleets");
+        var second = await Follow(engine, first.Page!.Links.Single(static link => link.Relation == "next").Target);
+
+        var firstSelf = first.Page.Links.Single(static link => link.Relation == "self");
+        var secondSelf = second.Page!.Links.Single(static link => link.Relation == "self");
+        await Assert.That(firstSelf.Offset).IsEqualTo((ulong?)0);
+        await Assert.That(secondSelf.Offset).IsEqualTo((ulong?)2);
+        await Assert.That(firstSelf.Limit).IsEqualTo((ulong?)2);
+        await Assert.That(secondSelf.Limit).IsEqualTo((ulong?)2);
+    }
+
+    [Test]
     [Arguments("0")]
     [Arguments("-1")]
     [Arguments("+1")]
     [Arguments("1.0")]
     [Arguments("1e1")]
+    [Arguments("1\0")]
     [Arguments("18446744073709551616")]
     [Arguments("")]
     public async Task InitialPageLimitRequiresAPositiveUInt64(string limit)
@@ -58,11 +139,46 @@ public class RegistryPaginationQueryTests
             new KeyValuePair<string, string?>("limit", "18446744073709551615"));
         await Assert.That(Ids(all.Metadata!.RootElement).Length).IsEqualTo(4);
         await Assert.That(all.Page!.TotalCount).IsEqualTo(4UL);
-        await Assert.That(all.Page.Links.Count).IsEqualTo(0);
+        var allSelf = all.Page.Links.Single();
+        await Assert.That(allSelf.Relation).IsEqualTo("self");
+        await Assert.That(allSelf.Target.OriginalString).IsEqualTo("");
+        await Assert.That(allSelf.Offset).IsEqualTo((ulong?)0);
+        await Assert.That(allSelf.Limit).IsEqualTo((ulong?)ulong.MaxValue);
+        await Assert.That(all.Page.ExpiresAt).IsNull();
         var empty = await Send(engine, RegistryAction.Read, "/fleets", null, new("limit", "1"), new("filter", "excludeall"));
         await Assert.That(empty.Metadata!.RootElement.EnumerateObject().Count()).IsEqualTo(0);
         await Assert.That(empty.Page!.TotalCount).IsEqualTo(0UL);
-        await Assert.That(empty.Page.Links.Count).IsEqualTo(0);
+        var emptySelf = empty.Page.Links.Single();
+        await Assert.That(emptySelf.Relation).IsEqualTo("self");
+        await Assert.That(emptySelf.Target.OriginalString).IsEqualTo("");
+        await Assert.That(emptySelf.Offset).IsNull();
+        await Assert.That(emptySelf.Limit).IsEqualTo((ulong?)1);
+        await Assert.That(empty.Page.ExpiresAt).IsNull();
+    }
+
+    [Test]
+    public async Task SinglePageSelfReferenceReexecutesTheOriginalQueryWithoutRetainingACursor()
+    {
+        var engine = await Configured(new() { MaxCursors = 1 });
+        var retained = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new KeyValuePair<string, string?>("limit", "1"));
+        await Assert.That(retained.Page!.ExpiresAt).IsNotNull();
+        var page = await Send(engine, RegistryAction.Read, "/fleets", null,
+            new("filter", "name=Alpha"), new("limit", "1"));
+        var self = page.Page!.Links.Single();
+        var original = new Uri("https://registry.example/catalog/fleets?filter=name%3DAlpha&limit=1");
+        var target = new Uri(original, self.Target);
+        await Assert.That(self.Target.IsAbsoluteUri).IsFalse();
+        await Assert.That(self.Target.OriginalString).IsEqualTo("");
+        await Assert.That(target).IsEqualTo(original);
+        await Assert.That(page.Page.ExpiresAt).IsNull();
+        await Assert.That(Ids((await Follow(engine, target)).Metadata!.RootElement))
+            .IsEquivalentTo(["a"], StringComparer.Ordinal);
+
+        await Send(engine, RegistryAction.Patch, "/fleets/a", """{"name":"changed"}""");
+        var changed = await Follow(engine, target);
+        await Assert.That(changed.Page!.TotalCount).IsEqualTo(0UL);
+        await Assert.That(changed.Page.Links.Single().Offset).IsNull();
     }
 
     [Test]
@@ -196,7 +312,8 @@ public class RegistryPaginationQueryTests
         await Send(engine, RegistryAction.Patch, "/fleets/a/items/x", """{"name":"after"}""");
         var reads = persistence.Reads;
         var retained = await Follow(engine, firstLink);
-        await Assert.That(persistence.Reads).IsEqualTo(reads);
+        await Assert.That(persistence.Reads).IsEqualTo(reads + 1);
+        await Assert.That(persistence.OpenSnapshots).IsEqualTo(0);
         await Assert.That(retained.Metadata!.RootElement.GetProperty("a").GetProperty("items").GetProperty("x")
             .GetProperty("versions").GetProperty("1").GetProperty("name").GetString()).IsEqualTo("before");
     }
@@ -310,9 +427,10 @@ public class RegistryPaginationQueryTests
     public async Task PageByteBudgetCanReduceAnAcceptedClientLimitWithoutDroppingRecords()
     {
         var engine = await Configured(new() { MaxPageBytes = 5000 });
+        var name = new string('\u00e9', 600);
         foreach (var id in new[] { "a", "b", "c", "d" })
         {
-            await Send(engine, RegistryAction.Patch, "/fleets/" + id, "{\"name\":\"" + new string('x', 3000) + "\"}");
+            await Send(engine, RegistryAction.Patch, "/fleets/" + id, "{\"name\":\"" + name + "\"}");
         }
 
         var page = await Send(engine, RegistryAction.Read, "/fleets", null, new KeyValuePair<string, string?>("limit", "100"));
@@ -321,8 +439,13 @@ public class RegistryPaginationQueryTests
         {
             await Assert.That(System.Text.Encoding.UTF8.GetByteCount(page.Metadata!.RootElement.GetRawText())).IsLessThanOrEqualTo(5000);
             await Assert.That(Ids(page.Metadata.RootElement).Length).IsEqualTo(1);
+            await Assert.That(page.Metadata.RootElement.EnumerateObject().Single().Value.GetProperty("name").GetString())
+                .IsEqualTo(name);
+            var self = page.Page!.Links.Single(static link => link.Relation == "self");
+            await Assert.That(self.Offset).IsEqualTo((ulong?)records.Count);
+            await Assert.That(self.Limit).IsEqualTo((ulong?)100);
             records.AddRange(Ids(page.Metadata.RootElement));
-            var next = page.Page!.Links.SingleOrDefault(static link => link.Relation == "next");
+            var next = page.Page.Links.SingleOrDefault(static link => link.Relation == "next");
             if (next is null)
             {
                 break;
@@ -332,6 +455,22 @@ public class RegistryPaginationQueryTests
         }
 
         await Assert.That(string.Join(',', records)).IsEqualTo("a,b,c,d");
+    }
+
+    [Test]
+    public async Task ARecordThatCannotFitFailsTheWholeQueryWithoutRetainingACursor()
+    {
+        var engine = await Configured(new() { MaxPageBytes = 2500, MaxCursors = 1 });
+        await Send(engine, RegistryAction.Patch, "/fleets/z", "{\"name\":\"" + new string('x', 3000) + "\"}");
+        var limit = new KeyValuePair<string, string?>("limit", "1");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/fleets", null, limit), "too_large");
+
+        var valid = await Send(engine, RegistryAction.Read, "/fleets", null, limit, new("filter", "fleetid!=z"));
+        await Assert.That(Ids(valid.Metadata!.RootElement)[0]).IsEqualTo("a");
+        await Assert.That(valid.Page!.TotalCount).IsEqualTo(4UL);
+        var next = valid.Page.Links.Single(static link => link.Relation == "next");
+        var following = await Follow(engine, next.Target);
+        await Assert.That(Ids(following.Metadata!.RootElement)[0]).IsEqualTo("b");
     }
 
     [Test]
@@ -423,9 +562,11 @@ public class RegistryPaginationQueryTests
             RegistryId = "queries",
             PublicRoot = new Uri("https://registry.example/catalog"),
             Model = RegistryModel.Compile(RegistryJson.Parse(QueryModel)),
+            AllowCapabilityUpdates = true,
             QueryLimits = limits,
             TimeProvider = clock ?? TimeProvider.System
         }, persistence ?? new InMemoryRegistryPersistence(), policy ?? new PermitPolicy());
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"pagination":true}""");
         await Send(engine, RegistryAction.Replace, "/", """
             {"fleets":{"a":{"name":"Alpha","rank":2},"b":{"name":"Beta","rank":10},
               "c":{"name":"Gamma","rank":30},"d":{"name":"Delta"}}}

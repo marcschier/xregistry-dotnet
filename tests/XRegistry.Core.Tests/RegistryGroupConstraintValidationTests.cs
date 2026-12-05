@@ -116,6 +116,29 @@ public class RegistryGroupConstraintValidationTests
     }
 
     [Test]
+    public async Task GroupDefaultWorkCancellationLeavesTheInputUnchanged()
+    {
+        var group = Group("""{"default":"red"}""");
+        var resource = group.Resources["rs"];
+        var metadata = RegistryJson.Parse("{}");
+        using var cancellation = new CancellationTokenSource();
+        var options = new RegistryMetadataValidationOptions
+        {
+            Group = group,
+            Resource = resource,
+            ChargeWork = count =>
+            {
+                if (count == 5) { cancellation.Cancel(); }
+            }
+        };
+
+        await Assert.That(() => RegistryMetadataValidator.Validate(
+                metadata, resource.Attributes, options, cancellation.Token))
+            .Throws<OperationCanceledException>();
+        await Assert.That(metadata.RootElement.GetRawText()).IsEqualTo("{}");
+    }
+
+    [Test]
     public async Task ConstraintOnlyInputLimitsAndCancellationAreExplicit()
     {
         var group = Group("""{"default":"red"}""");
@@ -183,6 +206,30 @@ public class RegistryGroupConstraintValidationTests
     }
 
     [Test]
+    public async Task ConstraintOnlyValidationChargesActualComparisonsAndObservesCancellation()
+    {
+        var group = Group("""{"enum":["red","tan","sky"]}""");
+        var context = RegistryJson.Parse("{}");
+        long Work(string color)
+        {
+            long work = 0;
+            RegistryMetadataValidator.ValidateGroupConstraints(RegistryJson.Parse("{\"color\":\"" + color + "\"}"),
+                group, group.Resources["rs"], context.RootElement, chargeWork: count => work += count);
+            return work;
+        }
+
+        var first = Work("red");
+        var last = Work("sky");
+        await Assert.That(last).IsEqualTo(first + 22);
+
+        using var cancellation = new CancellationTokenSource();
+        await Assert.That(() => RegistryMetadataValidator.ValidateGroupConstraints(
+            RegistryJson.Parse("""{"color":"red"}"""), group, group.Resources["rs"], context.RootElement,
+            chargeWork: _ => cancellation.Cancel(), cancellationToken: cancellation.Token))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
     public async Task FullMetadataValidationUsesTheSameConstraintWorkBudget()
     {
         var group = Group("""{"enum":["red","blue"]}""");
@@ -202,6 +249,42 @@ public class RegistryGroupConstraintValidationTests
             }));
 
         await Assert.That(diagnostic.Code).IsEqualTo("node_limit");
+    }
+
+    [Test]
+    public async Task FullMetadataValidationChargesActualConstraintWorkAndObservesCancellation()
+    {
+        var group = Group("""{"enum":["red","tan","sky"]}""");
+        var resource = group.Resources["rs"];
+        var definitions = new Dictionary<string, RegistryAttributeDefinition>(StringComparer.Ordinal)
+        {
+            ["color"] = resource.Attributes["color"]
+        };
+        long Work(string color)
+        {
+            long work = 0;
+            RegistryMetadataValidator.Validate(RegistryJson.Parse("{\"color\":\"" + color + "\"}"), definitions,
+                new()
+                {
+                    Group = group,
+                    Resource = resource,
+                    GroupMetadata = RegistryJson.Parse("{}").RootElement,
+                    ChargeWork = count => work += count
+                });
+            return work;
+        }
+
+        await Assert.That(Work("sky")).IsEqualTo(Work("red") + 22);
+
+        using var cancellation = new CancellationTokenSource();
+        await Assert.That(() => RegistryMetadataValidator.Validate(RegistryJson.Parse("""{"color":"red"}"""), definitions,
+            new()
+            {
+                Group = group,
+                Resource = resource,
+                GroupMetadata = RegistryJson.Parse("{}").RootElement,
+                ChargeWork = _ => cancellation.Cancel()
+            }, cancellation.Token)).Throws<OperationCanceledException>();
     }
 
     private static RegistryGroupDefinition Group(string constraint, string type = "string") =>

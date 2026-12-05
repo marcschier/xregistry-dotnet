@@ -61,10 +61,24 @@ public sealed class BridgeConfiguration
         Fields(limits, "maxConcurrentRequests", "maxBodyBytes", "requestTimeoutSeconds", "maxSourceBytes", "maxSourceRequests");
         var maxBody = Integer(limits, "maxBodyBytes", 2 * 1024 * 1024);
         var seconds = Integer(limits, "requestTimeoutSeconds", 30);
+        var paging = config.TryGetProperty("paging", out var pageSettings) ? pageSettings : RegistryJson.Parse("{}").RootElement;
+        Fields(paging, "maxPageRecords", "maxCaptureRecords", "maxCaptureBytes", "maxCaptures", "maxTotalBytes", "maxTokens", "lifetimeSeconds");
+        var pagingLimits = new BridgePagingLimits
+        {
+            MaxPageRecords = Integer(paging, "maxPageRecords", 256),
+            MaxCaptureRecords = Integer(paging, "maxCaptureRecords", 1024),
+            MaxCaptureBytes = Integer(paging, "maxCaptureBytes", 4 * 1024 * 1024),
+            MaxCaptures = Integer(paging, "maxCaptures", 16),
+            MaxTotalBytes = Integer(paging, "maxTotalBytes", 16 * 1024 * 1024),
+            MaxTokens = Integer(paging, "maxTokens", 4096),
+            Lifetime = TimeSpan.FromSeconds(Integer(paging, "lifetimeSeconds", 120))
+        };
+        pagingLimits.Validate();
         var readLimits = new FederationReadLimits(
             maxObjectBytes: maxBody, maxTotalBytes: Integer(limits, "maxSourceBytes", 16 * 1024 * 1024),
             maxRequests: Integer(limits, "maxSourceRequests", 256), maxObjects: 1024,
-            maxWork: 200_000, maxSources: 32, maxHops: 4, maxDepth: 32, maxResultBytes: maxBody);
+            maxWork: 200_000, maxSources: 32, maxHops: 4, maxDepth: 32,
+            maxResultBytes: Math.Max(maxBody, pagingLimits.MaxCaptureBytes));
         if (readLimits.MaxTotalBytes > 128 * 1024 * 1024 || readLimits.MaxRequests > 2048)
         {
             throw new ArgumentException("Source byte/request limits exceed the bounded sample profile.");
@@ -84,8 +98,6 @@ public sealed class BridgeConfiguration
             sources.Add(Source(source, directory, readLimits, TimeSpan.FromSeconds(seconds), secrets));
         }
         var policy = RegistrySampleHosting.CreateAuthorizationPolicy(hosting);
-        var paging = config.TryGetProperty("paging", out var pageSettings) ? pageSettings : RegistryJson.Parse("{}").RootElement;
-        Fields(paging, "maxPageRecords", "maxCaptureRecords", "maxCaptureBytes", "maxCaptures", "maxTotalBytes", "maxTokens", "lifetimeSeconds");
         var options = new BridgeHostOptions
         {
             Model = model,
@@ -97,16 +109,7 @@ public sealed class BridgeConfiguration
             MaxResponseBytes = maxBody,
             RequestTimeout = TimeSpan.FromSeconds(seconds),
             ReadLimits = readLimits,
-            PagingLimits = new BridgePagingLimits
-            {
-                MaxPageRecords = Integer(paging, "maxPageRecords", 256),
-                MaxCaptureRecords = Integer(paging, "maxCaptureRecords", 1024),
-                MaxCaptureBytes = Integer(paging, "maxCaptureBytes", 4 * 1024 * 1024),
-                MaxCaptures = Integer(paging, "maxCaptures", 16),
-                MaxTotalBytes = Integer(paging, "maxTotalBytes", 16 * 1024 * 1024),
-                MaxTokens = Integer(paging, "maxTokens", 4096),
-                Lifetime = TimeSpan.FromSeconds(Integer(paging, "lifetimeSeconds", 120))
-            },
+            PagingLimits = pagingLimits,
             ExternalDocumentOrigins = Array(config, "externalDocumentOrigins")
                 .Select(value => new Uri(value.GetString() ?? throw new ArgumentException("An external origin must be a string."), UriKind.Absolute)).ToArray(),
             AuthorizeSource = (caller, name, token) => policy.AuthorizeAsync(caller,

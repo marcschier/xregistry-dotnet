@@ -29,10 +29,11 @@ public class XRegistryHttpClientTests
             new Uri(new Uri(app.Urls.Single()), "/mount"), new XRegistryHttpClientOptions { AllowLoopbackHttp = true });
         using var response = await client.SendAsync(
             HttpMethod.Get, "/dirs/d1",
-            query: [new("filter", "a=1"), new("filter", "a=2"), new("inline", null), new("empty", "")]);
+            query: [new("doc", null), new("filter", "a=1"), new("filter", "a=2"),
+                new("sort", "rank=desc"), new("inline", null), new("empty", "")]);
         using var body = await response.ReadMetadataAsync();
 
-        await Assert.That(target).IsEqualTo("/mount/dirs/d1?filter=a%3D1&filter=a%3D2&inline&empty=");
+        await Assert.That(target).IsEqualTo("/mount/dirs/d1?doc&filter=a%3D1&filter=a%3D2&sort=rank%3Ddesc&inline&empty=");
         await Assert.That(body.RootElement.GetProperty("dirid").GetString()).IsEqualTo("d1");
         await Assert.That(body.RootElement.GetProperty("epoch").GetInt32()).IsEqualTo(0);
     }
@@ -57,6 +58,89 @@ public class XRegistryHttpClientTests
         using var error = await rejection.ReadMetadataAsync();
         await Assert.That(rejection.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That(error.RootElement.GetProperty("detail").GetString()).IsEqualTo("rejected");
+    }
+
+    [Test]
+    [Arguments(null, null, null, false)]
+    [Arguments(" \tA234-B432,C2424\t ", null, "A234-B432,C2424", false)]
+    [Arguments(" \t ", null, null, true)]
+    [Arguments("bad\u007fvalue", null, null, true)]
+    [Arguments("same", "same", null, true)]
+    [Arguments("A", "B", null, true)]
+    public async Task TransactionIdPreservesOneOpaqueFieldWithoutConsumingTheProblem(
+        string? first, string? second, string? expected, bool invalid)
+    {
+        using var handler = new CallbackHandler(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.BadRequest)
+            {
+                Content = new StringContent("""{"type":"urn:xregistry:bad_request","detail":"rejected"}""",
+                    Encoding.UTF8, "application/problem+json")
+            };
+            if (first is not null) { response.Headers.TryAddWithoutValidation("XREGISTRY-txid", first); }
+            if (second is not null) { response.Headers.TryAddWithoutValidation("xRegistry-txid", second); }
+            return response;
+        });
+        using var transport = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(new Uri("https://registry.example/registry/"), transport);
+        using var response = await client.SendAsync(HttpMethod.Get, "item");
+
+        if (invalid) { await Assert.That(() => response.TransactionId).Throws<InvalidDataException>(); }
+        else { await Assert.That(response.TransactionId).IsEqualTo(expected); }
+        using var problem = await response.ReadMetadataAsync();
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(problem.RootElement.GetProperty("detail").GetString()).IsEqualTo("rejected");
+    }
+
+    [Test]
+    [Arguments("\"retained\"", true)]
+    [Arguments("\"changed\"", false)]
+    public async Task StrongIfMatchGetUsesTheSelectedRepresentationWithoutRetry(string tag, bool satisfied)
+    {
+        var requests = new List<string>();
+        await using var app = await StartAsync(app => app.MapGet("/registry/item", (HttpContext http) =>
+        {
+            requests.Add(http.Request.Path + http.Request.QueryString + "|" + http.Request.Headers.IfMatch);
+            return http.Request.Headers.IfMatch == "\"retained\""
+                ? Results.Text("""{"state":"retained"}""", "application/json")
+                : Results.StatusCode(412);
+        }));
+        using var client = new XRegistryHttpClient(new Uri(new Uri(app.Urls.Single()), "/registry/"),
+            new() { AllowLoopbackHttp = true });
+        using var response = await client.GetIfMatchAsync("item", tag, [new("doc", null)]);
+        await Assert.That(response.StatusCode).IsEqualTo(satisfied ? HttpStatusCode.OK : HttpStatusCode.PreconditionFailed);
+        await Assert.That(requests.Single()).IsEqualTo("/registry/item?doc|" + tag);
+        if (satisfied)
+        {
+            using var json = await response.ReadMetadataAsync();
+            await Assert.That(json.RootElement.GetProperty("state").GetString()).IsEqualTo("retained");
+        }
+    }
+
+    [Test]
+    [Arguments("W/\"weak\"")]
+    [Arguments("*")]
+    [Arguments("\"one\", \"two\"")]
+    [Arguments("unquoted")]
+    public async Task StrongIfMatchGetRejectsUnsupportedValidatorsBeforeDispatch(string tag)
+    {
+        var authorizations = 0;
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var transport = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(new Uri("https://registry.example/registry/"), transport, new()
+        {
+            AuthorizationProvider = (_, _) =>
+            {
+                authorizations++;
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+            }
+        });
+        await Assert.That(async () =>
+        {
+            using var response = await client.GetIfMatchAsync("item", tag);
+        }).Throws<ArgumentException>();
+        await Assert.That(authorizations).IsEqualTo(0);
+        await Assert.That(handler.RequestCount).IsEqualTo(0);
     }
 
     [Test]
@@ -109,6 +193,237 @@ public class XRegistryHttpClientTests
     }
 
     [Test]
+    [Arguments("http://127.1/registry/items?cursor=2")]
+    [Arguments("http://2130706433/registry/items?cursor=2")]
+    [Arguments("http://0x7f000001/registry/items?cursor=2")]
+    [Arguments("http://0177.0.0.1/registry/items?cursor=2")]
+    [Arguments("//127.1/registry/items?cursor=2")]
+    [Arguments("//0x7f000001/registry/items?cursor=2")]
+    public async Task ReinterpretedNumericLinkCannotDispatchOrRequestCredentials(string reference)
+    {
+        var credentials = 0;
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(
+            new Uri("http://127.0.0.1/registry/"), suppliedClient, new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (_, _) =>
+                {
+                    credentials++;
+                    return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+                }
+            });
+
+        await Assert.That(async () =>
+        {
+            var linked = await client.GetLinkAsync(new Uri("http://127.0.0.1/registry/items"), reference);
+            linked.Response.Dispose();
+        }).Throws<InvalidDataException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(0);
+        await Assert.That(credentials).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("http://127.1/registry/items")]
+    [Arguments("http://0x7f000001/registry/items")]
+    public async Task ReinterpretedNumericLinkContextCannotDispatchOrRequestCredentials(string context)
+    {
+        var credentials = 0;
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(
+            new Uri("http://127.0.0.1/registry/"), suppliedClient, new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (_, _) =>
+                {
+                    credentials++;
+                    return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+                }
+            });
+
+        await Assert.That(async () =>
+        {
+            var linked = await client.GetLinkAsync(new Uri(context), "?cursor=2");
+            linked.Response.Dispose();
+        }).Throws<ArgumentException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(0);
+        await Assert.That(credentials).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("http://127.1/registry/items?cursor=2")]
+    [Arguments("//127.1/registry/items?cursor=2")]
+    public async Task ReinterpretedNumericNextLinkCannotDispatchASecondPage(string reference)
+    {
+        var credentials = 0;
+        using var handler = new CallbackHandler(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"one":{}}""", Encoding.UTF8, "application/json")
+            };
+            response.Headers.TryAddWithoutValidation("Link", $"<{reference}>;rel=next");
+            return response;
+        });
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(
+            new Uri("http://127.0.0.1/registry/"), suppliedClient, new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (_, _) =>
+                {
+                    credentials++;
+                    return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+                }
+            });
+        var yielded = 0;
+
+        await Assert.That(async () =>
+        {
+            await foreach (var _ in client.ReadCollectionPagesAsync("items"))
+            {
+                yielded++;
+            }
+        }).Throws<InvalidDataException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+        await Assert.That(credentials).IsEqualTo(1);
+        await Assert.That(yielded).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("request")]
+    [Arguments("response")]
+    public async Task InjectedPipelineCannotReportAReinterpretedNumericDestination(string changed)
+    {
+        var credentials = 0;
+        using var handler = new CallbackHandler(request =>
+        {
+            var numeric = new Uri("http://127.1/registry/items");
+            if (changed == "request")
+            {
+                request.RequestUri = numeric;
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                RequestMessage = new HttpRequestMessage(HttpMethod.Get, numeric)
+            };
+        });
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(
+            new Uri("http://127.0.0.1/registry/"), suppliedClient, new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (_, _) =>
+                {
+                    credentials++;
+                    return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+                }
+            });
+
+        await Assert.That(async () =>
+        {
+            using var response = await client.SendAsync(HttpMethod.Get, "items");
+        }).Throws<InvalidDataException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+        await Assert.That(credentials).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("http://127.0.0.1/registry/", "http://127.0.0.1/registry/items?cursor=2", true)]
+    [Arguments("http://127.0.0.1/registry/", "//127.0.0.1/registry/items?cursor=2", true)]
+    [Arguments("http://127.0.0.1/registry/", "?cursor=2", true)]
+    [Arguments("https://127.1.example/registry/", "https://127.1.example/registry/items?cursor=2", false)]
+    public async Task CanonicalIpv4AndNumericLookingDnsLinksRemainUsable(
+        string root, string reference, bool loopback)
+    {
+        var credentials = 0;
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(new Uri(root), suppliedClient, new()
+        {
+            AllowLoopbackHttp = loopback,
+            AuthorizationProvider = (_, _) =>
+            {
+                credentials++;
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+            }
+        });
+
+        var linked = await client.GetLinkAsync(new Uri(new Uri(root), "items"), reference);
+        using var response = linked.Response;
+        await Assert.That(linked.RequestUri.IdnHost).IsEqualTo(new Uri(root).IdnHost);
+        await Assert.That(linked.RequestUri.Query).IsEqualTo("?cursor=2");
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+        await Assert.That(credentials).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("pagination")]
+    [Arguments("registry-discovery")]
+    [Arguments("host-discovery")]
+    public async Task InjectedClientNeverAuthorizesOrDispatchesAnUnscopedRequestForAScopedOrigin(string operation)
+    {
+        var configured = new Uri("https://[fd00::1%253]/registry/");
+        var credentialTargets = new List<Uri>();
+        var handler = new CallbackHandler(request => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"registries":[]}""", Encoding.UTF8, "application/json"),
+            RequestMessage = new HttpRequestMessage(HttpMethod.Get, request.RequestUri)
+        });
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(configured, suppliedClient, new()
+        {
+            AllowPrivateOrigin = true,
+            AuthorizationProvider = (uri, _) =>
+            {
+                credentialTargets.Add(uri);
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+            }
+        });
+
+        var rejected = false;
+        try
+        {
+            if (operation == "pagination")
+            {
+                await foreach (var _ in client.ReadCollectionPagesAsync("items")) { }
+            }
+            else
+            {
+                await client.DiscoverAsync(operation == "registry-discovery"
+                    ? RegistryDiscoveryLocation.Registry : RegistryDiscoveryLocation.Host);
+            }
+        }
+        catch (ArgumentException)
+        {
+            rejected = true;
+        }
+
+        if (rejected)
+        {
+            await Assert.That(handler.RequestCount).IsEqualTo(0);
+            await Assert.That(credentialTargets).IsEmpty();
+        }
+        else
+        {
+            await Assert.That(handler.RequestCount).IsEqualTo(1);
+            await Assert.That(credentialTargets.Count).IsEqualTo(1);
+            await Assert.That(handler.RequestUris[0].IdnHost).IsEqualTo(configured.IdnHost);
+            await Assert.That(handler.RequestUris[0].Scheme).IsEqualTo(configured.Scheme);
+            await Assert.That(handler.RequestUris[0].Port).IsEqualTo(configured.Port);
+            await Assert.That(credentialTargets[0].IdnHost).IsEqualTo(configured.IdnHost);
+            await Assert.That(credentialTargets[0].GetComponents(
+                    UriComponents.SerializationInfoString, UriFormat.UriEscaped))
+                .IsEqualTo(handler.RequestUris[0].GetComponents(
+                    UriComponents.SerializationInfoString, UriFormat.UriEscaped));
+        }
+    }
+
+    [Test]
     public async Task InjectedHttpClientFactoryDoesNotBreakTheExistingOptionsOverload()
     {
         using var client = new XRegistryHttpClient(
@@ -134,6 +449,44 @@ public class XRegistryHttpClientTests
                 ReadOnlyMemory<byte>.Empty, "application/json");
         }).Throws<InvalidDataException>();
 
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task InjectedHttpClientRejectsAReportedDestinationWithUserInfo()
+    {
+        var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            RequestMessage = new HttpRequestMessage(HttpMethod.Get,
+                "https://user@registry.example/registry/item")
+        });
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(
+            new Uri("https://registry.example/registry/"), suppliedClient);
+
+        await Assert.That(async () =>
+        {
+            using var response = await client.SendAsync(HttpMethod.Get, "item");
+        }).Throws<InvalidDataException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task InjectedHttpClientRejectsAChangedRequestEvenWithoutAReportedFinalUri()
+    {
+        var handler = new CallbackHandler(request =>
+        {
+            request.RequestUri = new Uri("https://other.example/registry/item");
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var suppliedClient = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(
+            new Uri("https://registry.example/registry/"), suppliedClient);
+
+        await Assert.That(async () =>
+        {
+            using var response = await client.SendAsync(HttpMethod.Get, "item");
+        }).Throws<InvalidDataException>();
         await Assert.That(handler.RequestCount).IsEqualTo(1);
     }
 
@@ -369,6 +722,36 @@ public class XRegistryHttpClientTests
         await Assert.That(credentials).IsEqualTo(0);
         await Assert.That(source.Position).IsEqualTo(0L);
         await Assert.That(source.CanRead).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false, "application/*")]
+    [Arguments(true, "application/*")]
+    [Arguments(false, "application/json; charset=utf-8; CHARSET=utf-16")]
+    [Arguments(true, "application/json; charset=utf-8; CHARSET=utf-16")]
+    [Arguments(false, "application/json; profile=\"caf\u00e9\"")]
+    [Arguments(true, "application/json; profile=\"caf\u00e9\"")]
+    public async Task InvalidContentTypeRejectsBufferedAndStreamedWritesBeforeCredentials(bool streamed, string contentType)
+    {
+        var credentials = 0;
+        byte[] bytes = [1, 2, 3];
+        using var source = new MemoryStream(bytes);
+        using var client = new XRegistryHttpClient(new Uri("https://example.invalid/"), new()
+        {
+            AuthorizationProvider = (_, _) =>
+            {
+                credentials++;
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(null);
+            }
+        });
+        await Assert.That(async () =>
+        {
+            using var response = streamed
+                ? await client.SendDocumentAsync(HttpMethod.Put, "document", source, contentType)
+                : await client.SendAsync(HttpMethod.Put, "document", bytes, contentType);
+        }).Throws<FormatException>();
+        await Assert.That(credentials).IsEqualTo(0);
+        await Assert.That(source.Position).IsEqualTo(0L);
     }
 
     internal static async Task<WebApplication> StartAsync(Action<WebApplication> configure)

@@ -11,9 +11,12 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
     internal Dictionary<string, JsonObject> Entities { get; } = new(StringComparer.Ordinal);
     internal List<FederationReadRequest> Reads { get; } = [];
     internal HashSet<string> Denied { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, FederationDocument> Documents { get; } = new(StringComparer.Ordinal);
     internal bool ProducerOwned { get; init; }
     internal bool Complete { get; set; } = true;
     internal bool CaptureVersions { get; init; }
+    internal bool OmitRegistryCount { get; init; }
+    internal RegistryJsonLimits? JsonLimits { get; init; }
     internal FederationRepresentation Representation { get; init; } = FederationRepresentation.ApiView;
     internal int Opens { get; private set; }
     internal int Closes { get; private set; }
@@ -42,12 +45,15 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
         Entities.Add(path, group);
     }
 
-    internal void AddResource(string group, string id, IReadOnlyDictionary<string, string> versions, string defaultId = "v1")
+    internal void AddResource(string group, string id, IReadOnlyDictionary<string, string> versions,
+        string defaultId = "v1", string resourceType = "rs")
     {
-        var owner = "/gs/" + group + "/rs/" + id;
+        var collection = "/gs/" + group + "/" + resourceType;
+        var owner = collection + "/" + id;
+        var idName = Model.Groups["gs"].Resources[resourceType].Singular + "id";
         var resource = new JsonObject
         {
-            ["rid"] = id,
+            [idName] = id,
             ["xid"] = owner,
             ["self"] = Context.Source + owner + "$details",
             ["metaurl"] = Context.Source + owner + "/meta",
@@ -55,15 +61,15 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
             ["versionscount"] = versions.Count,
         };
         Entities.Add(owner, resource);
-        var meta = Common(owner + "/meta", "rid", id);
+        var meta = Common(owner + "/meta", idName, id);
         meta["readonly"] = false;
-        meta["defaultversionsticky"] = false;
+        meta["defaultversionsticky"] = versions.Count > 1;
         meta["defaultversionid"] = defaultId;
         meta["defaultversionurl"] = Context.Source + owner + "/versions/" + defaultId + "$details";
         Entities.Add(owner + "/meta", meta);
         foreach (var (versionId, attributes) in versions)
         {
-            var version = Common(owner + "/versions/" + versionId, "rid", id);
+            var version = Common(owner + "/versions/" + versionId, idName, id);
             version["versionid"] = versionId;
             version["ancestorid"] = defaultId;
             version["isdefault"] = versionId == defaultId;
@@ -71,8 +77,10 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
             Merge(version, JsonNode.Parse(attributes)!.AsObject());
             Entities.Add(owner + "/versions/" + versionId, version);
         }
-        Entities["/gs/" + group]["rscount"] = Entities.Keys.Count(key =>
-            key.StartsWith("/gs/" + group + "/rs/", StringComparison.Ordinal) && key.Count(c => c == '/') == 4);
+        var groupEntity = Entities["/gs/" + group];
+        groupEntity[resourceType + "url"] = Context.Source + collection;
+        groupEntity[resourceType + "count"] = Entities.Keys.Count(key =>
+            key.StartsWith(collection + "/", StringComparison.Ordinal) && key.Count(c => c == '/') == 4);
     }
 
     internal void AddAlias(string group, string id, string target)
@@ -125,7 +133,8 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
             }
             if (!Entities.ContainsKey(selected)) { throw Missing(); }
             return ValueTask.FromResult(FederationReadResult.FromDocument(selected, Context,
-                new FederationDocument([0, 255, 13, 10, 65], "application/octet-stream")));
+                Documents.TryGetValue(selected, out var document)
+                    ? document : new FederationDocument([0, 255, 13, 10, 65], "application/octet-stream")));
         }
         return ValueTask.FromResult(Metadata(request.Target, new JsonObject { ["entity"] = Entity(request.Target, request.Representation) }));
     }
@@ -137,7 +146,10 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
             var root = Common("/", "registryid", name);
             root["specversion"] = "1.0-rc4";
             root["gsurl"] = Context.Source + "/gs";
-            root["gscount"] = Entities.Keys.Count(key => key.Count(c => c == '/') == 2);
+            if (!OmitRegistryCount)
+            {
+                root["gscount"] = Entities.Keys.Count(key => key.Count(c => c == '/') == 2);
+            }
             return root;
         }
         if (!Entities.TryGetValue(target, out var stored)) { throw Missing(); }
@@ -186,7 +198,7 @@ internal sealed class ProducerModelDataSource(string name, RegistryModel model) 
     }
 
     private FederationReadResult Metadata(string target, JsonObject value) =>
-        FederationReadResult.FromMetadata(target, Context, RegistryJson.Parse(value.ToJsonString()).RootElement);
+        FederationReadResult.FromMetadata(target, Context, RegistryJson.Parse(value.ToJsonString(), JsonLimits).RootElement);
 
     private static FederationException Missing() => new(FederationErrorCode.NotFound, "No exact source entity exists.");
 }

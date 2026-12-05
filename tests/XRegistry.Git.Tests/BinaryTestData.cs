@@ -76,7 +76,7 @@ internal static class BinaryTestData
         => [.. ObjectHeader(type, (ulong)content.Length), .. Zlib(content)];
 
     internal static GitSnapshot Snapshot(GitHashAlgorithm algorithm,
-        IReadOnlyDictionary<string, byte[]> files, string root = "xregistry")
+        IReadOnlyDictionary<string, byte[]> files, string root = "xregistry", bool annotatedTag = false)
     {
         var objects = new List<GitObject>();
         var named = files.ToDictionary(pair => root.Length == 0 ? pair.Key : root + "/" + pair.Key,
@@ -85,7 +85,11 @@ internal static class BinaryTestData
         var commit = Add(GitObjectType.Commit, Encoding.UTF8.GetBytes(
             $"tree {tree}\nauthor URI Fixture <fixture@example.invalid> 1700000000 +0000\n" +
             "committer URI Fixture <fixture@example.invalid> 1700000000 +0000\n\nIndependent mapping byte fixture\n"));
-        return GitSnapshot.Open(GitObjectSet.Create(algorithm, objects), commit);
+        var selected = annotatedTag
+            ? Add(GitObjectType.Tag, Encoding.UTF8.GetBytes(
+                $"object {commit}\ntype commit\ntag fixture\n\nAnnotated fixture tag\n"))
+            : commit;
+        return GitSnapshot.Open(GitObjectSet.Create(algorithm, objects), selected);
 
         GitObjectId Tree(string prefix)
         {

@@ -56,12 +56,20 @@ def require(condition: bool, message: str) -> None:
         raise OracleError(message)
 
 
-def inventory(root: Path, paths: set[str]) -> list[dict[str, Any]]:
+def inventory(
+    root: Path, paths: set[str], *, expected_sources: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     result = []
     for relative in sorted(paths):
         path = manage.contained(root, relative)
         require(path.is_file(), f"Missing regular evidence file: {relative}")
-        data = path.read_bytes()
+        expected = expected_sources.get(relative) if expected_sources is not None else None
+        if expected is not None:
+            data = manage.verify_source(root, relative, expected)
+        else:
+            with path.open("rb") as stream:
+                data = stream.read(manage.MAX_JSON_BYTES + 1)
+            require(len(data) <= manage.MAX_JSON_BYTES, f"Evidence file byte limit exceeded: {relative}")
         result.append({"path": relative, "bytes": len(data), "sha256": manage.sha256(data)})
     return result
 
@@ -69,16 +77,26 @@ def inventory(root: Path, paths: set[str]) -> list[dict[str, Any]]:
 def source_state(root: Path) -> tuple[dict, dict, dict, list[dict]]:
     lock = manage.verify_corpus(root)
     original = manage.source_records(lock)
-    heads = manage.correction_records(root, original)
-    protected = {(manage.CORPUS / path).as_posix() for path in original}
+    heads, correction_hash = manage.correction_snapshot(root, original)
+    expected_sources = {(manage.CORPUS / path).as_posix(): entry for path, entry in original.items()}
+    protected = set(expected_sources)
     protected.update((manage.LOCK.as_posix(), "eng/specification/scope.json"))
     manifest = manage.contained(root, manage.CORRECTIONS.as_posix())
-    if manifest.exists():
+    if correction_hash is not None:
+        document = manage.read_verified_json(
+            manifest, correction_hash, "Correction manifest changed during oracle setup.")
         protected.add(manage.CORRECTIONS.as_posix())
-        protected.update(entry["file"] for entry in manage.read_json(manifest)["entries"])
+        for entry in document["entries"]:
+            protected.add(entry["file"])
+            expected_sources[entry["file"]] = entry
     if (root / manage.LEDGER).exists():
         protected.add(manage.LEDGER.as_posix())
-    return lock, original, heads, inventory(root, protected)
+    protected_inventory = inventory(root, protected, expected_sources=expected_sources)
+    if correction_hash is not None:
+        recorded = next(entry for entry in protected_inventory if entry["path"] == manage.CORRECTIONS.as_posix())
+        require(recorded["sha256"] == correction_hash, "Correction manifest changed during oracle setup.")
+    manage.verify_correction_manifest(root, correction_hash)
+    return lock, original, heads, protected_inventory
 
 
 def validate_modules(modules: list[str]) -> None:

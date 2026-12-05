@@ -77,7 +77,8 @@ public static class BridgeApplication
                 {
                     throw new BridgeHttpException(401, "unauthorized", "An authenticated reader is required.");
                 }
-                var presentation = BridgeViewQuery.Parse(queryAt < 0 ? "" : raw[(queryAt + 1)..], options.MaxQueryCharacters);
+                var presentation = BridgeViewQuery.Parse(queryAt < 0 ? "" : raw[(queryAt + 1)..],
+                    options.MaxQueryCharacters, options.AuthorizeRetainedRead is not null);
                 CheckHeaders(http.Request.Headers, options.MaxHeaderBytes);
                 var relative = rawPath[options.AggregatePath.Length..];
                 var path = RegistryPath.Parse(relative is "" or "/" ? "/" : relative);
@@ -90,7 +91,6 @@ public static class BridgeApplication
                         throw new BridgeHttpException(400, "bad_flag", "Paging applies only to collection reads.");
                     }
                     if (options.AuthorizeRetainedRead is null) { throw new BridgeHttpException(501, "paging_not_configured", "No retained-read authorization policy is configured."); }
-                    if (presentation.Limit > options.PagingLimits.MaxPageRecords) { throw new BridgeHttpException(413, "too_large", "The requested page size exceeds its bound."); }
                 }
                 if (http.Request.Method == "OPTIONS")
                 {
@@ -117,8 +117,9 @@ public static class BridgeApplication
                 }
                 if (eligible.Count == 0) { throw new BridgeHttpException(403, "forbidden_source", "The caller has no eligible configured read source."); }
                 BridgeResponse response;
+                var readBudget = new FederationReadBudget(options.ReadLimits);
                 var view = new ProducerRegistryView(options.Model, options.PublicRoot, options.RegistryId,
-                    eligible, new FederationReadBudget(options.ReadLimits), Capabilities(options));
+                    eligible, readBudget, Capabilities(options));
                 await using (view.ConfigureAwait(false))
                 {
                     using var queryBudget = new RegistryQueryBudget(options.QueryLimits, options.TimeProvider, token);
@@ -127,13 +128,18 @@ public static class BridgeApplication
                         { Filters = presentation.Filters, Sort = presentation.Sort, DefaultSortById = presentation.Limit is not null },
                             presentation.View, queryBudget).ConfigureAwait(false)
                         : await view.ReadAsync(path, presentation.View, token).ConfigureAwait(false);
-                    response = await PrepareAsync(result, path, view.Resource(path), options,
+                    response = await PrepareAsync(result, path, view.Resource(path), options, readBudget, presentation.Limit is not null,
                         presentation.HasQuery ? queryBudget.CancellationToken : token).ConfigureAwait(false);
                     if (presentation.HasQuery) { queryBudget.Spend(0); }
                     if (presentation.Limit is { } limit)
                     {
                         response = await _pages.CreateAsync(http.User, path, queryAt < 0 ? "" : raw[(queryAt + 1)..],
                             limit, result, response, queryBudget).ConfigureAwait(false);
+                    }
+                    else if (options.AuthorizeRetainedRead is not null &&
+                        path.Kind is (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
+                    {
+                        _pages.AddUnpagedSelf(result, response);
                     }
                 }
                 await response.WriteAsync(http, token).ConfigureAwait(false);
@@ -146,7 +152,9 @@ public static class BridgeApplication
             }
             catch (BridgeHttpException exception)
             {
-                await ProblemAsync(http, exception.Status, exception.Code, exception.Message, options.PublicRoot).ConfigureAwait(false);
+                if (exception.Status >= 500 && exception.InnerException is not null) { Log(http, exception); }
+                await ProblemAsync(http, exception.Status, exception.Code, exception.Message, options.PublicRoot,
+                    exception.HeaderName).ConfigureAwait(false);
             }
             catch (RegistryException exception)
             {
@@ -154,7 +162,7 @@ public static class BridgeApplication
                 var status = code switch
                 {
                     "not_found" => 404,
-                    "too_large" => 413,
+                    "too_large" or "byte_limit" => 413,
                     "server_busy" => 503,
                     "query_source_incomplete" or "invalid_query_source" => 502,
                     _ => 400
@@ -207,11 +215,13 @@ public static class BridgeApplication
     {
         var value = JsonNode.Parse(ProducerRegistryView.Capabilities.GetRawText())!.AsObject();
         value["pagination"] = options.AuthorizeRetainedRead is not null;
+        if (options.AuthorizeRetainedRead is not null) { value["flags"]!.AsArray().Add((JsonNode?)JsonValue.Create("limit")); }
         return RegistryJson.Parse(value.ToJsonString()).RootElement;
     }
 
     private static async ValueTask<BridgeResponse> PrepareAsync(ProducerRegistryResult result, RegistryPath path,
-        RegistryResourceDefinition? resource, BridgeHostOptions options, CancellationToken token)
+        RegistryResourceDefinition? resource, BridgeHostOptions options, FederationReadBudget readBudget,
+        bool paginated, CancellationToken token)
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -233,33 +243,61 @@ public static class BridgeApplication
         var status = 200;
         if (documentRequested)
         {
-            EncodeMetadataHeaders(result.Metadata, resource!, headers, options.MaxHeaderBytes);
-            if (result.SelectedXid.Split('/', StringSplitOptions.RemoveEmptyEntries).Length == 6)
+            EncodeMetadataHeaders(result.Metadata, resource!, headers, options, readBudget, token);
+            headers["Content-Disposition"] = new ContentDispositionHeaderValue("attachment")
+            {
+                FileName = path.ResourceId!.Value
+            }.ToString();
+            if (path.Kind == RegistryPathKind.Version &&
+                result.SelectedXid.Split('/', StringSplitOptions.RemoveEmptyEntries).Length == 6)
             {
                 headers["Content-Location"] = PublicUrl(options.PublicRoot, result.SelectedXid);
             }
             if (result.Document is { } document)
             {
-                if (document.Length > options.MaxResponseBytes) { throw new BridgeHttpException(413, "too_large", "The exact Document exceeds the response budget."); }
-                using var stream = document.OpenRead();
-                body = await ReadBoundedAsync(stream, options.MaxResponseBytes, token).ConfigureAwait(false);
-                headers["Content-Type"] = document.ContentType ?? "application/octet-stream";
+                var contentType = document.ContentType ?? "application/octet-stream";
                 if (result.Metadata.TryGetProperty("contenttype", out var declared) &&
-                    declared.GetString() != headers["Content-Type"])
+                    declared.GetString() != contentType)
                 {
                     throw new BridgeHttpException(502, "inconsistent_document", "The captured Document and metadata disagree about content type.");
+                }
+                if (result.Metadata.TryGetProperty(resource!.Singular + "url", out var recorded))
+                {
+                    if (recorded.ValueKind != JsonValueKind.String || recorded.GetString() is not { } location)
+                    {
+                        throw new BridgeHttpException(502, "inconsistent_document",
+                            "The selected Version has an invalid Document URL.");
+                    }
+                    headers["Location"] = AuthorizedDocumentLocation(location, options);
+                    status = 303;
+                    body = [];
+                }
+                else
+                {
+                    if (document.Length > options.MaxResponseBytes) { throw new BridgeHttpException(413, "too_large", "The exact Document exceeds the response budget."); }
+                    using var stream = document.OpenRead();
+                    body = await ReadBoundedAsync(stream, options.MaxResponseBytes, token).ConfigureAwait(false);
+                    headers["Content-Type"] = contentType;
                 }
             }
             else if (result.ExternalDocument.ValueKind == JsonValueKind.Object)
             {
-                if (!result.ExternalDocument.TryGetProperty("kind", out var kind) || kind.GetString() != "external" ||
+                if (!result.ExternalDocument.TryGetProperty("kind", out var kind) ||
+                    kind.ValueKind != JsonValueKind.String || kind.GetString() != "external" ||
                     !result.ExternalDocument.TryGetProperty("uri", out var value) || value.ValueKind != JsonValueKind.String ||
-                    !Uri.TryCreate(value.GetString(), UriKind.Absolute, out var uri) || uri.UserInfo.Length != 0 ||
-                    uri.Scheme is not ("http" or "https") || !options.ExternalDocumentOrigins.Any(origin => SameOrigin(origin, uri)))
+                    value.GetString() is not { } location)
                 {
                     throw new BridgeHttpException(403, "external_document_denied", "The explicit external Document origin is not authorized.");
                 }
-                headers["Location"] = uri.OriginalString;
+                AuthorizedDocumentLocation(location, options);
+                if (!result.Metadata.TryGetProperty(resource!.Singular + "url", out var recorded) ||
+                    recorded.ValueKind != JsonValueKind.String ||
+                    !string.Equals(recorded.GetString(), location, StringComparison.Ordinal))
+                {
+                    throw new BridgeHttpException(502, "inconsistent_document",
+                        "The external Document descriptor disagrees with the selected Version URL.");
+                }
+                headers["Location"] = location;
                 status = 303;
                 body = [];
             }
@@ -268,11 +306,26 @@ public static class BridgeApplication
         else
         {
             headers["Content-Type"] = "application/json; charset=utf-8";
-            body = Encoding.UTF8.GetBytes(result.Metadata.GetRawText());
-            if (body.Length > options.MaxResponseBytes) { throw new BridgeHttpException(413, "too_large", "The metadata response exceeds its byte budget."); }
+            if (paginated) { body = []; }
+            else
+            {
+                body = Encoding.UTF8.GetBytes(result.Metadata.GetRawText());
+                if (body.Length > options.MaxResponseBytes) { throw new BridgeHttpException(413, "too_large", "The metadata response exceeds its byte budget."); }
+            }
         }
         ValidateResponseHeaders(headers, options.MaxHeaderBytes);
         return new(status, body, headers);
+    }
+
+    private static string AuthorizedDocumentLocation(string location, BridgeHostOptions options)
+    {
+        if (!Uri.IsWellFormedUriString(location, UriKind.Absolute) ||
+            !Uri.TryCreate(location, UriKind.Absolute, out var uri) || uri.UserInfo.Length != 0 ||
+            uri.Scheme is not ("http" or "https") || !options.ExternalDocumentOrigins.Any(origin => SameOrigin(origin, uri)))
+        {
+            throw new BridgeHttpException(403, "external_document_denied", "The explicit external Document origin is not authorized.");
+        }
+        return location;
     }
 
     internal static RegistryResourceDefinition? CheckModel(RegistryModel model, RegistryPath path)
@@ -297,10 +350,11 @@ public static class BridgeApplication
     internal static async ValueTask<byte[]> ReadBoundedAsync(Stream input, int maximum, CancellationToken token)
     {
         using var output = new MemoryStream();
-        var buffer = new byte[Math.Min(maximum + 1, 8192)];
+        var buffer = new byte[(int)Math.Min((long)maximum + 1, 8192)];
         while (true)
         {
-            var count = await input.ReadAsync(buffer, token).ConfigureAwait(false);
+            var available = (int)Math.Min(buffer.Length, maximum - output.Length + 1);
+            var count = await input.ReadAsync(buffer.AsMemory(0, available), token).ConfigureAwait(false);
             if (count == 0) { break; }
             if (count > maximum - output.Length) { throw new BridgeHttpException(413, "too_large", "An HTTP body exceeds its byte budget."); }
             output.Write(buffer, 0, count);
@@ -319,27 +373,47 @@ public static class BridgeApplication
     }
 
     private static void EncodeMetadataHeaders(JsonElement metadata, RegistryResourceDefinition resource,
-        Dictionary<string, string> headers, int maximum)
+        Dictionary<string, string> headers, BridgeHostOptions options, FederationReadBudget readBudget, CancellationToken token)
     {
-        foreach (var property in metadata.EnumerateObject())
+        token.ThrowIfCancellationRequested();
+        var rawMetadata = metadata.GetRawText();
+        readBudget.ChargeWork(1L + rawMetadata.Length);
+        var limits = new RegistryJsonLimits
         {
-            if (property.Name == resource.Singular || property.Name == resource.Singular + "base64" || property.Value.ValueKind == JsonValueKind.Null) { continue; }
-            if (property.Name == "contenttype") { headers["Content-Type"] = property.Value.GetString()!; }
-            else if (Scalar(property.Value)) { Add("xRegistry-" + property.Name, property.Value); }
-            else if (property.Value.ValueKind == JsonValueKind.Object &&
-                resource.Attributes.TryGetValue(property.Name, out var definition) && definition.Type == RegistryValueType.Map &&
-                definition.Item is { Type: not (RegistryValueType.Array or RegistryValueType.Map or RegistryValueType.Object or RegistryValueType.Binary) })
+            MaxBytes = readBudget.Limits.MaxResultBytes,
+            MaxDepth = readBudget.Limits.MaxJsonDepth,
+            MaxNodes = (int)Math.Min(int.MaxValue, Math.Max(1, readBudget.Limits.MaxWork - readBudget.Work))
+        };
+        try
+        {
+            var encoded = RegistryHeaderMetadata.Encode(RegistryJson.Parse(rawMetadata, limits), resource,
+                RegistryHeaderMetadataDirection.Response, new()
+                {
+                    MaxHeaderBytes = options.MaxHeaderBytes,
+                    // The byte budget already bounds the number of emitted fields.
+                    MaxHeaderCount = options.MaxHeaderBytes,
+                    Json = limits,
+                    RejectUnrepresentableResponseMaps = true,
+                    ChargeWork = count =>
+                    {
+                        token.ThrowIfCancellationRequested();
+                        readBudget.ChargeWork(count);
+                    }
+                });
+            foreach (var header in encoded)
             {
-                foreach (var entry in property.Value.EnumerateObject()) { Add("xRegistry-" + property.Name + "." + entry.Name, entry.Value); }
+                if (!headers.TryAdd(header.Key, header.Value))
+                {
+                    throw new BridgeHttpException(502, "header_representation", "Source metadata cannot be represented unambiguously in HTTP headers.");
+                }
             }
         }
-        void Add(string name, JsonElement value)
+        catch (RegistryException exception)
         {
-            if (!name.All(IsToken) || !Scalar(value) || headers.ContainsKey(name))
-            {
-                throw new BridgeHttpException(502, "header_representation", "Source metadata cannot be represented unambiguously in HTTP headers.");
-            }
-            headers.Add(name, RegistryHeaderEncoding.Encode(value.ValueKind == JsonValueKind.String ? value.GetString()! : value.GetRawText(), maximum));
+            var limited = exception.Diagnostic.Code is "too_large" or "byte_limit" or "node_limit" or "depth_limit" or "number_limit";
+            throw new BridgeHttpException(limited ? 413 : 502, limited ? "too_large" : "header_representation",
+                limited ? "The response metadata exceeds its budget." :
+                    "Source metadata cannot be represented unambiguously in HTTP headers.", exception);
         }
     }
 
@@ -352,22 +426,21 @@ public static class BridgeApplication
         foreach (var header in headers)
         {
             size += header.Key.Length + header.Value.Length + 4;
-            if (!header.Key.All(IsToken) || header.Value.Any(character => character is < ' ' or > '~'))
+            if (!header.Key.All(IsToken) ||
+                header.Value.Any(character => character > '~' || character < ' ' && character != '\t'))
             {
                 throw new BridgeHttpException(502, "header_representation", "The response headers are not safely representable.");
             }
         }
         if (size > maximum) { throw new BridgeHttpException(413, "too_large", "The response headers exceed their budget."); }
-        if (headers.TryGetValue("Content-Type", out var media) && !MediaTypeHeaderValue.TryParse(media, out _))
+        if (headers.TryGetValue("Content-Type", out var media) && !RegistryHeaderMetadata.TryParseConcreteMediaType(media, out _))
         {
             throw new BridgeHttpException(502, "header_representation", "The response Content-Type is invalid.");
         }
     }
 
-    private static bool Scalar(JsonElement value) =>
-        value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False;
-
-    internal static async Task ProblemAsync(HttpContext http, int status, string code, string detail, Uri root)
+    internal static async Task ProblemAsync(HttpContext http, int status, string code, string detail, Uri root,
+        string? headerName = null)
     {
         if (http.Response.HasStarted || http.RequestAborted.IsCancellationRequested) { http.Abort(); return; }
         var allow = http.Response.Headers.Allow;
@@ -379,14 +452,31 @@ public static class BridgeApplication
         using (var json = new Utf8JsonWriter(bytes))
         {
             json.WriteStartObject();
-            json.WriteString("type", "urn:xregistry-dotnet:bridge:" + code);
+            json.WriteString("type", headerName is null ? "urn:xregistry-dotnet:bridge:" + code :
+                "https://github.com/xregistry/spec/blob/main/core/http.md#header_error");
             json.WriteString("code", code);
             json.WriteNumber("status", status);
-            json.WriteString("title", detail);
+            if (headerName is null)
+            {
+                json.WriteString("title", detail);
+            }
+            else
+            {
+                var target = http.Features.Get<IHttpRequestFeature>()?.RawTarget;
+                var query = target?.IndexOf('?') ?? -1;
+                var subject = target is not null && target.StartsWith('/') ? (query < 0 ? target : target[..query]) :
+                    http.Request.PathBase.Add(http.Request.Path).ToUriComponent();
+                json.WriteString("title", $"For \"{subject}\", there was an error processing HTTP header \"{headerName}\": {detail}.");
+                json.WriteString("subject", subject);
+                json.WriteStartObject("args");
+                json.WriteString("name", headerName);
+                json.WriteString("error_detail", detail);
+                json.WriteEndObject();
+            }
             json.WriteEndObject();
         }
         http.Response.StatusCode = status;
-        http.Response.ContentType = "application/problem+json";
+        http.Response.ContentType = headerName is null ? "application/problem+json" : "application/json; charset=utf-8";
         http.Response.Headers.Link = "<" + root.AbsoluteUri.TrimEnd('/') + ">;rel=xregistry-root";
         http.Response.Headers.CacheControl = "no-store";
         http.Response.ContentLength = bytes.Length;
@@ -407,13 +497,18 @@ internal sealed class BridgeResponse(int status, byte[] body, Dictionary<string,
         token.ThrowIfCancellationRequested();
         http.Response.StatusCode = status;
         foreach (var header in headers) { http.Response.Headers[header.Key] = header.Value; }
-        if (status != 204 && !headers.ContainsKey("Content-Length")) { http.Response.ContentLength = body.Length; }
+        if (status is not (204 or 304) && !headers.ContainsKey("Content-Length") &&
+            (http.Request.Method != "HEAD" || body.Length != 0))
+        {
+            http.Response.ContentLength = body.Length;
+        }
         if (http.Request.Method != "HEAD" && body.Length != 0) { await http.Response.Body.WriteAsync(body, token).ConfigureAwait(false); }
     }
 }
 
-internal sealed class BridgeHttpException(int status, string code, string message) : Exception(message)
+internal sealed class BridgeHttpException(int status, string code, string message, Exception? inner = null) : Exception(message, inner)
 {
     internal int Status { get; } = status;
     internal string Code { get; } = code;
+    internal string? HeaderName { get; init; }
 }

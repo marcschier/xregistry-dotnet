@@ -80,7 +80,7 @@ public static partial class RegistryDomainRules
             throw Invalid("A producer cannot be combined with another role, and mixed roles need a qualifying protocol.");
         }
 
-        var supported = protocol.GetString()!.ToUpperInvariant() is
+        var supported = AsciiCase.ToUpper(protocol.GetString()!) is
             "MQTT" or "MQTT/3.1.1" or "MQTT/5.0" or "AMQP" or "AMQP/1.0" or "NATS";
         if (!supported)
         {

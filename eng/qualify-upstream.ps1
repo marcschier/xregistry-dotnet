@@ -19,10 +19,10 @@ if ($NativeClient -and $NativeClientImage) {
     throw 'Select a native client executable or a native client container image, not both.'
 }
 
-$lockPath = Join-Path $PSScriptRoot '..\interop\upstream-lock.json'
+$lockPath = Join-Path $PSScriptRoot '..\interop\forward-peer-lock.json'
 $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
 if ($lock.schemaVersion -ne 1 -or
-    $lock.image -notmatch '^ghcr\.io/xregistry/xrserver-all@sha256:[0-9a-f]{64}$' -or
+    $lock.image -notmatch '^ghcr\.io/xregistry/xrserver@sha256:[0-9a-f]{64}$' -or
     $lock.platform -ne 'linux/amd64' -or
     $lock.commit -notmatch '^[0-9a-f]{40}$') {
     throw 'Invalid immutable upstream lock.'
@@ -72,6 +72,11 @@ function Invoke-CheckedRequest {
 }
 
 try {
+    & docker pull --platform $lock.platform $lock.image
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not pull the pinned upstream fixture image: $($lock.image)"
+    }
+
     foreach ($entry in @('/xrserver', '/xr')) {
         $version = (& docker run --rm --platform $lock.platform --entrypoint $entry $lock.image --version)
         if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -ne $lock.executableVersion) {
@@ -80,7 +85,8 @@ try {
     }
 
     $created = & docker run --detach --platform $lock.platform --name $name `
-        --publish '127.0.0.1::8080' $lock.image --db interop --registry interop --rootapp=xreg
+        --publish '127.0.0.1::8080' --entrypoint /xrserver $lock.image `
+        --backend=memory --registry interop --rootapp=xreg
     if ($LASTEXITCODE -ne 0 -or ($created -join '').Trim() -notmatch '^[0-9a-f]{64}$') {
         throw 'Could not start the isolated upstream fixture.'
     }

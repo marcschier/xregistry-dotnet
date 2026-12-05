@@ -1,0 +1,321 @@
+// Copyright (c) 2026 xregistry-dotnet contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text.Json;
+
+namespace XRegistry.Federation;
+
+internal sealed record MqttNativePage(ulong? Limit, string? Cursor);
+internal sealed record MqttNativeAddress(RegistryPath Path, RegistryResourceDefinition? Resource, bool IsDocument);
+
+internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget, RegistryPath Target,
+    string? Surface, bool DocumentView, JsonElement Flags, JsonElement Body, MqttNativePage? Page)
+{
+    internal bool UsesDocumentProjection =>
+        Flags.ValueKind == JsonValueKind.Object &&
+        Flags.TryGetProperty("doc", out var doc) && doc.ValueKind == JsonValueKind.True;
+
+    internal bool UsesCollectionsProjection =>
+        Flags.ValueKind == JsonValueKind.Object &&
+        Flags.TryGetProperty("collections", out var collections) && collections.ValueKind == JsonValueKind.True;
+
+    // Checks the binding shape and model-independent address rules; the dispatcher still owes
+    // effective-model applicability, full Core flag semantics, authorization and support checks.
+    internal static MqttNativeRequest Parse(ReadOnlySpan<byte> payload, RegistryJsonLimits limits)
+    {
+        JsonElement record;
+        try { record = RegistryJson.Parse(payload, limits).RootElement; }
+        catch (RegistryException exception)
+        {
+            var code = exception.Diagnostic.Code.EndsWith("_limit", StringComparison.Ordinal) ? "limit_exceeded" : "bad_request";
+            throw new RegistryException(new(code, exception.Diagnostic.Path, "Invalid native MQTT request JSON."), exception);
+        }
+        return ParseRecord(record, limits);
+    }
+
+    internal static MqttNativeRequest ParseRecord(JsonElement record, RegistryJsonLimits limits)
+    {
+        if (record.ValueKind != JsonValueKind.Object)
+        {
+            throw Bad("A native MQTT request must be an object.");
+        }
+        var operation = Text(record, "operation");
+        if (operation is not ("read" or "replace" or "update" or "process" or "delete" or "options"))
+        {
+            throw Error("unsupported_operation", "Unknown native MQTT operation.");
+        }
+        if (record.EnumerateObject().Any(static item => item.Name is not
+            ("operation" or "target" or "surface" or "view" or "flags" or "body" or "page")))
+        {
+            throw Bad("A native MQTT request contains an unknown member.");
+        }
+        var authoredTarget = StringValue(record, "target");
+        var surface = record.TryGetProperty("surface", out _) ? Text(record, "surface") : null;
+        var document = (record.TryGetProperty("view", out _) ? Text(record, "view") : "metadata") switch
+        {
+            "metadata" => false,
+            "document" => true,
+            _ => throw Bad("An MQTT view must be metadata or document.")
+        };
+        if (record.TryGetProperty("flags", out var flags))
+        {
+            ValidateFlagShape(flags, limits);
+        }
+        var page = record.TryGetProperty("page", out var pageData) ? ParsePage(pageData) : null;
+        if (record.TryGetProperty("body", out var body))
+        {
+            if (operation is "read" or "options" || body.ValueKind != JsonValueKind.Object)
+            {
+                throw Bad("This operation does not accept a body of the supplied shape.");
+            }
+            if (document && operation is "replace" or "process")
+            {
+                ValidateDocumentWrapper(body);
+            }
+        }
+
+        RegistryPath target;
+        try { target = RegistryPath.Parse(authoredTarget); }
+        catch (RegistryException exception)
+        {
+            throw new RegistryException(new("malformed_xid", "/target", "Invalid native MQTT target XID."), exception);
+        }
+        if (target.IsDetails || target.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or
+            RegistryPathKind.Resource or RegistryPathKind.Version or RegistryPathKind.Meta or RegistryPathKind.GroupCollection or
+            RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
+        {
+            throw Error("malformed_xid", "A native MQTT target must be an entity XID or typed collection path.");
+        }
+        ValidateAddress(operation, target, surface, document, flags, body, page);
+        return new(operation, authoredTarget, target, surface, document, flags, body, page);
+    }
+
+    // Address discovery is model-only. In particular, options does not depend on entity existence.
+    internal MqttNativeAddress ResolveAddress(RegistryModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        RegistryResourceDefinition? resource = null;
+        if (Target.GroupType is { } groupType)
+        {
+            if (!model.Groups.TryGetValue(groupType, out var group))
+            {
+                throw Error("unknown_group_type", "The Group type is not defined by the effective model.");
+            }
+            if (Target.ResourceType is { } resourceType && !group.Resources.TryGetValue(resourceType, out resource))
+            {
+                throw Error("unknown_resource_type", "The Resource type is not defined by the effective model.");
+            }
+        }
+        if (Surface is { } surface)
+        {
+            return new(RegistryPath.Parse(surface == "discovery" ? "/.xregistry" : "/" + surface), null, false);
+        }
+        if (Target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
+        {
+            return new(Target, resource, false);
+        }
+        if (resource?.HasDocument != true)
+        {
+            if (DocumentView && Operation != "read")
+            {
+                throw Bad("Only read accepts the document view of a metadata-only Resource or Version.");
+            }
+            return new(Target, resource, false);
+        }
+        if (DocumentView)
+        {
+            return new(Target, resource, true);
+        }
+        // DELETE is an entity operation even for a document-bearing Resource.
+        return new(Operation == "delete" ? Target : RegistryPath.Parse(Target.EscapedPath + "$details"), resource, false);
+    }
+
+    // Checks the decoded binding portion of a continuation. A cursor store must additionally
+    // bind the effective Core flags, initial limit, caller, Registry and expiry.
+    internal bool MatchesContinuation(MqttNativeRequest continuation, FederationReadBudget budget,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(continuation);
+        ArgumentNullException.ThrowIfNull(budget);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Page?.Limit is null || continuation.Page?.Cursor is null ||
+            Operation != "read" || continuation.Operation != "read" ||
+            !string.Equals(AuthoredTarget, continuation.AuthoredTarget, StringComparison.Ordinal) ||
+            DocumentView != continuation.DocumentView || Surface != continuation.Surface)
+        {
+            return false;
+        }
+        return IsEmpty(Flags) || IsEmpty(continuation.Flags)
+            ? IsEmpty(Flags) && IsEmpty(continuation.Flags)
+            : FederationJson.EqualBounded(Flags, continuation.Flags, budget, cancellationToken);
+
+        static bool IsEmpty(JsonElement flags) => flags.ValueKind == JsonValueKind.Undefined ||
+            !flags.EnumerateObject().Any();
+    }
+
+    private static void ValidateAddress(string operation, RegistryPath target, string? surface, bool document,
+        JsonElement flags, JsonElement body, MqttNativePage? page)
+    {
+        var collection = target.Kind is RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or
+            RegistryPathKind.VersionCollection;
+        if (!AppliesToAddress(operation, target, surface, document))
+        {
+            throw Bad("The operation, target, surface and view do not identify a native MQTT address.");
+        }
+        if (operation == "delete" && !collection && body.ValueKind != JsonValueKind.Undefined ||
+            operation is "replace" or "update" or "process" && body.ValueKind == JsonValueKind.Undefined)
+        {
+            throw Bad("The body does not apply to the selected native MQTT address.");
+        }
+        if (operation == "delete" && collection && body.ValueKind == JsonValueKind.Object &&
+            body.EnumerateObject().Any(static member => member.Value.ValueKind != JsonValueKind.Object ||
+                member.Value.EnumerateObject().Any(static field => field.Name != "epoch")))
+        {
+            throw Bad("A collection delete map must contain objects with only an optional epoch.");
+        }
+        if (flags.ValueKind == JsonValueKind.Object)
+        {
+            if (flags.TryGetProperty("epoch", out _) && (operation != "delete" || collection))
+            {
+                throw Error("bad_flag", "The epoch flag applies only to single-entity delete.");
+            }
+            if (flags.TryGetProperty("collections", out _) && target.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group))
+            {
+                throw Error("bad_flag", "The collections flag applies only to a Registry or Group.");
+            }
+            if (flags.TryGetProperty("ignore", out _) && operation is "read" or "options")
+            {
+                throw Error("bad_ignore", "The ignore flag applies only to writes.");
+            }
+            if (flags.TryGetProperty("sort", out _) && (!collection || operation is "delete" or "options"))
+            {
+                throw Error("sort_noncollection", "The sort flag applies only to a direct collection result.");
+            }
+            if (flags.TryGetProperty("setdefaultversionid", out var selected) &&
+                (operation is "read" or "options" ||
+                 target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version or RegistryPathKind.VersionCollection) ||
+                 selected.ValueKind == JsonValueKind.String && selected.GetString() == "request" &&
+                 (operation != "process" || target.Kind != RegistryPathKind.Resource)))
+            {
+                throw Error("bad_flag", "The setdefaultversionid flag does not apply to this operation.");
+            }
+        }
+        if (page is not null && !(collection && operation == "read"))
+        {
+            if (collection && operation != "options") { throw Bad("The page member applies only to reads."); }
+            throw Error("pagination_noncollection", "The operation does not return a collection page.");
+        }
+    }
+
+    internal static bool AppliesToAddress(string operation, RegistryPath target, string? surface, bool document) =>
+        surface is not null
+            ? !document && target.Kind == RegistryPathKind.Registry && surface switch
+            {
+                "capabilities" => operation is "read" or "replace" or "update" or "options",
+                "modelsource" => operation is "read" or "replace" or "options",
+                "capabilitiesoffered" or "model" or "export" or "discovery" => operation is "read" or "options",
+                _ => false
+            }
+            : document
+                ? (target.Kind is RegistryPathKind.Resource or RegistryPathKind.Version) &&
+                    (operation is "read" or "replace" or "options" || target.Kind == RegistryPathKind.Resource && operation == "process")
+                : operation switch
+                {
+                    "read" or "update" or "options" => true,
+                    "replace" => target.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or
+                        RegistryPathKind.VersionCollection),
+                    "process" => target.Kind is not (RegistryPathKind.Meta or RegistryPathKind.Version),
+                    "delete" => target.Kind is not (RegistryPathKind.Registry or RegistryPathKind.Meta),
+                    _ => false
+                };
+
+    private static void ValidateFlagShape(JsonElement flags, RegistryJsonLimits limits)
+    {
+        if (flags.ValueKind != JsonValueKind.Object) { throw Bad("MQTT flags must be an object."); }
+        foreach (var flag in flags.EnumerateObject())
+        {
+            var value = flag.Value;
+            var valid = flag.Name switch
+            {
+                "binary" or "collections" or "doc" => value.ValueKind == JsonValueKind.True,
+                "filter" => value.ValueKind == JsonValueKind.Array && value.GetArrayLength() > 0 &&
+                    value.EnumerateArray().All(TextArray),
+                "ignore" or "inline" => TextArray(value),
+                "epoch" => value.ValueKind == JsonValueKind.Number &&
+                    RegistryNumber.FromElement(value, limits) is { IsInteger: true, Significand.Sign: >= 0 },
+                "setdefaultversionid" => value.ValueKind == JsonValueKind.Null || IsText(value),
+                "sort" or "specversion" => IsText(value),
+                _ => false
+            };
+            if (!valid) { throw Bad("A native MQTT flag name or value is malformed."); }
+        }
+    }
+
+    private static MqttNativePage ParsePage(JsonElement page)
+    {
+        if (page.ValueKind != JsonValueKind.Object || page.EnumerateObject().Count() != 1)
+        {
+            throw Bad("The MQTT page object must contain exactly a limit or cursor.");
+        }
+        if (page.TryGetProperty("limit", out var value) && TryReadPageNumber(value, out var count) &&
+            count > 0)
+        {
+            return new(count, null);
+        }
+        if (page.TryGetProperty("cursor", out var cursor) && IsText(cursor))
+        {
+            return new(null, cursor.GetString());
+        }
+        throw Bad("The MQTT page contains an invalid limit or cursor.");
+    }
+
+    internal static bool TryReadPageNumber(JsonElement value, out ulong count)
+    {
+        count = 0;
+        return value.ValueKind == JsonValueKind.Number &&
+            value.GetRawText().AsSpan().IndexOfAnyExceptInRange('0', '9') < 0 && value.TryGetUInt64(out count);
+    }
+
+    private static void ValidateDocumentWrapper(JsonElement body)
+    {
+        if (!body.TryGetProperty("document", out var document) || document.ValueKind != JsonValueKind.Object ||
+            body.EnumerateObject().Any(static member => member.Name is not ("document" or "metadata")) ||
+            body.TryGetProperty("metadata", out var metadata) &&
+                (metadata.ValueKind != JsonValueKind.Object || metadata.TryGetProperty("contenttype", out _)) ||
+            document.EnumerateObject().Any(static member => member.Name is not ("base64" or "url" or "contenttype")))
+        {
+            throw Bad("Invalid MQTT document write wrapper.");
+        }
+        var hasBytes = document.TryGetProperty("base64", out var bytes);
+        var hasUrl = document.TryGetProperty("url", out var url);
+        if (hasBytes == hasUrl || hasBytes && bytes.ValueKind != JsonValueKind.String ||
+            hasUrl && (!IsText(url) || !UriSyntax.IsReference(url.GetString()!, out _)))
+        {
+            throw Bad("An MQTT document write requires one byte string or external URL.");
+        }
+        if (document.TryGetProperty("contenttype", out var media) &&
+            (!IsText(media) || !MqttShortReadReply.IsDocumentMediaType(media.GetString()!)))
+        {
+            throw Bad("An MQTT document write requires a valid HTTP media type when supplied.");
+        }
+        if (hasBytes && !MqttShortReadReply.IsCanonicalBase64(bytes.GetString()!))
+        {
+            throw Bad("MQTT Document bytes must use canonical Base64.");
+        }
+    }
+
+    private static bool TextArray(JsonElement value) => value.ValueKind == JsonValueKind.Array &&
+        value.GetArrayLength() > 0 && value.EnumerateArray().All(IsText);
+
+    private static bool IsText(JsonElement value) => value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 };
+
+    private static string Text(JsonElement record, string name) =>
+        record.TryGetProperty(name, out var value) && IsText(value) ? value.GetString()! : throw Bad($"Expected {name}.");
+
+    private static string StringValue(JsonElement record, string name) =>
+        record.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : throw Bad($"Expected {name}.");
+
+    private static RegistryException Bad(string message) => Error("bad_request", message);
+
+    private static RegistryException Error(string code, string message) => new(new(code, "", message));
+}

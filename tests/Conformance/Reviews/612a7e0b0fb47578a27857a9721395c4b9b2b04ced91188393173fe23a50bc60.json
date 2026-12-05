@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "successorsSha256": "f89662c39649756665d661c518d444f879c23f8b4509c348e72e621869ae5ee9",
+  "requirements": [
+    {
+      "id": "http-4fdbbe3cb8ba13469d1da404-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 439,
+        "lastLine": 440,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Entity Processing Rules / HTTP-Specific Attribute Processing Rules / `contenttype` Attribute",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- When this attribute is serialized as an HTTP header, it MUST use the name `Content-Type` and not `xRegistry-contenttype`.",
+      "review": {
+        "status": "reviewed",
+        "note": "contenttype maps to the standard Content-Type field and xRegistry-contenttype is rejected. Its value retains standard media-type syntax, including parameters, rather than applying an invented custom-header grammar. It can also supply conditional attribute context. Reused for the pinned successor after exact clause, section, and complete-section-byte equality with the reviewed baseline. This transfers semantic disposition only; implementation, test, and native evidence remain independently tracked.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    }
+  ]
+}

@@ -13,6 +13,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <EmbeddedResource Include="Fixtures\git-fixtures.json" />
     <Compile Include="..\XRegistry.Federation.Tests\MappingUriFixture.cs" Link="MappingUriFixture.cs" />
+    <Compile Include="..\XRegistry.Federation.Tests\MappingPublicationFixture.cs" Link="MappingPublicationFixture.cs" />
     <Content Include="..\Conformance\Sources\workingdrafts\bindings\samples\mapping\**\*.json;..\Conformance\Sources\workingdrafts\bindings\samples\mapping\**\*.bin"
              Link="Fixtures\Mapping\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

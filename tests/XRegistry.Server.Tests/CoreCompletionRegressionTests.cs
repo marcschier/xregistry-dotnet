@@ -63,14 +63,32 @@ public class CoreCompletionRegressionTests
     }
 
     [Test]
-    public async Task AliasConversionPreservesIncomingVersionAttributesWithoutRevivingOldOnes()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AliasConversionPreservesIncomingVersionAttributesWithoutRevivingOldOnes(bool supplyAttribute)
     {
-        var engine = Create();
-        await SeedAlias(engine);
-        var result = await Send(engine, RegistryAction.Replace, "/teams/g/notes/alias",
-            """{"meta":{},"name":"new local version"}""");
-        await Assert.That(result.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("new local version");
+        const string model = """
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false,
+              "attributes":{"tone":{"type":"string","required":true,"default":"fresh"}}}}}}}
+            """;
+        const string alias = "/teams/g/notes/alias";
+        const string target = "/teams/g/notes/target";
+        var engine = Create(model);
+        await Send(engine, RegistryAction.Replace, target, """{"tone":"target"}""");
+        await Send(engine, RegistryAction.Replace, alias, """{"tone":"old source"}""");
+        await Send(engine, RegistryAction.Replace, alias, $$$"""{"meta":{"xref":"{{{target}}}"}}""");
+
+        var result = await Send(engine, RegistryAction.Replace, alias,
+            supplyAttribute ? """{"meta":{},"tone":"new local version"}""" : """{"meta":{}}""");
+        var expected = supplyAttribute ? "new local version" : "fresh";
+        await Assert.That(result.Metadata!.RootElement.GetProperty("tone").GetString()).IsEqualTo(expected);
         await Assert.That(result.Metadata.RootElement.GetProperty("versionscount").GetInt32()).IsEqualTo(1);
+        var meta = (await Send(engine, RegistryAction.Read, alias + "/meta")).Metadata!.RootElement;
+        var defaultId = meta.GetProperty("defaultversionid").GetString()!;
+        await Assert.That(meta.TryGetProperty("tone", out _)).IsFalse();
+        var version = (await Send(engine, RegistryAction.Read, alias + "/versions/" + Uri.EscapeDataString(defaultId)))
+            .Metadata!.RootElement;
+        await Assert.That(version.GetProperty("tone").GetString()).IsEqualTo(expected);
     }
 
     [Test]
@@ -86,6 +104,69 @@ public class CoreCompletionRegressionTests
         await Assert.That((await Send(engine, RegistryAction.Read, "/teams/g/notes/alias/meta")).Metadata!.RootElement.GetRawText())
             .IsEqualTo(before);
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+    }
+
+    [Test]
+    [Arguments("""{"meta":{"xref":"/teams/g/notes/target"},"versions":{"new":{}}}""")]
+    [Arguments("""{"meta":{"xref":"/teams/g/notes/target"},"name":"local"}""")]
+    [Arguments("""{"meta":{"xref":"/teams/g/notes/target","labels":{"source":"local"}}}""")]
+    public async Task ExtraCrossReferenceAttributesRejectBeforeDeletingLocalVersions(string body)
+    {
+        const string source = "/teams/g/notes/source";
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/teams/g/notes/target", "{}");
+        await Send(engine, RegistryAction.Replace, source, """{"name":"retained"}""");
+        var original = (await Send(engine, RegistryAction.Read, source)).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, source, body), "extra_xref_attribute");
+
+        await Assert.That((await Send(engine, RegistryAction.Read, source)).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(original);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+    }
+
+    [Test]
+    [Arguments("""{"noteid":"alias","meta":{"xref":"/teams/g/notes/target"}}""")]
+    [Arguments("""{"meta":{"noteid":"alias","xref":"/teams/g/notes/target"}}""")]
+    [Arguments("""{"noteid":"alias","meta":{"noteid":"alias","xref":"/teams/g/notes/target"}}""")]
+    public async Task CrossReferenceWritesAcceptSourceIdentifiersAtEitherLevel(string body)
+    {
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/teams/g/notes/target", "{}");
+        var alias = await Send(engine, RegistryAction.Replace, "/teams/g/notes/alias", body);
+        await Assert.That(alias.Metadata!.RootElement.GetProperty("noteid").GetString()).IsEqualTo("alias");
+        var meta = (await Send(engine, RegistryAction.Read, "/teams/g/notes/alias/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("noteid").GetString()).IsEqualTo("alias");
+        await Assert.That(meta.GetProperty("xref").GetString()).IsEqualTo("/teams/g/notes/target");
+    }
+
+    [Test]
+    public async Task CrossReferenceMetaEpochOnlyGuardsAnExistingNormalResource()
+    {
+        const string alias = "/teams/g/notes/alias";
+        const string xref = "/teams/g/notes/target";
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, xref, "{}");
+        await Send(engine, RegistryAction.Replace, alias, """{"name":"old source"}""");
+        var before = (await Send(engine, RegistryAction.Read, alias + "/meta")).Metadata!.RootElement;
+        var epoch = before.GetProperty("epoch").GetInt32();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/teams/g/notes/new", Body(epoch)),
+            "extra_xref_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, alias, Body(epoch + 1)), "mismatched_epoch");
+        await Assert.That((await Send(engine, RegistryAction.Read, alias + "/meta")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before.GetRawText());
+
+        await Send(engine, RegistryAction.Replace, alias, Body(epoch));
+        var converted = (await Send(engine, RegistryAction.Read, alias + "/meta")).Metadata!.RootElement;
+        await Assert.That(converted.GetProperty("xref").GetString()).IsEqualTo(xref);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, alias, Body(converted.GetProperty("epoch").GetInt32())),
+            "extra_xref_attribute");
+        await Assert.That((await Send(engine, RegistryAction.Read, alias + "/meta")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(converted.GetRawText());
+
+        static string Body(int value) => $$$"""{"meta":{"xref":"{{{xref}}}","epoch":{{{value}}}}}""";
     }
 
     [Test]

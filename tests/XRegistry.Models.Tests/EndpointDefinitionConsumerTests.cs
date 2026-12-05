@@ -9,6 +9,164 @@ namespace XRegistry.Models.Tests;
 public class EndpointDefinitionConsumerTests
 {
     [Test]
+    [Arguments("HTTP")]
+    [Arguments("http")]
+    public async Task HttpSelectorsKeepHeaderRecordMemberNamesStructuralDuringExpansion(string protocol)
+    {
+        var error = await Assert.That(() => EndpointDefinition.Materialize(
+            Input(protocol, """{"headers":[{"{field}":"X-Tenant","value":"west"}]}"""),
+            RegistryJson.Parse("""{"field":"name"}"""))).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_endpoint_template");
+        await Assert.That(error.Diagnostic.Path).IsEqualTo("/protocoloptions/headers/0/{field}");
+    }
+
+    [Test]
+    [Arguments("HTTP", "HTTP")]
+    [Arguments("hTtP", "HTTP")]
+    public async Task HttpSelectorsRenderHttpAndHttpsAddressesWithoutRewritingAuthoredMetadata(string authored, string canonical)
+    {
+        var input = Input(authored, """
+            {"method":"{verb}","query":{"q":"{tenant}"},
+             "headers":[{"name":"X-Tenant","value":"{tenant}"},{"name":"x-tenant","value":"second"}],
+             "endpoints":[{"uri":"http://{host}/events/{tenant}"},
+                          {"uri":"https://{host}/events/{tenant}","priority":2}]}
+            """);
+        var before = input.RootElement.GetRawText();
+        var result = EndpointDefinition.Materialize(input,
+            RegistryJson.Parse("""{"verb":"GET","host":"api.example.test","tenant":"west / east"}"""));
+        await Assert.That(result.Protocol).IsEqualTo(canonical);
+        await Assert.That(result.Authored.RootElement.GetProperty("protocol").GetString()).IsEqualTo(authored);
+        await Assert.That(result.Resolved.RootElement.GetProperty("protocol").GetString()).IsEqualTo(authored);
+        await Assert.That(result.GetProtocolOption("method").GetString()).IsEqualTo("GET");
+        await Assert.That(result.GetProtocolOption("query").GetProperty("q").GetString()).IsEqualTo("west%20%2F%20east");
+        var headers = result.GetProtocolOption("headers");
+        await Assert.That(headers.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(headers[0].GetProperty("value").GetString()).IsEqualTo("west%20%2F%20east");
+        await Assert.That(headers[1].GetProperty("name").GetString()).IsEqualTo("x-tenant");
+        await Assert.That(headers[1].GetProperty("value").GetString()).IsEqualTo("second");
+        var addresses = result.GetProtocolOption("endpoints");
+        await Assert.That(addresses.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(addresses[0].GetProperty("uri").GetString()).IsEqualTo("http://api.example.test/events/west%20%2F%20east");
+        await Assert.That(addresses[1].GetProperty("uri").GetString()).IsEqualTo("https://api.example.test/events/west%20%2F%20east");
+        await Assert.That(addresses[1].GetProperty("priority").GetInt32()).IsEqualTo(2);
+        await Assert.That(result.Authored.RootElement.GetRawText()).IsEqualTo(before);
+        await Assert.That(input.RootElement.GetRawText()).IsEqualTo(before);
+        await Assert.That(result.DeferredChecks.Any(check => check.Code is "protocol_contract" or "extension_option" or "endpoint_address")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("HTTP")]
+    [Arguments("http")]
+    public async Task HttpSelectorsRejectNonHttpAddressesAndMissingUris(string protocol)
+    {
+        foreach (var address in new[] { "ftp://api.example.test/events", "amqp://api.example.test/events" })
+        {
+            await Rejects(Input(protocol, $$$"""{"endpoints":[{"uri":"{{{address}}}"}]}"""),
+                "/protocoloptions/endpoints/0/uri", "invalid_endpoint_address");
+        }
+        await Rejects(Input(protocol, """{"endpoints":[{}]}"""), "/protocoloptions/endpoints/0/uri");
+    }
+
+    [Test]
+    [Arguments("HTTP")]
+    [Arguments("http")]
+    public async Task HttpSelectorsRejectCredentialCarriersAtTheirExactPaths(string protocol)
+    {
+        await Rejects(Input(protocol, """{"headers":[{"name":"Authorization","value":"runtime-only"}]}"""),
+            "/protocoloptions/headers/0/value", "endpoint_credentials");
+        await Rejects(Input(protocol, """{"apikeyname":"custom-key","query":{"custom-key":"runtime-only"},"apikeyin":"query"}"""),
+            "/protocoloptions/query/custom-key", "endpoint_credentials");
+        await Rejects(Input(protocol, """{"apikeyname":"custom-key","endpoints":[{"uri":"https://api.example.test/?custom-key=runtime-only"}],"apikeyin":"query"}"""),
+            "/protocoloptions/endpoints/0/uri", "endpoint_credentials");
+    }
+
+    [Test]
+    [Arguments("HTTP")]
+    [Arguments("http")]
+    public async Task HttpSelectorsRequireContentTypeToMatchTheEndpointEnvelope(string protocol)
+    {
+        RegistryJson Metadata(string value) => RegistryJson.Parse($$$"""
+            {"usage":["producer"],"protocol":"{{{protocol}}}","envelope":"CloudEvents/1.0",
+             "envelopeoptions":{"mode":"structured","format":"application/cloudevents+json"},
+             "protocoloptions":{"headers":[{"name":"content-type","value":"{{{value}}}"}]}}
+            """);
+        var result = EndpointDefinition.Materialize(Metadata("application/cloudevents+json"));
+        await Assert.That(result.GetProtocolOption("headers")[0].GetProperty("value").GetString())
+            .IsEqualTo("application/cloudevents+json");
+        await Assert.That(result.Resolved.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
+        await Assert.That(result.DeferredChecks.Any(check =>
+            check.Code == "envelope_content_type" && check.Path == "/envelopeoptions/format")).IsTrue();
+        await Rejects(Metadata("application/json"), "/protocoloptions/headers/0/value");
+    }
+
+    [Test]
+    [Arguments("hTtP", "HTTP", true)]
+    [Arguments("amqp", "AMQP/1.0", true)]
+    [Arguments("amqp/1.0", "AMQP/1.0", true)]
+    [Arguments("mqtt", "MQTT/5.0", true)]
+    [Arguments("mqtt/3.1.1", "MQTT/3.1.1", true)]
+    [Arguments("mqtt/5.0", "MQTT/5.0", true)]
+    [Arguments("nats", "NATS", true)]
+    [Arguments("kafka", "KAFKA", true)]
+    [Arguments("nat\u017F", "nat\u017F", false)]
+    [Arguments("\u212Aafka", "\u212Aafka", false)]
+    [Arguments("AMQP/0.9", "AMQP/0.9", false)]
+    [Arguments("MQTT/4.0", "MQTT/4.0", false)]
+    [Arguments("NATS/1", "NATS/1", false)]
+    [Arguments("Vendor/2", "Vendor/2", false)]
+    public async Task ProtocolAliasesUseOnlyAssignedDefaultsAndKeepOtherVersionsAsExtensions(
+        string authored, string expected, bool predefined)
+    {
+        var input = Input(authored, "{}");
+        var result = EndpointDefinition.Materialize(input);
+        await Assert.That(result.Protocol).IsEqualTo(expected);
+        await Assert.That(result.Authored.RootElement.GetProperty("protocol").GetString()).IsEqualTo(authored);
+        await Assert.That(result.Resolved.RootElement.GetProperty("protocol").GetString()).IsEqualTo(authored);
+        await Assert.That(result.DeferredChecks.Any(check => check.Code == "protocol_contract")).IsEqualTo(!predefined);
+        if (!predefined)
+        {
+            foreach (var option in new[] { "durable", "qos", "acks" })
+            {
+                await Assert.That(result.GetProtocolOption(option).ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Undefined);
+            }
+        }
+    }
+
+    [Test]
+    public async Task KafkaResetMetadataCannotEncodeConcreteRuntimeOffsetsOrTimestamps()
+    {
+        foreach (var reset in new[] { "earliest", "latest", "none" })
+        {
+            var input = Input("KAFKA", $$$"""{"consumergroup":"existing","autooffsetreset":"{{{reset}}}"}""",
+                """["consumer"]""");
+            var result = EndpointDefinition.Materialize(input);
+            await Assert.That(result.GetProtocolOption("autooffsetreset").GetString()).IsEqualTo(reset);
+        }
+        foreach (var reset in new[] { "null", "0", "true", "[]", "{}", "\"\"", "\"Earliest\"", "\"123\"", "\"2026-01-01T00:00:00Z\"" })
+        {
+            var input = Input("KAFKA", $$$"""{"consumergroup":"existing","autooffsetreset":{{{reset}}}}""",
+                """["consumer"]""");
+            await Rejects(input, "/protocoloptions/autooffsetreset");
+        }
+    }
+
+    [Test]
+    [Arguments("MQTT", """{"topicfilter":"#"}""")]
+    [Arguments("MQTT", """{"topicfilter":"+/orders/#"}""")]
+    [Arguments("MQTT/3.1.1", """{"topicfilter":"orders/+"}""")]
+    [Arguments("NATS", """{"subjectfilter":">"}""")]
+    [Arguments("NATS", """{"subjectfilter":"orders.*.created"}""")]
+    [Arguments("NATS", """{"subjectfilter":"orders.>","queuegroup":"workers"}""")]
+    public async Task ValidProtocolFiltersRetainWholeLevelWildcardsAndFinalMultiLevelTokens(string protocol, string options)
+    {
+        var result = EndpointDefinition.Materialize(Input(protocol, options, """["subscriber"]"""));
+        foreach (var option in RegistryJson.Parse(options).RootElement.EnumerateObject())
+        {
+            await Assert.That(result.GetProtocolOption(option.Name).GetString()).IsEqualTo(option.Value.GetString());
+        }
+    }
+
+    [Test]
     [Arguments("HTTP", "http://example.com")]
     [Arguments("http", "https://example.com:443/a%2Fb?query=value")]
     [Arguments("AMQP", "amqp://example.com/area/queue")]
@@ -69,22 +227,58 @@ public class EndpointDefinitionConsumerTests
     [Arguments("MQTT", """{"endpoints":{}}""", "/protocoloptions/endpoints")]
     [Arguments("NATS", """{"endpoints":[1]}""", "/protocoloptions/endpoints/0")]
     [Arguments("KAFKA", """{"endpoints":[{}]}""", "/protocoloptions/endpoints/0/bootstrap.servers")]
+    [Arguments("KAFKA", """{"endpoints":[{"uri":"SSL://broker:9093"}]}""", "/protocoloptions/endpoints/0/bootstrap.servers")]
+    [Arguments("KAFKA", """{"endpoints":[{"bootstrap.servers":["broker:9092"],"uri":"SSL://broker:9093"}]}""", "/protocoloptions/endpoints/0/uri")]
     [Arguments("KAFKA", """{"endpoints":[{"bootstrap.servers":[]}]}""", "/protocoloptions/endpoints/0/bootstrap.servers")]
     [Arguments("KAFKA", """{"endpoints":[{"bootstrap.servers":["broker:9092",false]}]}""", "/protocoloptions/endpoints/0/bootstrap.servers/1")]
     public Task EachAddressEntryRequiresItsProtocolSpecificShape(string protocol, string options, string path) =>
         Rejects(Input(protocol, options), path);
 
     [Test]
-    [Arguments("broker.example:9092")]
     [Arguments("SSL://broker.example:9093")]
+    [Arguments("ssl://broker.example:9093")]
     [Arguments("PLAINTEXT://broker.example:9092")]
     [Arguments("SASL_SSL://broker.example:9093")]
+    [Arguments("SASL_PLAINTEXT://broker.example:9092")]
+    [Arguments("CUSTOM://broker.example:9093")]
+    [Arguments("https://broker.example:9093")]
+    public Task KafkaClientBootstrapRejectsListenerSchemesBeforeReturningConfiguration(string address) =>
+        Rejects(Input("KAFKA", $$$"""{"endpoints":[{"bootstrap.servers":["{{{address}}}"]}]}"""),
+            "/protocoloptions/endpoints/0/bootstrap.servers/0", "invalid_endpoint_address");
+
+    [Test]
+    [Arguments("broker.example:9092")]
     [Arguments("[::1]:9092")]
-    public async Task KafkaBootstrapAddressesSupportTheDraftsHostAndListenerForms(string address)
+    [Arguments("broker.example:1")]
+    [Arguments("broker.example:65535")]
+    public async Task KafkaBootstrapAddressesPreserveSchemeFreeClientHostPortForms(string address)
     {
         var result = EndpointDefinition.Materialize(Input("KAFKA",
             $$$"""{"endpoints":[{"bootstrap.servers":["{{{address}}}"]}]}"""));
         await Assert.That(result.GetProtocolOption("endpoints")[0].GetProperty("bootstrap.servers")[0].GetString()).IsEqualTo(address);
+    }
+
+    [Test]
+    public async Task KafkaBootstrapTemplateChecksRunAfterExpansionWithoutChangingAuthoredMetadata()
+    {
+        var input = Input("KAFKA", """{"endpoints":[{"bootstrap.servers":["{host}:9092"]}]}""");
+        var before = input.RootElement.GetRawText();
+        await Assert.That(() => EndpointDefinition.ValidateAuthored(input)).ThrowsNothing();
+        var resolved = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"host":"broker.example"}"""));
+        await Assert.That(resolved.GetProtocolOption("endpoints")[0].GetProperty("bootstrap.servers")[0].GetString())
+            .IsEqualTo("broker.example:9092");
+        await Assert.That(resolved.DeferredChecks.Any(check => check.Code == "kafka_listener_security")).IsFalse();
+
+        var listener = Input("KAFKA", """{"endpoints":[{"bootstrap.servers":["SSL://{host}:9093"]}]}""");
+        var listenerBefore = listener.RootElement.GetRawText();
+        await Assert.That(() => EndpointDefinition.ValidateAuthored(listener)).ThrowsNothing();
+        var failure = await Assert.That(() => EndpointDefinition.Materialize(listener,
+            RegistryJson.Parse("""{"host":"broker.example"}"""))).Throws<RegistryException>()
+            ?? throw new InvalidOperationException("Expected a resolved client bootstrap address diagnostic.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_endpoint_address");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/bootstrap.servers/0");
+        await Assert.That(input.RootElement.GetRawText()).IsEqualTo(before);
+        await Assert.That(listener.RootElement.GetRawText()).IsEqualTo(listenerBefore);
     }
 
     [Test]

@@ -29,6 +29,8 @@ public sealed record RegistryModelCompilationOptions
     public int MaxExpandedNodes { get; init; } = 100_000;
     /// <summary>Gets the JSON budgets applied to expanded/effective output; defaults to 8 MiB and depth 128.</summary>
     public RegistryJsonLimits JsonLimits { get; init; } = new() { MaxBytes = 8 * 1024 * 1024, MaxDepth = 128 };
+    /// <summary>Charges expansion, model checks and effective-model construction to the caller's cumulative budget.</summary>
+    public Action<long>? ChargeWork { get; init; }
 
     internal void Validate()
     {
@@ -56,20 +58,24 @@ public sealed class RegistryModel
 {
     private readonly Lazy<RegistryJson> _effective;
 
-    internal RegistryModel(RegistryJson source, RegistryModelAnnotations annotations,
+    internal RegistryModel(RegistryJson source, RegistryJson resolvedSource, RegistryModelAnnotations annotations,
         IReadOnlyDictionary<string, RegistryAttributeDefinition> attributes,
-        IReadOnlyDictionary<string, RegistryGroupDefinition> groups, RegistryJsonLimits limits)
+        IReadOnlyDictionary<string, RegistryGroupDefinition> groups, RegistryJsonLimits limits,
+        Action<long>? chargeWork, CancellationToken cancellationToken)
     {
         Source = source;
+        ResolvedSource = resolvedSource;
         Annotations = annotations;
         Attributes = attributes.ToFrozenDictionary(StringComparer.Ordinal);
         Groups = groups.ToFrozenDictionary(StringComparer.Ordinal);
-        _effective = new Lazy<RegistryJson>(() => RegistryJson.Create(writer => ModelWriter.Write(writer, this), limits));
+        _effective = new Lazy<RegistryJson>(() =>
+            RegistryJson.Create(writer => ModelWriter.Write(writer, this, chargeWork, cancellationToken), limits));
     }
 
     private RegistryModel(RegistryJson source, RegistryModel resolved)
     {
         Source = source;
+        ResolvedSource = resolved.ResolvedSource;
         Annotations = resolved.Annotations;
         Attributes = resolved.Attributes;
         Groups = resolved.Groups;
@@ -78,6 +84,8 @@ public sealed class RegistryModel
 
     /// <summary>Gets the original owned modelsource, including includes, imports, omissions and explicit nulls.</summary>
     public RegistryJson Source { get; }
+    /// <summary>Gets the source with includes resolved, before Resource imports and core defaults are expanded.</summary>
+    public RegistryJson ResolvedSource { get; }
     /// <summary>Gets the fully expanded structural model, including core definitions and defaults, without source directives.</summary>
     public RegistryJson EffectiveModel => _effective.Value;
     /// <summary>Gets informational model annotations.</summary>
@@ -89,12 +97,17 @@ public sealed class RegistryModel
 
     /// <summary>Compiles modelsource using only the supplied resolver, with fail-fast structured model diagnostics.</summary>
     /// <exception cref="RegistryException">An invalid, unsupported or unresolved model construct is encountered.</exception>
-    public static RegistryModel Compile(RegistryJson source, RegistryModelCompilationOptions? options = null)
+    public static RegistryModel Compile(RegistryJson source, RegistryModelCompilationOptions? options = null) =>
+        CompileWithCancellation(source, options, CancellationToken.None);
+
+    internal static RegistryModel CompileWithCancellation(RegistryJson source, RegistryModelCompilationOptions? options,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         options ??= new RegistryModelCompilationOptions();
         options.Validate();
-        return ModelCompiler.Compile(source, options);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ModelCompiler.Compile(source, options, cancellationToken);
     }
 
     /// <summary>Compiles a captured, include-free source while retaining and checking its original source without external acquisition.</summary>
@@ -117,7 +130,8 @@ public sealed class RegistryModel
 
         cancellationToken.ThrowIfCancellationRequested();
         ModelCaptureCompiler.Validate(source, resolvedSource, options, cancellationToken);
-        var model = ModelCompiler.Compile(resolvedSource, options);
+        cancellationToken.ThrowIfCancellationRequested();
+        var model = ModelCompiler.Compile(resolvedSource, options, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         return new RegistryModel(source, model);
     }

@@ -43,6 +43,8 @@ public class RegistryXidTargetKindTests
     [Arguments("/gs/rs/versions", "/gs/g/rs/r")]
     [Arguments("/gs/rs/versions", "/gs/g/rs/r/meta")]
     [Arguments("/gs", "/gs/g/rs/r")]
+    [Arguments("/gs", "/GS/g")]
+    [Arguments("/gs", "/other/g")]
     [Arguments("/gs/rs", "/other/g/rs/r")]
     [Arguments("/gs/rs", "/gs/g/others/r")]
     public async Task TargetsRejectTheWrongEntityKindOrDeclaredModelType(string target, string xid)
@@ -87,6 +89,53 @@ public class RegistryXidTargetKindTests
     }
 
     [Test]
+    public async Task XidsPreserveCaseSensitiveEntityIds()
+    {
+        var model = Model(null);
+        var upper = RegistryMetadataValidator.Validate(RegistryJson.Parse("""{"ref":"/gs/Entity"}"""),
+            model.Attributes["body"].Attributes, new() { Model = model });
+        var lower = RegistryMetadataValidator.Validate(RegistryJson.Parse("""{"ref":"/gs/entity"}"""),
+            model.Attributes["body"].Attributes, new() { Model = model });
+
+        await Assert.That(upper.Metadata.RootElement.GetProperty("ref").GetString()).IsEqualTo("/gs/Entity");
+        await Assert.That(lower.Metadata.RootElement.GetProperty("ref").GetString()).IsEqualTo("/gs/entity");
+    }
+
+    [Test]
+    [Arguments("/")]
+    [Arguments("/gs")]
+    [Arguments("/gs/rs")]
+    [Arguments("/gs/rs/versions")]
+    public async Task XidTypesAcceptDefinedPluralModelTypePaths(string typePath)
+    {
+        var model = XidTypeModel();
+        var result = RegistryMetadataValidator.Validate(RegistryJson.Parse("{\"ref\":\"" + typePath + "\"}"),
+            model.Attributes["body"].Attributes, new() { Model = model });
+
+        await Assert.That(result.Metadata.RootElement.GetProperty("ref").GetString()).IsEqualTo(typePath);
+        await Assert.That(result.Obligations.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("/unknown")]
+    [Arguments("/gs/unknown")]
+    [Arguments("/gs/g")]
+    [Arguments("/gs/rs[/versions]")]
+    [Arguments("/gs/rs/versions/v1")]
+    [Arguments("/GS")]
+    [Arguments("https://example.test/gs")]
+    public async Task XidTypesRejectNonModelPathsAndUndefinedTypes(string typePath)
+    {
+        var model = XidTypeModel();
+        var error = TestErrors.Capture(() => RegistryMetadataValidator.Validate(
+            RegistryJson.Parse("{\"ref\":\"" + typePath + "\"}"), model.Attributes["body"].Attributes,
+            new() { Model = model }));
+
+        await Assert.That(error.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(error.Path).IsEqualTo("/ref");
+    }
+
+    [Test]
     public async Task MissingModelContextReturnsAnExplicitObligationWithoutResolvingEntities()
     {
         var model = Model("/gs/rs");
@@ -112,4 +161,9 @@ public class RegistryXidTargetKindTests
             }}
             """));
     }
+
+    private static RegistryModel XidTypeModel() => RegistryModel.Compile(RegistryJson.Parse("""
+        {"attributes":{"body":{"type":"object","attributes":{"ref":"xidtype"}}},
+         "groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+        """));
 }

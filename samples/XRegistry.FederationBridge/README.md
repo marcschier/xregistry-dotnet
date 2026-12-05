@@ -44,6 +44,8 @@ The fixture also contains aliases: one source-local hop is resolved in API view.
 Document view leaves aliases unresolved; querying their nonlocal Version hierarchy
 with `?doc` returns the specific Core `cannot_doc_xref` error.
 All aggregate mutations return 405. Unknown write-through mount names return 404.
+Mounts reject unknown query names; follow upstream continuation URLs at their
+authoritative origin rather than submitting them to the mount.
 
 Core view examples (quote query URLs in PowerShell):
 
@@ -65,11 +67,17 @@ curl.exe --fail 'http://127.0.0.1:5091/registry/documents/main/assets?filter=ass
 ```
 
 One `filter` value comma-ANDs expressions; repeated values OR branches. Follow
-returned `cursor` links unchanged. Pages preserve the captured bytes and source
-owners, recheck current read policy/credential context, and expire without
-renewal. They do not reopen HTTP sources or treat root epoch as an immutable
-snapshot. The sample configures explicit retained-read authorization; custom
-hosts must do the same before paging is advertised.
+returned `cursor` links unchanged. A positive UInt64 `limit` may exceed the
+configured per-page bound; the host then returns smaller pages and preserves the
+requested value in link metadata. The host also starts a new page when the next
+record would exceed the response byte limit. A record that cannot fit is rejected
+before a cursor is published. Retained pages preserve the captured bytes
+and source owners, recheck current read policy/credential context, and expire
+without renewal. They do not reopen HTTP sources or treat root epoch as an
+immutable snapshot. When paging is configured and `limit` is absent, the
+response is complete and its `self` link repeats the original request rather
+than identifying a retained page. The sample configures explicit retained-read
+authorization; custom hosts must do the same before paging is advertised.
 
 ## Production configuration
 
@@ -114,7 +122,8 @@ pwsh -NoProfile -File samples\XRegistry.FederationBridge\verify-native.ps1
 ```
 
 The sample also supports `--runtime-info` without configuration or a listener.
-It reports dynamic-code flags, JIT compilation count and process/OS architecture.
+It reports dynamic-code flags, JIT compilation count, the measured runtime major,
+and process and OS architecture.
 Ordinary JIT development remains supported, but cannot qualify as native.
 
 Before starting a listener the verifier checks those fields on the native

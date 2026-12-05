@@ -1,0 +1,1127 @@
+// Copyright (c) 2026 xregistry-dotnet contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text;
+using System.Text.Json.Nodes;
+using TUnit.Assertions;
+using TUnit.Core;
+using XRegistry.Models;
+using static XRegistry.Server.Tests.EngineTests;
+using static XRegistry.Server.Tests.LifecycleTests;
+
+namespace XRegistry.Server.Tests;
+
+public class WotVersionAssignmentContractTests
+{
+    [Test]
+    [Arguments("thingdescription", "instance", "text/html", "application/td+json")]
+    [Arguments("thingmodel", "model", "image/svg+xml", "application/tm+json")]
+    [Arguments("thingmodel", "model", "application/tm+json; charset=utf-8", "application/tm+json; charset=utf-8")]
+    public async Task RawWotResultsUseTheProfileMediaTypeWithoutChangingStoredBytes(
+        string kind, string field, string inputType, string expectedType)
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath(kind, "typed-document");
+        var document = $$$"""{"id":"urn:example:typed","version":{"{{{field}}}":"1.0.0"}}""";
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document, "{}", inputType);
+        foreach (var target in new[] { path, VersionPath(path, "1.0.0") })
+        {
+            var result = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read, target), Reader());
+            await Assert.That(result.ContentType).IsEqualTo(expectedType);
+            using var stream = result.Document!.OpenRead();
+            using var reader = new StreamReader(stream);
+            await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(document);
+        }
+        await AssertStoredAssignmentAsync(fixture.Engine, path, "1.0.0", "authored",
+            "urn:example:typed", document, inputType);
+    }
+
+    [Test]
+    [Arguments("thingmodel", WotVersionProfile.SemVer, "0.0.0-1")]
+    [Arguments("thingdescription", WotVersionProfile.SemVer, "0.0.0-1")]
+    [Arguments("thingmodel", WotVersionProfile.Incremental, "1")]
+    [Arguments("thingdescription", WotVersionProfile.Incremental, "1")]
+    public async Task DocumentsWithoutIdUseExplicitPublisherIdentityWithoutRewritingBytes(
+        string kind, WotVersionProfile profile, string versionId)
+    {
+        var fixture = CreateWotFixture(profile);
+        var path = fixture.ResourcePath(kind, "explicit-identity");
+        const string document = "{\r\n  \"title\": \"No authored identifier\"\r\n}\r\n";
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            """{"wotid":"urn:example:explicit-identity"}""");
+
+        await AssertStoredAssignmentAsync(fixture.Engine, path, versionId, "generated",
+            "urn:example:explicit-identity", document);
+    }
+
+    [Test]
+    [Arguments("thingmodel", WotVersionProfile.SemVer, "model", "1.2.3")]
+    [Arguments("thingdescription", WotVersionProfile.SemVer, "instance", "1.2.3")]
+    [Arguments("thingmodel", WotVersionProfile.Incremental, "model", "42")]
+    [Arguments("thingdescription", WotVersionProfile.Incremental, "instance", "42")]
+    public async Task ExplicitPublisherIdentityRetainsAuthoredVersionAssignment(
+        string kind, WotVersionProfile profile, string field, string versionId)
+    {
+        var fixture = CreateWotFixture(profile);
+        var path = fixture.ResourcePath(kind, "authored-identity");
+        var document = $$$"""{"title":"No id","version":{"{{{field}}}":"{{{versionId}}}"}}""";
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            """{"wotid":"urn:example:authored-identity"}""");
+
+        await AssertStoredAssignmentAsync(fixture.Engine, path, versionId, "authored",
+            "urn:example:authored-identity", document);
+    }
+
+    [Test]
+    [Arguments(WotVersionProfile.SemVer, "0.0.0-1")]
+    [Arguments(WotVersionProfile.Incremental, "1")]
+    public async Task MissingBothIdentitiesRejectsWithoutAllocatingARevision(
+        WotVersionProfile profile, string versionId)
+    {
+        var fixture = CreateWotFixture(profile);
+        var path = fixture.ResourcePath("thingmodel", "missing-identity");
+        var error = await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine,
+            RegistryAction.Replace, path, """{"title":"No identity"}""", "{}"))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("An identity must be supplied.");
+        await Assert.That(error.Diagnostic.Code).IsEqualTo("invalid_attribute");
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, """{"title":"No identity"}""",
+            """{"wotid":"urn:example:missing-identity"}""");
+        await AssertStoredAssignmentAsync(fixture.Engine, path, versionId, "generated",
+            "urn:example:missing-identity", """{"title":"No identity"}""");
+    }
+
+    [Test]
+    [Arguments("null")]
+    [Arguments("42")]
+    [Arguments("{}")]
+    public async Task ExplicitPublisherIdentityDoesNotReplaceAnInvalidAuthoredId(string invalidId)
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath("thingmodel", "invalid-identity");
+        var error = await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine,
+            RegistryAction.Replace, path, $$"""{"id":{{invalidId}}}""",
+            """{"wotid":"urn:example:invalid-identity"}"""))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("An invalid id must be rejected.");
+        await Assert.That(error.Diagnostic.Code).IsEqualTo("invalid_attribute");
+    }
+
+    [Test]
+    [Arguments("thingdescription")]
+    [Arguments("thingmodel")]
+    public async Task DeclaredWotIdMustMatchTheAuthoredIdVerbatim(string kind)
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath(kind, "identity-conflict");
+        const string document = """{"id":"urn:example:Authored"}""";
+        await ExpectCode(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            """{"wotid":"urn:example:authored"}"""), "invalid_attribute");
+        await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(path.EscapedPath + "$details")), Reader()), "not_found");
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            """{"wotid":"urn:example:Authored"}""");
+        await AssertStoredAssignmentAsync(fixture.Engine, path, "0.0.0-1", "generated", "urn:example:Authored", document);
+    }
+
+    [Test]
+    [Arguments("thingmodel", """{ "id" : "urn:example:tm-authored", "version" : { "model" : "1.2.3", "instance" : "9.8.7" }, "title" : "preserve this formatting" }""", "1.2.3", "authored", "urn:example:tm-authored")]
+    [Arguments("thingdescription", """{ "id" : "urn:example:td-authored", "version" : { "model" : "9.8.7", "instance" : "4.5.6" }, "title" : "preserve this formatting" }""", "4.5.6", "authored", "urn:example:td-authored")]
+    [Arguments("thingmodel", """{ "id" : "urn:example:tm-wrong-term", "version" : { "instance" : "9.8.7" }, "title" : "wrong term is not the model version" }""", "0.0.0-1", "generated", "urn:example:tm-wrong-term")]
+    [Arguments("thingdescription", """{ "id" : "urn:example:td-wrong-term", "version" : { "model" : "1.2.3" }, "title" : "wrong term is not the instance version" }""", "0.0.0-1", "generated", "urn:example:td-wrong-term")]
+    public async Task ExecuteAsyncAssignsAuthoredTermByResourceKindAndPreservesDocument(
+        string resourceSingular, string sourceDocument, string expectedVersionId, string expectedOrigin, string expectedWotId)
+    {
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath(resourceSingular, "subject");
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, resourcePath, sourceDocument, "{}");
+
+        await AssertStoredAssignmentAsync(fixture.Engine, resourcePath, expectedVersionId, expectedOrigin,
+            expectedWotId, sourceDocument);
+    }
+
+    [Test]
+    [Arguments("thingdescription", "instance", false, "application/td+json", false)]
+    [Arguments("thingmodel", "model", false, "application/tm+json", false)]
+    [Arguments("thingdescription", "instance", true, "application/td+json", false)]
+    [Arguments("thingmodel", "model", true, "application/tm+json", false)]
+    [Arguments("thingdescription", "instance", false, "application/td+json; charset=utf-8", true)]
+    public async Task EmbeddedWotDocumentDefaultsToItsDomainMediaTypeInsteadOfTheMetadataEnvelope(
+        string kind, string versionAttribute, bool base64, string mediaType, bool explicitType)
+    {
+        var fixture = CreateWotFixture();
+        var resource = fixture.ResourcePath(kind, "embedded");
+        var version = VersionPath(resource, "1.0.0");
+        var document = $$$"""{"id":"urn:test:embedded","version":{"{{{versionAttribute}}}":"1.0.0"}}""";
+        var (member, value) = base64
+            ? (kind + "base64", "\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes(document)) + "\"")
+            : (kind, document);
+        var typeField = explicitType ? $",\"contenttype\":\"{mediaType}\"" : "";
+        await fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version.EscapedPath + "$details"))
+        {
+            ContentType = "application/json",
+            Metadata = RegistryJson.Parse($$$"""{"{{{member}}}":{{{value}}}{{{typeField}}} }""")
+        }, Writer());
+        var details = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(version.EscapedPath + "$details")), Reader());
+        await Assert.That(details.Metadata!.RootElement.GetProperty("contenttype").GetString()).IsEqualTo(mediaType);
+        await AssertStoredAssignmentAsync(fixture.Engine, resource, "1.0.0", "authored",
+            "urn:test:embedded", document, mediaType);
+    }
+
+    [Test]
+    [Arguments("thingdescription", "instance")]
+    [Arguments("thingmodel", "model")]
+    public async Task EmbeddedWotBase64ChecksDecodedBytesBeforeAssigningAVersion(string kind, string versionAttribute)
+    {
+        const string id = "urn:example:bounded-wot";
+        var document = $$$"""{"id":"{{{id}}}","version":{"{{{versionAttribute}}}":"1.0.0"}}""";
+        var exact = Encoding.UTF8.GetByteCount(document);
+        var fixture = CreateWotFixture(limits: new() { MaxDocumentBytes = exact });
+        var resource = fixture.ResourcePath(kind, "bounded");
+        var version = VersionPath(resource, "1.0.0");
+        var details = RegistryPath.Parse(version.EscapedPath + "$details");
+
+        await ExpectCode(() => Write(document + " "), "request_too_large");
+        await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Read, details), Reader()), "not_found");
+
+        await Write(document);
+        var mediaType = kind == "thingdescription" ? "application/td+json" : "application/tm+json";
+        await AssertStoredAssignmentAsync(fixture.Engine, resource, "1.0.0", "authored", id, document, mediaType);
+
+        ValueTask<RegistryResult> Write(string text)
+        {
+            var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+            return fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, details)
+            {
+                Metadata = RegistryJson.Parse($$"""{"{{kind}}base64":"{{encoded}}"}""")
+            }, Writer());
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ThingDescriptionStorageDoesNotRequireOrInterpretAffordanceGrouping(bool grouped)
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath("thingdescription", "lamp");
+        var grouping = grouped ? """, "example:groups" : { "room" : ["brightness", "fade", "ready"] }""" : "";
+        var document = $$"""
+            {
+              "@context" : ["https://www.w3.org/2022/wot/td/v1.1", {"example":"https://example.test/vocab#"}],
+              "id" : "urn:example:lamp",
+              "title" : "Lamp",
+              "version" : { "instance" : "1.0.0" },
+              "securityDefinitions" : { "nosec_sc" : { "scheme" : "nosec" } },
+              "security" : ["nosec_sc"],
+              "properties" : { "brightness" : { "type" : "integer", "forms" : [{ "href" : "https://lamp.test/brightness" }] } },
+              "actions" : { "fade" : { "forms" : [{ "href" : "https://lamp.test/fade" }] } },
+              "events" : { "ready" : { "forms" : [{ "href" : "https://lamp.test/ready" }] } }{{grouping}}
+            }
+            """;
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document, "{}");
+
+        await AssertStoredAssignmentAsync(fixture.Engine, path, "1.0.0", "authored", "urn:example:lamp", document);
+    }
+
+    [Test]
+    public async Task ExecuteAsyncGeneratesLowestUnusedIdentifier()
+    {
+        var sequential = CreateWotFixture();
+        var sequentialPath = sequential.ResourcePath("thingmodel", "sequential");
+        const string firstGeneratedDocument = """{ "id" : "urn:example:generated-exact" }""";
+        var firstVersionPath = VersionPath(sequentialPath, "0.0.0-1");
+        var firstResult = await ExecuteDocumentAsync(sequential.Engine, RegistryAction.Replace, firstVersionPath,
+            firstGeneratedDocument, "{}");
+        await Assert.That(firstResult.Path.EscapedPath).IsEqualTo(firstVersionPath.EscapedPath);
+        await AssertStoredAssignmentAsync(sequential.Engine, sequentialPath, "0.0.0-1", "generated",
+            "urn:example:generated-exact", firstGeneratedDocument);
+
+        const string secondGeneratedDocument = """{ "id" : "urn:example:generated-exact", "title" : "the next available slot" }""";
+        var secondResult = await ExecuteDocumentAsync(sequential.Engine, RegistryAction.Post, sequentialPath,
+            secondGeneratedDocument, "{}");
+        var secondVersionPath = VersionPath(sequentialPath, "0.0.0-2");
+        await Assert.That(secondResult.Path.EscapedPath).IsEqualTo(secondVersionPath.EscapedPath);
+        await AssertStoredAssignmentAsync(sequential.Engine, sequentialPath, "0.0.0-2", "generated",
+            "urn:example:generated-exact", secondGeneratedDocument);
+
+        var sparse = CreateWotFixture();
+        var sparsePath = sparse.ResourcePath("thingmodel", "sparse");
+        const string occupiedOne = """{ "id" : "urn:example:occupied-one", "version" : { "model" : "0.0.0-1" }, "title" : "occupied first slot" }""";
+        var occupiedOnePath = VersionPath(sparsePath, "0.0.0-1");
+        var occupiedOneResult = await ExecuteDocumentAsync(sparse.Engine, RegistryAction.Replace, occupiedOnePath,
+            occupiedOne, "{}");
+        await Assert.That(occupiedOneResult.Path.EscapedPath).IsEqualTo(occupiedOnePath.EscapedPath);
+        await AssertStoredAssignmentAsync(sparse.Engine, sparsePath, "0.0.0-1", "authored",
+            "urn:example:occupied-one", occupiedOne);
+
+        const string occupiedThree = """{ "id" : "urn:example:occupied-one", "version" : { "model" : "0.0.0-3" }, "title" : "occupied third slot" }""";
+        var occupiedThreePath = VersionPath(sparsePath, "0.0.0-3");
+        var occupiedThreeResult = await ExecuteDocumentAsync(sparse.Engine, RegistryAction.Replace,
+            occupiedThreePath, occupiedThree, "{}");
+        await Assert.That(occupiedThreeResult.Path.EscapedPath).IsEqualTo(occupiedThreePath.EscapedPath);
+        await AssertStoredAssignmentAsync(sparse.Engine, sparsePath, "0.0.0-3", "authored",
+            "urn:example:occupied-one", occupiedThree);
+
+        const string sparseGeneratedDocument = """{ "id" : "urn:example:occupied-one", "title" : "the free interior slot" }""";
+        var sparseResult = await ExecuteDocumentAsync(sparse.Engine, RegistryAction.Post, sparsePath,
+            sparseGeneratedDocument, "{}");
+        var interiorVersionPath = VersionPath(sparsePath, "0.0.0-2");
+        await Assert.That(sparseResult.Path.EscapedPath).IsEqualTo(interiorVersionPath.EscapedPath);
+        await AssertStoredAssignmentAsync(sparse.Engine, sparsePath, "0.0.0-2", "generated",
+            "urn:example:occupied-one", sparseGeneratedDocument);
+    }
+
+    [Test]
+    public async Task ExecuteAsyncAcceptsMatchingSuppliedIdAndExactVersionPath()
+    {
+        var fixture = CreateWotFixture();
+        var postPath = fixture.ResourcePath("thingmodel", "supplied");
+        const string postDocument = """{ "id" : "urn:example:authored-post", "version" : { "model" : "1.2.3", "instance" : "9.8.7" }, "title" : "matching resource-level candidate" }""";
+        var postResult = await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, postPath, postDocument,
+            """{"versionid":"1.2.3"}""");
+        var authoredPostVersionPath = VersionPath(postPath, "1.2.3");
+        await Assert.That(postResult.Path.EscapedPath).IsEqualTo(authoredPostVersionPath.EscapedPath);
+        await AssertStoredAssignmentAsync(fixture.Engine, postPath, "1.2.3", "authored",
+            "urn:example:authored-post", postDocument);
+
+        var exactPath = fixture.ResourcePath("thingmodel", "exact");
+        const string exactDocument = """{ "id" : "urn:example:authored-exact", "version" : { "model" : "2.3.4", "instance" : "8.7.6" }, "title" : "matching exact Version route" }""";
+        var exactVersionPath = VersionPath(exactPath, "2.3.4");
+        var exactResult = await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, exactVersionPath,
+            exactDocument, "{}");
+        await Assert.That(exactResult.Path.EscapedPath).IsEqualTo(exactVersionPath.EscapedPath);
+        await AssertStoredAssignmentAsync(fixture.Engine, exactPath, "2.3.4", "authored",
+            "urn:example:authored-exact", exactDocument);
+    }
+
+    [Test]
+    public async Task ExecuteAsyncRejectsMismatchedThingDescriptionVersionIdAndBuildMetadata()
+    {
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath("thingdescription", "rejected");
+        const string authored = """{"id":"urn:example:td","version":{"instance":"1.2.3"}}""";
+        var mismatch = await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post,
+            resourcePath, authored, """{"versionid":"1.2.4"}"""))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected a mismatched Version id failure.");
+        const string buildMetadata = """{"id":"urn:example:td-build","version":{"instance":"1.2.3+build.7"}}""";
+        var invalid = await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            fixture.ResourcePath("thingdescription", "build"), buildMetadata, "{}"))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected build metadata to be rejected.");
+
+        await Assert.That(mismatch.Diagnostic.Code).IsEqualTo("version-mismatch");
+        await Assert.That(invalid.Diagnostic.Code).IsEqualTo("invalid-version");
+    }
+
+    [Test]
+    [Arguments("thingmodel", "model", 122, true)]
+    [Arguments("thingmodel", "model", 123, false)]
+    [Arguments("thingdescription", "instance", 122, true)]
+    [Arguments("thingdescription", "instance", 123, false)]
+    public async Task ExecuteAsyncEnforcesTheCoreVersionIdLengthBoundary(
+        string kind, string field, int prereleaseLength, bool accepted)
+    {
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath(kind, "version-length");
+        var authoredVersion = "1.0.0-" + new string('a', prereleaseLength);
+        var document = "{\"id\":\"urn:example:version-length\",\"version\":{\"" + field +
+            "\":\"" + authoredVersion + "\"}}";
+
+        if (accepted)
+        {
+            await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, resourcePath, document, "{}");
+            await AssertStoredAssignmentAsync(fixture.Engine, resourcePath, authoredVersion, "authored",
+                "urn:example:version-length", document);
+            return;
+        }
+
+        var error = await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine,
+            RegistryAction.Replace, resourcePath, document, "{}"))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("An overlength SemVer must be rejected.");
+        await Assert.That(error.Diagnostic.Code).IsEqualTo("invalid-version");
+    }
+
+    [Test]
+    [Arguments("thingmodel", "model", "1.2.3", "generated", "1.2.3", "authored")]
+    [Arguments("thingdescription", "instance", "1.2.3", "generated", "1.2.3", "authored")]
+    [Arguments("thingmodel", "model", "", "authored", "0.0.0-1", "generated")]
+    [Arguments("thingdescription", "instance", "", "authored", "0.0.0-1", "generated")]
+    public async Task ExecuteAsyncIgnoresClientSuppliedVersionOrigin(
+        string kind, string field, string authoredVersion, string suppliedOrigin, string expectedVersionId,
+        string expectedOrigin)
+    {
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath(kind, "version-origin");
+        var version = authoredVersion.Length == 0
+            ? ""
+            : ",\"version\":{\"" + field + "\":\"" + authoredVersion + "\"}";
+        var document = "{\"id\":\"urn:example:version-origin\"" + version + "}";
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, resourcePath, document,
+            "{\"versionorigin\":\"" + suppliedOrigin + "\"}");
+
+        await AssertStoredAssignmentAsync(fixture.Engine, resourcePath, expectedVersionId, expectedOrigin,
+            "urn:example:version-origin", document);
+    }
+
+    [Test]
+    [Arguments("thingmodel")]
+    [Arguments("thingdescription")]
+    public async Task ExecuteAsyncRejectsWotIdChangesAcrossResourceVersions(string kind)
+    {
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath(kind, "changed-wotid");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, resourcePath,
+            """{"id":"urn:example:original"}""", "{}");
+
+        await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, resourcePath,
+            """{"id":"urn:example:replacement"}""", "{}")).Throws<RegistryException>();
+        var missingRevision = await Assert.That(async () => await fixture.Engine.ExecuteAsync(
+            new(RegistryAction.Read, VersionPath(resourcePath, "0.0.0-2")), Reader()))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("The rejected identity change must not persist.");
+        await Assert.That(missingRevision.Diagnostic.Code).IsEqualTo("not_found");
+    }
+
+    [Test]
+    [Arguments("thingmodel")]
+    [Arguments("thingdescription")]
+    public async Task RegistryStoresDocumentsWithUnresolvedThingModelReferences(string kind)
+    {
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath(kind, "unresolved-reference");
+        var document = kind == "thingmodel" ? """
+            {"@context":["https://www.w3.org/2022/wot/td/v1.1",
+              {"tm":"https://www.w3.org/2019/wot/tm#"}],
+             "@type":"tm:ThingModel","id":"urn:example:unresolved-reference","title":"Unresolved reference",
+             "links":[{"rel":"tm:extends","href":"https://missing.example/models/base"}],
+             "properties":{"level":{"tm:ref":"../base%2Fmodel.json#/properties/level"}}}
+            """ : """
+            {"@context":"https://www.w3.org/2022/wot/td/v1.1",
+             "@type":"Thing","id":"urn:example:unresolved-reference","title":"Unresolved reference",
+             "links":[{"rel":"type","href":"https://missing.example/models/base",
+               "type":"application/tm+json"}],
+              "properties":{"level":{"forms":[{"href":"../devices/lamp%2F1/level"}]}}}
+            """;
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, resourcePath, document, "{}");
+
+        await AssertStoredAssignmentAsync(fixture.Engine, resourcePath, "0.0.0-1", "generated",
+            "urn:example:unresolved-reference", document);
+    }
+
+    [Test]
+    public async Task GroupScopedWotIdQueryReturnsOnlyTheMatchingThingModel()
+    {
+        var fixture = CreateWotFixture();
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            fixture.ResourcePath("thingmodel", "matching"),
+            """{"id":"urn:example:matching"}""", "{}");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            fixture.ResourcePath("thingmodel", "other"),
+            """{"id":"urn:example:other"}""", "{}");
+
+        var result = await Send(fixture.Engine, RegistryAction.Read,
+            "/thingmodelgroups/group/thingmodels", null,
+            new KeyValuePair<string, string?>("filter", "wotid=urn:example:matching"));
+
+        await Assert.That(string.Join(',', result.Metadata!.RootElement.EnumerateObject()
+            .Select(static item => item.Name))).IsEqualTo("matching");
+        await Assert.That(result.Metadata.RootElement.GetProperty("matching").GetProperty("wotid").GetString())
+            .IsEqualTo("urn:example:matching");
+    }
+
+    [Test]
+    [Arguments("thingmodelgroups", "thingmodels")]
+    [Arguments("thingdescriptiongroups", "thingdescriptions")]
+    public async Task RegistryWideWotIdFilterReturnsEveryMatchingResource(string groups, string resources)
+    {
+        var fixture = CreateWotFixture();
+        const string match = """{"id":"urn:example:shared"}""";
+        const string other = """{"id":"urn:example:other"}""";
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            RegistryPath.Parse($"/{groups}/first/{resources}/match-a"), match, """{"publisher":"First"}""");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            RegistryPath.Parse($"/{groups}/second/{resources}/match-b"), match, """{"publisher":"Second"}""");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            RegistryPath.Parse($"/{groups}/first/{resources}/other"), other, """{"publisher":"First"}""");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace,
+            RegistryPath.Parse($"/{groups}/unrelated/{resources}/other"), other, "{}");
+
+        var result = await Send(fixture.Engine, RegistryAction.Read, $"/{groups}", null,
+            new("filter", $"{resources}.wotid=urn:example:shared"), new("inline", "*"));
+        var found = result.Metadata!.RootElement;
+        await Assert.That(found.EnumerateObject().Select(static item => item.Name).ToArray())
+            .IsEquivalentTo(["first", "second"], StringComparer.Ordinal);
+        foreach (var (group, id, publisher) in new[] { ("first", "match-a", "First"), ("second", "match-b", "Second") })
+        {
+            var matches = found.GetProperty(group).GetProperty(resources);
+            await Assert.That(matches.EnumerateObject().Select(static item => item.Name).ToArray())
+                .IsEquivalentTo([id], StringComparer.Ordinal);
+            var resource = matches.GetProperty(id);
+            await Assert.That(resource.GetProperty("wotid").GetString()).IsEqualTo("urn:example:shared");
+            await Assert.That(resource.GetProperty("publisher").GetString()).IsEqualTo(publisher);
+
+            var scoped = await Send(fixture.Engine, RegistryAction.Read, $"/{groups}/{group}/{resources}", null,
+                new KeyValuePair<string, string?>("filter", "wotid=urn:example:shared"));
+            await Assert.That(scoped.Metadata!.RootElement.EnumerateObject().Select(static item => item.Name).ToArray())
+                .IsEquivalentTo([id], StringComparer.Ordinal);
+        }
+    }
+
+    [Test]
+    [Arguments("thingdescriptiongroups", "thingmodelgroups", "thingdescriptions")]
+    [Arguments("thingmodelgroups", "thingdescriptiongroups", "thingmodels")]
+    public async Task WotResourceCanOnlyBeWrittenUnderItsCorrespondingGroupType(
+        string owningGroups, string otherGroups, string resources)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = CreateWotFixture(persistence: persistence).Engine;
+        const string document = """{"id":"urn:example:typed"}""";
+        using var before = await persistence.ReadSnapshotAsync();
+        await ExpectCode(async () => await ExecuteDocumentAsync(engine, RegistryAction.Replace,
+            RegistryPath.Parse($"/{otherGroups}/g/{resources}/typed"), document, "{}"), "unknown_resource_type");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+
+        var path = $"/{owningGroups}/g/{resources}/typed";
+        await ExecuteDocumentAsync(engine, RegistryAction.Replace, RegistryPath.Parse(path), document, "{}");
+        var metadata = (await Send(engine, RegistryAction.Read, path + "$details")).Metadata!.RootElement;
+        await Assert.That(metadata.GetProperty("xid").GetString()).IsEqualTo(path);
+        await Assert.That(metadata.GetProperty("wotid").GetString()).IsEqualTo("urn:example:typed");
+    }
+
+    [Test]
+    public async Task ExecuteAsyncRejectsInvalidSuppliedVersionIdBeforeAssignmentComparison()
+    {
+        var fixture = CreateWotFixture();
+        var error = await Assert.That(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post,
+            fixture.ResourcePath("thingmodel", "invalid-version-id"),
+            """{"id":"urn:example:invalid-version-id","version":{"model":"1.2.3"}}""",
+            """{"versionid":"invalid+id"}"""))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("An invalid Version id must be rejected.");
+
+        await Assert.That(error.Diagnostic.Code).IsEqualTo("invalid-version");
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    public async Task ExecuteAsyncLateSemVerPatchDoesNotReplaceNewerDefault(bool description, bool sticky)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var fixture = CreateWotFixture(persistence: persistence);
+        var resourcePath = fixture.ResourcePath(description ? "thingdescription" : "thingmodel", "late-patch");
+        var versionMember = description ? "instance" : "model";
+        string Document(string version) => "{\r\n  \"id\" : \"urn:example:pump\", \"title\":\"Pump \\u00e9\", \"version\":{\"" +
+            versionMember + "\":\"" + version + "\"}\r\n}\t\r\n";
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, resourcePath, Document("1.0.0"), "{}");
+        var metaPath = resourcePath.EscapedPath + "/meta";
+        if (sticky)
+        {
+            await Send(fixture.Engine, RegistryAction.Patch, metaPath, """{"defaultversionid":"1.0.0"}""");
+        }
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, resourcePath, Document("1.1.0"), "{}");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, VersionPath(resourcePath, "1.0.1"),
+            Document("1.0.1"), "{}");
+
+        var reopened = CreateWotFixture(persistence: persistence).Engine;
+        var expected = sticky ? "1.0.0" : "1.1.0";
+        var metadata = await reopened.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(metaPath)), Reader());
+        await Assert.That(metadata.Metadata!.RootElement.GetProperty("defaultversionid").GetString()).IsEqualTo(expected);
+        await Assert.That(metadata.Metadata.RootElement.GetProperty("defaultversionsticky").GetBoolean()).IsEqualTo(sticky);
+        await AssertDocumentBytes(resourcePath, expected);
+        await AssertDocumentBytes(VersionPath(resourcePath, "1.0.1"), "1.0.1");
+
+        async Task AssertDocumentBytes(RegistryPath path, string version)
+        {
+            var result = await reopened.ExecuteAsync(new(RegistryAction.Read, path), Reader());
+            using var stream = result.Document!.OpenRead();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            await Assert.That(bytes.ToArray().AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(Document(version)))).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task ConcurrentGeneratedAssignmentsCommitAtMostOneClaimAndRetryUsesTheNextId()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var first = CreateWotFixture(persistence: persistence);
+        var second = CreateWotFixture(persistence: persistence);
+        var resourcePath = first.ResourcePath("thingmodel", "concurrent");
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var participants = 0;
+        var context = new RegistryOperationContext(Writer().Caller)
+        {
+            PrepareResponseAsync = async (_, ct) =>
+            {
+                if (Interlocked.Increment(ref participants) == 2) { ready.SetResult(); }
+                await ready.Task.WaitAsync(ct);
+            }
+        };
+
+        async Task<string?> Attempt(WotFixture fixture, string title)
+        {
+            using var document = new MemoryStream(Encoding.UTF8.GetBytes(
+                "{\"id\":\"urn:example:concurrent\",\"title\":\"" + title + "\"}"), writable: false);
+            try
+            {
+                var result = await fixture.Engine.ExecuteAsync(new(RegistryAction.Post, resourcePath)
+                {
+                    Document = document,
+                    ContentType = "application/json",
+                    Metadata = RegistryJson.Parse("{}")
+                }, context);
+                await Assert.That(result.Path.EscapedPath)
+                    .IsEqualTo(VersionPath(resourcePath, "0.0.0-1").EscapedPath);
+                return title;
+            }
+            catch (RegistryConcurrencyException)
+            {
+                return null;
+            }
+        }
+
+        var outcomes = await Task.WhenAll(Attempt(first, "first"), Attempt(second, "second"))
+            .WaitAsync(TimeSpan.FromSeconds(15));
+        var committedTitles = outcomes.Where(static title => title is not null).ToArray();
+        await Assert.That(committedTitles.Length).IsEqualTo(1);
+        var committedDocument = "{\"id\":\"urn:example:concurrent\",\"title\":\"" + committedTitles[0] + "\"}";
+        await AssertStoredAssignmentAsync(first.Engine, resourcePath, "0.0.0-1", "generated",
+            "urn:example:concurrent", committedDocument);
+
+        var retry = await ExecuteDocumentAsync(first.Engine, RegistryAction.Post, resourcePath,
+            """{"id":"urn:example:concurrent","title":"retry"}""", "{}");
+        await Assert.That(retry.Path.EscapedPath)
+            .IsEqualTo(VersionPath(resourcePath, "0.0.0-2").EscapedPath);
+        await AssertStoredAssignmentAsync(first.Engine, resourcePath, "0.0.0-2", "generated",
+            "urn:example:concurrent", """{"id":"urn:example:concurrent","title":"retry"}""");
+    }
+
+    [Test]
+    [Arguments("thingdescription", "json-ld/1.1")]
+    [Arguments("thingdescription", "JSON-LD/1.0")]
+    [Arguments("thingmodel", "json-ld/1.1")]
+    [Arguments("thingmodel", "JSON-LD/1.0")]
+    public async Task WotPublicationAcceptsOnlyTheExactJsonLdFormat(string kind, string invalidFormat)
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath(kind, "format");
+        const string document = """{"id":"urn:example:format"}""";
+        await ExpectCode(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            $$"""{"format":"{{invalidFormat}}"}"""), "invalid_attribute");
+        await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(path.EscapedPath + "$details")), Reader()), "not_found");
+
+        var created = await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            """{"format":"JSON-LD/1.1"}""");
+        await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
+        var details = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(path.EscapedPath + "$details")), Reader());
+        await Assert.That(details.Metadata!.RootElement.GetProperty("format").GetString()).IsEqualTo("JSON-LD/1.1");
+    }
+
+    [Test]
+    [Arguments("thingdescription")]
+    [Arguments("thingmodel")]
+    public async Task WotPublicationRetainsAdvisoryMetadataAndRejectsAnUnrecognizedMaturity(string kind)
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath(kind, "provenance");
+        const string document = """{"id":"urn:example:provenance"}""";
+        const string metadata = """
+            {"publisher":"Fixture Publisher","standardsbody":"Fixture Organization",
+             "canonicalurl":"https://upstream.example/wot/sample","license":"MIT",
+             "maturity":"Standard","xfixture":{"values":[1,"two"]}}
+            """;
+        await ExpectCode(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document,
+            metadata.Replace("\"Standard\"", "\"standard\"", StringComparison.Ordinal)), "invalid_attribute");
+        await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(path.EscapedPath + "$details")), Reader()), "not_found");
+
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, document, metadata);
+        var details = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(path.EscapedPath + "$details")), Reader());
+        var published = details.Metadata!.RootElement;
+        var expected = RegistryJson.Parse(metadata).RootElement;
+        foreach (var name in new[] { "publisher", "standardsbody", "canonicalurl", "license", "maturity" })
+        {
+            await Assert.That(published.GetProperty(name).GetString()).IsEqualTo(expected.GetProperty(name).GetString());
+        }
+        var values = published.GetProperty("xfixture").GetProperty("values");
+        await Assert.That(values.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(values[0].GetInt32()).IsEqualTo(1);
+        await Assert.That(values[1].GetString()).IsEqualTo("two");
+        await AssertStoredAssignmentAsync(fixture.Engine, path, "0.0.0-1", "generated", "urn:example:provenance", document);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ResolvedDescriptionPublicationCreatesANewVersionAndRetainsAuthoredSource(bool authoredVersion)
+    {
+        var fixture = CreateWotFixture();
+        var source = fixture.ResourcePath("thingdescription", "authored");
+        var view = fixture.ResourcePath("thingdescription", "resolved");
+        const string authored = """{"id":"urn:example:lamp","version":{"instance":"1.0.0"},"title":"authored"}""";
+        const string first = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","version":{"instance":"1.0.0"},"title":"resolved"}""";
+        const string changed = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","version":{"instance":"2.0.0"},"title":"changed view"}""";
+        var firstBytes = authoredVersion ? first : """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","title":"resolved"}""";
+        var changedBytes = authoredVersion ? changed : """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","title":"changed view"}""";
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, source, authored, "{}");
+
+        var initial = await Publish(firstBytes);
+        var oldId = authoredVersion ? "1.0.0" : "0.0.0-1";
+        await Assert.That(initial.Path.EscapedPath).IsEqualTo(VersionPath(view, oldId).EscapedPath);
+        if (authoredVersion)
+        {
+            var failure = await Assert.That(async () => await Publish(changed.Replace("2.0.0", "1.0.0", StringComparison.Ordinal)))
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("wot_publication_version_exists");
+        }
+        var next = await Publish(changedBytes);
+        var newId = authoredVersion ? "2.0.0" : "0.0.0-2";
+        await Assert.That(next.Path.EscapedPath).IsEqualTo(VersionPath(view, newId).EscapedPath);
+        var origin = authoredVersion ? "authored" : "generated";
+        await AssertStoredAssignmentAsync(fixture.Engine, view, oldId, origin, "urn:example:lamp", firstBytes, "application/td+json");
+        await AssertStoredAssignmentAsync(fixture.Engine, view, newId, origin, "urn:example:lamp", changedBytes, "application/td+json");
+        await AssertStoredAssignmentAsync(fixture.Engine, source, "1.0.0", "authored", "urn:example:lamp", authored);
+        if (authoredVersion)
+        {
+            const string ordinaryUpdate = """{"id":"urn:example:lamp","version":{"instance":"1.0.0"},"title":"Core update"}""";
+            await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, VersionPath(source, oldId), ordinaryUpdate, "{}");
+            await AssertStoredAssignmentAsync(fixture.Engine, source, oldId, origin, "urn:example:lamp", ordinaryUpdate);
+        }
+
+        async Task<RegistryResult> Publish(string bytes)
+        {
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(bytes), writable: false);
+            return await fixture.Engine.PublishResolvedWotDescriptionAsync(view, stream, Writer());
+        }
+    }
+
+    [Test]
+    public async Task ResolvedDescriptionPublicationRejectsThingModelTargets()
+    {
+        var fixture = CreateWotFixture();
+        var path = fixture.ResourcePath("thingmodel", "not-a-view");
+        using var stream = new MemoryStream("""{"id":"urn:example:lamp"}"""u8.ToArray(), writable: false);
+        var failure = await Assert.That(async () => await fixture.Engine.PublishResolvedWotDescriptionAsync(path, stream, Writer()))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_request");
+    }
+
+    [Test]
+    [Arguments("replace")]
+    [Arguments("media-type")]
+    [Arguments("version-delete")]
+    [Arguments("resource-delete")]
+    [Arguments("prune")]
+    public async Task ResolvedDescriptionPublicationRetainsExactBytesAcrossSubsequentMutations(string operation)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        int? maxVersions = operation == "prune" ? 1 : null;
+        var fixture = CreateWotFixture(persistence: persistence, descriptionMaxVersions: maxVersions);
+        var resource = fixture.ResourcePath("thingdescription", "retained");
+        var version = VersionPath(resource, "1.0.0");
+        const string view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","version":{"instance":"1.0.0"},"title":"retained"}""";
+        const string changed = """{"id":"urn:example:lamp","version":{"instance":"2.0.0"},"title":"replacement"}""";
+        using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(view), writable: false))
+        {
+            await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, stream, Writer());
+        }
+
+        var engine = CreateWotFixture(persistence: persistence, descriptionMaxVersions: maxVersions).Engine;
+        using var before = await persistence.ReadSnapshotAsync();
+        var failure = await Assert.That(async () =>
+        {
+            switch (operation)
+            {
+                case "replace":
+                    await ExecuteDocumentAsync(engine, RegistryAction.Replace, version,
+                        changed.Replace("2.0.0", "1.0.0", StringComparison.Ordinal), "{}");
+                    break;
+                case "media-type":
+                    await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(version.ToXid() + "$details"))
+                    {
+                        Metadata = RegistryJson.Parse("""{"contenttype":"application/octet-stream"}""")
+                    }, Writer());
+                    break;
+                case "prune":
+                    await ExecuteDocumentAsync(engine, RegistryAction.Post, resource, changed, "{}");
+                    break;
+                default:
+                    await engine.ExecuteAsync(new(RegistryAction.Delete, operation == "resource-delete" ? resource : version), Writer());
+                    break;
+            }
+        }).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("policy_denied");
+        await AssertStoredAssignmentAsync(engine, resource, "1.0.0", "authored", "urn:example:lamp", view, "application/td+json");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var details = RegistryPath.Parse(version.ToXid() + "$details");
+        await engine.ExecuteAsync(new(RegistryAction.Patch, details)
+        {
+            Metadata = RegistryJson.Parse("""{"description":"Updated bookkeeping"}""")
+        }, Writer());
+        var updated = await engine.ExecuteAsync(new(RegistryAction.Read, details), Reader());
+        await Assert.That(updated.Metadata!.RootElement.GetProperty("description").GetString()).IsEqualTo("Updated bookkeeping");
+        await AssertStoredAssignmentAsync(engine, resource, "1.0.0", "authored", "urn:example:lamp", view, "application/td+json");
+    }
+
+    [Test]
+    public async Task ResolvedDescriptionRetainsSeparateClosureFingerprintsForIdenticalViewBytes()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var fixture = CreateWotFixture(persistence: persistence);
+        var resource = fixture.ResourcePath("thingdescription", "fingerprinted");
+        const string view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","title":"unchanged resolved bytes"}""";
+        var first = "sha256:" + new string('a', 64);
+        var second = "sha256:" + new string('b', 64);
+        using var rejectedDocument = new MemoryStream(Encoding.UTF8.GetBytes(view), writable: false);
+        var invalid = await Assert.That(async () => await fixture.Engine.PublishResolvedWotDescriptionAsync(
+            resource, rejectedDocument, Writer(), closureFingerprint: "sha256:" + new string('A', 64))).Throws<ArgumentException>();
+        await Assert.That(invalid!.ParamName).IsEqualTo("closureFingerprint");
+        await Assert.That(rejectedDocument.Position).IsEqualTo(0L);
+
+        var initial = await Publish(first);
+        var updated = await Publish(second);
+        await Assert.That(initial.Path.ToXid()).IsEqualTo(VersionPath(resource, "0.0.0-1").ToXid());
+        await Assert.That(updated.Path.ToXid()).IsEqualTo(VersionPath(resource, "0.0.0-2").ToXid());
+        var reopened = CreateWotFixture(persistence: persistence).Engine;
+        await Assert.That(await reopened.ReadResolvedWotDescriptionFingerprintAsync(initial.Path, Reader())).IsEqualTo(first);
+        await Assert.That(await reopened.ReadResolvedWotDescriptionFingerprintAsync(updated.Path, Reader())).IsEqualTo(second);
+        await Assert.That(await reopened.ReadResolvedWotDescriptionFingerprintAsync(VersionPath(resource, "0.0.0-3"), Reader())).IsNull();
+        await AssertStoredAssignmentAsync(reopened, resource, "0.0.0-1", "generated", "urn:example:lamp", view, "application/td+json");
+        await AssertStoredAssignmentAsync(reopened, resource, "0.0.0-2", "generated", "urn:example:lamp", view, "application/td+json");
+
+        async Task<RegistryResult> Publish(string fingerprint)
+        {
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(view), writable: false);
+            return await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, stream, Writer(),
+                closureFingerprint: fingerprint);
+        }
+    }
+
+    [Test]
+    public async Task ConditionalResolvedDescriptionReusesIdenticalInputsAndPublishesEitherChange()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var fixture = CreateWotFixture(persistence: persistence);
+        var resource = fixture.ResourcePath("thingdescription", "conditional");
+        const string view = """{"@context":["https://www.w3.org/2022/wot/td/v1.1",{}],"id":"urn:example:lamp","title":"unchanged resolved bytes"}""";
+        const string changedView = """{"@context":["https://www.w3.org/2022/wot/td/v1.1",{}],"id":"urn:example:lamp","title":"changed resolved bytes"}""";
+        var firstClosure = "sha256:" + new string('a', 64);
+        var secondClosure = "sha256:" + new string('b', 64);
+        var first = await Publish(view, firstClosure);
+        await Assert.That(first.Published).IsTrue();
+        var ordinary = await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, resource,
+            """{"id":"urn:example:lamp","version":{"instance":"3.0.0"},"title":"ordinary default"}""", "{}");
+        await Assert.That(ordinary.Path.ToXid()).IsEqualTo(VersionPath(resource, "3.0.0").ToXid());
+
+        using var before = await persistence.ReadSnapshotAsync();
+        var unchanged = await Publish(view, firstClosure);
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(unchanged.Published).IsFalse();
+        await Assert.That(unchanged.Version.ToXid()).IsEqualTo(first.Version.ToXid());
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+
+        var closureChanged = await Publish(view, secondClosure);
+        var viewChanged = await Publish(changedView, secondClosure);
+        await Assert.That(closureChanged.Published && viewChanged.Published).IsTrue();
+        await Assert.That(closureChanged.Version.ToXid()).IsEqualTo(VersionPath(resource, "0.0.0-2").ToXid());
+        await Assert.That(viewChanged.Version.ToXid()).IsEqualTo(VersionPath(resource, "0.0.0-3").ToXid());
+
+        async Task<WotDescriptionPublicationResult> Publish(string bytes, string closure)
+        {
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(bytes), writable: false);
+            return await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(resource, stream, closure, Writer());
+        }
+    }
+
+    [Test]
+    public async Task ConditionalResolvedDescriptionRejectsAConcurrentCommitAndRetryReusesTheWinner()
+    {
+        var fixture = CreateWotFixture();
+        var resource = fixture.ResourcePath("thingdescription", "concurrent");
+        var view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","title":"resolved"}"""u8.ToArray();
+        var fingerprint = "sha256:" + new string('a', 64);
+        WotDescriptionPublicationResult? winner = null;
+        var contender = new RegistryOperationContext(Writer().Caller)
+        {
+            PrepareResponseAsync = async (_, token) =>
+            {
+                using var winningDocument = new MemoryStream(view, writable: false);
+                winner = await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(
+                    resource, winningDocument, fingerprint, Writer(), token);
+            }
+        };
+        using var losingDocument = new MemoryStream(view, writable: false);
+        await Assert.That(async () => await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(
+            resource, losingDocument, fingerprint, contender)).Throws<RegistryConcurrencyException>();
+        await Assert.That(winner!.Published).IsTrue();
+        using var retryDocument = new MemoryStream(view, writable: false);
+        var retried = await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(resource, retryDocument, fingerprint, Writer());
+        await Assert.That(retried.Published).IsFalse();
+        await Assert.That(retried.Version.ToXid()).IsEqualTo(winner.Version.ToXid());
+    }
+
+    [Test]
+    [Arguments(false, """{"id":"urn:example:lamp"}""")]
+    [Arguments(true, """{"@context":["https://www.w3.org/2022/wot/td/v1.0"],"id":"urn:example:lamp"}""")]
+    public async Task ExplicitResolvedPublicationRejectsMissingTdContextButOrdinaryStorageDoesNot(
+        bool conditional, string bytes)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var fixture = CreateWotFixture(persistence: persistence);
+        var resource = fixture.ResourcePath("thingdescription", "context");
+        using var before = await persistence.ReadSnapshotAsync();
+        using var document = new MemoryStream(Encoding.UTF8.GetBytes(bytes), writable: false);
+        var failure = await Assert.That(async () =>
+        {
+            if (conditional)
+            {
+                await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(
+                    resource, document, "sha256:" + new string('a', 64), Writer());
+            }
+            else
+            {
+                await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, document, Writer());
+            }
+        }).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Message).Contains("WoT TD 1.1 context");
+        using (var after = await persistence.ReadSnapshotAsync())
+        {
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        }
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, resource, bytes, "{}");
+        await AssertStoredAssignmentAsync(fixture.Engine, resource, "0.0.0-1", "generated", "urn:example:lamp", bytes);
+    }
+
+    [Test]
+    [Arguments("same-length")]
+    [Arguments("truncated")]
+    [Arguments("extended")]
+    public async Task ConditionalResolvedDescriptionRejectsCorruptRetainedBytes(string corruption)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var fixture = CreateWotFixture(persistence: persistence);
+        var resource = fixture.ResourcePath("thingdescription", "corrupted");
+        var original = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp","title":"resolved"}"""u8.ToArray();
+        var closure = "sha256:" + new string('a', 64);
+        using var first = new MemoryStream(original, writable: false);
+        var published = await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(resource, first, closure, Writer());
+        var damaged = corruption switch
+        {
+            "truncated" => original[..^1],
+            "extended" => [.. original, (byte)' '],
+            _ => (byte[])original.Clone(),
+        };
+        if (corruption == "same-length") { damaged[^3] ^= 1; }
+        var key = published.Version.ToXid();
+        using (var snapshot = await persistence.ReadSnapshotAsync())
+        using (var stream = new MemoryStream(damaged, writable: false))
+        using (var candidate = await persistence.PrepareAsync(snapshot.Generation,
+            [RegistryMutation.PutDocument(key, snapshot.Find(key)!.Metadata, stream)]))
+        {
+            await candidate.CommitAsync();
+        }
+
+        using var before = await persistence.ReadSnapshotAsync();
+        using var retry = new MemoryStream(original, writable: false);
+        var failure = await Assert.That(async () => await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(
+            resource, retry, closure, Writer())).Throws<InvalidDataException>();
+        await Assert.That(failure!.Message).Contains("differs from its recorded bytes");
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+    }
+
+    private static WotFixture CreateWotFixture(WotVersionProfile? profile = null,
+        InMemoryRegistryPersistence? persistence = null, int? descriptionMaxVersions = null, RegistryLimits? limits = null)
+    {
+        using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Wot);
+        var modelSource = profile is { } selected
+            ? WotRegistryProfiles.Compile(selected).Source.RootElement.GetRawText()
+            : source.RootElement.GetRawText();
+        var model = RegistryModel.Compile(RegistryJson.Parse(modelSource));
+        var targets = model.Groups.Values.SelectMany(group => group.Resources.Values.Select(resource =>
+            (Group: group, Resource: resource)));
+        var thingModel = targets.Single(static item => item.Resource.Singular == "thingmodel");
+        var thingDescription = targets.Single(static item => item.Resource.Singular == "thingdescription");
+        if (descriptionMaxVersions is { } limit)
+        {
+            var authored = JsonNode.Parse(modelSource)!;
+            authored["groups"]![thingDescription.Group.Plural]!["resources"]![thingDescription.Resource.Plural]!["maxversions"] = limit;
+            modelSource = authored.ToJsonString();
+        }
+        return new(EngineTests.Create(modelSource, persistence ?? new InMemoryRegistryPersistence(), new PermitPolicy(), limits),
+            new(thingModel.Group.Plural, thingModel.Resource.Plural),
+            new(thingDescription.Group.Plural, thingDescription.Resource.Plural));
+    }
+
+    private static async Task<RegistryResult> ExecuteDocumentAsync(RegistryEngine engine, RegistryAction action,
+        RegistryPath path, string sourceDocument, string metadata, string contentType = "application/json")
+    {
+        using var document = new MemoryStream(Encoding.UTF8.GetBytes(sourceDocument), writable: false);
+        var operation = new RegistryOperation(action, path)
+        {
+            Metadata = RegistryJson.Parse(metadata),
+            Document = document,
+            ContentType = contentType
+        };
+        return await engine.ExecuteAsync(operation, Writer());
+    }
+
+    private static RegistryPath VersionPath(RegistryPath resourcePath, string versionId) =>
+        RegistryPath.Parse(resourcePath.EscapedPath + "/versions/" + Uri.EscapeDataString(versionId));
+
+    private static async Task AssertStoredAssignmentAsync(RegistryEngine engine, RegistryPath resourcePath,
+        string expectedVersionId, string expectedOrigin, string expectedWotId, string sourceDocument,
+        string expectedContentType = "application/json")
+    {
+        var versionPath = VersionPath(resourcePath, expectedVersionId);
+        var details = await engine.ExecuteAsync(
+            new(RegistryAction.Read, RegistryPath.Parse(versionPath.EscapedPath + "$details")), Reader());
+        var metadata = details.Metadata!.RootElement;
+        await Assert.That(metadata.GetProperty("versionid").GetString()).IsEqualTo(expectedVersionId);
+        await Assert.That(metadata.GetProperty("versionorigin").GetString()).IsEqualTo(expectedOrigin);
+        await Assert.That(metadata.GetProperty("wotid").GetString()).IsEqualTo(expectedWotId);
+
+        var storedDocument = await engine.ExecuteAsync(new(RegistryAction.Read, versionPath), Reader());
+        await Assert.That(metadata.GetProperty("contenttype").GetString()).IsEqualTo(expectedContentType);
+        using var input = storedDocument.Document!.OpenRead();
+        using var output = new MemoryStream();
+        await input.CopyToAsync(output);
+        var expectedBytes = Encoding.UTF8.GetBytes(sourceDocument);
+        await Assert.That(output.ToArray().SequenceEqual(expectedBytes)).IsTrue();
+    }
+
+    private sealed record WotResourceTarget(string GroupPlural, string ResourcePlural);
+
+    private sealed record WotFixture(RegistryEngine Engine, WotResourceTarget ThingModel,
+        WotResourceTarget ThingDescription)
+    {
+        internal RegistryPath ResourcePath(string singular, string resourceId)
+        {
+            var target = singular switch
+            {
+                "thingmodel" => ThingModel,
+                "thingdescription" => ThingDescription,
+                _ => throw new ArgumentOutOfRangeException(nameof(singular))
+            };
+            return RegistryPath.ForResource(target.GroupPlural, RegistryId.Parse("group"), target.ResourcePlural,
+                RegistryId.Parse(resourceId));
+        }
+    }
+
+    [Test]
+    [Arguments("012-late-patch-default")]
+    [Arguments("019-generated-skip-occupied")]
+    [Arguments("036-publish-authored-assignment")]
+    [Arguments("058-td-publish-authored-assignment")]
+    [Arguments("060-td-publish-version-mismatch")]
+    [Arguments("061-td-publish-build-metadata")]
+    public async Task CanonicalAssignmentVector(string vectorId)
+    {
+        var vector = XRegistry.WotResolution.Testing.WotResolutionVectors.Assignment(vectorId);
+        var fixture = CreateWotFixture();
+        var resourcePath = fixture.ResourcePath(vector.ResourceKind, "canonical-wot");
+        await SeedCanonicalRegistryAsync(fixture.Engine, resourcePath, vector);
+        var metadataPath = RegistryPath.Parse(resourcePath.EscapedPath + "/meta");
+        var initialMetadata = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read, metadataPath), Reader());
+        await Assert.That(initialMetadata.Metadata!.RootElement.GetProperty("defaultversionid").GetString())
+            .IsEqualTo(vector.Registry.GetProperty("defaultversionid").GetString());
+        await Assert.That(initialMetadata.Metadata.RootElement.GetProperty("defaultversionsticky").GetBoolean())
+            .IsEqualTo(vector.Registry.GetProperty("defaultversionsticky").GetBoolean());
+
+        var document = XRegistry.WotResolution.Testing.WotResolutionVectors.AssignmentDocument(vector);
+        var requestedVersionId = vector.Publish.TryGetProperty("versionid", out var versionIdElement)
+            ? versionIdElement.GetString()
+            : null;
+        var action = requestedVersionId is null ? RegistryAction.Post : RegistryAction.Replace;
+        var path = requestedVersionId is null ? resourcePath : VersionPath(resourcePath, requestedVersionId);
+
+        if (vector.Expected.TryGetProperty("error", out var expectedError))
+        {
+            var failure = await Assert.That(async () =>
+                    await ExecuteDocumentAsync(fixture.Engine, action, path, document, "{}"))
+                .Throws<RegistryException>()
+                ?? throw new InvalidOperationException(
+                    $"Vector '{vectorId}' expected diagnostic '{expectedError.GetString()}'.");
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo(expectedError.GetString());
+            var unchangedMetadata = await fixture.Engine.ExecuteAsync(
+                new(RegistryAction.Read, metadataPath), Reader());
+            await Assert.That(unchangedMetadata.Metadata!.RootElement.GetRawText())
+                .IsEqualTo(initialMetadata.Metadata.RootElement.GetRawText());
+            return;
+        }
+
+        var assigned = vector.Expected.GetProperty("assigned");
+        var expectedVersion = assigned.GetProperty("versionid").GetString()!;
+        var expectedOrigin = assigned.GetProperty("versionorigin").GetString()!;
+        var expectedDefaultVersion = assigned.GetProperty("defaultversionid").GetString()!;
+        var result = await ExecuteDocumentAsync(fixture.Engine, action, path, document, "{}");
+        var expectedVersionPath = VersionPath(resourcePath, expectedVersion);
+        await Assert.That(result.Path.EscapedPath).IsEqualTo(expectedVersionPath.EscapedPath);
+        await AssertStoredAssignmentAsync(fixture.Engine, resourcePath, expectedVersion, expectedOrigin,
+            vector.WotId, document);
+
+        var resourceMetadata = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(resourcePath.EscapedPath + "/meta")), Reader());
+        await Assert.That(resourceMetadata.Metadata!.RootElement
+            .GetProperty("defaultversionid").GetString()).IsEqualTo(expectedDefaultVersion);
+    }
+
+    private static async Task SeedCanonicalRegistryAsync(RegistryEngine engine, RegistryPath resourcePath,
+        XRegistry.WotResolution.Testing.CanonicalWotAssignment vector)
+    {
+        var versions = vector.Registry.GetProperty("versions").EnumerateArray().ToArray();
+        if (versions.Length == 0)
+        {
+            throw new InvalidDataException("A canonical assignment vector must seed at least one version.");
+        }
+
+        if (StringComparer.Ordinal.Equals(vector.Id, "019-generated-skip-occupied"))
+        {
+            var authoredGeneratedSlot = versions.Single(version =>
+                version.GetProperty("versionid").GetString() == "0.0.0-1");
+            var stableVersion = versions.Single(version =>
+                version.GetProperty("versionid").GetString() == "1.1.0");
+            var generatedThirdSlot = versions.Single(version =>
+                version.GetProperty("versionid").GetString() == "0.0.0-3");
+
+            await SeedCanonicalVersionAsync(engine, resourcePath, vector.WotId, authoredGeneratedSlot, first: true);
+            await SeedCanonicalVersionAsync(engine, resourcePath, vector.WotId, stableVersion, first: false);
+
+            // Fill the lower generated slot so the public assignment path can create the canonical generated 0.0.0-3.
+            await ExecuteDocumentAsync(engine, RegistryAction.Post, resourcePath,
+                XRegistry.WotResolution.Testing.WotResolutionVectors.Document(vector.WotId, default), "{}");
+            await SeedCanonicalVersionAsync(engine, resourcePath, vector.WotId, generatedThirdSlot, first: false);
+            await engine.ExecuteAsync(new(RegistryAction.Delete, VersionPath(resourcePath, "0.0.0-2")), Writer());
+            return;
+        }
+
+        for (var index = 0; index < versions.Length; index++)
+        {
+            await SeedCanonicalVersionAsync(engine, resourcePath, vector.WotId, versions[index], first: index == 0);
+        }
+    }
+
+    private static async Task SeedCanonicalVersionAsync(RegistryEngine engine, RegistryPath resourcePath,
+        string wotId, System.Text.Json.JsonElement version, bool first)
+    {
+        var sourceDocument = XRegistry.WotResolution.Testing.WotResolutionVectors.Document(wotId, version);
+        var versionId = version.GetProperty("versionid").GetString()!;
+        var path = first ? resourcePath : VersionPath(resourcePath, versionId);
+        await ExecuteDocumentAsync(engine, RegistryAction.Replace, path, sourceDocument, "{}");
+    }
+}

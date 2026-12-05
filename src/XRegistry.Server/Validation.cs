@@ -25,6 +25,8 @@ public sealed record RegistryVersionValidation(RegistryValidationStatus Format, 
     string? FormatReason = null, string? CompatibilityReason = null);
 
 /// <summary>A pre-retention candidate Version and its exact, owned Document (empty for metadata-only types).</summary>
+/// <remarks>For metadata-only types, modeled Document-form names remain metadata and
+/// never populate <see cref="RegistryVersionCandidate.ExternalDocument"/>.</remarks>
 public sealed record RegistryVersionCandidate(string VersionId, RegistryJson Metadata, RegistryDocument Document,
     Uri? ExternalDocument);
 

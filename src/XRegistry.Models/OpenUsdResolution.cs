@@ -43,6 +43,7 @@ public sealed class OpenUsdResolution
         var candidate = OpenUsdIdentifiers.CreateSymbolicIdCandidate(identifier, limits.MaxSourceUtf8Bytes, cancellationToken);
         var id = candidate;
         var remaining = limits.MaxMetadataBytes;
+        var remainingNodes = limits.MaxMetadataNodes;
         for (var probe = 0; probe < 2; probe++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -54,6 +55,10 @@ public sealed class OpenUsdResolution
             {
                 throw new InvalidDataException("The OpenUSD resolution has exhausted its metadata byte limit.");
             }
+            if (remainingNodes == 0)
+            {
+                throw new InvalidDataException("The OpenUSD resolution has exhausted its metadata node limit.");
+            }
             var bytes = await readAuthorizedMetadata(id, remaining, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (bytes is not null)
@@ -63,7 +68,7 @@ public sealed class OpenUsdResolution
                     throw new InvalidDataException("The OpenUSD resolution exceeds its cumulative metadata byte limit.");
                 }
                 remaining -= bytes.Value.Length;
-                var metadata = RegistryJson.Parse(bytes.Value.Span, new RegistryJsonLimits { MaxBytes = bytes.Value.Length });
+                var metadata = OpenUsdResolutionLimits.ParseMetadata(bytes.Value.Span, ref remainingNodes);
                 var root = metadata.RootElement;
                 if (root.ValueKind != JsonValueKind.Object ||
                     !root.TryGetProperty("usdassetid", out var returnedId) || returnedId.ValueKind != JsonValueKind.String ||

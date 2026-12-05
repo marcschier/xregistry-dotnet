@@ -21,6 +21,21 @@ public sealed partial class RegistryEngine
             metadata.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.String &&
             string.Equals(format.GetString(), "Opaque/1.0", StringComparison.OrdinalIgnoreCase);
 
+        private static string? DefaultOpenUsdDocumentMediaType(RegistryResourceDefinition definition, JsonObject attributes)
+        {
+            if (definition.Annotations.ModelCompatibleWith != OpenUsdModel) { return null; }
+            var format = ServerJson.Text(attributes, "format");
+            if (OpenUsdIdentifiers.IsUsdzPackage(format)) { return "model/vnd.usdz+zip"; }
+            if (!string.Equals(format, "OpenUSD/1.0", StringComparison.OrdinalIgnoreCase)) { return null; }
+
+            var identifier = ServerJson.Text(attributes, "assetidentifier").AsSpan();
+            var delimiter = identifier.IndexOfAny('?', '#');
+            if (delimiter >= 0) { identifier = identifier[..delimiter]; }
+            if (identifier.EndsWith(".usda", StringComparison.OrdinalIgnoreCase)) { return "model/vnd.usda"; }
+            if (identifier.EndsWith(".usdc", StringComparison.OrdinalIgnoreCase)) { return "model/vnd.usdc"; }
+            return "model/vnd.usd";
+        }
+
         private async ValueTask ValidateOpenUsdAsync()
         {
             var affectedGroups = new HashSet<string>(StringComparer.Ordinal);
@@ -92,7 +107,8 @@ public sealed partial class RegistryEngine
                 throw OpenUsdError(group.Key, "rootlayer", "Schema Plugin Groups do not define a root layer.");
             }
 
-            var assets = new Dictionary<string, OpenUsdAsset>(StringComparer.Ordinal);
+            var assets = new Dictionary<string, Entity>(StringComparer.Ordinal);
+            var declaredDependencies = new List<(string Subject, JsonArray Members)>();
             var manifests = 0;
             foreach (var resourceType in definition.Resources.Values.Where(static resource => resource.Annotations.ModelCompatibleWith == OpenUsdModel))
             {
@@ -141,15 +157,22 @@ public sealed partial class RegistryEngine
                         await ValidateOpenUsdDigestAsync(version, resourceType).ConfigureAwait(false);
                         var kind = OpenUsdText(version, "assetkind");
                         var format = OpenUsdText(version, "format");
-                        if (plugin && (kind == "RootLayer" ||
-                            kind == "SchemaPlugin" && !string.Equals(format, "USD-PlugInfo/1.0", StringComparison.OrdinalIgnoreCase) ||
-                            kind == "GeneratedSchema" && !string.Equals(format, "USD-GeneratedSchema/1.0", StringComparison.OrdinalIgnoreCase)))
+                        if (OpenUsdIdentifiers.RequiredPluginArtifactFormat(kind) is { } requiredFormat &&
+                            !string.Equals(format, requiredFormat, StringComparison.OrdinalIgnoreCase))
                         {
-                            throw OpenUsdError(version.Key, "assetkind", "The artifact role or format is not valid for a Schema Plugin Group.");
+                            throw OpenUsdError(version.Key, "format", $"A {kind} artifact must use the {requiredFormat} format.");
+                        }
+                        if (plugin && kind == "RootLayer")
+                        {
+                            throw OpenUsdError(version.Key, "assetkind", "The RootLayer role is not valid for a Schema Plugin Group.");
                         }
                         if (plugin && kind == "SchemaPlugin")
                         {
                             await ValidateOpenUsdManifestAsync(group, version, resourceType).ConfigureAwait(false);
+                        }
+                        if (version.Attributes["dependson"] is JsonArray { Count: > 0 } dependencies)
+                        {
+                            declaredDependencies.Add((resource.Key, dependencies));
                         }
                         if (Id(version) == ServerJson.Text(owner.Attributes, "defaultversionid")) { current = version; }
                     }
@@ -157,7 +180,7 @@ public sealed partial class RegistryEngine
                     {
                         throw OpenUsdError(resource.Key, "defaultversionid", "An OpenUSD artifact needs a current Version.");
                     }
-                    if (!assets.TryAdd(identifier, new(resource, current)))
+                    if (!assets.TryAdd(identifier, current))
                     {
                         throw OpenUsdError(resource.Key, "assetidentifier", "Distinct artifacts cannot claim the same authoritative identifier.");
                     }
@@ -173,7 +196,7 @@ public sealed partial class RegistryEngine
             }
             else
             {
-                var roots = assets.Where(static pair => ServerJson.Text(pair.Value.Current.Attributes, "assetkind") == "RootLayer").ToArray();
+                var roots = assets.Where(static pair => ServerJson.Text(pair.Value.Attributes, "assetkind") == "RootLayer").ToArray();
                 if (roots.Length != 1)
                 {
                     throw OpenUsdError(group.Key, "rootlayer", "An Asset Container Group must contain exactly one current RootLayer.");
@@ -183,23 +206,52 @@ public sealed partial class RegistryEngine
                     throw OpenUsdError(group.Key, "rootlayer", "rootlayer must name the current RootLayer's assetidentifier.");
                 }
             }
-            foreach (var asset in assets.Values)
+            foreach (var (subject, dependencies) in declaredDependencies)
             {
-                if (asset.Current.Attributes["dependson"] is not JsonArray dependencies) { continue; }
                 foreach (var dependency in dependencies)
                 {
+                    _ct.ThrowIfCancellationRequested();
                     Work();
                     var reference = dependency!.GetValue<string>();
-                    var normalized = OpenUsdIdentifiers.NormalizeAssetIdentifier(reference, _engine.Limits.Json.MaxBytes, _ct);
+                    string normalized;
+                    try
+                    {
+                        normalized = OpenUsdIdentifiers.NormalizeAssetIdentifier(reference, _engine.Limits.Json.MaxBytes, _ct);
+                    }
+                    catch (ArgumentException)
+                    {
+                        throw OpenUsdError(subject, "dependson",
+                            "A declared OpenUSD dependency must have a nonempty asset identifier after normalization.");
+                    }
+                    if (OpenUsdIdentifiers.IsModeledVersionReference(normalized, _model))
+                    {
+                        throw OpenUsdError(subject, "dependson", "A specific Registry Version XID cannot be an OpenUSD dependency identifier.");
+                    }
                     if (assets.ContainsKey(normalized)) { continue; }
                     var bracket = normalized.IndexOf('[', StringComparison.Ordinal);
                     if (bracket > 0 && normalized.EndsWith(']') &&
                         assets.TryGetValue(normalized[..bracket], out var package) &&
-                        OpenUsdText(package.Current, "assetkind") == "Package")
+                        OpenUsdIdentifiers.IsUsdzPackage(OpenUsdText(package, "format"),
+                            OpenUsdText(package, "assetkind")))
                     {
+                        if (OpenUsdIdentifiers.ParsePackageMemberSelector(normalized.AsSpan(bracket + 1),
+                            CheckPackageDepth, members: null, _ct) is { } error)
+                        {
+                            throw OpenUsdError(subject, "dependson", error);
+                        }
                         continue;
                     }
-                    throw OpenUsdError(asset.Resource.Key, "dependson", "A declared dependency has no artifact or canonical package in this Group.");
+                    throw OpenUsdError(subject, "dependson", "A declared dependency has no artifact or canonical package in this Group.");
+                }
+            }
+
+            void CheckPackageDepth(int depth)
+            {
+                Work();
+                if (depth > _engine.Limits.Json.MaxDepth)
+                {
+                    throw ServerErrors.Create("too_large", _operation.Path.EscapedPath,
+                        "The OpenUSD dependency nesting limit is exceeded.");
                 }
             }
         }
@@ -231,7 +283,7 @@ public sealed partial class RegistryEngine
             string? originalName = null;
             if (before is not null)
             {
-                WorkingBytes(System.Text.Encoding.UTF8.GetByteCount(before.Metadata.RootElement.GetRawText()));
+                WorkingBytes(before.Metadata.EncodedByteCount);
                 if (before.Metadata.RootElement.GetProperty("attributes").TryGetProperty("name", out var value) &&
                     value.ValueKind == JsonValueKind.String)
                 {
@@ -266,7 +318,7 @@ public sealed partial class RegistryEngine
         private void ValidateOpenUsdIdentity(Entity resource, Entity version, string identifier,
             HashSet<string> siblingIds, bool hasExistingBinding)
         {
-            if (IsOpenUsdVersionReference(identifier))
+            if (OpenUsdIdentifiers.IsModeledVersionReference(identifier, _model))
             {
                 throw OpenUsdError(version.Key, "assetidentifier", "A specific Registry Version XID cannot be an asset identifier.");
             }
@@ -294,23 +346,12 @@ public sealed partial class RegistryEngine
             }
         }
 
-        private bool IsOpenUsdVersionReference(string identifier)
-        {
-            if (!identifier.StartsWith('/')) { return false; }
-            RegistryPath path;
-            try { path = RegistryPath.Parse(identifier); }
-            catch (RegistryException) { return false; }
-            return path.Kind == RegistryPathKind.Version && !path.IsDetails &&
-                _model.Groups.TryGetValue(path.GroupType!, out var group) &&
-                group.Resources.ContainsKey(path.ResourceType!);
-        }
-
         private async ValueTask<string?> OriginalOpenUsdIdentifierAsync(Entity resource)
         {
             Work();
             var recordBefore = _snapshot.Find(resource.Key);
             if (recordBefore is null) { return null; }
-            WorkingBytes(System.Text.Encoding.UTF8.GetByteCount(recordBefore.Metadata.RootElement.GetRawText()));
+            WorkingBytes(recordBefore.Metadata.EncodedByteCount);
             var key = resource.Key;
             if (recordBefore.Metadata.RootElement.GetProperty("attributes").TryGetProperty("xref", out var reference) &&
                 reference.ValueKind == JsonValueKind.String)
@@ -326,7 +367,7 @@ public sealed partial class RegistryEngine
             {
                 Work();
                 await AuthorizeOpenUsdReadAsync(RegistryPath.Parse(record.Key), resource.Key).ConfigureAwait(false);
-                WorkingBytes(System.Text.Encoding.UTF8.GetByteCount(record.Metadata.RootElement.GetRawText()));
+                WorkingBytes(record.Metadata.EncodedByteCount);
                 var attributes = record.Metadata.RootElement.GetProperty("attributes");
                 if (!attributes.TryGetProperty("assetidentifier", out var value) || value.ValueKind != JsonValueKind.String) { continue; }
                 var identifier = value.GetString();
@@ -403,6 +444,5 @@ public sealed partial class RegistryEngine
                     _openUsdReverseCheck ? "The update would violate an existing OpenUSD Group constraint." : detail,
                     ("name", attribute));
 
-        private sealed record OpenUsdAsset(Entity Resource, Entity Current);
     }
 }

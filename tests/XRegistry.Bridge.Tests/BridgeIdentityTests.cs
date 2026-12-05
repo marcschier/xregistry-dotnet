@@ -65,10 +65,16 @@ public class BridgeIdentityTests
             using var response = await client.GetAsync(path);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
             await Assert.That(Convert.ToHexString(await response.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF0D0A41");
-            await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri)
-                .IsEqualTo("https://bridge.example/registry/dirs/g/files/item%3A1%40home/versions/v%3A1%40stable");
+            if (path.Contains("/versions/", StringComparison.Ordinal))
+            {
+                await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri)
+                    .IsEqualTo("https://bridge.example/registry/dirs/g/files/item%3A1%40home/versions/v%3A1%40stable");
+            }
+            else { await Assert.That(response.Content.Headers.ContentLocation).IsNull(); }
             await Assert.That(response.Headers.GetValues("xRegistry-fileid").Single()).IsEqualTo("item:1@home");
             await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("v:1@stable");
+            await Assert.That(response.Content.Headers.ContentDisposition!.DispositionType).IsEqualTo("attachment");
+            await Assert.That(response.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo("item:1@home");
         }
         await Assert.That(later.Opens).IsEqualTo(0);
         await Assert.That(source.Opens).IsEqualTo(source.Closes);

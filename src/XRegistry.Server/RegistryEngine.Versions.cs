@@ -10,6 +10,244 @@ public sealed partial class RegistryEngine
 {
     private sealed partial class Request
     {
+        private string? SemverBatchDefault(Entity resource, RegistryResourceDefinition definition, JsonObject body,
+            JsonObject versions)
+        {
+            if (definition.VersionMode != "semver" || IsWotResource(definition) || versions.Count == 0 ||
+                body.ContainsKey("meta") ||
+                !definition.Attributes.TryGetValue("isdefault", out var membership) || membership.IfValues.Count == 0)
+            {
+                return null;
+            }
+
+            if (_flags.SetDefault is { } flag && flag != "null")
+            {
+                return flag == "request" ? null : flag;
+            }
+
+            var previous = ServerJson.Text(resource.Attributes, "defaultversionid");
+            if (_flags.SetDefault is null && previous is not null &&
+                ServerJson.Boolean(resource.Attributes, "defaultversionsticky"))
+            {
+                return previous;
+            }
+
+            // Include the Version addressed by the Resource envelope when there is one.
+            var envelope = previous ?? Identifier(body, "versionid", resource.Key);
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var version in Children(resource.Key + "/versions"))
+            {
+                Work();
+                ids.Add(Id(version));
+            }
+            foreach (var version in versions)
+            {
+                Work();
+                ids.Add(version.Key);
+            }
+            if (envelope is not null)
+            {
+                ids.Add(envelope);
+            }
+
+            string? newest = null;
+            SemanticVersion? highest = null;
+            foreach (var id in ids)
+            {
+                Work();
+                if (!SemanticVersion.TryParse(id, out var candidate))
+                {
+                    return null;
+                }
+                var comparison = highest is null ? 1 : candidate.CompareTo(highest);
+                if (comparison > 0 || comparison == 0 && StringComparer.OrdinalIgnoreCase.Compare(id, newest) > 0)
+                {
+                    highest = candidate;
+                    newest = id;
+                }
+            }
+            return newest;
+        }
+
+        private bool? CandidateDefaultMembership(Entity? resource, RegistryResourceDefinition definition,
+            string? versionId, Entity? version, JsonObject? orderingInput = null)
+        {
+            var requested = _flags.SetDefault;
+            if (requested is not null and not ("null" or "request"))
+            {
+                return versionId is null ? null : requested == versionId;
+            }
+
+            var singleTarget = _operation.Path.Kind == RegistryPathKind.Version ||
+                _operation.Path.Kind == RegistryPathKind.Resource && definition.HasDocument && !_operation.Path.IsDetails;
+            if (!singleTarget)
+            {
+                return null;
+            }
+
+            if (requested == "request")
+            {
+                return version is null || version.IsNew ? true : null;
+            }
+
+            if (resource is null)
+            {
+                return true;
+            }
+
+            var selected = ServerJson.Text(resource.Attributes, "defaultversionid");
+            if (requested is null && ServerJson.Boolean(resource.Attributes, "defaultversionsticky") && selected is not null)
+            {
+                return versionId is null ? null : selected == versionId;
+            }
+            var versions = Children(resource.Key + "/versions").ToList();
+            if (version is null)
+            {
+                if (versionId is null)
+                {
+                    return versions.Count == 0 ? true : null;
+                }
+                versions.Add(new Entity(resource.Key + "/versions/" + Uri.EscapeDataString(versionId),
+                    new JsonObject { ["versionid"] = versionId }, true, false)
+                { Dirty = true });
+            }
+            if (versions.Count == 1)
+            {
+                return true;
+            }
+            if (definition.VersionMode == "semver" && versionId is not null && versions.Count != 0)
+            {
+                return Id(Newest(versions, definition)) == versionId;
+            }
+
+            return versionId is null || orderingInput is null
+                ? null
+                : OrderedCandidateMembership(versions, definition, versionId, version, orderingInput);
+        }
+
+        private bool? OrderedCandidateMembership(IReadOnlyList<Entity> versions, RegistryResourceDefinition definition,
+            string versionId, Entity? target, JsonObject input)
+        {
+            var ordering = new JsonObject();
+            foreach (var name in new[] { "createdat", "modifiedat", "ancestorid" })
+            {
+                var attribute = definition.Attributes[name];
+                if (!attribute.ReadOnly &&
+                    !(name == "ancestorid" && attribute.Immutable && target?.Original[name] is not null) &&
+                    input.TryGetPropertyValue(name, out var value))
+                {
+                    ordering[name] = value?.DeepClone();
+                }
+            }
+
+            if (!TryOrderingTimestamp(ordering, "createdat", out var created) ||
+                !TryOrderingTimestamp(ordering, "modifiedat", out var modified))
+            {
+                return null;
+            }
+
+            var candidates = new List<Entity>(versions.Count);
+            foreach (var version in versions)
+            {
+                Work();
+                var attributes = new JsonObject
+                {
+                    ["versionid"] = Id(version),
+                    ["ancestorid"] = version.Attributes["ancestorid"]?.DeepClone(),
+                    ["createdat"] = version.Attributes["createdat"]?.DeepClone() ?? JsonValue.Create(_now),
+                    ["modifiedat"] = version.Attributes["modifiedat"]?.DeepClone() ?? JsonValue.Create(_now),
+                    ["epoch"] = version.Attributes["epoch"]?.DeepClone() ?? JsonValue.Create(0)
+                };
+                WorkingBytes(2L * System.Text.Encoding.UTF8.GetByteCount(attributes.ToJsonString()));
+                candidates.Add(new Entity(version.Key, attributes, version.IsNew, version.Stored)
+                {
+                    Dirty = version.Dirty
+                });
+            }
+
+            var candidate = candidates.Single(version => Id(version) == versionId);
+            if (ordering.ContainsKey("createdat"))
+            {
+                candidate.Attributes["createdat"] = created ?? _now;
+            }
+
+            if (ordering.TryGetPropertyValue("ancestorid", out var ancestor))
+            {
+                if (ancestor is not null &&
+                    (ancestor is not JsonValue value || !value.TryGetValue<string>(out _)))
+                {
+                    return null;
+                }
+
+                var ancestorId = ancestor?.GetValue<string>();
+                candidate.Attributes["ancestorid"] = ancestorId == "request" ? versionId : ancestorId;
+            }
+
+            var originalModified = target?.Original["modifiedat"] ?? candidate.Original["modifiedat"];
+            var nextModified = modified is not null &&
+                !ServerJson.SameTimestamp(JsonValue.Create(modified), originalModified) ? modified : _now;
+            Touch(candidate);
+            candidate.Attributes["modifiedat"] = nextModified;
+            if (candidate.IsNew && candidate.Attributes["ancestorid"] is null)
+            {
+                var existing = candidates.Where(version => version != candidate).ToList();
+                candidate.Attributes["ancestorid"] = existing.Count == 0 ? versionId : Id(Newest(existing, definition));
+            }
+
+            RebuildAncestry(candidates, definition);
+            var selected = Id(Newest(candidates, definition));
+            var beforeRetention = selected;
+            while (definition.MaxVersions > 0 && candidates.Count > definition.MaxVersions)
+            {
+                var oldest = OldestFirst(candidates, definition)[0];
+                if (definition.MaxVersions != BigInteger.One && Id(oldest) == selected)
+                {
+                    oldest = OldestFirst(candidates, definition, selected)[0];
+                }
+
+                candidates.Remove(oldest);
+                if (definition.VersionMode == "manual")
+                {
+                    foreach (var remaining in candidates)
+                    {
+                        if (ServerJson.Text(remaining.Attributes, "ancestorid") == Id(oldest))
+                        {
+                            SetAncestor(remaining, Id(remaining));
+                        }
+                    }
+                }
+
+                RebuildAncestry(candidates, definition);
+                if (Id(oldest) == selected)
+                {
+                    selected = Id(Newest(candidates, definition));
+                }
+            }
+
+            selected = Id(Newest(candidates, definition));
+            return definition.VersionMode == "modifiedat" || selected == beforeRetention
+                ? selected == versionId
+                : null;
+        }
+
+        private static bool TryOrderingTimestamp(JsonObject input, string name, out string? normalized)
+        {
+            normalized = null;
+            if (!input.TryGetPropertyValue(name, out var value) || value is null)
+            {
+                return true;
+            }
+
+            if (value is JsonValue scalar && scalar.TryGetValue<string>(out var text) &&
+                ScalarValues.TryTimestamp(text, out var timestamp))
+            {
+                normalized = timestamp;
+                return true;
+            }
+
+            return false;
+        }
+
         private void FinalizeResource(Entity resource)
         {
             if (resource.Attributes["xref"] is not null)
@@ -24,11 +262,6 @@ public sealed partial class RegistryEngine
             {
                 DeleteEntity(resource, new JsonObject());
                 return;
-            }
-
-            foreach (var version in versions)
-            {
-                Complete(version);
             }
 
             RebuildAncestry(versions, definition);
@@ -60,7 +293,7 @@ public sealed partial class RegistryEngine
                 throw ServerErrors.Create("setdefaultversionsticky_false", resource.Key, "A one-Version Resource cannot have a sticky default.");
             }
 
-            if (selected is not null && versions.All(version => Id(version) != selected))
+            if (sticky && selected is not null && versions.All(version => Id(version) != selected))
             {
                 var deleted = WasDeleted(resource.Key + "/versions/" + Uri.EscapeDataString(selected));
                 if (!deleted || requestedDefault is not null and not "null")
@@ -86,25 +319,27 @@ public sealed partial class RegistryEngine
 
             resource.Attributes["defaultversionid"] = selected;
             resource.Attributes["defaultversionsticky"] = sticky;
-            Complete(resource);
+            var group = Require(ServerJson.Key(RegistryPath.ForGroup(path.GroupType!, path.GroupId!)));
+            var preserveUnchangedVersions = !_modelChanged &&
+                ServerJson.Equal(group.Original["constraints"], group.Attributes["constraints"]);
+            if (definition.VersionMode == "modifiedat" && definition.MaxVersions > 0 &&
+                versions.Count > definition.MaxVersions &&
+                definition.Attributes.TryGetValue("isdefault", out var membership) && membership.IfValues.Count != 0)
+            {
+                CompleteModifiedAtRetention(resource, definition, versions, selected, sticky, preserveUnchangedVersions);
+                return;
+            }
+            var validationVersions = new List<ValidationVersion>(versions.Count);
+            foreach (var version in versions)
+            {
+                var preserve = preserveUnchangedVersions && !version.Dirty && !version.IsNew;
+                validationVersions.Add(new(version, Complete(version, preserve)));
+            }
+            CompleteResourceMetadata(resource);
             CheckMatchVersions(versions, definition.Attributes, includeDefaultMembership: false);
             _validationResources.Add(new(resource, ServerJson.Own(resource.Attributes, _engine.Limits.Json),
-                versions.Select(version => new ValidationVersion(version, ServerJson.Own(version.Attributes, _engine.Limits.Json))).ToList()));
-            while (definition.MaxVersions > 0 && versions.Count > definition.MaxVersions)
-            {
-                var ordered = OldestFirst(versions, definition);
-                var oldest = definition.MaxVersions == BigInteger.One
-                    ? ordered[0] : ordered.First(version => Id(version) != selected);
-                DeleteEntity(oldest, new JsonObject());
-                versions.Remove(oldest);
-                RebuildAncestry(versions, definition);
-                if (Id(oldest) == selected)
-                {
-                    selected = Id(Newest(versions, definition));
-                    resource.Attributes["defaultversionid"] = selected;
-                }
-            }
-
+                validationVersions));
+            resource.Attributes["defaultversionid"] = PruneVersions(versions, definition, selected);
             if (!sticky)
             {
                 var newest = Id(Newest(versions, definition));
@@ -114,6 +349,59 @@ public sealed partial class RegistryEngine
                     resource.Attributes["defaultversionid"] = newest;
                 }
             }
+        }
+
+        private string PruneVersions(List<Entity> versions, RegistryResourceDefinition definition, string selected)
+        {
+            while (definition.MaxVersions > 0 && versions.Count > definition.MaxVersions)
+            {
+                var ordered = OldestFirst(versions, definition);
+                var oldest = ordered[0];
+                if (definition.MaxVersions != BigInteger.One && Id(oldest) == selected)
+                {
+                    foreach (var version in versions)
+                    {
+                        Work();
+                    }
+                    oldest = OldestFirst(versions, definition, selected)[0];
+                }
+                DeleteEntity(oldest, new JsonObject());
+                versions.Remove(oldest);
+                RebuildAncestry(versions, definition);
+                if (Id(oldest) == selected)
+                {
+                    selected = Id(Newest(versions, definition));
+                }
+            }
+            return selected;
+        }
+
+        private void CompleteModifiedAtRetention(Entity resource, RegistryResourceDefinition definition,
+            List<Entity> versions, string selected, bool sticky, bool preserveUnchangedVersions)
+        {
+            var originalVersions = versions.ToArray();
+            // Compatibility checks still need the original ancestry and the pruned candidates.
+            var previousAncestors = definition.ValidateCompatibility
+                ? originalVersions.ToDictionary(Id, version => version.Attributes["ancestorid"]?.DeepClone(), StringComparer.Ordinal)
+                : null;
+            selected = PruneVersions(versions, definition, selected);
+            resource.Attributes["defaultversionid"] = sticky ? selected : Id(Newest(versions, definition));
+            var validationVersions = new List<ValidationVersion>(originalVersions.Length);
+            foreach (var version in originalVersions)
+            {
+                var metadata = Complete(version, preserveUnchangedVersions && !version.Dirty && !version.IsNew);
+                if (previousAncestors?[Id(version)] is { } ancestor)
+                {
+                    var validationMetadata = ServerJson.Object(metadata);
+                    validationMetadata["ancestorid"] = ancestor;
+                    metadata = ServerJson.Own(validationMetadata, _engine.Limits.Json);
+                }
+                validationVersions.Add(new(version, metadata));
+            }
+            CompleteResourceMetadata(resource);
+            CheckMatchVersions(originalVersions, definition.Attributes, includeDefaultMembership: false);
+            _validationResources.Add(new(resource, ServerJson.Own(resource.Attributes, _engine.Limits.Json),
+                validationVersions));
         }
 
         private void ReconcileValidatedOrdering()
@@ -139,8 +427,26 @@ public sealed partial class RegistryEngine
                     }
                 }
 
-                Complete(resource);
+                CompleteResourceMetadata(resource);
+                foreach (var version in versions)
+                {
+                    Complete(version, preserveAttributes: !version.Dirty);
+                }
                 CheckMatchVersions(versions, definition.Attributes);
+            }
+        }
+
+        private void CompleteResourceMetadata(Entity resource)
+        {
+            try
+            {
+                Complete(resource);
+            }
+            catch (RegistryException exception) when (_modelChanged && !resource.IsNew &&
+                exception.Diagnostic.Code is "unknown_attribute" or "invalid_attribute" or "required_attribute_missing")
+            {
+                throw new RegistryException(new("model_compliance_error", "/model",
+                    "Existing Resource metadata does not comply with the proposed model."), exception);
             }
         }
 
@@ -269,12 +575,15 @@ public sealed partial class RegistryEngine
             return leaves[^1];
         }
 
-        private static List<Entity> OldestFirst(IReadOnlyList<Entity> versions, RegistryResourceDefinition definition)
+        private static List<Entity> OldestFirst(IReadOnlyList<Entity> versions, RegistryResourceDefinition definition,
+            string? excludedVersionId = null)
         {
-            var ordered = versions.ToList();
+            var ordered = versions.Where(version => Id(version) != excludedVersionId).ToList();
             if (definition.VersionMode == "manual")
             {
-                var roots = ordered.Where(version => Id(version) == ServerJson.Text(version.Attributes, "ancestorid")).ToList();
+                var roots = ordered.Where(version =>
+                    Id(version) == ServerJson.Text(version.Attributes, "ancestorid") ||
+                    excludedVersionId is not null && ServerJson.Text(version.Attributes, "ancestorid") == excludedVersionId).ToList();
                 if (roots.Count == 0)
                 {
                     throw ServerErrors.With("ancestor_circular_reference", ResourceKey(RegistryPath.Parse(versions[0].Key)),
@@ -288,7 +597,11 @@ public sealed partial class RegistryEngine
 
             if (definition.VersionMode == "semver")
             {
-                var parsed = ordered.ToDictionary(Id, version => SemanticVersion.Parse(Id(version), version.Key), StringComparer.Ordinal);
+                var parsed = ordered.ToDictionary(Id, version =>
+                    SemanticVersion.TryParse(Id(version), out var value) ? value :
+                    throw ServerErrors.With("invalid_attribute", version.Key,
+                        "The Version identifier is not a Semantic Version 2.0.0 value.", ("name", "versionid")),
+                    StringComparer.Ordinal);
                 ordered.Sort((left, right) =>
                 {
                     var comparison = parsed[Id(left)].CompareTo(parsed[Id(right)]);
@@ -320,6 +633,31 @@ public sealed partial class RegistryEngine
                 return;
             }
 
+            var versionPath = RegistryPath.Parse(versions[0].Key);
+            var resourceDefinition = ResourceDefinition(versionPath);
+            var groupDefinition = _model.Groups[versionPath.GroupType!];
+            if (RegistryMetadataValidator.IsApiResource(groupDefinition, resourceDefinition))
+            {
+                var firstFormat = versions[0].Attributes["format"];
+                for (var index = 1; index < versions.Count; index++)
+                {
+                    Work();
+                    if (RegistryMetadataValidator.ApiVersionFormatsEqual(firstFormat, versions[index].Attributes["format"]))
+                    {
+                        continue;
+                    }
+
+                    if (_modelChanged)
+                    {
+                        throw ServerErrors.Create("model_compliance_error", "/model",
+                            "Existing API Versions do not use one case-insensitively equal format identifier.");
+                    }
+
+                    throw ServerErrors.With("mismatched_version_attribute", ResourceKey(RegistryPath.Parse(versions[0].Key)),
+                        "API Versions must use the same format identifier, compared case-insensitively.", ("name", "format"));
+                }
+            }
+
             var defaultId = ServerJson.Text(Require(ResourceKey(RegistryPath.Parse(versions[0].Key))).Attributes, "defaultversionid");
             CheckObject(versions.Select(static version => version.Attributes).ToList(), definitions, "");
             void CheckObject(List<JsonObject> values, IReadOnlyDictionary<string, RegistryAttributeDefinition> shape, string pointer)
@@ -337,7 +675,9 @@ public sealed partial class RegistryEngine
                             // Default membership is derived after final ordering/retention, not stored in the Version record.
                             var equal = defaultMembership
                                 ? (Id(versions[0]) == defaultId) == (Id(versions[index]) == defaultId)
-                                : ServerJson.Equal(first, values[index][definition.Name]);
+                                : RegistryMetadataValidator.MatchVersionsEqual(resourceDefinition,
+                                    pointer.Length == 0 ? [definition.Name] : [.. pointer.Split('/'), definition.Name],
+                                    definition.Type, first, values[index][definition.Name]);
                             if (!equal)
                             {
                                 if (_modelChanged)

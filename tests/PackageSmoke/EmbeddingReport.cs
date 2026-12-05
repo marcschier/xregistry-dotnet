@@ -33,6 +33,7 @@ internal sealed class EmbeddingReport(string runtimeIdentifier)
     internal Dictionary<string, long> RuntimeEvidence { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> RuntimeFacts { get; } = new(StringComparer.Ordinal);
     internal List<string> NativeModules { get; } = [];
+    internal List<(string Name, string Sha256)> SqliteModules { get; } = [];
     internal List<(string Name, string Outcome)> Cases { get; } = [];
     private readonly List<(string Name, string Hash, string[] References)> _assemblies = [];
 
@@ -57,9 +58,22 @@ internal sealed class EmbeddingReport(string runtimeIdentifier)
     internal void InspectAssemblies(string manifestPath)
     {
         using var document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
+        Program.Require(document.RootElement.GetProperty("schemaVersion").GetInt32() == 2,
+            "portable package inventory schema");
+        Program.Require(document.RootElement.GetProperty("framework").GetString() == Framework &&
+            document.RootElement.GetProperty("runtimeIdentifier").GetString() == runtimeIdentifier,
+            "package inventory framework and RID");
+        var packageCount = document.RootElement.GetProperty("packages").GetArrayLength();
+        var directory = Path.GetDirectoryName(Path.GetFullPath(manifestPath)) ??
+            throw new InvalidOperationException("The package inventory has no parent directory.");
         foreach (var asset in document.RootElement.GetProperty("assemblies").EnumerateArray())
         {
-            using var stream = File.OpenRead(asset.GetProperty("path").GetString()!);
+            var path = asset.GetProperty("path").GetString() ??
+                throw new InvalidOperationException("A package asset path is missing.");
+            Program.Require(!Path.IsPathRooted(path) && !path.Contains('\\') && !path.Contains(':') &&
+                path.Split('/').All(static part => part.Length != 0 && part is not ("." or "..")),
+                "portable package asset path");
+            using var stream = File.OpenRead(Path.Combine(directory, path));
             var hash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
             Program.Require(hash == asset.GetProperty("sha256").GetString(), "package assembly hash");
             stream.Position = 0;
@@ -72,7 +86,7 @@ internal sealed class EmbeddingReport(string runtimeIdentifier)
             _assemblies.Add((name, hash, references));
         }
 
-        Program.Require(_assemblies.Count >= 11, "all eleven package runtime assemblies");
+        Program.Require(packageCount > 0 && _assemblies.Count >= packageCount, "all package runtime assemblies");
     }
 
     private static bool Forbidden(string name) => name.StartsWith("Opc.Ua", StringComparison.OrdinalIgnoreCase) ||
@@ -85,12 +99,14 @@ internal sealed class EmbeddingReport(string runtimeIdentifier)
         using var stream = File.Create(path);
         using var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true });
         writer.WriteStartObject();
-        writer.WriteNumber("schemaVersion", 1);
+        writer.WriteNumber("schemaVersion", 2);
         writer.WriteString("scope", "development-package-embedding");
         writer.WriteBoolean("releaseQualified", false);
         writer.WriteString("outcome", Outcome);
         writer.WriteString("framework", Framework);
         writer.WriteString("runtimeIdentifier", runtimeIdentifier);
+        writer.WriteNumber("runtimeMajor", Environment.Version.Major);
+        writer.WriteString("os", OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsLinux() ? "linux" : "other");
         writer.WriteString("processArchitecture", RuntimeInformation.ProcessArchitecture.ToString());
         writer.WriteString("osArchitecture", RuntimeInformation.OSArchitecture.ToString());
         writer.WriteBoolean("dynamicCodeSupported", DynamicCodeSupported);
@@ -111,6 +127,15 @@ internal sealed class EmbeddingReport(string runtimeIdentifier)
         writer.WriteEndObject();
         writer.WriteStartArray("nativeModules");
         foreach (var module in NativeModules) { writer.WriteStringValue(module); }
+        writer.WriteEndArray();
+        writer.WriteStartArray("sqliteModules");
+        foreach (var module in SqliteModules)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", module.Name);
+            writer.WriteString("sha256", module.Sha256);
+            writer.WriteEndObject();
+        }
         writer.WriteEndArray();
         writer.WriteStartArray("cases");
         foreach (var result in Cases)

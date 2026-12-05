@@ -24,7 +24,47 @@ public sealed partial class LocalFileStore
         ArgumentNullException.ThrowIfNull(mutations);
         ArgumentOutOfRangeException.ThrowIfNegative(expectedGeneration);
         ArgumentOutOfRangeException.ThrowIfEqual(expectedGeneration, long.MaxValue);
-        using var operation = EnterOperation(cancellationToken);
+        var operation = EnterOperation(cancellationToken);
+        StorageCandidate? candidate = null;
+        Exception? failure = null;
+        try
+        {
+            candidate = await PrepareCoreAsync(expectedGeneration, mutations, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            failure = error;
+        }
+        try
+        {
+            operation.Dispose();
+        }
+        catch (Exception error)
+        {
+            RecordCleanupFailure(ref failure, error, "Storage.OperationDisposeFailure");
+        }
+        if (failure is { } primaryFailure)
+        {
+            if (candidate is not null)
+            {
+                try
+                {
+                    candidate.Dispose();
+                }
+                catch (Exception error)
+                {
+                    primaryFailure.Data["Storage.CandidateDisposeFailure"] = error;
+                }
+            }
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(primaryFailure).Throw();
+        }
+
+        return candidate ?? throw new InvalidOperationException("Preparation did not produce a storage candidate.");
+    }
+
+    private async ValueTask<StorageCandidate> PrepareCoreAsync(long expectedGeneration,
+        IReadOnlyList<StorageMutation> mutations, CancellationToken cancellationToken)
+    {
         RequireGeneration(expectedGeneration);
         if (_candidates.Count >= _limits.MaxPreparedCandidates)
         {
@@ -77,6 +117,7 @@ public sealed partial class LocalFileStore
 
         ValidateProjectedState(prepared);
         var retained = false;
+        Exception? failure = null;
         try
         {
             for (var index = 0; index < mutations.Count; index++)
@@ -99,11 +140,16 @@ public sealed partial class LocalFileStore
                 return candidate;
             }
         }
+        catch (Exception error)
+        {
+            failure = error;
+            throw;
+        }
         finally
         {
             if (!retained)
             {
-                DeleteStaged(prepared);
+                CleanupAfterOperation(() => DeleteStaged(prepared), failure, false, "Storage.StagingCleanupFailure");
             }
         }
     }
@@ -115,73 +161,151 @@ public sealed partial class LocalFileStore
     public long Commit(StorageCandidate candidate, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(candidate);
-        using var operation = EnterOperation(cancellationToken);
-        if (!ReferenceEquals(candidate.Owner, this))
-        {
-            throw new ArgumentException("A candidate belongs to its preparing store instance.", nameof(candidate));
-        }
-
-        ObjectDisposedException.ThrowIf(candidate.IsDisposed, candidate);
-        if (candidate.IsConsumed || !_candidates.Contains(candidate))
-        {
-            throw new InvalidOperationException("The candidate has already been consumed.");
-        }
-
-        using var transaction = _database.BeginTransaction(deferred: false);
-        RequireGeneration(candidate.ExpectedGeneration, transaction);
-        ValidateProjectedState(candidate.Mutations, transaction);
-        cancellationToken.ThrowIfCancellationRequested();
-        candidate.IsConsumed = true;
-        var commitAttempted = false;
+        var operation = EnterOperation(cancellationToken);
+        Exception? operationFailure = null;
+        var committed = false;
         try
         {
-            PublishDocuments(candidate.Mutations, transaction, cancellationToken);
-            foreach (var mutation in candidate.Mutations)
+            if (!ReferenceEquals(candidate.Owner, this))
             {
+                throw new ArgumentException("A candidate belongs to its preparing store instance.", nameof(candidate));
+            }
+
+            ObjectDisposedException.ThrowIf(candidate.IsDisposed, candidate);
+            if (candidate.IsConsumed || !_candidates.Contains(candidate))
+            {
+                throw new InvalidOperationException("The candidate has already been consumed.");
+            }
+
+            var nextGeneration = checked(candidate.ExpectedGeneration + 1);
+            var transaction = _database.BeginTransaction(deferred: false);
+            Exception? transactionFailure = null;
+            try
+            {
+                RequireGeneration(candidate.ExpectedGeneration, transaction);
+                ValidateProjectedState(candidate.Mutations, transaction);
                 cancellationToken.ThrowIfCancellationRequested();
-                using var command = _database.CreateCommand();
-                command.Transaction = transaction;
-                command.Parameters.AddWithValue("$key", mutation.Key);
-                if (mutation.IsDelete)
+                candidate.IsConsumed = true;
+                var commitAttempted = false;
+                Exception? candidateFailure = null;
+                try
                 {
-                    command.CommandText = "DELETE FROM records WHERE key = $key;";
-                }
-                else
-                {
-                    command.CommandText = "INSERT INTO records(key, metadata, document_digest) VALUES ($key, $metadata, $document) ON CONFLICT(key) DO UPDATE SET metadata = excluded.metadata, document_digest = excluded.document_digest;";
-                    command.Parameters.Add("$metadata", SqliteType.Blob).Value = mutation.Metadata!;
-                    command.Parameters.AddWithValue("$document", (object?)mutation.Document?.Sha256 ?? DBNull.Value);
-                }
+                    PublishDocuments(candidate.Mutations, transaction, cancellationToken);
+                    foreach (var mutation in candidate.Mutations)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        using var command = _database.CreateCommand();
+                        command.Transaction = transaction;
+                        command.Parameters.AddWithValue("$key", mutation.Key);
+                        if (mutation.IsDelete)
+                        {
+                            command.CommandText = "DELETE FROM records WHERE key = $key;";
+                        }
+                        else
+                        {
+                            command.CommandText = "INSERT INTO records(key, metadata, document_digest) VALUES ($key, $metadata, $document) ON CONFLICT(key) DO UPDATE SET metadata = excluded.metadata, document_digest = excluded.document_digest;";
+                            command.Parameters.Add("$metadata", SqliteType.Blob).Value = mutation.Metadata!;
+                            command.Parameters.AddWithValue("$document", (object?)mutation.Document?.Sha256 ?? DBNull.Value);
+                        }
 
-                command.ExecuteNonQuery();
+                        command.ExecuteNonQuery();
+                    }
+
+                    StoreDatabase.Execute(_database, "DELETE FROM blobs WHERE digest NOT IN (SELECT document_digest FROM records WHERE document_digest IS NOT NULL);", transaction);
+                    using (var command = _database.CreateCommand())
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = "UPDATE store_state SET generation = generation + 1 WHERE singleton = 1 AND generation = $expected;";
+                        command.Parameters.AddWithValue("$expected", candidate.ExpectedGeneration);
+                        if (command.ExecuteNonQuery() != 1)
+                        {
+                            throw new StorageException(StorageFailure.GenerationMismatch, "The storage generation changed before publication.");
+                        }
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    commitAttempted = true;
+                    transaction.Commit();
+                    StoreDatabase.Checkpoint(_database);
+                    committed = true;
+                    return nextGeneration;
+                }
+                catch (Exception error) when (commitAttempted)
+                {
+                    _faulted = true;
+                    var unknown = new StorageException(StorageFailure.CommitOutcomeUnknown,
+                        "Commit acknowledgement failed. Do not retry automatically; dispose and reopen to inspect the persisted generation.", error);
+                    candidateFailure = unknown;
+                    throw unknown;
+                }
+                catch (Exception error)
+                {
+                    candidateFailure = error;
+                    throw;
+                }
+                finally
+                {
+                    CleanupAfterOperation(() => RemoveCandidate(candidate), candidateFailure, committed,
+                        "Storage.CandidateCleanupFailure");
+                }
             }
-
-            StoreDatabase.Execute(_database, "DELETE FROM blobs WHERE digest NOT IN (SELECT document_digest FROM records WHERE document_digest IS NOT NULL);", transaction);
-            using (var command = _database.CreateCommand())
+            catch (Exception error)
             {
-                command.Transaction = transaction;
-                command.CommandText = "UPDATE store_state SET generation = generation + 1 WHERE singleton = 1 AND generation = $expected;";
-                command.Parameters.AddWithValue("$expected", candidate.ExpectedGeneration);
-                if (command.ExecuteNonQuery() != 1)
-                {
-                    throw new StorageException(StorageFailure.GenerationMismatch, "The storage generation changed before publication.");
-                }
+                transactionFailure = error;
+                throw;
             }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            commitAttempted = true;
-            transaction.Commit();
-            StoreDatabase.Checkpoint(_database);
-            return checked(candidate.ExpectedGeneration + 1);
+            finally
+            {
+                CleanupAfterOperation(transaction.Dispose, transactionFailure, committed,
+                    "Storage.TransactionDisposeFailure");
+            }
         }
-        catch (Exception error) when (commitAttempted && error is SqliteException or IOException)
+        catch (Exception error)
         {
-            _faulted = true;
-            throw new StorageException(StorageFailure.CommitOutcomeUnknown, "Commit acknowledgement failed. Do not retry automatically; dispose and reopen to inspect the persisted generation.", error);
+            operationFailure = error;
+            throw;
         }
         finally
         {
-            RemoveCandidate(candidate);
+            CleanupAfterOperation(operation.Dispose, operationFailure, committed, "Storage.OperationDisposeFailure");
+        }
+    }
+
+    private static void CleanupAfterOperation(Action cleanup, Exception? failure, bool committed, string key)
+    {
+        try
+        {
+            cleanup();
+        }
+        catch (Exception cleanupFailure)
+        {
+            if (failure is not null)
+            {
+                failure.Data[key] = cleanupFailure;
+            }
+            else if (committed)
+            {
+                var committedFailure = new StorageException(StorageFailure.CommitCleanupFailed,
+                    "The storage commit completed, but releasing an associated resource failed.", cleanupFailure);
+                committedFailure.Data[key] = cleanupFailure;
+                throw committedFailure;
+            }
+            else
+            {
+                throw;
+            }
+        }
+    }
+
+    private static void RecordCleanupFailure(ref Exception? failure, Exception cleanupFailure, string key)
+    {
+        if (failure is null)
+        {
+            failure = cleanupFailure;
+        }
+        else
+        {
+            failure.Data[key] = cleanupFailure;
         }
     }
 
@@ -456,16 +580,19 @@ public sealed partial class LocalFileStore
 
     private void RemoveCandidate(StorageCandidate candidate)
     {
-        if (_candidates.Remove(candidate))
+        if (_candidates.Contains(candidate))
         {
             DeleteStaged(candidate.Mutations);
-            _preparedMetadataBytes -= candidate.MetadataBytes;
+            if (_candidates.Remove(candidate))
+            {
+                _preparedMetadataBytes -= candidate.MetadataBytes;
+            }
         }
     }
 
     private void RemoveDisposedCandidates()
     {
-        foreach (var candidate in _candidates.Where(candidate => _disposed || candidate.IsDisposed).ToArray())
+        foreach (var candidate in _candidates.Where(candidate => _disposed || candidate.IsDisposed || candidate.IsConsumed).ToArray())
         {
             RemoveCandidate(candidate);
         }

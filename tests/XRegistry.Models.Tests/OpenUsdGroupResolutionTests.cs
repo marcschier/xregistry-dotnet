@@ -96,7 +96,8 @@ public class OpenUsdGroupResolutionTests
             allowances.Add(allowance);
             return ValueTask.FromResult<ReadOnlyMemory<byte>?>(id == "a.b" ? first : second);
         }
-        var result = await OpenUsdGroupResolution.ResolveAsync("a.b", OpenUsdGroupKind.SchemaPlugin, Read, new(3, total));
+        var result = await OpenUsdGroupResolution.ResolveAsync("a.b", OpenUsdGroupKind.SchemaPlugin, Read,
+            new(3, total, maxMetadataNodes: 6));
         await Assert.That(allowances.Count).IsEqualTo(2);
         await Assert.That(allowances[0]).IsEqualTo(total);
         await Assert.That(allowances[1]).IsEqualTo(second.Length);
@@ -106,6 +107,9 @@ public class OpenUsdGroupResolutionTests
             Read, new(2, total))).Throws<InvalidDataException>();
         await Assert.That(async () => await OpenUsdGroupResolution.ResolveAsync("a.b", OpenUsdGroupKind.SchemaPlugin,
             Read, new(3, total, 1))).Throws<InvalidDataException>();
+        var nodeError = await Assert.That(async () => await OpenUsdGroupResolution.ResolveAsync("a.b", OpenUsdGroupKind.SchemaPlugin,
+            Read, new(3, total, maxMetadataNodes: 5))).Throws<RegistryException>();
+        await Assert.That(nodeError!.Diagnostic.Code).IsEqualTo("node_limit");
         Array.Fill(second, (byte)'!');
         await Assert.That(result.Metadata.RootElement.GetProperty("name").GetString()).IsEqualTo("a.b");
     }

@@ -5,6 +5,7 @@ using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using XRegistry.Http;
 
 namespace XRegistry.Client;
 
@@ -20,9 +21,10 @@ public sealed partial class XRegistryHttpResponse : IDisposable
     private long _bodyBytesRead;
 
     internal XRegistryHttpResponse(
-        HttpResponseMessage response, CancellationTokenSource deadline, XRegistryHttpClientOptions options)
+        HttpResponseMessage response, Uri requestUri, CancellationTokenSource deadline, XRegistryHttpClientOptions options)
     {
         _response = response;
+        RequestUri = requestUri;
         _deadline = deadline;
         _options = options;
         // Typed header access can normalize away empty entries and excess whitespace.
@@ -30,14 +32,61 @@ public sealed partial class XRegistryHttpResponse : IDisposable
             encodings.ToArray() : [];
     }
 
+    internal Uri RequestUri { get; }
+
     /// <summary>Gets the unchanged upstream HTTP status, including Registry rejections and redirects.</summary>
     public HttpStatusCode StatusCode => _response.StatusCode;
 
     /// <summary>Gets the response headers, including links, locations, and correlation identifiers.</summary>
     public HttpResponseHeaders Headers => _response.Headers;
 
+    /// <summary>Gets the opaque Registry transaction ID, or null when the response did not supply one.</summary>
+    /// <exception cref="InvalidDataException">The response supplies an empty, invalid, or repeated transaction ID field.</exception>
+    public string? TransactionId
+    {
+        get
+        {
+            if (!Headers.NonValidated.TryGetValues("xRegistry-txid", out var fields)) { return null; }
+            if (fields.Count != 1)
+            {
+                throw new InvalidDataException("A response must not repeat the xRegistry-txid field.");
+            }
+            var value = fields.First().Trim(' ', '\t');
+            if (value.Length == 0 || value.Any(static c => c is < ' ' and not '\t' or '\u007f'))
+            {
+                throw new InvalidDataException("The response xRegistry-txid field is empty or invalid.");
+            }
+            return value;
+        }
+    }
+
     /// <summary>Gets the unchanged content headers.</summary>
     public HttpContentHeaders ContentHeaders => _response.Content.Headers;
+
+    internal bool TryReadContentMediaType(out string? mediaType)
+    {
+        var valid = TryReadContentType(out var contentType);
+        mediaType = contentType?.MediaType;
+        return valid;
+    }
+
+    internal bool TryReadContentType(out MediaTypeHeaderValue? contentType)
+    {
+        contentType = null;
+        if (!ContentHeaders.NonValidated.TryGetValues("Content-Type", out var fields)) { return true; }
+        return fields.Count == 1 && RegistryHeaderMetadata.TryParseConcreteMediaType(fields.First(), out contentType);
+    }
+
+    internal DateTimeOffset? ReadExpiresAt() =>
+        ContentHeaders.NonValidated.TryGetValues("Expires", out var fields)
+            ? (fields.Count == 1 ? ContentHeaders.Expires : null) ?? DateTimeOffset.MinValue
+            : null;
+
+    internal EntityTagHeaderValue? ReadStrongEntityTag() =>
+        Headers.NonValidated.TryGetValues("ETag", out var tags) && tags.Count == 1 &&
+        EntityTagHeaderValue.TryParse(tags.First(), out var actual) && !actual.IsWeak && actual.Tag != "*" ? actual : null;
+
+    internal bool ConfirmsStrongEntityTag(EntityTagHeaderValue expected) => ReadStrongEntityTag()?.Tag == expected.Tag;
 
     /// <summary>Gets the number of decoded body bytes successfully copied to the consumer.</summary>
     public long BodyBytesRead => Interlocked.Read(ref _bodyBytesRead);
@@ -65,6 +114,10 @@ public sealed partial class XRegistryHttpResponse : IDisposable
     /// <returns>A task completing when the bounded body has been consumed.</returns>
     /// <remarks>A failure can leave partial bytes in the destination; stage file downloads before publication.</remarks>
     public ValueTask CopyDocumentToAsync(Stream destination, CancellationToken cancellationToken = default)
+        => CopyDocumentToAsync(destination, null, cancellationToken);
+
+    internal ValueTask CopyDocumentToAsync(Stream destination, Action<CancellationToken>? checkReadPolicy,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(destination);
         if (!destination.CanWrite)
@@ -72,7 +125,7 @@ public sealed partial class XRegistryHttpResponse : IDisposable
             throw new ArgumentException("A writable destination is required.", nameof(destination));
         }
 
-        return CopyBodyAsync(destination, _options.MaxDocumentBytes, cancellationToken);
+        return CopyBodyAsync(destination, _options.MaxDocumentBytes, cancellationToken, checkReadPolicy);
     }
 
     /// <inheritdoc />
@@ -94,7 +147,8 @@ public sealed partial class XRegistryHttpResponse : IDisposable
         }
     }
 
-    private async ValueTask CopyBodyAsync(Stream destination, long limit, CancellationToken cancellationToken)
+    private async ValueTask CopyBodyAsync(Stream destination, long limit, CancellationToken cancellationToken,
+        Action<CancellationToken>? checkReadPolicy = null)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (Interlocked.Exchange(ref _consumed, 1) != 0)
@@ -111,6 +165,7 @@ public sealed partial class XRegistryHttpResponse : IDisposable
         }
 
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _deadline.Token);
+        checkReadPolicy?.Invoke(cancellation.Token);
         using var stream = await _response.Content.ReadAsStreamAsync(cancellation.Token).ConfigureAwait(false);
         using var reader = RegistryHttpContentDecoding.CreateReader(stream, codings, limit, _options);
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
@@ -119,7 +174,9 @@ public sealed partial class XRegistryHttpResponse : IDisposable
             long total = 0;
             while (true)
             {
-                var count = await reader.ReadAsync(buffer, 0, buffer.Length, cancellation.Token).ConfigureAwait(false);
+                checkReadPolicy?.Invoke(cancellation.Token);
+                var count = await reader.ReadAsync(buffer, 0, 64 * 1024, cancellation.Token).ConfigureAwait(false);
+                checkReadPolicy?.Invoke(cancellation.Token);
                 if (count == 0)
                 {
                     break;

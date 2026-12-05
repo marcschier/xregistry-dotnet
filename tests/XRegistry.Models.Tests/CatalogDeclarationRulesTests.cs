@@ -10,11 +10,34 @@ namespace XRegistry.Models.Tests;
 public class CatalogDeclarationRulesTests
 {
     [Test]
-    [Arguments("""{"federationprofiles":[{"endpoint":"urn:example:catalog"}]}""", "/federationprofiles/0/name", "invalid_attribute")]
-    [Arguments("""{"federationprofiles":[{"name":"future"}]}""", "/federationprofiles/0/endpoint", "invalid_attribute")]
-    [Arguments("""{"federationprofiles":[{"name":"future","endpoint":"urn:example:catalog","extra":true}]}""", "/federationprofiles/0/extra", "unknown_attribute")]
+    [Arguments("http", "reference", false)]
+    [Arguments("git", "revision", true)]
+    [Arguments("git", "path", true)]
+    [Arguments("git", "Revision", false)]
+    [Arguments("git", "unexpected", false)]
+    [Arguments("oci", "reference", true)]
+    [Arguments("oci", "path", false)]
+    [Arguments("file", "layout", true)]
+    [Arguments("file", "reference", true)]
+    [Arguments("file", "revision", false)]
+    [Arguments("opcua", "registryroot", true)]
+    [Arguments("opcua", "applicationuri", true)]
+    [Arguments("opcua", "transportprofileuri", true)]
+    [Arguments("opcua", "unexpected", false)]
+    [Arguments("vendor", "unexpected", true)]
+    [Arguments("HTTP", "unexpected", true)]
+    public async Task SelectedBindingParameterVocabularyIsSharedWithoutInterpretingExtensionNames(
+        string binding, string parameter, bool expected)
+    {
+        await Assert.That(CatalogBindingSyntax.IsParameterSupported(binding, parameter)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("""{"federationprofiles":[{"endpoint":"urn:example:catalog"}]}""", "/federationprofiles/0/binding", "invalid_attribute")]
+    [Arguments("""{"federationprofiles":[{"binding":"future"}]}""", "/federationprofiles/0/endpoint", "invalid_attribute")]
+    [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"urn:example:catalog","extra":true}]}""", "/federationprofiles/0/extra", "unknown_attribute")]
     [Arguments("""{"relationships":[{"type":"future","target":"/categories/a/registries/b","extra":true}]}""", "/relationships/0/extra", "unknown_attribute")]
-    [Arguments("""{"federationprofiles":[{"name":"future","endpoint":"urn:example:catalog","parameters":{"Bad":1}}]}""", "/federationprofiles/0/parameters/Bad", "invalid_attribute")]
+    [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"urn:example:catalog","parameters":{"Bad":1}}]}""", "/federationprofiles/0/parameters/Bad", "invalid_attribute")]
     [Arguments("""{"relationships":[{"type":"future","target":"/categories/a/registries/b","labels":{"Bad":""}}]}""", "/relationships/0/labels/Bad", "invalid_attribute")]
     [Arguments("""{"relationships":[{"type":"future","target":"/categories/a/registries/b$details"}]}""", "/relationships/0/target", "invalid_attribute")]
     public async Task CommonFieldsHaveExactCoreDiagnostics(string json, string path, string code)
@@ -32,7 +55,7 @@ public class CatalogDeclarationRulesTests
     public async Task CatalogPriorityRequiresAnUnsignedIntegerValue(string priority)
     {
         await Error(() => RegistryDomainRules.ValidateCatalogMetadata(RegistryJson.Parse($$"""
-            {"federationprofiles":[{"name":"future","endpoint":"urn:example:catalog","priority":{{priority}}}]}
+            {"federationprofiles":[{"binding":"future","endpoint":"urn:example:catalog","priority":{{priority}}}]}
             """).RootElement), "/federationprofiles/0/priority");
     }
 
@@ -40,11 +63,22 @@ public class CatalogDeclarationRulesTests
     public async Task PublicationAndConsumerValidationHaveDistinctBindingObligations()
     {
         var metadata = RegistryJson.Parse("""
-            {"federationprofiles":[{"name":"git","endpoint":"https://git.example/repo","parameters":{"future":true}}]}
+            {"federationprofiles":[{"binding":"git","endpoint":"https://git.example/repo","parameters":{"future":true}}]}
             """).RootElement;
         await Assert.That(() => RegistryDomainRules.ValidateCatalogDescription(metadata)).ThrowsNothing();
         await Error(() => RegistryDomainRules.ValidateCatalogMetadata(metadata), "/federationprofiles/0/parameters/revision");
         await Error(() => RegistryDomainRules.ValidateCatalogAdvertisement(metadata.GetProperty("federationprofiles")[0]), "/parameters/revision");
+    }
+
+    [Test]
+    [Arguments("oci", "oci://registry.example/team/repo", "{}", "/parameters/reference")]
+    [Arguments("file", "file:///catalog", "{}", "/parameters/layout")]
+    [Arguments("file", "file:///catalog", """{"layout":"oci-layout"}""", "/parameters/reference")]
+    public async Task SnapshotAdvertisementsRequireExplicitSelectionParameters(
+        string binding, string endpoint, string parameters, string path)
+    {
+        await Error(() => RegistryDomainRules.ValidateCatalogAdvertisement(
+            Advertisement(binding, endpoint, parameters)), path);
     }
 
     [Test]
@@ -84,6 +118,88 @@ public class CatalogDeclarationRulesTests
     {
         var advertisement = Advertisement(name, endpoint, """{"reference":"stable","layout":"document-tree","revision":"refs/heads/main"}""");
         await Error(() => RegistryDomainRules.ValidateCatalogAdvertisement(advertisement), "/endpoint");
+    }
+
+    [Test]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"i=85"}""", true, "")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"s=Registry"}""", true, "")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"g=72962B91-FA75-4AE6-8D28-B404DC7DAF63"}""", true, "")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"b=AQID"}""", true, "")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"nsu=urn%3Axregistry;s=Registry"}""", true, "")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"i=85","applicationuri":"urn:example:ua","transportprofileuri":"http://opcfoundation.org/UA-Profile/Transport/uatcp-uasc-uabinary"}""", true, "")]
+    [Arguments("urn:xregistry", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("opc.tcp://ua.example:4840/?mode=fast", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("opc.tcp://ua.example:4840/?", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("opc.tcp://ua.example:4840/#", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"ns=2;s=Registry"}""", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"svr=1;nsu=urn%3Axregistry;s=Registry"}""", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"i=0"}""", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"b=%%%"}""", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"nsu=relative;s=Registry"}""", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", "{}", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"i=85","applicationuri":"relative"}""", false, "/parameters/applicationuri")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"i=85","transportprofileuri":17}""", false, "/parameters/transportprofileuri")]
+    public async Task OpcUaAdvertisementsValidateEndpointRootAndOptionalUris(
+        string endpoint, string parameters, bool valid, string errorPath)
+    {
+        await ValidateOrReject(Advertisement("opcua", endpoint, parameters), valid, errorPath);
+    }
+
+    [Test]
+    [Arguments("s=Registry;ns=2;name=value", true)]
+    [Arguments("nsu=urn:example:registry;s=Registry;name=value", true)]
+    [Arguments("nsu=urn:example:registry%3Bscope;s=Registry", true)]
+    [Arguments("nsu=urn:example:registry;i=0", true)]
+    [Arguments("nsu=urn:example:registry;s=", true)]
+    [Arguments("nsu=urn:example:registry;b=", true)]
+    [Arguments("s=", false)]
+    [Arguments("b=", false)]
+    [Arguments("g=00000000-0000-0000-0000-000000000000", false)]
+    [Arguments("g={72962B91-FA75-4AE6-8D28-B404DC7DAF63}", false)]
+    [Arguments("g=72962B91FA754AE68D28B404DC7DAF63", false)]
+    [Arguments("nsu=http://opcfoundation.org/UA/;i=85", false)]
+    [Arguments("nsu=urn:example:bad%ZZ;s=Registry", false)]
+    [Arguments("s=bad\tidentifier", false)]
+    [Arguments("s=bad\u0085identifier", false)]
+    [Arguments("i=4294967295", true)]
+    [Arguments("i=4294967296", false)]
+    [Arguments("b=AQ==", true)]
+    [Arguments("b=AQI=", true)]
+    [Arguments("b=A QI=", false)]
+    [Arguments("b=A===", false)]
+    [Arguments("b=AQ=I", false)]
+    [Arguments("b=AQI", false)]
+    [Arguments("nsu=urn:example:bad%;s=Registry", false)]
+    [Arguments("nsu=urn:example:bad%1;s=Registry", false)]
+    [Arguments("svr=0;i=85", false)]
+    [Arguments("ns=0;i=85", false)]
+    [Arguments("i=-1", false)]
+    [Arguments("i=+1", false)]
+    public async Task PortableNodeIdSyntaxUsesPart6GrammarAndPart3NullRules(string root, bool valid)
+    {
+        await Assert.That(CatalogBindingSyntax.IsPortableNodeId(root)).IsEqualTo(valid);
+        await ValidateOrReject(Advertisement("opcua", "opc.tcp://ua.example:4840/",
+            new JsonObject { ["registryroot"] = root }.ToJsonString()), valid, "/parameters/registryroot");
+    }
+
+    [Test]
+    [Arguments(4095, true)]
+    [Arguments(4096, true)]
+    [Arguments(4097, false)]
+    public async Task PortableNodeIdIdentifierLimitsApplyToStringAndDecodedOpaqueValues(int length, bool valid)
+    {
+        await Assert.That(CatalogBindingSyntax.IsPortableNodeId("s=" + new string('a', length))).IsEqualTo(valid);
+        await Assert.That(CatalogBindingSyntax.IsPortableNodeId("s=" + string.Concat(Enumerable.Repeat("\U0001F600", length))))
+            .IsEqualTo(valid);
+        await Assert.That(CatalogBindingSyntax.IsPortableNodeId("b=" + Convert.ToBase64String(new byte[length])))
+            .IsEqualTo(valid);
+    }
+
+    [Test]
+    public async Task PortableStringNodeIdsRejectUnpairedSurrogates()
+    {
+        await Assert.That(CatalogBindingSyntax.IsPortableNodeId("s=\ud800")).IsFalse();
+        await Assert.That(CatalogBindingSyntax.IsPortableNodeId("s=\udc00")).IsFalse();
     }
 
     [Test]
@@ -159,6 +275,11 @@ public class CatalogDeclarationRulesTests
     [Arguments("Refs/a", false)]
     [Arguments("refs/heads/a.lock", false)]
     [Arguments("refs/heads/a.LOCK", true)]
+    [Arguments("refs/heads/caf\u00e9", true)]
+    [Arguments("refs/heads/a\u0085b", true)]
+    [Arguments("refs/heads/a\u009fb", true)]
+    [Arguments("refs/heads/a\u00a0b", true)]
+    [Arguments("refs/heads/rocket-\ud83d\ude80", true)]
     [Arguments("HEAD", false)]
     [Arguments("refs/a//b", false)]
     [Arguments("refs/.a", false)]
@@ -169,6 +290,15 @@ public class CatalogDeclarationRulesTests
         await Assert.That(CatalogBindingSyntax.IsGitRevision(revision)).IsEqualTo(valid);
         await ValidateOrReject(Advertisement("git", "https://git.example/repo",
             new JsonObject { ["revision"] = revision }.ToJsonString()), valid, "/parameters/revision");
+    }
+
+    [Test]
+    public async Task GitRefsRejectUnpairedSurrogatesBeforeUtf8Encoding()
+    {
+        foreach (var surrogate in new[] { '\ud800', '\udfff' })
+        {
+            await Assert.That(CatalogBindingSyntax.IsGitRevision("refs/heads/a" + surrogate + "b")).IsFalse();
+        }
     }
 
     [Test]
@@ -239,7 +369,7 @@ public class CatalogDeclarationRulesTests
     private static System.Text.Json.JsonElement Advertisement(string name, string endpoint, string parameters) =>
         RegistryJson.Parse(new JsonObject
         {
-            ["name"] = name,
+            ["binding"] = name,
             ["endpoint"] = endpoint,
             ["parameters"] = JsonNode.Parse(parameters)
         }.ToJsonString()).RootElement;

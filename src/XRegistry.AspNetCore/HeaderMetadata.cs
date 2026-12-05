@@ -9,15 +9,13 @@ namespace XRegistry.AspNetCore;
 
 internal static class HeaderMetadata
 {
-    internal static RegistryJson Decode(IHeaderDictionary headers, RegistryResourceDefinition resource, RegistryLimits limits, string path)
+    internal static IReadOnlyList<KeyValuePair<string, IReadOnlyList<string?>>> Fields(IHeaderDictionary headers, RegistryResourceDefinition resource)
     {
         var contentTypeDiscriminator = resource.Attributes.TryGetValue("contenttype", out var definition) && definition.IfValues.Count != 0;
-        return RegistryHeaderMetadata.Decode(
-            headers.Where(header => header.Key.StartsWith("xRegistry-", StringComparison.OrdinalIgnoreCase) ||
-                    contentTypeDiscriminator && header.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
-                .Select(static header => new KeyValuePair<string, IEnumerable<string?>>(header.Key, header.Value)),
-            resource, RegistryHeaderMetadataDirection.ClientInput,
-            new() { MaxHeaderBytes = limits.MaxHeaderBytes, MaxHeaderCount = limits.MaxHeaderBytes, Json = limits.Json }, path);
+        return headers.Where(header => header.Key.StartsWith("xRegistry-", StringComparison.OrdinalIgnoreCase) ||
+                contentTypeDiscriminator && header.Key.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
+            .Select(static header => new KeyValuePair<string, IReadOnlyList<string?>>(header.Key, header.Value.ToArray()))
+            .ToArray();
     }
 
     internal static void Encode(RegistryResult result, Dictionary<string, string> headers, int maxBytes)

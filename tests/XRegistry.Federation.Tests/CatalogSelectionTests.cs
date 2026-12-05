@@ -19,8 +19,8 @@ public class CatalogSelectionTests
     {
         var description = Parse($$$"""
             {"federationprofiles":[
-              {"name":"file","endpoint":"{{{endpoint}}}","parameters":{"layout":"document-tree"}},
-              {"name":"http","endpoint":"https://fallback.invalid","priority":9}]}
+              {"binding":"file","endpoint":"{{{endpoint}}}","parameters":{"layout":"document-tree"}},
+              {"binding":"http","endpoint":"https://fallback.invalid","priority":9}]}
             """);
         var selected = description.Select(new(["file", "http"]));
         await Assert.That(selected.Name).IsEqualTo("file");
@@ -35,8 +35,8 @@ public class CatalogSelectionTests
             {
               "xregurl": "https://example.test/Registry",
               "federationprofiles": [
-                {"name":"http","endpoint":"https://example.test/Registry","priority":5},
-                {"name":"file","endpoint":"file:///catalog","priority":2,
+                {"binding":"http","endpoint":"https://example.test/Registry","priority":5},
+                {"binding":"file","endpoint":"file:///catalog","priority":2,
                  "parameters":{"layout":"document-tree"}}
               ]
             }
@@ -55,17 +55,26 @@ public class CatalogSelectionTests
     [Test]
     public async Task CatalogDescriptionUsesExplicitOrDefaultVersion()
     {
-        using var json = JsonDocument.Parse(await File.ReadAllBytesAsync(
-            Path.Combine(AppContext.BaseDirectory, "Fixtures", "Catalog", "multi-profile-catalog.json")));
-        var resource = json.RootElement.GetProperty("categories").GetProperty("public")
-            .GetProperty("registries").GetProperty("schemas");
+        using var json = JsonDocument.Parse("""
+            {"registryid":"schemas","meta":{"defaultversionid":"2","labels":{"tier":"resource"}},"versions":{
+              "9":{"versionid":"9","xregurl":"https://other.example/registry","labels":{"tier":"alternate"}},
+              "2":{"versionid":"2","labels":{"tier":"selected"},"federationprofiles":[
+                {"binding":"git","endpoint":"https://git.example/catalog","parameters":{"revision":"refs/heads/main"}},
+                {"binding":"http","endpoint":"https://schemas.example/registry","priority":9}]}}}
+            """);
+        var resource = json.RootElement;
         var current = CatalogDescription.FromResource(resource);
-        var old = CatalogDescription.FromResource(resource, "1");
+        var alternate = CatalogDescription.FromResource(resource, "9");
 
         await Assert.That(current.Data.GetProperty("versionid").GetString()).IsEqualTo("2");
-        await Assert.That(current.Select(new(["http", "git"])).Name).IsEqualTo("git");
-        await Assert.That(old.Data.GetProperty("versionid").GetString()).IsEqualTo("1");
-        await Assert.That(old.Select(new(["http", "oci"])).IsImplicit).IsTrue();
+        await Assert.That(current.Data.GetProperty("labels").GetProperty("tier").GetString()).IsEqualTo("selected");
+        await Assert.That(current.Select(new(["http", "git"])).Endpoint).IsEqualTo("https://git.example/catalog");
+        await Assert.That(current.Select(new(["http"])).Endpoint).IsEqualTo("https://schemas.example/registry");
+        await Assert.That(alternate.Data.GetProperty("versionid").GetString()).IsEqualTo("9");
+        await Assert.That(alternate.Data.GetProperty("labels").GetProperty("tier").GetString()).IsEqualTo("alternate");
+        var selected = alternate.Select(new(["http", "git"]));
+        await Assert.That(selected.IsImplicit).IsTrue();
+        await Assert.That(selected.Endpoint).IsEqualTo("https://other.example/registry");
         await Check.Error(() => CatalogDescription.FromResource(resource, "missing"), FederationErrorCode.NotFound);
     }
 
@@ -74,10 +83,10 @@ public class CatalogSelectionTests
     {
         var description = Parse("""
             {"federationprofiles":[
-              {"name":"http","endpoint":"https://first.test","priority":0},
-              {"name":"git","endpoint":"https://git.test/repo","priority":20,
+              {"binding":"http","endpoint":"https://first.test","priority":0},
+              {"binding":"git","endpoint":"https://git.test/repo","priority":20,
                "parameters":{"revision":"refs/heads/main","path":""}},
-              {"name":"http","endpoint":"https://last.test","priority":30}]}
+              {"binding":"http","endpoint":"https://last.test","priority":30}]}
             """);
         await Assert.That(description.Select(new(["http", "git"], profileName: "git")).OriginalIndex)
             .IsEqualTo(1);
@@ -92,8 +101,8 @@ public class CatalogSelectionTests
     {
         var description = Parse("""
             {"federationprofiles":[
-              {"name":"http","endpoint":"https://same.test","priority":7},
-              {"name":"http","endpoint":"https://same.test","priority":7}]}
+              {"binding":"http","endpoint":"https://same.test","priority":7},
+              {"binding":"http","endpoint":"https://same.test","priority":7}]}
             """);
         var selected = description.Select(new(["http"]));
         await Assert.That(selected.OriginalIndex).IsEqualTo(0);
@@ -109,24 +118,24 @@ public class CatalogSelectionTests
     {
         var input = $$$"""
             {"xregurl":"https://example.test/Registry","federationprofiles":[
-             {"name":"http","endpoint":"{{{endpoint}}}"},
-             {"name":"file","endpoint":"file:///root","parameters":{"layout":"document-tree"}}]}
+             {"binding":"http","endpoint":"{{{endpoint}}}"},
+             {"binding":"file","endpoint":"file:///root","parameters":{"layout":"document-tree"}}]}
             """;
         await Check.Error(() => Parse(input).Select(new(["file"], profileName: "file")),
             FederationErrorCode.InvalidPackage);
     }
 
     [Test]
-    [Arguments("""{"name":"other","endpoint":"/relative"}""")]
-    [Arguments("""{"name":"other","endpoint":"urn:example:x","priority":false}""")]
-    [Arguments("""{"name":"other","endpoint":"urn:example:x","priority":0.5}""")]
-    [Arguments("""{"name":"other","endpoint":"urn:example:x","parameters":[]}""")]
-    [Arguments("""{"name":"other","endpoint":"urn:example:x","parameters":{"Bad":1}}""")]
-    [Arguments("""{"name":"other","endpoint":"urn:example:x","extra":1}""")]
+    [Arguments("""{"binding":"other","endpoint":"/relative"}""")]
+    [Arguments("""{"binding":"other","endpoint":"urn:example:x","priority":false}""")]
+    [Arguments("""{"binding":"other","endpoint":"urn:example:x","priority":0.5}""")]
+    [Arguments("""{"binding":"other","endpoint":"urn:example:x","parameters":[]}""")]
+    [Arguments("""{"binding":"other","endpoint":"urn:example:x","parameters":{"Bad":1}}""")]
+    [Arguments("""{"binding":"other","endpoint":"urn:example:x","extra":1}""")]
     public async Task CommonFieldsAreValidatedBeforeExclusion(string candidate)
     {
         await Check.Error(() => Parse($$"""
-            {"federationprofiles":[{{candidate}},{"name":"http","endpoint":"https://ok.test"}]}
+            {"federationprofiles":[{{candidate}},{"binding":"http","endpoint":"https://ok.test"}]}
             """).Select(new(["http"])), FederationErrorCode.InvalidPackage);
     }
 
@@ -135,8 +144,8 @@ public class CatalogSelectionTests
     {
         var description = Parse("""
             {"federationprofiles":[
-              {"name":"git","endpoint":"https://git.test/repo","parameters":{"future":true}},
-              {"name":"http","endpoint":"https://ok.test","priority":2}]}
+              {"binding":"git","endpoint":"https://git.test/repo","parameters":{"future":true}},
+              {"binding":"http","endpoint":"https://ok.test","priority":2}]}
             """);
         await Assert.That(description.Select(new(["http"])).Endpoint).IsEqualTo("https://ok.test");
         await Check.Error(() => description.Select(new(["git", "http"])),
@@ -144,29 +153,58 @@ public class CatalogSelectionTests
     }
 
     [Test]
-    [Arguments("""{"name":"git","endpoint":"https://git.test/repo","parameters":{"revision":"HEAD"}}""")]
-    [Arguments("""{"name":"oci","endpoint":"oci://host/team/name:tag","parameters":{"reference":"stable"}}""")]
-    [Arguments("""{"name":"oci","endpoint":"oci://host/team/name","parameters":{"reference":"bad/tag"}}""")]
-    [Arguments("""{"name":"file","endpoint":"file:///root","parameters":{"layout":"unknown"}}""")]
+    [Arguments("""{"binding":"git","endpoint":"https://git.test/repo","parameters":{"revision":"HEAD"}}""")]
+    [Arguments("""{"binding":"oci","endpoint":"oci://host/team/name:tag","parameters":{"reference":"stable"}}""")]
+    [Arguments("""{"binding":"oci","endpoint":"oci://host/team/name","parameters":{"reference":"bad/tag"}}""")]
+    [Arguments("""{"binding":"file","endpoint":"file:///root","parameters":{"layout":"unknown"}}""")]
     public async Task SelectedInvalidBindingNeverFallsBack(string candidate)
     {
         var description = Parse($$"""
-            {"federationprofiles":[{{candidate}},{"name":"http","endpoint":"https://ok.test","priority":9}]}
+            {"federationprofiles":[{{candidate}},{"binding":"http","endpoint":"https://ok.test","priority":9}]}
             """);
         await Check.Error(() => description.Select(new(["http", "git", "oci", "file"])),
             FederationErrorCode.InvalidPackage);
     }
 
     [Test]
-    public async Task CallerPolicyCanExcludeButDenialStopsSelection()
+    public async Task UnsupportedAdvertisementsOnlyReachPolicyWhenSelectedByPosition()
     {
         var description = Parse("""
             {"federationprofiles":[
-              {"name":"http","endpoint":"https://first.test"},
-              {"name":"http","endpoint":"https://second.test"}]}
+              {"binding":"vendor","endpoint":"https://unsupported.test"},
+              {"binding":"http","endpoint":"https://supported.test"}]}
+            """);
+        var checkedPositions = new List<int>();
+        AdvertisementAccess Policy(CatalogAdvertisement candidate)
+        {
+            checkedPositions.Add(candidate.OriginalIndex);
+            return candidate.OriginalIndex == 0 ? AdvertisementAccess.Deny : AdvertisementAccess.Allow;
+        }
+
+        var selected = description.Select(new(["http"], accessPolicy: Policy));
+        await Assert.That(selected.OriginalIndex).IsEqualTo(1);
+        await Assert.That(checkedPositions.SequenceEqual([1])).IsTrue();
+        await Check.Error(() => description.Select(new(["http"], profileName: "vendor", accessPolicy: Policy)),
+            FederationErrorCode.UnsupportedBinding);
+        await Assert.That(checkedPositions.SequenceEqual([1])).IsTrue();
+        await Check.Error(() => description.Select(new(["http"], originalIndex: 0, accessPolicy: Policy)),
+            FederationErrorCode.PolicyDenied);
+        await Assert.That(checkedPositions.SequenceEqual([1, 0])).IsTrue();
+    }
+
+    [Test]
+    public async Task CallerPolicyCanExcludeOrDenyIndividualCandidates()
+    {
+        var description = Parse("""
+            {"federationprofiles":[
+              {"binding":"http","endpoint":"https://first.test"},
+              {"binding":"http","endpoint":"https://second.test"}]}
             """);
         await Assert.That(description.Select(new(["http"], accessPolicy: candidate =>
             candidate.OriginalIndex == 0 ? AdvertisementAccess.Exclude : AdvertisementAccess.Allow)).OriginalIndex)
+            .IsEqualTo(1);
+        await Assert.That(description.Select(new(["http"], profileName: "http", accessPolicy: candidate =>
+            candidate.OriginalIndex == 0 ? AdvertisementAccess.Deny : AdvertisementAccess.Allow)).OriginalIndex)
             .IsEqualTo(1);
         await Check.Error(() => description.Select(new(["http"], accessPolicy: _ => AdvertisementAccess.Deny)),
             FederationErrorCode.PolicyDenied);
@@ -180,12 +218,38 @@ public class CatalogSelectionTests
     [Arguments("""{"weburl":1}""")]
     [Arguments("""{"authority":false}""")]
     [Arguments("""{"relationships":[{"type":"","target":"/categories/a/registries/b"}]}""")]
+    [Arguments("""{"relationships":[{"target":"/categories/a/registries/b"}]}""")]
+    [Arguments("""{"relationships":[{"type":"mirrors"}]}""")]
+    [Arguments("""{"relationships":[{"type":"mirrors","target":"/categories/a/registries/b","extra":true}]}""")]
     [Arguments("""{"relationships":[{"type":"mirrors","target":"../b"}]}""")]
+    [Arguments("""{"relationships":[{"type":"mirrors","target":"b"}]}""")]
+    [Arguments("""{"relationships":[{"type":"mirrors","target":"#/categories/a/registries/b"}]}""")]
     [Arguments("""{"relationships":[{"type":"mirrors","target":"//host/categories/a/registries/b"}]}""")]
     [Arguments("""{"relationships":[{"type":"mirrors","target":"/categories/a/registries/b","labels":{"Bad":"x"}}]}""")]
     public async Task CatalogAttributesAndRelationshipsAreValidated(string input)
     {
         await Check.Error(() => Parse(input), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    [Arguments("mirrors")]
+    [Arguments("Mirrors")]
+    [Arguments("example:related")]
+    public async Task RelationshipTypesAndLabelsRetainTheirAuthoredValues(string type)
+    {
+        var description = Parse($$$"""
+            {"relationships":[
+              {"type":"{{{type}}}","target":"https://catalog.example/categories/public/registries/other","labels":{"note":""}},
+              {"type":"{{{type}}}","target":"/categories/public/registries/local","labels":{}}]}
+            """);
+        var relationships = description.Data.GetProperty("relationships");
+        await Assert.That(relationships[0].GetProperty("type").GetString()).IsEqualTo(type);
+        await Assert.That(relationships[0].GetProperty("target").GetString())
+            .IsEqualTo("https://catalog.example/categories/public/registries/other");
+        await Assert.That(relationships[0].GetProperty("labels").GetProperty("note").GetString()).IsEqualTo("");
+        await Assert.That(relationships[1].GetProperty("target").GetString()).IsEqualTo("/categories/public/registries/local");
+        await Assert.That(relationships[1].GetProperty("labels").EnumerateObject()).IsEmpty();
+        await Check.Error(() => description.Select(new(["http"])), FederationErrorCode.UnsupportedBinding);
     }
 
     [Test]
@@ -207,10 +271,38 @@ public class CatalogSelectionTests
     {
         var description = Parse("""
             {"federationprofiles":[
-              {"name":"http","endpoint":"https://first.test","priority":18446744073709551616},
-              {"name":"http","endpoint":"https://second.test","priority":18446744073709551615}]}
+              {"binding":"http","endpoint":"https://first.test","priority":18446744073709551616},
+              {"binding":"http","endpoint":"https://second.test","priority":18446744073709551615}]}
             """);
         await Assert.That(description.Select(new(["http"])).OriginalIndex).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("""["urn:example:schema","urn:example:message"]""", false)]
+    [Arguments("""["urn:example:message","urn:example:schema","urn:example:message"]""", true)]
+    [Arguments("[]", true)]
+    public async Task DescriptiveMetadataDoesNotChangeBindingPriorityOrAuthorizeAccess(string types, bool reverse)
+    {
+        const string first = """{"type":"mirrors","target":"https://second.test/registry"}""";
+        const string second = """{"type":"successor","target":"/categories/public/registries/other"}""";
+        var relationships = reverse ? second + "," + first : first + "," + second;
+        var description = Parse($$$"""
+            {"registrytypes":{{{types}}},"relationships":[{{{relationships}}}],
+             "authority":"https://first.test/claimed-administrator","weburl":"https://website.test/",
+             "federationprofiles":[
+               {"binding":"http","endpoint":"https://first.test/registry","priority":0},
+               {"binding":"http","endpoint":"https://second.test/registry","priority":1}]}
+            """);
+
+        var selected = description.Select(new(["http"]));
+        await Assert.That(selected.Endpoint).IsEqualTo("https://first.test/registry");
+        var calls = new List<string>();
+        await Check.Error(() => description.Select(new(["http"], accessPolicy: advertisement =>
+        {
+            calls.Add(advertisement.Endpoint);
+            return AdvertisementAccess.Deny;
+        })), FederationErrorCode.PolicyDenied);
+        await Assert.That(calls).IsEquivalentTo(["https://first.test/registry", "https://second.test/registry"], StringComparer.Ordinal);
     }
 
     private static CatalogDescription Parse(string json) => CatalogDescription.Parse(Encoding.UTF8.GetBytes(json));

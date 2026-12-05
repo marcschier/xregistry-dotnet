@@ -27,6 +27,8 @@ public static partial class MessageDefinitionMaterializer
         var definitions = new List<MessageDefinition>();
         var references = new List<MessageDefinitionReference>();
         var seen = new HashSet<string>(StringComparer.Ordinal) { UriKey(definition.Location, "") };
+        var seenLocal = new HashSet<(string Registry, string Xid)>();
+        if (LocalIdentity(definition) is { } initialLocal) { seenLocal.Add(initialLocal); }
         MessageDefinitionReference? unresolved = null;
         MessageDefinitionSourceStatus? unresolvedStatus = null;
         var current = definition;
@@ -53,6 +55,13 @@ public static partial class MessageDefinitionMaterializer
             {
                 throw Error("message_cycle", "/basemessage", "The Message base chain contains a circular reference.");
             }
+            var requestedLocal = request.LocalPath is { } localPath
+                ? LocalIdentity(current.RegistryRoot!, localPath)
+                : LocalIdentity(current.RegistryRoot, request.TargetUri);
+            if (requestedLocal is { } local && !seenLocal.Add(local))
+            {
+                throw Error("message_cycle", "/basemessage", "The Message base chain contains a circular reference.");
+            }
             references.Add(request);
             operation.Work();
             cancellationToken.ThrowIfCancellationRequested();
@@ -76,6 +85,11 @@ public static partial class MessageDefinitionMaterializer
             {
                 throw Error("message_cycle", "/basemessage", "The resolved Message source closes a circular reference.");
             }
+            var actualLocal = LocalIdentity(current);
+            if (actualLocal is { } actual && actualLocal != requestedLocal && !seenLocal.Add(actual))
+            {
+                throw Error("message_cycle", "/basemessage", "The resolved Message source closes a circular reference.");
+            }
         }
 
         var merged = new MergeNode(definitions[^1].Metadata.RootElement, definitions[^1]);
@@ -89,16 +103,18 @@ public static partial class MessageDefinitionMaterializer
         {
             metadata = operation.Complete(metadata, definition, obligations);
         }
-        operation.CompleteSources(metadata.RootElement, "", definition);
+        var propertySources = new Dictionary<string, MessageDefinition>(StringComparer.Ordinal);
+        operation.CompleteSources(metadata.RootElement, "", definition, propertySources);
         return new MessageMaterializationResult(definition, metadata, definitions.AsReadOnly(), unresolved, unresolvedStatus,
-            new ReadOnlyDictionary<string, MessageDefinition>(operation.PropertySources), obligations.AsReadOnly(), references.AsReadOnly());
+            new ReadOnlyDictionary<string, MessageDefinition>(propertySources), obligations.AsReadOnly(), references.AsReadOnly());
     }
 
     private static MessageDefinitionReference ResolveReference(MessageDefinition source, string text, int depth)
     {
         if (!text.StartsWith('/'))
         {
-            if (!Uri.TryCreate(text, UriKind.Absolute, out var absolute))
+            if (!UriSyntax.IsReference(text, out var isAbsolute) || !isAbsolute ||
+                !Uri.TryCreate(text, UriKind.Absolute, out var absolute))
             {
                 throw Error("invalid_attribute", "/basemessage", "A base Message reference must be an absolute URI or a Registry-root Message XID.");
             }
@@ -134,8 +150,50 @@ public static partial class MessageDefinitionMaterializer
         }
         var root = source.RegistryRoot.AbsoluteUri.EndsWith('/') ? source.RegistryRoot :
             new Uri(source.RegistryRoot.AbsoluteUri + "/", UriKind.Absolute);
-        var target = new Uri(root, text[1..]);
+        var resolved = new Uri(root, text[1..]);
+        var target = new Uri(DocumentUriReference.SerializePreservingAuthoredHost(
+            resolved, source.RegistryRoot.OriginalString), UriKind.Absolute);
         return new(source, text, target, path, depth);
+    }
+
+    private static (string Registry, string Xid)? LocalIdentity(MessageDefinition definition)
+    {
+        if (definition.RegistryRoot is null) { return null; }
+        return definition.Path is { } path
+            ? LocalIdentity(definition.RegistryRoot, path)
+            : LocalIdentity(definition.RegistryRoot, definition.Location);
+    }
+
+    private static (string Registry, string Xid)? LocalIdentity(Uri? registryRoot, Uri location)
+    {
+        if (registryRoot is null || !registryRoot.IsAbsoluteUri ||
+            registryRoot.Query.Length != 0 || registryRoot.Fragment.Length != 0)
+        {
+            return null;
+        }
+        var registry = UriKey(registryRoot, "/basemessage");
+        var prefix = registry.EndsWith('/') ? registry : registry + "/";
+        var locationKey = UriKey(location, "");
+        if (!locationKey.StartsWith(prefix, StringComparison.Ordinal)) { return null; }
+        RegistryPath path;
+        try { path = RegistryPath.Parse("/" + locationKey[prefix.Length..]); }
+        catch (RegistryException) { return null; }
+        return LocalIdentity(registryRoot, path);
+    }
+
+    private static (string Registry, string Xid)? LocalIdentity(Uri registryRoot, RegistryPath path)
+    {
+        if (!registryRoot.IsAbsoluteUri || registryRoot.Query.Length != 0 || registryRoot.Fragment.Length != 0 ||
+            path.IsDetails || path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
+        {
+            return null;
+        }
+        var registry = UriKey(registryRoot, "/basemessage");
+        if (!registry.EndsWith('/')) { registry += "/"; }
+        var canonical = path.Kind == RegistryPathKind.Resource
+            ? RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!)
+            : RegistryPath.ForVersion(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!, path.VersionId!);
+        return (registry, canonical.EscapedPath);
     }
 
     private static string UriKey(Uri uri, string path)
@@ -157,7 +215,7 @@ public static partial class MessageDefinitionMaterializer
         {
             throw Error("invalid_attribute", path, "Message definition locations must not contain user information.");
         }
-        return uri.GetComponents(UriComponents.AbsoluteUri, UriFormat.UriEscaped);
+        return DocumentUriReference.SerializePreservingAuthoredHost(uri, uri.OriginalString, normalizeHost: true);
     }
 
     private static RegistryException Error(string code, string path, string message) => new(new(code, path, message));

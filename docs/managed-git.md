@@ -62,12 +62,14 @@ silently weakening the promise.
 ## Qualification boundaries
 
 The current tests cover both object formats, independent Git-generated packs,
-tag/tree reads, v2/legacy HTTP transcripts over real sockets, exact ref
-selection, fatal sideband, bad checksums, and required trusted-root matching.
-The suites pass 129 cases per managed TFM and 129 in a .NET 10
-Windows x64 native executable, including 20 EOF/wrong-kind/missing-path and
-lookalike regressions. The .NET 8 TUnit-host framework warning remains separate
-from the clean all-package consumer evidence. Retained reference upload-pack
+tag and tree reads, v2 and legacy HTTP transcripts over real sockets, exact ref
+selection, missing selection and pinned-tree objects, fatal sideband, bad
+checksums and required trusted-root matching. The current managed suites pass
+370 cases across .NET 8 and .NET 10. A .NET 10 Windows x64 Native AOT run passed
+185 cases with no IL warnings, and its managed control ran the same cases. This
+development run used an uncommitted worktree and is not source-bound release
+evidence. The earlier .NET 8 TUnit-host framework warning remains separate from
+the clean all-package consumer evidence. Retained reference upload-pack
 interoperability covers 26 cases and 56 exchanges per Windows x64 TFM; see
 [Git interoperability](git-interoperability.md).
 
@@ -82,6 +84,7 @@ The selected-profile validation review adds 95 focused cases in
 syntax, portable root spelling, device aliases, 1/64/65-character component
 limits and independent 4096/4097-character budgets. Invalid selected Git
 parameters do not fall back to a valid HTTP advertisement. These tests required
-no production change. The complete Federation suites pass 217 cases per managed
-TFM and 217 in .NET 10 Windows x64 Native AOT with zero IL warnings. Only the
-three corresponding syntax/evidence gaps in the clause ledger were closed.
+no production change. At the time of that review, the Federation suites passed
+217 cases per managed TFM and 217 in .NET 10 Windows x64 Native AOT with zero IL
+warnings. Those runs predate the current source. Only the three corresponding
+syntax/evidence gaps in the clause ledger were closed.

@@ -3,6 +3,7 @@
 
 using System.Net.Http.Headers;
 using System.Text;
+using XRegistry.Http;
 
 namespace XRegistry.Client;
 
@@ -98,17 +99,43 @@ public sealed partial class XRegistryHttpClient : IDisposable
             throw new ArgumentException("Content-Type requires a present request body.", nameof(contentType));
         }
 
+        var parsedContentType = contentType is null ? null : ParseContentType(contentType);
         using var request = new HttpRequestMessage(method, uri);
         if (body is not null)
         {
             request.Content = new ByteArrayContent(body.Value.ToArray());
-            if (contentType is not null)
+            if (parsedContentType is not null)
             {
-                request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+                request.Content.Headers.ContentType = parsedContentType;
             }
         }
 
         return await SendRequestAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Sends one GET with a caller-supplied strong If-Match validator for that representation.</summary>
+    /// <remarks>The caller must select the same path, query, content negotiation, and authorization scope as
+    /// the validator. A failed precondition remains an HTTP response. This method does not retry or use a cache.</remarks>
+    public async ValueTask<XRegistryHttpResponse> GetIfMatchAsync(string path, string strongEntityTag,
+        IReadOnlyList<KeyValuePair<string, string?>>? query = null, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var tag = ParseStrongEntityTag(strongEntityTag);
+        var uri = BuildUri(path, query);
+        EnsureOrigin(uri);
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.IfMatch.Add(tag);
+        return await SendRequestAsync(request, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static EntityTagHeaderValue ParseStrongEntityTag(string strongEntityTag)
+    {
+        ArgumentNullException.ThrowIfNull(strongEntityTag);
+        if (!EntityTagHeaderValue.TryParse(strongEntityTag, out var tag) || tag.IsWeak || tag.Tag == "*")
+        {
+            throw new ArgumentException("Supply one strong quoted HTTP entity tag, not a wildcard.", nameof(strongEntityTag));
+        }
+        return tag;
     }
 
     /// <summary>Streams one caller-owned Document body once, enforcing actual bytes and the complete request deadline.</summary>
@@ -128,15 +155,22 @@ public sealed partial class XRegistryHttpClient : IDisposable
 
         var uri = BuildUri(path, query);
         EnsureOrigin(uri);
+        var parsedContentType = ParseContentType(contentType);
         using var request = new HttpRequestMessage(method, uri);
         request.Content = new SingleUseDocumentContent(document, _options.MaxDocumentBytes);
-        request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+        request.Content.Headers.ContentType = parsedContentType;
         return await SendRequestAsync(request, cancellationToken).ConfigureAwait(false);
     }
+
+    private static MediaTypeHeaderValue ParseContentType(string contentType) =>
+        RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out var parsed) ? parsed :
+            throw new FormatException("Content-Type must be an ASCII field naming one concrete media type without repeated parameters.");
 
     private async ValueTask<XRegistryHttpResponse> SendRequestAsync(
         HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        var uri = request.RequestUri ?? throw new InvalidOperationException("The HTTP request has no destination.");
+        EnsureOrigin(uri);
         var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(_options.RequestTimeout);
         var transferred = false;
@@ -146,19 +180,22 @@ public sealed partial class XRegistryHttpClient : IDisposable
             if (_options.AuthorizationProvider is not null)
             {
                 request.Headers.Authorization =
-                    await _options.AuthorizationProvider(request.RequestUri!, deadline.Token).ConfigureAwait(false);
+                    await _options.AuthorizationProvider(uri, deadline.Token).ConfigureAwait(false);
             }
 
             var response = await _client.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false);
-            if (response.RequestMessage?.RequestUri is { } finalUri && request.RequestUri != finalUri)
+            if (request.RequestUri is not { } dispatchedUri || uri != dispatchedUri ||
+                !_policy.IsOriginAllowed(dispatchedUri) ||
+                response.RequestMessage?.RequestUri is { } finalUri &&
+                (uri != finalUri || !_policy.IsOriginAllowed(finalUri)))
             {
                 response.Dispose();
                 throw new InvalidDataException(
-                    "The injected HTTP client followed a redirect. Disable automatic redirects and mutation retries.");
+                    "The injected HTTP client changed the request destination. Disable automatic redirects and mutation retries.");
             }
             transferred = true;
-            return new XRegistryHttpResponse(response, deadline, _options);
+            return new XRegistryHttpResponse(response, uri, deadline, _options);
         }
         finally
         {

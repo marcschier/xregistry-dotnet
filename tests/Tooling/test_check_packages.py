@@ -22,6 +22,12 @@ tool = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = tool
 SPEC.loader.exec_module(tool)
 
+# The C JSON scanner applies its own recursion or stack limit, which can exceed
+# sys.getrecursionlimit(), so nesting tests use a deeper payload that still fits
+# within the manifest byte limit.
+NESTING_DEPTH = 200_000
+assert 2 * NESTING_DEPTH + 64 < tool.MAX_MANIFEST_BYTES
+
 
 def manifest() -> dict:
     return {
@@ -74,6 +80,31 @@ class ManifestTests(unittest.TestCase):
         for text in ('{"x":1,"x":2}', '{"x":NaN}', '{"x":Infinity}', '{"x":-Infinity}'):
             with self.subTest(text=text), self.assertRaises(tool.InventoryError):
                 self.load(text)
+
+    def test_manifest_preserves_json_syntax_and_encoding_errors(self) -> None:
+        for data, error in ((b"{invalid", json.JSONDecodeError), (b'{"value":"\xff"}', UnicodeDecodeError)):
+            with self.subTest(data=data), self.assertRaises(error):
+                self.load(data)
+
+    def test_manifest_reports_json_nesting_limit(self) -> None:
+        depth = NESTING_DEPTH
+        data = b"[" * depth + b"0" + b"]" * depth
+        with self.assertRaisesRegex(tool.InventoryError, "JSON nesting exceeds"):
+            self.load(data)
+
+    def test_manifest_reports_integer_conversion_limit(self) -> None:
+        with mock.patch.object(tool.json, "loads", side_effect=ValueError("integer conversion limit")):
+            with self.assertRaisesRegex(tool.InventoryError, "JSON number exceeds"):
+                self.load(b"{}")
+
+    def test_cli_reports_json_nesting_limit_without_traceback(self) -> None:
+        depth = NESTING_DEPTH
+        self.path.write_bytes(b"[" * depth + b"0" + b"]" * depth)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status = tool.main(["--manifest", str(self.path)])
+        self.assertEqual(status, 1)
+        self.assertIn("Package inventory error: JSON nesting exceeds", stderr.getvalue())
 
     def test_manifest_byte_limit_accepts_exact_limit_and_rejects_next_byte(self) -> None:
         data = json.dumps(manifest()).encode()
@@ -214,7 +245,13 @@ class ManifestTests(unittest.TestCase):
             tool.check_project_inventory(projects, self.root)
 
     def test_cli_success_is_inventory_only_and_release_rejects_planned(self) -> None:
-        self.load(manifest())
+        data = manifest()
+        data["packages"].append({
+            "id": "XRegistry.Client",
+            "project": "src\\XRegistry.Client\\XRegistry.Client.csproj",
+            "status": "implemented",
+        })
+        self.load(data)
         version_file = self.root / "version.json"
         version_file.write_bytes(json.dumps({"version": "1.0.0-rc9"}).encode("utf-8"))
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -225,6 +262,8 @@ class ManifestTests(unittest.TestCase):
             )
         self.assertIn("not runtime or conformance qualification", stdout.getvalue())
         self.assertIn("not qualified", stderr.getvalue())
+        self.assertIn("package XRegistry.Client (implemented)", stderr.getvalue())
+        self.assertIn("sample XRegistry.Client (planned)", stderr.getvalue())
 
     def test_cli_alpha_version_file_bypasses_qualified_status_with_an_explicit_notice(self) -> None:
         self.load(manifest())
@@ -234,10 +273,13 @@ class ManifestTests(unittest.TestCase):
         with contextlib.redirect_stderr(stderr), \
                 mock.patch.object(tool, "check_project_inventory") as check_projects, \
                 mock.patch.object(tool, "check_evaluated_projects", return_value=0) as check_evaluated:
-            self.assertEqual(
-                tool.main(["--manifest", str(self.path), "--version-file", str(version_file), "--release"]), 0
-            )
+            args = ["--manifest", str(self.path), "--version-file", str(version_file), "--release"]
+            self.assertEqual(tool.main(args), 0)
+            with contextlib.redirect_stderr(io.StringIO()) as strict:
+                self.assertEqual(tool.main([*args, "--strict"]), 1)
         self.assertIn("ALPHA PRERELEASE EXCEPTION", stderr.getvalue())
+        self.assertIn("Release inventory is not qualified", strict.getvalue())
+        self.assertNotIn("ALPHA PRERELEASE EXCEPTION", strict.getvalue())
         check_projects.assert_called_once()
         check_evaluated.assert_called_once()
 
@@ -269,6 +311,48 @@ class ManifestTests(unittest.TestCase):
                     version_file.unlink()
                 setup(version_file)
                 self.assertFalse(tool.source_version_is_alpha(version_file))
+
+    def test_alpha_version_rejects_nested_json_exceeding_parser_limit(self) -> None:
+        depth = NESTING_DEPTH
+        nested = b"[" * depth + b"0" + b"]" * depth
+        version_file = self.root / "version.json"
+        version_file.write_bytes(b'{"version":"0.1.0-alpha","metadata":' + nested + b"}")
+        self.assertFalse(tool.source_version_is_alpha(version_file))
+
+    def test_alpha_version_rejects_integer_conversion_limit(self) -> None:
+        version_file = self.root / "version.json"
+        version_file.write_bytes(b'{"version":"0.1.0-alpha"}')
+        with mock.patch.object(tool.json, "loads", side_effect=ValueError("integer conversion limit")):
+            self.assertFalse(tool.source_version_is_alpha(version_file))
+
+    def test_release_does_not_treat_deeply_nested_version_as_alpha(self) -> None:
+        self.load(manifest())
+        depth = NESTING_DEPTH
+        nested = b"[" * depth + b"0" + b"]" * depth
+        version_file = self.root / "version.json"
+        version_file.write_bytes(b'{"version":"0.1.0-alpha","metadata":' + nested + b"}")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), \
+                mock.patch.object(tool, "check_project_inventory") as check_projects:
+            status = tool.main(["--manifest", str(self.path), "--version-file", str(version_file), "--release"])
+        self.assertEqual(status, 1)
+        self.assertIn("not qualified", stderr.getvalue())
+        self.assertNotIn("ALPHA PRERELEASE EXCEPTION", stderr.getvalue())
+        check_projects.assert_not_called()
+
+    def test_release_does_not_treat_integer_conversion_failure_as_alpha(self) -> None:
+        self.load(manifest())
+        version_file = self.root / "version.json"
+        version_file.write_bytes(b'{"version":"0.1.0-alpha"}')
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), \
+                mock.patch.object(tool, "check_project_inventory") as check_projects, \
+                mock.patch.object(tool.json, "loads", side_effect=[manifest(), ValueError("integer conversion limit")]):
+            status = tool.main(["--manifest", str(self.path), "--version-file", str(version_file), "--release"])
+        self.assertEqual(status, 1)
+        self.assertIn("not qualified", stderr.getvalue())
+        self.assertNotIn("ALPHA PRERELEASE EXCEPTION", stderr.getvalue())
+        check_projects.assert_not_called()
 
     def test_source_version_is_alpha_grammar(self) -> None:
         version_file = self.root / "version.json"

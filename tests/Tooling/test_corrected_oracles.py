@@ -78,9 +78,7 @@ class FixtureCleanupTests(unittest.TestCase):
 
 class OracleFixture(unittest.TestCase):
     def setUp(self) -> None:
-        fixtures = ROOT / "artifacts" / "corrected-oracle-tooling-fixtures"
-        fixtures.mkdir(parents=True, exist_ok=True)
-        directory = tempfile.TemporaryDirectory(prefix="case-", dir=fixtures)
+        directory = tempfile.TemporaryDirectory(prefix="xregistry-corrected-oracle-")
         self.addCleanup(cleanup_fixture, directory)
         self.root = Path(directory.name)
         self.output = "artifacts/specification-oracles/fixture"
@@ -181,6 +179,9 @@ class OracleFixture(unittest.TestCase):
 
 
 class MaterializationTests(OracleFixture):
+    def test_fixture_uses_configured_temporary_directory(self) -> None:
+        self.assertEqual(self.root.parent.resolve(), Path(tempfile.gettempdir()).resolve())
+
     def test_verified_overlay_uses_active_heads_and_new_regressions_with_license(self) -> None:
         before = self.protected()
         report = tool.materialize(self.root, self.output, "corrected")
@@ -204,6 +205,93 @@ class MaterializationTests(OracleFixture):
         self.assertEqual(report["mode"], "original")
         self.assertEqual(report["modules"], list(tool.STANDARD_MODULES))
         self.assertEqual(len(report["overlayFiles"]), len(self.sources))
+
+    def test_protected_history_uses_the_same_manifest_snapshot_as_active_heads(self) -> None:
+        manifest = self.root / tool.manage.CORRECTIONS
+        altered = copy.deepcopy(self.document)
+        altered["entries"] = altered["entries"][1:]
+        read_json = tool.manage.read_json
+
+        def replace_unverified_reread(path: Path):
+            return altered if path == manifest else read_json(path)
+
+        with mock.patch.object(tool.manage, "read_json", side_effect=replace_unverified_reread):
+            report = tool.materialize(self.root, self.output, "corrected")
+        protected = {entry["path"]: entry for entry in report["sourcesBefore"]}
+        self.assertIn(self.first["file"], protected)
+        self.assertIn(self.head["file"], protected)
+        self.assertEqual(protected[self.first["file"]]["sha256"], self.first["sha256"])
+        self.assertEqual(report["correctionsSha256"], digest(manifest.read_bytes()))
+
+    def test_changed_manifest_is_rejected_after_snapshot_before_materialization(self) -> None:
+        manifest = self.root / tool.manage.CORRECTIONS
+        altered = copy.deepcopy(self.document)
+        altered["entries"][0]["reason"] = "A concurrent history change."
+        replacement = tool.manage.encoded(altered)
+        get_snapshot = tool.manage.correction_snapshot
+        snapshots = 0
+
+        def replace_after_snapshot(root: Path, original: dict):
+            nonlocal snapshots
+            result = get_snapshot(root, original)
+            snapshots += 1
+            if snapshots == 2:
+                manifest.write_bytes(replacement)
+            return result
+
+        with mock.patch.object(tool.manage, "correction_snapshot", side_effect=replace_after_snapshot):
+            with self.assertRaisesRegex(tool.manage.SpecificationError, "manifest changed during oracle setup"):
+                tool.materialize(self.root, self.output, "corrected")
+        self.assertEqual(snapshots, 2)
+        self.assertEqual(manifest.read_bytes(), replacement)
+        self.assertFalse((self.root / self.output).exists())
+
+    def test_changed_inactive_history_is_rejected_after_snapshot_before_materialization(self) -> None:
+        retained = self.root / self.first["file"]
+        replacement = b"VALUE = 'other'\n"
+        self.assertEqual(len(replacement), self.first["bytes"])
+        get_snapshot = tool.manage.correction_snapshot
+        snapshots = 0
+
+        def replace_after_snapshot(root: Path, original: dict):
+            nonlocal snapshots
+            result = get_snapshot(root, original)
+            snapshots += 1
+            if snapshots == 2:
+                retained.write_bytes(replacement)
+            return result
+
+        with mock.patch.object(tool.manage, "correction_snapshot", side_effect=replace_after_snapshot):
+            with self.assertRaisesRegex(tool.manage.SpecificationError, "Source hash mismatch"):
+                tool.materialize(self.root, self.output, "corrected")
+        self.assertEqual(snapshots, 2)
+        self.assertEqual(retained.read_bytes(), replacement)
+        self.assertFalse((self.root / self.output).exists())
+
+    def test_evidence_inventory_enforces_inclusive_byte_limit(self) -> None:
+        path = self.root / "evidence.bin"
+        with mock.patch.object(tool.manage, "MAX_JSON_BYTES", 8):
+            for data in (b"", b"abcdefgh"):
+                with self.subTest(data=data):
+                    path.write_bytes(data)
+                    self.assertEqual(tool.inventory(self.root, {"evidence.bin"}), [{
+                        "path": "evidence.bin", "bytes": len(data), "sha256": digest(data),
+                    }])
+            path.write_bytes(b"abcdefghi")
+            with self.assertRaisesRegex(tool.OracleError, "Evidence file byte limit exceeded"):
+                tool.inventory(self.root, {"evidence.bin"})
+
+    def test_evidence_inventory_reads_at_most_limit_plus_one(self) -> None:
+        path = self.root / "evidence.bin"
+        path.write_bytes(b"fixture")
+        stream = mock.MagicMock()
+        stream.__enter__.return_value = stream
+        stream.read.return_value = b"x" * 9
+        with mock.patch.object(tool.manage, "MAX_JSON_BYTES", 8), \
+                mock.patch.object(Path, "open", return_value=stream):
+            with self.assertRaisesRegex(tool.OracleError, "Evidence file byte limit exceeded"):
+                tool.inventory(self.root, {"evidence.bin"})
+        stream.read.assert_called_once_with(9)
 
     def test_tampered_or_unlisted_history_fails_before_materialization(self) -> None:
         target = self.root / self.first["file"]
@@ -445,7 +533,18 @@ class ExecutionTests(OracleFixture):
         execute = tool.execute
 
         def no_site_packages(command, **kwargs):
-            return execute([command[0], "-S", *command[1:]], **kwargs)
+            bootstrap = (
+                "import importlib.util, pathlib, sys; "
+                "spec = importlib.util.spec_from_file_location('oracle_worker', sys.argv[1]); "
+                "assert spec is not None and spec.loader is not None; "
+                "runner = importlib.util.module_from_spec(spec); "
+                "sys.modules[spec.name] = runner; "
+                "spec.loader.exec_module(runner); "
+                "runner.manage.ROOT = pathlib.Path(sys.argv[2]); "
+                "raise SystemExit(runner.main(['--worker', sys.argv[3]]))"
+            )
+            return execute([command[0], "-S", "-B", "-c", bootstrap, command[2],
+                            str(self.root), command[-1]], **kwargs)
 
         before = self.protected()
         with mock.patch.object(tool, "execute", side_effect=no_site_packages):

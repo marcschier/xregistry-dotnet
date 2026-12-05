@@ -239,6 +239,102 @@ public class SchemaObjectXmlSelectionTests
     }
 
     [Test]
+    [Arguments("https://[fe80::1%25eth0]", "chosen", "")]
+    [Arguments("https://[fe80::1%25eth0]", "chosen", "/xs:schema/xs:element[@name='Event']")]
+    [Arguments("https://schemas.test", "element(/1/2)", "/xs:schema/xs:element[@name='Event']")]
+    [Arguments("https://schemas.test", "chosen", "")]
+    public async Task XmlRootFragmentsSelectTheValidatedSchemaAndPreserveItsContext(
+        string authority, string fragment, string expression)
+    {
+        const string container = """
+            <collection xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:t="urn:selected" xml:base="nested/">
+              <xs:schema id="other" targetNamespace="urn:other"><xs:element name="Other" type="xs:string"/></xs:schema>
+              <xs:schema id="chosen" targetNamespace="urn:selected">
+                <xs:include schemaLocation="types.xsd"/><xs:element name="Event" type="t:Value"/>
+              </xs:schema>
+            </collection>
+            """;
+        const string dependency = """
+            <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:selected">
+              <xs:simpleType name="Value"><xs:restriction base="xs:string"/></xs:simpleType>
+            </xs:schema>
+            """;
+        var reference = authority + "/base/container.xml#" + fragment;
+        var expectedDependency = authority + "/base/nested/types.xsd";
+        var calls = new List<string>();
+        var bytes = Encoding.UTF8.GetBytes(container);
+        var origin = new Uri(reference);
+        var result = await SchemaObjectSelector.SelectAsync("XSD/1.0", bytes, reference + expression,
+            new()
+            {
+                DocumentReference = reference,
+                Validation = new()
+                {
+                    DocumentUri = origin,
+                    ResolveReference = (uri, _) =>
+                    {
+                        calls.Add(uri);
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(uri == expectedDependency
+                            ? Encoding.UTF8.GetBytes(dependency) : null);
+                    },
+                },
+            });
+        Array.Fill(bytes, (byte)'!');
+
+        await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
+        await Assert.That(result.Selection!.Kind).IsEqualTo(SchemaTypeKind.XmlSchemaElement);
+        await Assert.That(result.Selection.TypeName).IsEqualTo("{urn:selected}Event");
+        await Assert.That(result.Selection.DocumentReference).IsEqualTo(reference);
+        await Assert.That(result.Selection.SchemaUri).IsEqualTo(reference + expression);
+        await Assert.That(result.Selection.DocumentUri!.GetComponents(
+            UriComponents.SerializationInfoString, UriFormat.UriEscaped)).IsEqualTo(
+                origin.GetComponents(UriComponents.SerializationInfoString, UriFormat.UriEscaped));
+        await Assert.That(result.Selection.XPath).IsEqualTo(expression.Length == 0 ? null : expression);
+        await Assert.That(result.Selection.Xml!.GetNamespaceOfPrefix("t")!.NamespaceName).IsEqualTo("urn:selected");
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.Document.Span)).IsEqualTo(container);
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.References[expectedDependency].Span)).IsEqualTo(dependency);
+        await Assert.That(calls.SequenceEqual([expectedDependency])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("missing", SchemaObjectSelectionStatus.Indeterminate, "reference.unresolved")]
+    [Arguments("wrong", SchemaObjectSelectionStatus.Invalid, "xsd.root")]
+    [Arguments("duplicate", SchemaObjectSelectionStatus.Invalid, "xsd.schema_fragment_duplicate")]
+    [Arguments("unknown()", SchemaObjectSelectionStatus.Unsupported, "xsd.schema_fragment")]
+    public async Task XmlRootFragmentFailuresPreventSelection(
+        string fragment, SchemaObjectSelectionStatus expected, string code)
+    {
+        const string container = """
+            <collection xmlns:xs="http://www.w3.org/2001/XMLSchema">
+              <metadata xml:id="wrong"/>
+              <xs:schema id="valid"><xs:element name="Event" type="xs:string"/></xs:schema>
+              <xs:schema id="duplicate"/><xs:schema id="duplicate"/>
+            </collection>
+            """;
+        var reference = "https://schemas.test/container.xml#" + fragment;
+        var calls = 0;
+        var result = await SchemaObjectSelector.SelectAsync("XSD/1.0", Encoding.UTF8.GetBytes(container), reference,
+            new()
+            {
+                DocumentReference = reference,
+                Validation = new()
+                {
+                    DocumentUri = new Uri(reference),
+                    ResolveReference = (_, _) =>
+                    {
+                        calls++;
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+                    },
+                },
+            });
+
+        await Assert.That(result.Status).IsEqualTo(expected);
+        await Assert.That(result.Diagnostics[0].Code).IsEqualTo(code);
+        await Assert.That(result.Selection).IsNull();
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task XmlDtdsAreProhibitedWithoutCallingAnExplicitResolver()
     {
         var calls = 0;

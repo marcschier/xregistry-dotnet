@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Claims;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using static XRegistry.Server.Tests.EngineTests;
@@ -12,6 +13,198 @@ namespace XRegistry.Server.Tests;
 
 public class RegistryShortSelfTests
 {
+    [Test]
+    [Arguments("registry")]
+    [Arguments("group")]
+    [Arguments("resource")]
+    [Arguments("meta")]
+    [Arguments("version")]
+    public async Task DisabledShortSelfCannotBeRedeclaredAsAnExtension(string plane)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = MutableEngine(store);
+        var capabilities = (await Send(engine, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        await Assert.That(capabilities.GetProperty("shortself").GetBoolean()).IsFalse();
+        var beforeSource = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        long beforeGeneration;
+        using (var snapshot = await store.ReadSnapshotAsync())
+        {
+            beforeGeneration = snapshot.Generation;
+        }
+        var beforeEvents = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        var source = JsonNode.Parse(Model)!.AsObject();
+        var group = source["groups"]!["teams"]!.AsObject();
+        var resource = group["resources"]!["notes"]!.AsObject();
+        var target = plane switch
+        {
+            "registry" => source,
+            "group" => group,
+            _ => resource
+        };
+        var member = plane switch
+        {
+            "resource" => "resourceattributes",
+            "meta" => "metaattributes",
+            _ => "attributes"
+        };
+        target[member] = new JsonObject { ["shortself"] = "string" };
+
+        var failure = await Assert.That(async () =>
+            await Send(engine, RegistryAction.Replace, "/modelsource", source.ToJsonString()))
+            .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected the model update to fail.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("model_error");
+        var cause = failure.InnerException as RegistryException
+            ?? throw new InvalidOperationException("Expected a model compilation error.");
+        var expectedPath = plane switch
+        {
+            "registry" => "/attributes/shortself",
+            "group" => "/groups/teams/attributes/shortself",
+            "resource" => "/groups/teams/resources/notes/resourceattributes/shortself",
+            "meta" => "/groups/teams/resources/notes/metaattributes/shortself",
+            _ => "/groups/teams/resources/notes/attributes/shortself"
+        };
+        await Assert.That(cause.Diagnostic.Code).IsEqualTo("model_error");
+        await Assert.That(cause.Diagnostic.Path).IsEqualTo(expectedPath);
+
+        using (var snapshot = await store.ReadSnapshotAsync())
+        {
+            await Assert.That(snapshot.Generation).IsEqualTo(beforeGeneration);
+        }
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(beforeEvents);
+        await Assert.That((await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(beforeSource);
+
+        target[member]!["shortself"] = "url";
+        if (plane == "registry")
+        {
+            target[member]!["customshort"] = "string";
+        }
+        else
+        {
+            source["attributes"] = new JsonObject { ["customshort"] = "string" };
+        }
+        await Send(engine, RegistryAction.Replace, "/modelsource", source.ToJsonString());
+        await Send(engine, RegistryAction.Patch, "/", """{"customshort":"accepted"}""");
+        var root = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(root.GetProperty("customshort").GetString()).IsEqualTo("accepted");
+        await Assert.That(root.TryGetProperty("shortself", out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DisabledShortSelfIsNotStoredAsAWildcardExtension(bool previouslyEnabled)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"attributes":{"*":{"type":"any"}},"groups":{"teams":{"singular":"team",
+              "attributes":{"*":{"type":"any"}},"resources":{"notes":{"singular":"note","hasdocument":false,
+                "attributes":{"*":{"type":"any"}},"metaattributes":{"*":{"type":"any"}}}}}}}
+            """));
+        var store = new InMemoryRegistryPersistence();
+        var engine = MutableEngine(store, model);
+        if (previouslyEnabled)
+        {
+            await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":true}""");
+            await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":false}""");
+        }
+        await Assert.That((await Send(engine, RegistryAction.Read, "/capabilities")).Metadata!.RootElement
+            .GetProperty("shortself").GetBoolean()).IsFalse();
+
+        await Send(engine, RegistryAction.Patch, "/",
+            """{"shortself":"https://attacker.example/root","marker":"root"}""");
+        await Send(engine, RegistryAction.Replace, "/teams/g",
+            """{"shortself":"https://attacker.example/group","marker":"group"}""");
+        await Send(engine, RegistryAction.Replace, "/teams/g/notes/n",
+            """{"shortself":"https://attacker.example/resource","marker":"resource"}""");
+        await Send(engine, RegistryAction.Patch, "/teams/g/notes/n/meta",
+            """{"shortself":"https://attacker.example/meta","marker":"meta"}""");
+        await Send(engine, RegistryAction.Patch, "/teams/g/notes/n/versions/1",
+            """{"shortself":"https://attacker.example/version","marker":"version"}""");
+
+        foreach (var (path, marker) in new[]
+        {
+            ("/", "root"),
+            ("/teams/g", "group"),
+            ("/teams/g/notes/n", "version"),
+            ("/teams/g/notes/n/meta", "meta"),
+            ("/teams/g/notes/n/versions/1", "version")
+        })
+        {
+            var entity = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+            await Assert.That(entity.TryGetProperty("shortself", out _)).IsFalse();
+            await Assert.That(entity.GetProperty("marker").GetString()).IsEqualTo(marker);
+        }
+        using (var snapshot = await store.ReadSnapshotAsync())
+        {
+            foreach (var key in new[] { "/", "/teams/g", "/teams/g/notes/n", "/teams/g/notes/n/versions/1" })
+            {
+                var attributes = snapshot.Find(key)!.Metadata.RootElement.GetProperty("attributes");
+                await Assert.That(attributes.TryGetProperty("shortself", out _)).IsFalse();
+            }
+        }
+
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":true}""");
+        foreach (var path in new[] { "/", "/teams/g", "/teams/g/notes/n", "/teams/g/notes/n/meta", "/teams/g/notes/n/versions/1" })
+        {
+            var shortSelf = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetProperty("shortself").GetString()!;
+            await Assert.That(shortSelf.StartsWith("https://registry.example/catalog/~/", StringComparison.Ordinal)).IsTrue();
+        }
+    }
+
+    [Test]
+    [Arguments("/teams/g")]
+    [Arguments("/teams/g/notes/n")]
+    public async Task GroupAndResourceShortLinksIdentifyTheirOwnEntitiesAndIgnoreInput(string path)
+    {
+        var engine = MutableEngine();
+        await Send(engine, RegistryAction.Replace, path, """{"shortself":"https://ignored.invalid/initial"}""");
+        var disabled = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(disabled.TryGetProperty("shortself", out _)).IsFalse();
+
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":true}""");
+        var original = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetProperty("shortself").GetString()!;
+        await Send(engine, RegistryAction.Patch, path, """{"shortself":"https://ignored.invalid/replacement","name":"updated"}""");
+        var updated = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(updated.GetProperty("shortself").GetString()).IsEqualTo(original);
+        await Assert.That(updated.GetProperty("name").GetString()).IsEqualTo("updated");
+        var resolved = await engine.ResolvePathAsync(RegistryAction.Read,
+            new Uri(original).AbsolutePath["/catalog".Length..], Writer());
+        await Assert.That(resolved.ToXid()).IsEqualTo(path);
+    }
+
+    [Test]
+    public async Task ReadonlyShortSelfCannotBeOverriddenByResourceOrMetaUpdates()
+    {
+        var engine = MutableEngine();
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":true}""");
+        var created = await Send(engine, RegistryAction.Replace, "/teams/g/notes/n", """{"name":"before"}""");
+        var shortSelf = created.Metadata!.RootElement.GetProperty("shortself").GetString();
+        var metadata = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta")).Metadata!.RootElement;
+        var metaShortSelf = metadata.GetProperty("shortself").GetString()!;
+        await Assert.That(metaShortSelf).IsNotEqualTo(shortSelf);
+        var resolved = await engine.ResolvePathAsync(RegistryAction.Read,
+            new Uri(metaShortSelf).AbsolutePath["/catalog".Length..], Writer());
+        await Assert.That(resolved.ToXid()).IsEqualTo("/teams/g/notes/n/meta");
+
+        await Send(engine, RegistryAction.Patch, "/teams/g/notes/n",
+            """{"shortself":"https://attacker.example/forged","name":"updated"}""");
+        var afterResourceUpdate = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n")).Metadata!.RootElement;
+        var epoch = afterResourceUpdate.GetProperty("epoch").GetUInt64();
+        await Send(engine, RegistryAction.Patch, "/teams/g/notes/n/meta",
+            """{"shortself":"https://attacker.example/forged"}""");
+
+        var resource = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n")).Metadata!.RootElement;
+        var updatedMeta = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta")).Metadata!.RootElement;
+        await Assert.That(resource.GetProperty("shortself").GetString()).IsEqualTo(shortSelf);
+        await Assert.That(updatedMeta.GetProperty("shortself").GetString()).IsEqualTo(metaShortSelf);
+        await Assert.That(resource.GetProperty("name").GetString()).IsEqualTo("updated");
+        await Assert.That(resource.GetProperty("epoch").GetUInt64()).IsEqualTo(epoch);
+
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":false}""");
+        var disabledMeta = (await Send(engine, RegistryAction.Read, "/teams/g/notes/n/meta")).Metadata!.RootElement;
+        await Assert.That(disabledMeta.TryGetProperty("shortself", out _)).IsFalse();
+    }
+
     [Test]
     public async Task ShortSelfIsStableAcrossDisableEnableAndFrozenRestart()
     {
@@ -42,6 +235,9 @@ public class RegistryShortSelfTests
             {"documentation":"https://registry.example/catalog/teams/g/files/f",
              "file":{"shortself":"domain value","url":"https://registry.example/catalog/teams/g/files/f"}}
             """);
+        const string versionPath = "/teams/g/files/f/versions/1";
+        var disabledVersion = (await Send(engine, RegistryAction.Read, versionPath + "$details")).Metadata!.RootElement;
+        await Assert.That(disabledVersion.TryGetProperty("shortself", out _)).IsFalse();
         var before = (await Send(engine, RegistryAction.Read, "/teams/g/files/f$details")).Metadata!.RootElement.GetProperty("epoch").GetInt32();
         await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":true}""");
         var urls = new HashSet<string>(StringComparer.Ordinal);
@@ -51,6 +247,11 @@ public class RegistryShortSelfTests
             var shortUrl = entity.GetProperty("shortself").GetString()!;
             await Assert.That(urls.Add(shortUrl)).IsTrue();
             await Assert.That(shortUrl.Contains('$', StringComparison.Ordinal)).IsFalse();
+            if (path is "/teams/g/files/f$details" or "/teams/g/files/f/versions/1$details")
+            {
+                await Assert.That(shortUrl.Length)
+                    .IsLessThan(entity.GetProperty("self").GetString()!.Length);
+            }
         }
 
         var result = await Send(engine, RegistryAction.Read, "/teams/g/files/f$details", null, new KeyValuePair<string, string?>("inline", "file,meta"));
@@ -63,6 +264,17 @@ public class RegistryShortSelfTests
         await Assert.That(document.Metadata.RootElement.GetProperty("meta").TryGetProperty("shortself", out _)).IsFalse();
         await Assert.That(document.Metadata.RootElement.GetProperty("versions").GetProperty("1").TryGetProperty("shortself", out _)).IsFalse();
         await Assert.That(document.Metadata.RootElement.GetProperty("versions").GetProperty("1").GetProperty("file").GetProperty("shortself").GetString()).IsEqualTo("domain value");
+
+        var shortVersion = (await Send(engine, RegistryAction.Read, versionPath + "$details"))
+            .Metadata!.RootElement.GetProperty("shortself").GetString()!;
+        var resolved = await engine.ResolvePathAsync(RegistryAction.Read,
+            new Uri(shortVersion).AbsolutePath["/catalog".Length..], Writer());
+        await Assert.That(resolved.ToXid()).IsEqualTo(versionPath);
+        var patched = await Send(engine, RegistryAction.Patch, versionPath + "$details",
+            """{"shortself":{},"description":"accepted Version update"}""");
+        await Assert.That(patched.Metadata!.RootElement.GetProperty("description").GetString())
+            .IsEqualTo("accepted Version update");
+        await Assert.That(patched.Metadata.RootElement.GetProperty("shortself").GetString()).IsEqualTo(shortVersion);
     }
 
     [Test]
@@ -94,6 +306,7 @@ public class RegistryShortSelfTests
         var engine = MutableEngine(store);
         await Send(engine, RegistryAction.Post, "/teams", """{"a":{},"b":{}}""");
         await Send(engine, RegistryAction.Patch, "/capabilities", """{"shortself":true}""");
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"pagination":true}""");
         var first = await Send(engine, RegistryAction.Read, "/teams", null, new KeyValuePair<string, string?>("limit", "1"));
         await Assert.That(first.Metadata!.RootElement.GetProperty("a").TryGetProperty("shortself", out _)).IsTrue();
         var other = MutableEngine(store);

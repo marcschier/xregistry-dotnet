@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -41,15 +42,63 @@ public static partial class MessageDefinitionMaterializer
             }
             foreach (var property in metadata.RootElement.EnumerateObject())
             {
-                if (property.Value.ValueKind == JsonValueKind.Null)
+                if (property.Value.ValueKind == JsonValueKind.Null &&
+                    (!normalized.TryGetPropertyValue(property.Name, out var value) || value is null))
                 {
                     normalized[property.Name] = null;
                 }
             }
             var input = RegistryJson.Create(writer => normalized.WriteTo(writer), options.JsonLimits);
-            Count(input.RootElement);
+            SourceModelDefaults(input.RootElement, prepared.RootElement, "", definition);
             var completed = RegistryDomainRules.CompleteMessageMetadata(input, options.JsonLimits, cancellationToken);
-            return InferEnvelope(completed, obligations);
+            return InferEnvelope(completed, obligations, definition);
+        }
+
+        // Charges the same work as Count. A value that model completion supplied for an absent or null input value comes
+        // from the model selected for the authored definition, so it takes that definition's source context at any depth.
+        private void SourceModelDefaults(JsonElement completed, JsonElement prepared, string path, MessageDefinition definition)
+        {
+            Work();
+            if (completed.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in completed.EnumerateObject())
+                {
+                    if (prepared.ValueKind != JsonValueKind.Object)
+                    {
+                        Count(property.Value);
+                        continue;
+                    }
+                    var at = At(path, property.Name);
+                    if (prepared.TryGetProperty(property.Name, out var before) && before.ValueKind != JsonValueKind.Null)
+                    {
+                        SourceModelDefaults(property.Value, before, at, definition);
+                        continue;
+                    }
+                    if (property.Value.ValueKind != JsonValueKind.Null)
+                    {
+                        PropertySources[at] = definition;
+                    }
+                    Count(property.Value);
+                }
+            }
+            else if (completed.ValueKind == JsonValueKind.Array)
+            {
+                var items = prepared.ValueKind == JsonValueKind.Array &&
+                    prepared.GetArrayLength() == completed.GetArrayLength() ? prepared.EnumerateArray().ToArray() : null;
+                var index = 0;
+                foreach (var item in completed.EnumerateArray())
+                {
+                    if (items is null)
+                    {
+                        Count(item);
+                    }
+                    else
+                    {
+                        SourceModelDefaults(item, items[index], At(path, index.ToString(CultureInfo.InvariantCulture)), definition);
+                    }
+                    index++;
+                }
+            }
         }
     }
 

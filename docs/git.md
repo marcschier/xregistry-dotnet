@@ -13,6 +13,13 @@ self-contained commit/tag object set. It supports v2 and legacy v0/v1 framing,
 including a service banner and version-1 marker. Full refs and complete OIDs
 are selection inputs; the verified commit remains pinned afterwards.
 
+If the selected object or an annotated-tag target is absent before a commit is
+resolved, acquisition reports `GitFailure.PathNotFound`. The Publication
+adapter maps that failure to `not_found`. Once the commit is resolved, a
+missing root tree or selected descendant object reports `GitFailure.MissingObject`
+and maps to `inconsistent_snapshot`. A remote fatal response remains a transport
+failure because it does not establish that the object is absent.
+
 `GitFetchOptions.MaxReferences` bounds both references and advertised
 capabilities. Capability overflow now fails before any fetch, rather than using
 only the larger packet-framing allowance as an accidental capability limit.
@@ -35,8 +42,20 @@ After acquisition, `GitDocumentTreeReader` reads exact objects beneath the
 selected tree, and `DirectoryMapping` owns the common model/view/selection and
 closure semantics. The reader context separates repository `Source`, storage
 `RootPath`, `RequestedRevision` and immutable commit `Revision`.
+Unfiltered Directory Mapping collections write one member at a time to a
+bounded response. If the response cannot fit another member, the reader
+stops before materializing it. Version collections still validate their
+Version set before writing the response.
+Before opening a referenced metadata or Document blob, Directory Mapping
+checks the pinned size against the remaining aggregate byte budget. It reads
+at most one byte past the pin to detect an overlong blob. Each read,
+including the unpinned root, also stops after a one-byte probe at the
+remaining aggregate limit. Raw Document responses must fit the result
+byte limit.
 
-Current public composition tests verify literal label values, later-member
+Label selection charges the read work budget when validating keys and
+comparing literal values. Current public composition tests verify literal
+label values, later-member
 ambiguity/errors, default selection, one-hop aliases, explicit external
 descriptors and their original URI base. An offline-complete mapping cannot
 hide an external Version. `DirectoryMapping.ValidateAsync` performs full
@@ -59,11 +78,12 @@ network transfer, blob filtering or implicit lazy fetching; those are different
 acquisition features. The source-boundary clarification is recorded in the
 current implementation scope and is not silently imposed on the specification.
 
-Current completion evidence is managed public-test execution on Windows.
-Native/provenance full gates, Linux/ARM execution, mapped-share coherency and
-permitted-origin TLS certificate experiments remain separate. No loopback TLS,
-certificate, network-address or credential policy was weakened to manufacture a
-platform/transport qualification result.
+Current evidence includes managed public tests on Windows and a .NET 10 Windows
+x64 Native AOT development run. Source-bound native gates, Linux and ARM
+execution, mapped-share coherency and permitted-origin TLS certificate
+experiments remain separate. No loopback TLS, certificate, network-address or
+credential policy was weakened to manufacture a platform/transport
+qualification result.
 
 The Git package claims the native read-only resolver role, not a Git publication
 implementation. Producer duties in the specification are not labeled as

@@ -10,14 +10,16 @@ namespace XRegistry.Models.Tests;
 public class OpenUsdCollisionResolutionTests
 {
     [Test]
-    public async Task ForwardResolutionChecksTheAuthoritativeIdentifierBeforeAcceptingACandidate()
+    [Arguments("a/b")]
+    [Arguments("A.b")]
+    public async Task ForwardResolutionChecksTheAuthoritativeIdentifierBeforeAcceptingACandidate(string collision)
     {
         var probes = new List<string>();
         var result = await OpenUsdResolution.ResolveAsync("./a.b", (id, _, _) =>
         {
             probes.Add(id);
             var json = id == "a.b"
-                ? """{"usdassetid":"a.b","assetidentifier":"a/b","name":"a.b"}"""
+                ? $$"""{"usdassetid":"a.b","assetidentifier":"{{collision}}","name":"a.b"}"""
                 : """{"usdassetid":"a.b.2e7336dc","assetidentifier":"a.b"}""";
             return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes(json));
         }, new OpenUsdResolutionLimits(128, 512));
@@ -151,9 +153,12 @@ public class OpenUsdCollisionResolutionTests
     [Arguments("""{"usdassetid":"a.b","assetidentifier":null}""")]
     [Arguments("""{"usdassetid":"a.b","assetidentifier":42}""")]
     [Arguments("""{"usdassetid":"a.b","assetidentifier":""}""")]
-    [Arguments("""{"usdassetid":"a.b","assetidentifier":"./a.b"}""")]
+    [Arguments("""{"usdassetid":"a.b","assetidentifier":"./a.b"}""",
+        DisplayName = "MalformedOrMisaddressedMetadataIsAnErrorNotAFallbackMiss(relative path with dot segment)")]
     [Arguments("""{"usdassetid":"A.B","assetidentifier":"a.b"}""")]
     [Arguments("""{"usdassetid":"a.b.2e7336dc","assetidentifier":"a.b"}""")]
+    [Arguments("""{"usdassetid":"A.b","assetidentifier":"a.b"}""")]
+    [Arguments("""{"usdassetid":"a.b","assetidentifier":"./a.b"}""")]
     public async Task MalformedOrMisaddressedMetadataIsAnErrorNotAFallbackMiss(string json)
     {
         var calls = 0;
@@ -211,7 +216,7 @@ public class OpenUsdCollisionResolutionTests
             return ValueTask.FromResult<ReadOnlyMemory<byte>?>(id == "a.b" ? first : second);
         }
         var total = first.Length + second.Length;
-        var result = await OpenUsdResolution.ResolveAsync("a.b", Read, new OpenUsdResolutionLimits(3, total));
+        var result = await OpenUsdResolution.ResolveAsync("a.b", Read, new OpenUsdResolutionLimits(3, total, maxMetadataNodes: 6));
         await Assert.That(result.ResourceId).IsEqualTo("a.b.2e7336dc");
         await Assert.That(allowances.Count).IsEqualTo(2);
         await Assert.That(allowances[0]).IsEqualTo(total);
@@ -223,6 +228,15 @@ public class OpenUsdCollisionResolutionTests
         await Assert.That(allowances.Count).IsEqualTo(2);
         await Assert.That(allowances[0]).IsEqualTo(total - 1);
         await Assert.That(allowances[1]).IsEqualTo(second.Length - 1);
+        allowances.Clear();
+        var nodeError = await Assert.That(async () => await OpenUsdResolution.ResolveAsync("a.b", Read,
+            new OpenUsdResolutionLimits(3, total, maxMetadataNodes: 5))).Throws<RegistryException>();
+        await Assert.That(nodeError!.Diagnostic.Code).IsEqualTo("node_limit");
+        await Assert.That(allowances.Count).IsEqualTo(2);
+        allowances.Clear();
+        await Assert.That(async () => await OpenUsdResolution.ResolveAsync("a.b", Read,
+            new OpenUsdResolutionLimits(3, total, maxMetadataNodes: 3))).Throws<InvalidDataException>();
+        await Assert.That(allowances.Count).IsEqualTo(1);
     }
 
     [Test]
@@ -270,17 +284,23 @@ public class OpenUsdCollisionResolutionTests
     }
 
     [Test]
-    public async Task AuthorizationFailurePropagatesWithoutTryingAnotherId()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AuthorizationFailurePropagatesWithoutTryingAnotherId(bool denyFallback)
     {
         var original = new UnauthorizedAccessException("Denied by the explicit callback.");
-        var calls = 0;
-        var error = await Assert.That(async () => await OpenUsdResolution.ResolveAsync("a.b", (_, _, _) =>
+        var probes = new List<string>();
+        var error = await Assert.That(async () => await OpenUsdResolution.ResolveAsync("a.b", (id, _, _) =>
         {
-            calls++;
+            probes.Add(id);
+            if (denyFallback && id == "a.b")
+            {
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+            }
             throw original;
         }, new OpenUsdResolutionLimits(3, 256))).Throws<UnauthorizedAccessException>();
         await Assert.That(ReferenceEquals(error, original)).IsTrue();
-        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(probes.SequenceEqual(denyFallback ? ["a.b", "a.b.2e7336dc"] : ["a.b"])).IsTrue();
     }
 
     [Test]

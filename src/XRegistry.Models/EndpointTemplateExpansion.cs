@@ -244,8 +244,7 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
             }
             else if (character < 128)
             {
-                if (character is not ('!' or '#' or '$' or '&' or >= '(' and <= ';' or '=' or >= '?' and <= '[' or
-                    ']' or '_' or >= 'a' and <= 'z' or '~'))
+                if (!UriSyntax.IsTemplateLiteralCodePoint(character))
                 {
                     throw Error("invalid_endpoint_template", path, "The URI Template contains an invalid literal character.");
                 }
@@ -254,8 +253,7 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
             {
                 Append(result, text[start..index], path, ref bytes);
                 if (Rune.DecodeFromUtf16(text[index..], out var rune, out var length) != OperationStatus.Done ||
-                    rune.Value < 0xa0 || rune.Value is >= 0xfdd0 and <= 0xfdef or >= 0xe0000 and <= 0xe0fff ||
-                    (rune.Value & 0xffff) >= 0xfffe)
+                    !UriSyntax.IsTemplateLiteralCodePoint(rune.Value))
                 {
                     throw Error("invalid_endpoint_template", path, "The URI Template literal contains a disallowed Unicode code point.");
                 }
@@ -276,7 +274,7 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
                 return true;
             }
         }
-        return protocol == "HTTP" && IsArrayRecord(path, "/protocoloptions/headers/");
+        return HttpProtocolSemantics.IsHttp(protocol) && IsArrayRecord(path, "/protocoloptions/headers/");
     }
 
     private static bool IsArrayRecord(string path, string prefix) =>

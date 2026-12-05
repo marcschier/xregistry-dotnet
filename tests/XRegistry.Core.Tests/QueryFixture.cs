@@ -13,12 +13,13 @@ internal static class QueryFixture
     internal static readonly Uri Root = new("https://public.example/catalog");
     internal static readonly RegistryModel Model = RegistryModel.Compile(RegistryJson.Parse("""
         {"groups":{"fleets":{"singular":"fleet","attributes":{
-          "rank":{"type":"decimal"},"active":{"type":"boolean"},"at":{"type":"timestamp"},
+          "rank":{"type":"decimal"},"active":{"type":"boolean"},"at":{"type":"timestamp"},"octets":{"type":"binary"},
           "info":{"type":"object","attributes":{"owner":{"type":"string"},
             "reviewers":{"type":"array","item":{"type":"string"}},
             "addresses":{"type":"map","item":{"type":"object","attributes":{"state":{"type":"string"}}}}}},
           "kind":{"type":"string","ifvalues":{
             "clock":{"siblingattributes":{"when":{"type":"timestamp"}}},
+            "binary":{"siblingattributes":{"when":{"type":"binary"}}},
             "text":{"siblingattributes":{"when":{"type":"string"}}}}}
           },"resources":{"items":{"singular":"item","hasdocument":false,
             "attributes":{"rank":{"type":"decimal"},"active":{"type":"boolean"}}},

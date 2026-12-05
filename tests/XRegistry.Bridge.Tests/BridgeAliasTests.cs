@@ -7,6 +7,7 @@ using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
+using XRegistry.Http;
 
 namespace XRegistry.Bridge.Tests;
 
@@ -68,11 +69,146 @@ public class BridgeAliasTests
         using var document = await client.GetAsync("/registry/dirs/g/files/alias");
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Convert.ToHexString(await document.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF0D0A41");
-        await Assert.That(document.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/versions/v1");
+        await Assert.That(document.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo("/dirs/g/files/alias");
+        await Assert.That(document.Headers.GetValues("xRegistry-self").Single())
+            .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias$details");
+        await Assert.That(document.Headers.GetValues("xRegistry-metaurl").Single())
+            .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/meta");
+        await Assert.That(document.Headers.GetValues("xRegistry-versionsurl").Single())
+            .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/versions");
+        await Assert.That(document.Headers.GetValues("xRegistry-versionscount").Single()).IsEqualTo("1");
+        await Assert.That(document.Content.Headers.ContentLocation).IsNull();
         using var missing = await client.GetAsync("/registry/dirs/g/files/alias/versions/v2");
         await Assert.That(missing.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         await Assert.That(later.Opens).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("GET", false)]
+    [Arguments("HEAD", false)]
+    [Arguments("GET", true)]
+    [Arguments("HEAD", true)]
+    public async Task AliasDocumentHeadersKeepLogicalResourceOrVersionIdentity(string method, bool exactVersion)
+    {
+        var source = AliasSource.Create("local", "v1", new Dictionary<string, string>
+        {
+            ["alias"] = "/dirs/g/files/real"
+        });
+        var later = new ControlledSource("later", "v2", ["alias", "real"]);
+        await using var app = await BridgeFixture.StartAsync([source.Registration(), later.Registration()]);
+        using var client = BridgeFixture.Client(app);
+        var xid = "/dirs/g/files/alias" + (exactVersion ? "/versions/v1" : "");
+        using var request = new HttpRequestMessage(new HttpMethod(method), "/registry" + xid);
+        using var response = await client.SendAsync(request);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(response.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo(xid);
+        await Assert.That(response.Headers.GetValues("xRegistry-self").Single())
+            .IsEqualTo("https://bridge.example/registry" + xid + "$details");
+        await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("v1");
+        if (exactVersion)
+        {
+            await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri)
+                .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/versions/v1");
+            await Assert.That(response.Headers.Contains("xRegistry-metaurl")).IsFalse();
+            await Assert.That(response.Headers.Contains("xRegistry-versionsurl")).IsFalse();
+            await Assert.That(response.Headers.Contains("xRegistry-versionscount")).IsFalse();
+        }
+        else
+        {
+            await Assert.That(response.Content.Headers.ContentLocation).IsNull();
+            await Assert.That(response.Headers.GetValues("xRegistry-metaurl").Single())
+                .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/meta");
+            await Assert.That(response.Headers.GetValues("xRegistry-versionsurl").Single())
+                .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/versions");
+            await Assert.That(response.Headers.GetValues("xRegistry-versionscount").Single()).IsEqualTo("1");
+        }
+        await Assert.That(Convert.ToHexString(await response.Content.ReadAsByteArrayAsync()))
+            .IsEqualTo(method == "GET" ? "00FF0D0A41" : "");
+        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(source.Opens).IsEqualTo(source.Closes);
+    }
+
+    [Test]
+    [Arguments("GET", false, false, false)]
+    [Arguments("HEAD", false, false, false)]
+    [Arguments("GET", true, false, false)]
+    [Arguments("HEAD", true, false, false)]
+    [Arguments("GET", false, true, false)]
+    [Arguments("HEAD", false, true, false)]
+    [Arguments("GET", true, true, false)]
+    [Arguments("HEAD", true, true, false)]
+    [Arguments("GET", false, false, true)]
+    [Arguments("HEAD", false, false, true)]
+    [Arguments("GET", true, false, true)]
+    [Arguments("HEAD", true, false, true)]
+    [Arguments("GET", false, true, true)]
+    [Arguments("HEAD", false, true, true)]
+    [Arguments("GET", true, true, true)]
+    [Arguments("HEAD", true, true, true)]
+    public async Task AliasDocumentRedirectKeepsLogicalIdentityAndSelectedSource(
+        string method, bool exactVersion, bool producerOwned, bool external)
+    {
+        const string url = "https://documents.example/item?sig=%41+%2B";
+        var source = AliasSource.Create("local", "v1", new Dictionary<string, string>
+        {
+            ["alias"] = "/dirs/g/files/real"
+        });
+        source.Producer = producerOwned;
+        var inherited = source.Override!;
+        source.Override = async (request, token) =>
+        {
+            var read = await inherited(request, token);
+            if (request.Operation == FederationOperation.Document)
+            {
+                return external
+                    ? FederationReadResult.FromExternalDocument(read.SelectedXid, source.Context,
+                        RegistryJson.Parse(new JsonObject { ["kind"] = "external", ["uri"] = url }.ToJsonString()).RootElement)
+                    : read;
+            }
+            var entity = request.Operation == FederationOperation.Entity &&
+                request.Target is ("/dirs/g/files/real" or "/dirs/g/files/real/versions/v1");
+            var collection = request.Operation == FederationOperation.Collection &&
+                request.Target == "/dirs/g/files/real/versions";
+            if (!entity && !collection) { return read; }
+            var metadata = JsonNode.Parse(read.Metadata.GetRawText())!.AsObject();
+            if (entity) { metadata["entity"]!["fileurl"] = url; }
+            else
+            {
+                foreach (var member in metadata["entities"]!.AsObject())
+                {
+                    member.Value!["fileurl"] = url;
+                }
+            }
+            return FederationReadResult.FromMetadata(read.SelectedXid, read.Context,
+                RegistryJson.Parse(metadata.ToJsonString()).RootElement);
+        };
+        var later = new ControlledSource("later", "v2", ["alias", "real"]);
+        var options = BridgeFixture.Options with { ExternalDocumentOrigins = [new Uri("https://documents.example/")] };
+        await using var app = await BridgeFixture.StartAsync([source.Registration(), later.Registration()], options);
+        using var client = BridgeFixture.Client(app);
+        var xid = "/dirs/g/files/alias" + (exactVersion ? "/versions/v1" : "");
+        using var request = new HttpRequestMessage(new HttpMethod(method), "/registry" + xid);
+        using var response = await client.SendAsync(request);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.SeeOther);
+        await Assert.That(response.Headers.Location!.OriginalString).IsEqualTo(url);
+        await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-fileurl").Single()))
+            .IsEqualTo(url);
+        await Assert.That(response.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo(xid);
+        await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("v1");
+        await Assert.That(response.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo("alias");
+        if (exactVersion)
+        {
+            await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri)
+                .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias/versions/v1");
+        }
+        else { await Assert.That(response.Content.Headers.ContentLocation).IsNull(); }
+        await Assert.That((await response.Content.ReadAsByteArrayAsync()).Length).IsEqualTo(0);
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document &&
+            read.Target == "/dirs/g/files/real/versions/v1")).IsTrue();
+        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
     [Test]

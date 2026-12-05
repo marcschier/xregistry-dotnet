@@ -74,7 +74,8 @@ public class ProducerModelValidationEvidenceTests
         await Assert.That(result.Metadata.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
         await Assert.That(result.Metadata.GetProperty("compatibilityvalidatedreason").GetString())
             .IsEqualTo("Captured compatibility was not checked.");
-        await Assert.That(source.Reads.Count).IsEqualTo(1);
+        await Assert.That(source.Reads.Count).IsEqualTo(2);
+        await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Entity && read.Target == "/gs/g")).IsEqualTo(1);
         var doc = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = true });
         await Assert.That(doc.Metadata.TryGetProperty("formatvalidated", out _)).IsFalse();
         await Assert.That(doc.Metadata.TryGetProperty("compatibilityvalidated", out _)).IsFalse();

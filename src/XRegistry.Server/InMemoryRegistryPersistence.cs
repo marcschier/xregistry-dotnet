@@ -102,7 +102,7 @@ public sealed class InMemoryRegistryPersistence : IRegistryPersistence
                     _ => null
                 };
                 var record = new RegistryRecord(mutation.Key, mutation.Metadata!, document is not null);
-                var size = Encoding.UTF8.GetByteCount(record.Metadata.RootElement.GetRawText()) +
+                var size = record.Metadata.EncodedByteCount +
                     Encoding.UTF8.GetByteCount(record.Key) + (long)(document?.Length ?? 0);
                 entries = entries.SetItem(mutation.Key, new(record, document, size));
                 siblings = siblings.Add(mutation.Key);

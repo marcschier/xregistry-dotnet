@@ -9,8 +9,12 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\XRegistry.Bindings.File\XRegistry.Bindings.File.csproj" />
     <Compile Include="..\XRegistry.Federation.Tests\MappingUriFixture.cs" Link="MappingUriFixture.cs" />
+    <Compile Include="..\XRegistry.Federation.Tests\MappingPublicationFixture.cs" Link="MappingPublicationFixture.cs" />
+    <Compile Include="..\XRegistry.Oci.Tests\AuthoredCapture.cs" Link="OciAuthoredCapture.cs" />
+    <Compile Include="..\XRegistry.Oci.Tests\OciPublicationFixture.cs" Link="OciPublicationFixture.cs" />
     <Content Include="..\Conformance\Sources\workingdrafts\bindings\samples\mapping\**\*.json;..\Conformance\Sources\workingdrafts\bindings\samples\mapping\**\*.bin"
       Link="Fixtures\Mapping\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\Conformance\Sources\workingdrafts\federation\samples\oci\layout\**\*"

@@ -22,6 +22,10 @@
   "oci-offline-frozen-closure",
   "oci-linked-frozen-closure",
   "federation-live-http-source",
-  "native-dependencies-no-git-backend",
-  "federation-escaped-identities"
+  "publication-manifest-integrity",
+  "federation-escaped-identities",
+  "publication-channel-retained-replay",
+  "wot-retained-view-cloudevent",
+  "rtsp-playback-control-and-interleaved-packet",
+  "native-dependencies-no-git-backend"
 ]

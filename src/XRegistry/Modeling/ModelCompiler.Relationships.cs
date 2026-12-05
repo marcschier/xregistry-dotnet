@@ -13,11 +13,12 @@ internal static partial class ModelCompiler
 
     private static void CompleteRelationships(
         Dictionary<string, RegistryGroupDefinition> groups, JsonElement nodes,
-        RegistryModelCompilationOptions options)
+        RegistryModelCompilationOptions options, CancellationToken cancellationToken)
     {
         var imports = new Dictionary<string, Dictionary<string, ResourceImport>>(StringComparer.Ordinal);
         foreach (var group in groups.Values)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var list = new Dictionary<string, ResourceImport>(StringComparer.Ordinal);
             imports.Add(group.Plural, list);
             var node = nodes.GetProperty(group.Plural);
@@ -36,13 +37,16 @@ internal static partial class ModelCompiler
             var index = 0;
             foreach (var reference in imported.EnumerateArray())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var at = Diagnostics.At(path, (index++).ToString(CultureInfo.InvariantCulture));
                 if (reference.ValueKind != JsonValueKind.String)
                 {
                     throw Diagnostics.Error("model_error", at, "A Resource import must be a type reference string.");
                 }
 
-                var target = ModelPaths.ParseType(reference.GetString()!, at);
+                var text = reference.GetString()!;
+                ChargeCompilationWork(options.ChargeWork, cancellationToken, 1L + text.Length);
+                var target = ModelPaths.ParseType(text, at);
                 if (target.Group is null || target.Resource is null || target.Versions is not null ||
                     target.Group == group.Plural)
                 {
@@ -57,19 +61,24 @@ internal static partial class ModelCompiler
             }
         }
 
-        var cache = new Dictionary<(string Group, string Resource), RegistryResourceDefinition>();
+        var cache = new Dictionary<(string Group, string Resource), (RegistryResourceDefinition Definition, int Depth)>();
         foreach (var group in groups.Values)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             foreach (var resource in group.Resources)
             {
-                cache[(group.Plural, resource.Key)] = resource.Value;
+                cancellationToken.ThrowIfCancellationRequested();
+                cache[(group.Plural, resource.Key)] = (resource.Value, 0);
             }
         }
 
-        RegistryResourceDefinition Resolve(string group, string resource, HashSet<(string, string)> active, string path)
+        (RegistryResourceDefinition Definition, int Depth) Resolve(
+            string group, string resource, HashSet<(string, string)> active, string path)
         {
+            ChargeCompilationWork(options.ChargeWork, cancellationToken);
             if (cache.TryGetValue((group, resource), out var resolved))
             {
+                CheckDepth(active.Count + resolved.Depth, path);
                 return resolved;
             }
 
@@ -83,31 +92,40 @@ internal static partial class ModelCompiler
                 throw Diagnostics.Error("model_import_cycle", path, "Resource imports contain a circular definition.");
             }
 
-            if (active.Count > options.MaxResourceImportDepth)
-            {
-                throw Diagnostics.Error("model_expansion_limit", path, "The Resource import chain exceeds its depth budget.");
-            }
+            CheckDepth(active.Count, path);
 
-            resolved = Resolve(imported.Group, imported.Resource, active, imported.Path);
+            var target = Resolve(imported.Group, imported.Resource, active, imported.Path);
+            resolved = (target.Definition, target.Depth + 1);
             active.Remove((group, resource));
             cache.Add((group, resource), resolved);
             return resolved;
         }
 
+        void CheckDepth(int depth, string path)
+        {
+            if (depth > options.MaxResourceImportDepth)
+            {
+                throw Diagnostics.Error("model_expansion_limit", path, "The Resource import chain exceeds its depth budget.");
+            }
+        }
+
         foreach (var name in groups.Keys.ToArray())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var group = groups[name];
             var resources = new Dictionary<string, RegistryResourceDefinition>(group.Resources, StringComparer.Ordinal);
             var names = new HashSet<string>(StringComparer.Ordinal);
             foreach (var resource in resources.Values)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 names.Add(resource.Plural);
                 names.Add(resource.Singular);
             }
 
             foreach (var imported in imports[name].Values)
             {
-                var resource = Resolve(imported.Group, imported.Resource, [(name, imported.Resource)], imported.Path);
+                cancellationToken.ThrowIfCancellationRequested();
+                var (resource, _) = Resolve(imported.Group, imported.Resource, [(name, imported.Resource)], imported.Path);
                 if (!names.Add(resource.Plural) ||
                     resource.Plural != resource.Singular && !names.Add(resource.Singular))
                 {
@@ -123,24 +141,27 @@ internal static partial class ModelCompiler
             var system = SystemAttributes.Group(group.Singular);
             foreach (var resource in resources.Values)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 SystemAttributes.AddCollection(system, resource.Plural);
             }
 
-            var attributes = CompileAttributes(OptionalObject(node, "attributes", path), path + "/attributes", system);
+            var attributes = CompileAttributes(OptionalObject(node, "attributes", path), path + "/attributes", system,
+                chargeWork: options.ChargeWork, cancellationToken: cancellationToken);
             groups[name] = group with
             {
                 Resources = resources.ToFrozenDictionary(StringComparer.Ordinal),
                 Attributes = attributes,
                 Constraints = CompileConstraints(OptionalObject(node, "constraints", path),
-                    path + "/constraints", resources, attributes)
+                    path + "/constraints", resources, attributes, options.ChargeWork, cancellationToken)
             };
         }
     }
 
-    private static FrozenDictionary<string, RegistryConstraint> CompileConstraints(
+    internal static FrozenDictionary<string, RegistryConstraint> CompileConstraints(
         JsonElement node, string path,
-        Dictionary<string, RegistryResourceDefinition> resources,
-        IReadOnlyDictionary<string, RegistryAttributeDefinition> groupAttributes)
+        IReadOnlyDictionary<string, RegistryResourceDefinition> resources,
+        IReadOnlyDictionary<string, RegistryAttributeDefinition> groupAttributes,
+        Action<long>? chargeWork = null, CancellationToken cancellationToken = default)
     {
         var constraints = new Dictionary<string, RegistryConstraint>(StringComparer.Ordinal);
         if (!HasValue(node))
@@ -148,8 +169,12 @@ internal static partial class ModelCompiler
             return constraints.ToFrozenDictionary(StringComparer.Ordinal);
         }
 
+        var identities = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in node.EnumerateObject())
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            chargeWork?.Invoke(1L + entry.Name.Length);
+            cancellationToken.ThrowIfCancellationRequested();
             var at = Diagnostics.At(path, entry.Name);
             var parts = ModelPaths.ParseAttributePath(entry.Name, at);
             if (parts.Count < 2 || !resources.TryGetValue(parts[0], out var resource))
@@ -159,13 +184,20 @@ internal static partial class ModelCompiler
 
             var attributePath = Array.AsReadOnly(parts.Skip(1).ToArray());
             var definition = ModelPaths.ResolveAttribute(resource.Attributes, attributePath, at);
+            if (!identities.Add(ModelPaths.ConstraintIdentity(resource.Plural, attributePath)))
+            {
+                throw Diagnostics.Error("model_error", at, "Another constraint already references this attribute.");
+            }
+
             CheckObject(entry.Value, at);
             CheckMembers(entry.Value, at, ["default", "enum", "equals"]);
             var defaultValue = Member(entry.Value, "default");
             if (HasValue(defaultValue))
             {
+                ChargeCompilationWork(chargeWork, cancellationToken,
+                    chargeWork is null ? 1 : 1L + defaultValue.GetRawText().Length);
                 CheckScalar(definition, defaultValue, at + "/default");
-                if (!Allowed(definition, defaultValue))
+                if (!ConstraintAllows(definition, defaultValue, chargeWork, cancellationToken))
                 {
                     throw Diagnostics.Error("model_error", at + "/default", "The constraint default widens the attribute enumeration.");
                 }
@@ -180,20 +212,24 @@ internal static partial class ModelCompiler
                     throw Diagnostics.Error("model_error", at + "/enum", "Constraint enum must be an array.");
                 }
 
-                values = enumeration.EnumerateArray().ToArray();
-                foreach (var value in values)
+                var accepted = new List<JsonElement>();
+                foreach (var value in enumeration.EnumerateArray())
                 {
+                    ChargeCompilationWork(chargeWork, cancellationToken,
+                        chargeWork is null ? 1 : 1L + value.GetRawText().Length);
                     CheckScalar(definition, value, at + "/enum");
-                    if (!Allowed(definition, value))
+                    if (!ConstraintAllows(definition, value, chargeWork, cancellationToken))
                     {
                         throw Diagnostics.Error("model_error", at + "/enum", "A constraint cannot widen allowed attribute values.");
                     }
+                    accepted.Add(value);
                 }
+                values = accepted.ToArray();
             }
 
             var effectiveDefault = HasValue(defaultValue) ? defaultValue : definition.DefaultValue;
             if (values.Length > 0 && HasValue(effectiveDefault) &&
-                !values.Any(value => ScalarValues.Equal(value, effectiveDefault)))
+                !ConstraintContains(values, effectiveDefault, chargeWork, cancellationToken))
             {
                 throw Diagnostics.Error("model_error", at + "/enum", "The effective default must belong to the constraint enumeration.");
             }
@@ -220,5 +256,24 @@ internal static partial class ModelCompiler
         }
 
         return constraints.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private static bool ConstraintAllows(RegistryAttributeDefinition definition, JsonElement candidate,
+        Action<long>? chargeWork, CancellationToken cancellationToken) =>
+        !definition.Strict || definition.EnumValues.Count == 0 ||
+        ConstraintContains(definition.EnumValues, candidate, chargeWork, cancellationToken);
+
+    private static bool ConstraintContains(IEnumerable<JsonElement> values, JsonElement candidate,
+        Action<long>? chargeWork, CancellationToken cancellationToken)
+    {
+        var candidateSize = chargeWork is null ? 0 : candidate.GetRawText().Length;
+        foreach (var value in values)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (chargeWork is not null) { chargeWork(1L + candidateSize + value.GetRawText().Length); }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ScalarValues.Equal(value, candidate)) { return true; }
+        }
+        return false;
     }
 }

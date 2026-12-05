@@ -7,6 +7,9 @@
     <PackageId>XRegistry.Models</PackageId>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.Federation" />
+    <InternalsVisibleTo Include="XRegistry.AspNetCore" />
+    <InternalsVisibleTo Include="XRegistry.Server" />
     <ProjectReference Include="..\XRegistry\XRegistry.csproj" />
     <EmbeddedResource Include="Resources\*.json" LogicalName="XRegistry.Models.BuiltIn.%(Filename).json" />
     <None Include="Resources\LICENSE" Pack="true" PackagePath="licenses\xRegistry-Specification.txt" />

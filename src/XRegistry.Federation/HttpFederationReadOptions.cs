@@ -12,6 +12,17 @@ public sealed record HttpFederationReadOptions
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(2);
     /// <summary>Gets whether an immutable producer pin is required; ordinary live HTTP cannot provide one.</summary>
     public bool RequireImmutableSnapshot { get; init; }
+    /// <summary>Allows HTTP read redirects within the selected origin and Registry mount.</summary>
+    /// <remarks>Each hop is checked independently. A Document 303 remains an unfetched external reference.</remarks>
+    public bool FollowSameRegistryRedirects { get; init; }
+    /// <summary>Gets an optional additional policy for following a Registry redirect or collection next link.</summary>
+    /// <remarks>The callback receives the actual response URI and the resolved target, after origin and
+    /// mount checks and before credential lookup or dispatch. It cannot broaden the allowed origin or mount.</remarks>
+    public Func<Uri, Uri, bool>? CanFollowRegistryLink { get; init; }
+    /// <summary>Gets an optional admission policy for an unfetched external Document reference.</summary>
+    /// <remarks>The callback receives the original URL reference and the actual response URI. A false result
+    /// rejects the descriptor. Admission never authorizes or performs a later network request.</remarks>
+    public Func<string, Uri, bool>? CanReferenceExternalDocument { get; init; }
     /// <summary>Gets the clock used to record retrieval evidence.</summary>
     public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
     /// <summary>Gets the explicitly authorized, caller-owned resolver for model-source includes; null prohibits acquisition.</summary>

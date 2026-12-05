@@ -16,6 +16,39 @@ public class EngineTests
         """;
 
     [Test]
+    public async Task DiscoveryPeersKeepAuthoredUrlsAndDoNotTrackConfigurationMutations()
+    {
+        const string peer = "https://other.example/%7Ecatalog/";
+        var peers = new List<Uri> { new(peer), new(peer) };
+        var engine = WithDiscoveryPeers(peers);
+        peers.Clear();
+        var result = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/.xregistry")), Reader());
+        var advertised = result.Metadata!.RootElement.EnumerateObject().Single();
+        await Assert.That(advertised.Name).IsEqualTo("registries");
+        await Assert.That(advertised.Value.EnumerateArray().Select(static entry => entry.GetString())
+            .SequenceEqual([peer, peer])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("relative/path")]
+    [Arguments("https://fixture-user@example.test/registry")]
+    [Arguments("https://@example.test/registry")]
+    public async Task DiscoveryPeersRejectInvalidPublicAddresses(string peer)
+    {
+        await Assert.That(() => WithDiscoveryPeers([new(peer, UriKind.RelativeOrAbsolute)]))
+            .Throws<ArgumentException>();
+    }
+
+    private static RegistryEngine WithDiscoveryPeers(IReadOnlyList<Uri> peers) => new(new()
+    {
+        RegistryId = "test",
+        PublicRoot = new Uri("https://registry.example/catalog"),
+        Model = RegistryModel.Compile(RegistryJson.Parse(Model)),
+        AllowAnonymousReads = true,
+        DiscoveryRegistries = peers
+    }, new InMemoryRegistryPersistence(), new PermitPolicy());
+
+    [Test]
     public async Task RootCapabilitiesAndDiscoveryUseConfiguredPublicRoot()
     {
         var engine = Create();
@@ -29,6 +62,64 @@ public class EngineTests
         var discovery = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/.xregistry")), Reader());
         await Assert.That(discovery.Metadata!.RootElement.GetProperty("registries")[0].GetString())
             .IsEqualTo("https://registry.example/catalog");
+    }
+
+    [Test]
+    public async Task SelfUrlsAreUniquePublicHierarchyLocationsForEveryEntityPlane()
+    {
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/teams/g/notes/n", """{"name":"note"}""");
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["/"] = "https://registry.example/catalog",
+            ["/teams/g"] = "https://registry.example/catalog/teams/g",
+            ["/teams/g/notes/n"] = "https://registry.example/catalog/teams/g/notes/n",
+            ["/teams/g/notes/n/meta"] = "https://registry.example/catalog/teams/g/notes/n/meta",
+            ["/teams/g/notes/n/versions/1"] = "https://registry.example/catalog/teams/g/notes/n/versions/1"
+        };
+        var selfUrls = new List<string>();
+        var xids = new List<string>();
+        foreach (var (path, expectedUrl) in expected)
+        {
+            var result = await Send(engine, RegistryAction.Read, path);
+            var self = result.Metadata!.RootElement.GetProperty("self").GetString()!;
+            var xid = result.Metadata.RootElement.GetProperty("xid").GetString()!;
+            await Assert.That(self).IsEqualTo(expectedUrl);
+            await Assert.That(xid).IsEqualTo(path);
+            var pathFromSelf = new Uri(self).AbsolutePath["/catalog".Length..];
+            await Assert.That(xid).IsEqualTo(pathFromSelf.Length == 0 ? "/" : pathFromSelf);
+            selfUrls.Add(self);
+            xids.Add(xid);
+        }
+
+        await Assert.That(selfUrls.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(expected.Count);
+        await Assert.That(xids.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(expected.Count);
+    }
+
+    [Test]
+    public async Task XidValuesAreGeneratedAndCannotBeOverriddenOnAnyEntityPlane()
+    {
+        var engine = Create();
+        await Send(engine, RegistryAction.Replace, "/", """
+            {"xid":"/forged-root","teams":{"g":{"xid":"/forged-group","notes":{"n":{
+              "xid":"/forged-resource","meta":{"xid":"/forged-meta"},
+              "versions":{"1":{"xid":"/forged-version"}}
+            }}}}}
+            """);
+
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["/"] = "/",
+            ["/teams/g"] = "/teams/g",
+            ["/teams/g/notes/n"] = "/teams/g/notes/n",
+            ["/teams/g/notes/n/meta"] = "/teams/g/notes/n/meta",
+            ["/teams/g/notes/n/versions/1"] = "/teams/g/notes/n/versions/1"
+        };
+        foreach (var (path, xid) in expected)
+        {
+            var result = await Send(engine, RegistryAction.Read, path);
+            await Assert.That(result.Metadata!.RootElement.GetProperty("xid").GetString()).IsEqualTo(xid);
+        }
     }
 
     [Test]

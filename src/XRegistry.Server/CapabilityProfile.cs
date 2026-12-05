@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Frozen;
-using System.IO.Enumeration;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -43,14 +42,23 @@ internal sealed class CapabilityProfile
     internal bool ShortSelf { get; }
     internal bool Mutable(string name) => Available.TryGetValue(name, out var mutable) && mutable;
     internal bool Has(string name) => Available.ContainsKey(name);
-    internal bool Compatibility(string format, string mode) =>
-        Compatibilities.Any(entry => FileSystemName.MatchesSimpleExpression(entry.Key, format, true) && entry.Value.Contains(mode));
+    internal bool Compatibility(string format, string mode, Action<long> spend, CancellationToken cancellationToken)
+    {
+        bool HasMode(IReadOnlySet<string> modes)
+        {
+            spend((long)mode.Length + 1);
+            return modes.Contains(mode);
+        }
+
+        return Compatibilities.Any(entry =>
+            RegistryFormatPattern.Matches(entry.Key, format, spend, cancellationToken) && HasMode(entry.Value));
+    }
 
     internal static CapabilityProfile Update(CapabilityProfile previous, RegistryJson defaults, JsonObject? input,
         bool patch, bool shortSelfSupported, RegistryJsonLimits limits, int maxWork, CancellationToken cancellationToken)
     {
         var work = 0L;
-        void Spend(int count)
+        void Spend(long count)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (count > maxWork - work)
@@ -78,9 +86,13 @@ internal sealed class CapabilityProfile
         }
 
         var offered = defaults.RootElement;
+        var flagChoices = offered.GetProperty("flags").EnumerateArray()
+            .Select(static item => item.GetString()!).Append("limit").ToArray();
         foreach (var name in new[] { "flags", "formats", "ignores", "mutable", "specversions", "versionmodes" })
         {
-            result[name] = NormalizeList(result[name], offered.GetProperty(name), name, Spend);
+            result[name] = name == "flags"
+                ? NormalizeList(result[name], flagChoices, name, Spend)
+                : NormalizeList(result[name], offered.GetProperty(name), name, Spend);
         }
 
         RequireMember(result["specversions"]!.AsArray(), "1.0-rc4", "specversions");
@@ -95,6 +107,25 @@ internal sealed class CapabilityProfile
             if (name == "shortself" && enabled && !shortSelfSupported)
             {
                 throw Error("capability_error", "The configured PublicRoot cannot support a dollar-free shortself URL.");
+            }
+        }
+
+        var flags = result["flags"]!.AsArray();
+        if (result["pagination"]!.GetValue<bool>())
+        {
+            if (!flags.Any(static flag => string.Equals(flag!.GetValue<string>(), "limit", StringComparison.OrdinalIgnoreCase)))
+            {
+                flags.Add((JsonNode?)JsonValue.Create("limit"));
+            }
+        }
+        else
+        {
+            for (var index = flags.Count - 1; index >= 0; index--)
+            {
+                if (string.Equals(flags[index]!.GetValue<string>(), "limit", StringComparison.OrdinalIgnoreCase))
+                {
+                    flags.RemoveAt(index);
+                }
             }
         }
 
@@ -137,19 +168,103 @@ internal sealed class CapabilityProfile
 
         result["available"] = normalized;
         var formatNames = result["formats"]!.AsArray().Select(static value => value!.GetValue<string>()).ToArray();
+        var enabledFormats = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var format in formatNames)
+        {
+            Spend(1L + format.Length);
+            enabledFormats.TryAdd(format, format);
+        }
         var combinations = result["compatibilities"] as JsonObject ??
             throw ValueError("compatibilities", result["compatibilities"], "object", "compatibilities must be an object.");
         var compatibility = new JsonObject();
+        var offeredCompatibility = offered.GetProperty("compatibilities");
+        Dictionary<string, List<JsonElement>>? exactOffers = new(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in offeredCompatibility.EnumerateObject())
+        {
+            Spend(1L + entry.Name.Length);
+            if (entry.Name.Contains('*', StringComparison.Ordinal))
+            {
+                exactOffers = null;
+                break;
+            }
+            if (!exactOffers.TryGetValue(entry.Name, out var matches))
+            {
+                exactOffers.Add(entry.Name, matches = []);
+            }
+            matches.Add(entry.Value);
+        }
+        var offeredModes = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var selectedModes = new Dictionary<string, (JsonArray Values, HashSet<string> Seen)>(StringComparer.OrdinalIgnoreCase);
+        string[] OfferedModes(string format)
+        {
+            if (offeredModes.TryGetValue(format, out var cached))
+            {
+                return cached;
+            }
+
+            var matches = false;
+            var modes = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (exactOffers is { } indexed)
+            {
+                Spend(1L + format.Length);
+                if (indexed.TryGetValue(format, out var matchingOffers))
+                {
+                    matches = true;
+                    foreach (var offer in matchingOffers) { AddModes(offer); }
+                }
+            }
+            else
+            {
+                foreach (var offeredEntry in offeredCompatibility.EnumerateObject())
+                {
+                    if (RegistryFormatPattern.Matches(offeredEntry.Name, format, Spend, cancellationToken))
+                    {
+                        matches = true;
+                        AddModes(offeredEntry.Value);
+                    }
+                }
+            }
+
+            if (!matches)
+            {
+                throw Error("capability_error", "No compatibility policy is offered for " + format + ".");
+            }
+
+            cached = modes.ToArray();
+            offeredModes.Add(format, cached);
+            return cached;
+
+            void AddModes(JsonElement offer)
+            {
+                foreach (var item in offer.EnumerateArray())
+                {
+                    Spend(1);
+                    var mode = item.GetString()!;
+                    if (seen.Add(mode)) { modes.Add(mode); }
+                }
+            }
+        }
+
         foreach (var entry in combinations)
         {
-            Spend(formatNames.Length + 1);
-            if (entry.Key.Length == 0 || entry.Key.Contains('?', StringComparison.Ordinal))
+            Spend(1L + entry.Key.Length);
+            if (entry.Key.Length == 0)
             {
                 throw ValueError("compatibilities", JsonValue.Create(entry.Key), string.Join(", ", formatNames), "A compatibility format key is invalid.");
             }
 
-            var matches = formatNames.Where(format =>
-                FileSystemName.MatchesSimpleExpression(entry.Key, format, ignoreCase: true)).ToArray();
+            string[] matches;
+            if (entry.Key.Contains('*', StringComparison.Ordinal))
+            {
+                Spend(formatNames.Length);
+                matches = formatNames.Where(format =>
+                    RegistryFormatPattern.Matches(entry.Key, format, Spend, cancellationToken)).ToArray();
+            }
+            else
+            {
+                matches = enabledFormats.TryGetValue(entry.Key, out var enabled) ? [enabled] : [];
+            }
             if (matches.Length == 0)
             {
                 throw Error("capability_error", "A compatibility format is not enabled: " + entry.Key);
@@ -157,18 +272,23 @@ internal sealed class CapabilityProfile
 
             foreach (var format in matches)
             {
-                if (!offered.GetProperty("compatibilities").TryGetProperty(format, out var choices))
+                var modes = NormalizeList(entry.Value, OfferedModes(format), "compatibilities", Spend, format);
+                if (!selectedModes.TryGetValue(format, out var selected))
                 {
-                    throw Error("capability_error", "No compatibility policy is offered for " + format + ".");
+                    selected = (new JsonArray(), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                    selectedModes.Add(format, selected);
+                    compatibility[format] = selected.Values;
                 }
 
-                var modes = NormalizeList(entry.Value, choices, "compatibilities", Spend);
-                if (compatibility.ContainsKey(format) && !ServerJson.Equal(compatibility[format], modes))
+                foreach (var item in modes)
                 {
-                    throw Error("capability_error", "Overlapping compatibility format keys must agree.");
+                    Spend(1);
+                    var mode = item!.GetValue<string>();
+                    if (selected.Seen.Add(mode))
+                    {
+                        selected.Values.Add((JsonNode?)JsonValue.Create(mode));
+                    }
                 }
-
-                compatibility[format] = modes;
             }
         }
 
@@ -176,43 +296,53 @@ internal sealed class CapabilityProfile
         return new(ServerJson.Own(result, limits), Guid.NewGuid().ToString("N"));
     }
 
-    private static JsonArray NormalizeList(JsonNode? value, JsonElement offered, string name, Action<int> spend)
+    private static JsonArray NormalizeList(JsonNode? value, JsonElement offered, string name, Action<long> spend)
+    {
+        return NormalizeList(value, offered.EnumerateArray().Select(static item => item.GetString()!).ToArray(), name, spend);
+    }
+
+    private static JsonArray NormalizeList(JsonNode? value, string[] offered, string name, Action<long> spend,
+        string? compatibilityFormat = null)
     {
         spend((value as JsonArray)?.Count ?? 1);
         if (value is not JsonArray array || array.Any(static item => item is not JsonValue scalar || !scalar.TryGetValue<string>(out _)))
         {
-            throw ValueError(name, value, string.Join(", ", offered.EnumerateArray().Select(static item => item.GetString())),
+            throw ValueError(name, value, string.Join(", ", offered),
                 "The capability must be an array of strings.");
         }
 
         var supplied = array.Select(static item => item!.GetValue<string>()).ToArray();
         if (supplied.Contains("*", StringComparer.Ordinal))
         {
-            spend(offered.GetArrayLength());
+            spend(offered.Length);
             if (supplied.Length != 1)
             {
                 throw Error("capability_wildcard", "A capability wildcard cannot be combined with other values.", ("field", name));
             }
 
-            return JsonNode.Parse(offered.GetRawText())!.AsArray();
+            return new JsonArray(offered.Select(static item => (JsonNode?)JsonValue.Create(item)).ToArray());
         }
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new JsonArray();
         foreach (var item in supplied)
         {
-            spend(offered.GetArrayLength() + 1);
-            var canonical = offered.EnumerateArray().Select(static choice => choice.GetString()!)
-                .FirstOrDefault(choice => string.Equals(choice, item, StringComparison.OrdinalIgnoreCase));
+            spend(offered.Length + 1);
+            var canonical = offered.FirstOrDefault(choice => string.Equals(choice, item, StringComparison.OrdinalIgnoreCase));
             if (canonical is null)
             {
-                throw ValueError(name, JsonValue.Create(item), string.Join(", ", offered.EnumerateArray().Select(static choice => choice.GetString())),
+                if (compatibilityFormat is not null)
+                {
+                    throw Error("capability_error", "The compatibility rule " + item + " is not offered for " + compatibilityFormat + ".");
+                }
+
+                throw ValueError(name, JsonValue.Create(item), string.Join(", ", offered),
                     "The capability value is not offered.");
             }
 
             if (!seen.Add(canonical))
             {
-                throw ValueError(name, JsonValue.Create(item), string.Join(", ", offered.EnumerateArray().Select(static choice => choice.GetString())),
+                throw ValueError(name, JsonValue.Create(item), string.Join(", ", offered),
                     "Capability values must be case-insensitively unique.");
             }
 

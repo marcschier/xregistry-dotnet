@@ -3,9 +3,10 @@
 Current source and CI package version: **0.1.2-alpha.4**.
 
 A model-driven xRegistry client and ASP.NET Core server for .NET 8 and .NET 10.
-Eleven runtime packages provide Core, client, server, storage, validation,
-federation, and File/Git/OCI binding surfaces. Three .NET 10 samples demonstrate
-the supported host and client profiles.
+The source inventory lists 15 library projects covering Core, clients, server,
+storage, validation, federation, and bindings. The two Publication projects
+remain marked `planned`; inventory status does not establish release
+qualification. Three .NET 10 samples exercise host and client profiles.
 
 Start with the [developer getting-started guide](docs/getting-started.md) to
 consume the NuGet packages, call a Registry, embed an ASP.NET Core endpoint, or
@@ -52,20 +53,24 @@ Python oracle environment is separate and remains pinned by hashes in
 TUnit tests use Microsoft.Testing.Platform rather than VSTest filters. Native
 publishing needs the matching platform toolchain. The test script limits
 concurrent test modules to two on shared runners; set
-`-MaxParallelTestModules` explicitly on larger machines.
+`-MaxParallelTestModules` to change that limit. On hosts with limited socket
+or memory capacity, `-MaxParallelTests` also caps concurrent tests inside each
+module; omit it to keep TUnit's default.
 
 `eng\build.ps1` performs the repository restore, Release build and package
 contract evaluation. `eng\pack.ps1` creates development packages locally. Its
-`-Release` mode fails until package, specification and source-state
-qualification is complete. Neither command publishes anything.
+`-Release` mode runs package and specification release checks and requires a
+clean source worktree. The alpha exception in the [release guide](docs/releasing.md)
+relaxes some qualification requirements. Neither command publishes anything.
 
 For exact-version CI packages after a successful build, run
 `python eng\package_build.py` or pass an explicit `--version`. Commit version
 changes first: NBGV reads the committed version, and an explicit package
-version must agree with `version.json`. The `package-build` workflow uploads
-all eleven `0.1.2-alpha.4` package/symbol pairs and their source/hash inventory;
-those artifacts are not automatically promoted. Publication is a separate,
-approval-gated operation described in the
+version must agree with `version.json`. The `package-build` workflow is
+configured to upload package/symbol pairs for all 15 inventoried projects and
+their source/hash inventory; those artifacts are not automatically promoted.
+The tag-publishing and NuGet-promotion jobs currently cover 13 projects and
+omit both OPC UA binding packages. Publication is described in the
 [release guide](docs/releasing.md).
 
 ## 📚 Documentation

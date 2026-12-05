@@ -6,14 +6,14 @@ using XRegistry.Federation;
 
 namespace XRegistry.Samples.Bridge;
 
-internal sealed record BridgeReadQuery(ProducerViewOptions View, IReadOnlyList<string> Filters, string? Sort, int? Limit = null, string? Cursor = null)
+internal sealed record BridgeReadQuery(ProducerViewOptions View, IReadOnlyList<string> Filters, string? Sort, ulong? Limit = null, string? Cursor = null)
 {
     internal bool HasQuery => Filters.Count != 0 || Sort is not null || Limit is not null;
 }
 
 internal static class BridgeViewQuery
 {
-    internal static BridgeReadQuery Parse(string query, int maximum)
+    internal static BridgeReadQuery Parse(string query, int maximum, bool paginationEnabled)
     {
         if (query.Length > maximum || query.Any(character => character is <= ' ' or > '~' or '#' or '\\'))
         {
@@ -25,7 +25,7 @@ internal static class BridgeViewQuery
         var inline = new List<string>();
         var filters = new List<string>();
         string? sort = null;
-        int? limit = null;
+        ulong? limit = null;
         string? cursor = null;
         var singletons = new HashSet<string>(StringComparer.Ordinal);
         if (query.Length == 0) { return new(new(), [], null); }
@@ -43,6 +43,7 @@ internal static class BridgeViewQuery
             }
             var equals = parameter.IndexOf('=');
             var key = Uri.UnescapeDataString(equals < 0 ? parameter : parameter[..equals]);
+            if (key == "limit" && !paginationEnabled) { continue; }
             var value = equals < 0 ? null : Uri.UnescapeDataString(parameter[(equals + 1)..].Replace("+", " ", StringComparison.Ordinal));
             if (key is "doc" or "binary" or "collections" or "sort" or "limit" or "cursor" && !singletons.Add(key))
             {
@@ -63,9 +64,9 @@ internal static class BridgeViewQuery
                     sort = value;
                     break;
                 case "limit":
-                    if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size <= 0)
+                    if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size == 0)
                     {
-                        throw new BridgeHttpException(400, "bad_flag", "limit must be a positive bounded page size.");
+                        throw new BridgeHttpException(400, "bad_flag", "limit must be a positive unsigned 64-bit integer.");
                     }
                     limit = size;
                     break;
@@ -76,9 +77,6 @@ internal static class BridgeViewQuery
                     }
                     cursor = value;
                     break;
-                default:
-                    throw new BridgeHttpException(501, "unsupported_query",
-                        "Unknown or unsupported selectors are not forwarded to sources.");
             }
         }
         return new(new() { DocumentView = doc, Binary = binary, Collections = collections, Inline = inline }, filters.AsReadOnly(), sort, limit, cursor);

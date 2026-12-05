@@ -8,7 +8,7 @@ using System.Text.Json;
 
 namespace XRegistry;
 
-/// <summary>The concrete core model value types (binary is recognized but lacks a normative attribute contract in the frozen prose).</summary>
+/// <summary>The concrete Core model value types.</summary>
 public enum RegistryValueType
 {
     /// <summary>Opaque, syntactically valid JSON.</summary>
@@ -54,7 +54,7 @@ public enum RegistryValueType
     Xid,
     /// <summary>A reference to a Registry, Group, Resource or Version model type.</summary>
     XidType,
-    /// <summary>A recognized derived-schema type with no defined core attribute serialization contract.</summary>
+    /// <summary>A sequence of octets serialized as standard Base64 in JSON.</summary>
     Binary
 }
 
@@ -206,7 +206,14 @@ public sealed record RegistryResourceDefinition
     public IReadOnlyDictionary<string, RegistryAttributeDefinition> MetaAttributes { get; internal init; } = ModelCollections.EmptyAttributes;
 
     /// <summary>Looks up type/subtype only, case-insensitively; conflicting matches or no matches select binary.</summary>
-    public RegistryDocumentFormat ResolveDocumentFormat(string contentType)
+    public RegistryDocumentFormat ResolveDocumentFormat(string contentType) =>
+        TryResolveDocumentFormat(contentType, out var result) ? result : RegistryDocumentFormat.Binary;
+
+    internal RegistryDocumentFormat ResolveInlineDocumentFormat(string? contentType) =>
+        !string.IsNullOrWhiteSpace(contentType) && TryResolveDocumentFormat(contentType, out var format)
+            ? format : RegistryDocumentFormat.Json;
+
+    internal bool TryResolveDocumentFormat(string contentType, out RegistryDocumentFormat format)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(contentType);
         var semicolon = contentType.IndexOf(';');
@@ -227,13 +234,15 @@ public sealed record RegistryResourceDefinition
 
             if (result.HasValue && result.Value != entry.Value)
             {
-                return RegistryDocumentFormat.Binary;
+                format = RegistryDocumentFormat.Binary;
+                return true;
             }
 
             result = entry.Value;
         }
 
-        return result ?? RegistryDocumentFormat.Binary;
+        format = result.GetValueOrDefault();
+        return result.HasValue;
     }
 }
 
@@ -315,8 +324,7 @@ internal static class ModelTypes
         "urlrelative" => RegistryValueType.UrlRelative,
         "xid" => RegistryValueType.Xid,
         "xidtype" => RegistryValueType.XidType,
-        "binary" => throw Diagnostics.Error("unsupported_model_type", path,
-            "The frozen schema lists binary, but the normative prose defines no binary attribute contract."),
+        "binary" => RegistryValueType.Binary,
         _ => throw Diagnostics.Error("model_error", path, "Unknown model value type.")
     };
 

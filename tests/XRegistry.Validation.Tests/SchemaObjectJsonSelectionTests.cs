@@ -11,6 +11,125 @@ namespace XRegistry.Validation.Tests;
 public class SchemaObjectJsonSelectionTests
 {
     [Test]
+    public async Task DraftSevenNestedIdSelectionRetainsContainingBytesAndScopedDependency()
+    {
+        const string schema = """
+            {"$id":"https://schemas.test/root","definitions":{"Nested":{"$id":"nested/",
+              "definitions":{"Value":{"$id":"#node","properties":{"v":{"$ref":"part"}}}}}}}
+            """;
+        var calls = new List<string>();
+        var result = await SchemaObjectSelector.SelectAsync("JsonSchema/draft-07", Encoding.UTF8.GetBytes(schema),
+            "source#/definitions/Nested/definitions/Value", new()
+            {
+                Validation = new()
+                {
+                    ResolveReference = (reference, _) =>
+                    {
+                        calls.Add(reference);
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>("""{"type":"string"}"""u8.ToArray());
+                    }
+                }
+            });
+        await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
+        await Assert.That(result.Selection!.JsonPointer).IsEqualTo("/definitions/Nested/definitions/Value");
+        await Assert.That(result.Selection.Json!.Value.GetProperty("$id").GetString()).IsEqualTo("#node");
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.Document.Span)).IsEqualTo(schema);
+        await Assert.That(calls.SequenceEqual(["https://schemas.test/nested/part"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("JsonSchema/draft/2019-09")]
+    [Arguments("JsonSchema/draft/2020-12")]
+    public async Task EmbeddedResourceSelectionOwnsTheWholeDocumentAndItsScopedDependencies(string format)
+    {
+        const string schema = """
+            {"$id":"https://schemas.test/root","$ref":"child#node","$defs":{
+              "Child":{"$id":"child","$anchor":"node","type":"string","$ref":"part"}}}
+            """;
+        const string dependency = """{"type":"string"}""";
+        var dependencyBytes = Encoding.UTF8.GetBytes(dependency);
+        var calls = new List<string>();
+        var result = await SchemaObjectSelector.SelectAsync(format, Encoding.UTF8.GetBytes(schema),
+            "https://schemas.test/retrieval#/$defs/Child", new()
+            {
+                Validation = new()
+                {
+                    DocumentUri = new("https://schemas.test/retrieval"),
+                    ResolveReference = (reference, _) =>
+                    {
+                        calls.Add(reference);
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(dependencyBytes);
+                    }
+                }
+            });
+        Array.Fill(dependencyBytes, (byte)'!');
+        await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
+        await Assert.That(result.Selection!.JsonPointer).IsEqualTo("/$defs/Child");
+        await Assert.That(result.Selection.Json!.Value.GetProperty("$id").GetString()).IsEqualTo("child");
+        await Assert.That(result.Selection.DocumentReference).IsEqualTo("https://schemas.test/retrieval");
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.Document.Span)).IsEqualTo(schema);
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.References["https://schemas.test/part"].Span))
+            .IsEqualTo(dependency);
+        await Assert.That(calls.SequenceEqual(["https://schemas.test/part"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("JsonSchema/draft/2019-09")]
+    [Arguments("JsonSchema/draft/2020-12")]
+    public async Task CanonicalIdAliasSelectionPreservesAuthoredBytesAndRetrievalOrigin(string format)
+    {
+        const string schema = """
+            {"$id":"https://schemas.test/canonical#","$ref":"https://schemas.test/canonical#node",
+             "$defs":{"Value":{"$anchor":"node","type":"string"}}}
+            """;
+        var calls = 0;
+        var result = await SchemaObjectSelector.SelectAsync(format, Encoding.UTF8.GetBytes(schema),
+            "https://schemas.test/retrieval#/$defs/Value", new()
+            {
+                Validation = new()
+                {
+                    DocumentUri = new("https://schemas.test/retrieval"),
+                    MaxReferences = 0,
+                    ResolveReference = (_, _) => { calls++; throw new UnauthorizedAccessException(); }
+                }
+            });
+        await Assert.That(result.Status).IsEqualTo(SchemaObjectSelectionStatus.Selected);
+        await Assert.That(result.Selection!.JsonPointer).IsEqualTo("/$defs/Value");
+        await Assert.That(Encoding.UTF8.GetString(result.Selection.Document.Span)).IsEqualTo(schema);
+        await Assert.That(result.Selection.Json!.Value.GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(result.Selection.DocumentUri!.AbsoluteUri).IsEqualTo("https://schemas.test/retrieval");
+        await Assert.That(result.Selection.DocumentReference).IsEqualTo("https://schemas.test/retrieval");
+        await Assert.That(result.Selection.References.Count).IsEqualTo(0);
+        await Assert.That(calls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("JsonSchema/draft-07", """{"$defs":{"Value":{"type":"string"}}}""", "#/$defs/Value", false)]
+    [Arguments("JsonSchema/draft/2019-09", """{"$defs":{"Value":{"type":"string"}}}""", "#/$defs/Value", true)]
+    [Arguments("JsonSchema/draft/2019-09", """{"prefixItems":[{"type":"string"}]}""", "#/prefixItems/0", false)]
+    [Arguments("JsonSchema/draft/2020-12", """{"prefixItems":[{"type":"string"}]}""", "#/prefixItems/0", true)]
+    [Arguments("JsonSchema/draft/2019-09", """{"additionalItems":{"type":"string"}}""", "#/additionalItems", true)]
+    [Arguments("JsonSchema/draft/2020-12", """{"additionalItems":{"type":"string"}}""", "#/additionalItems", false)]
+    public async Task UnknownDialectContentIsNotADeclaredSchemaPosition(
+        string format, string schema, string fragment, bool selected)
+    {
+        var result = await SchemaObjectSelector.SelectAsync(format, Encoding.UTF8.GetBytes(schema), "schema.json" + fragment);
+        await Assert.That(result.Status).IsEqualTo(selected
+            ? SchemaObjectSelectionStatus.Selected : SchemaObjectSelectionStatus.Invalid);
+        if (selected)
+        {
+            await Assert.That(result.Diagnostics.Count).IsEqualTo(0);
+            await Assert.That(result.Selection!.JsonPointer).IsEqualTo(fragment[1..]);
+            await Assert.That(result.Selection.Json!.Value.GetProperty("type").GetString()).IsEqualTo("string");
+        }
+        else
+        {
+            await Assert.That(result.Selection).IsNull();
+            await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("selection.not_type");
+        }
+    }
+
+    [Test]
     public async Task JsonStructureWithoutSuffixUsesItsDeclaredRootAndNotTheFirstDefinition()
     {
         var result = await SchemaObjectSelector.SelectAsync("JsonStructure/draft-04", """

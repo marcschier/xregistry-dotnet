@@ -29,7 +29,7 @@ public sealed partial class RegistryEngine
                 {
                     Work();
                     WorkingBytes(64L + 2L * System.Text.Encoding.UTF8.GetByteCount(record.Key) +
-                        System.Text.Encoding.UTF8.GetByteCount(record.Metadata.RootElement.GetRawText()));
+                        record.Metadata.EncodedByteCount);
                     _collectionRecords.Add(record.Key, record);
                     if (!state.Deleted.Contains(record.Key))
                     {

@@ -29,6 +29,13 @@ inventory = importlib.util.module_from_spec(inventory_spec)
 sys.modules[inventory_spec.name] = inventory
 inventory_spec.loader.exec_module(inventory)
 
+xml_spec = importlib.util.spec_from_file_location(
+    "_package_build_safe_xml", ROOT / "eng" / "specification" / "safe_xml.py"
+)
+assert xml_spec is not None and xml_spec.loader is not None
+safe_xml = importlib.util.module_from_spec(xml_spec)
+xml_spec.loader.exec_module(safe_xml)
+
 REPOSITORY = "marcschier/xregistry-dotnet"
 REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -37,6 +44,9 @@ VERSION = re.compile(
     r"(?:-([0-9a-z-]+(?:\.[0-9a-z-]+)*))?"
 )
 MAX_JSON = 32 * 1024 * 1024
+MAX_NUSPEC_BYTES = 1024 * 1024
+MAX_ASSET_BYTES = 64 * 1024 * 1024
+ASSET_READ_CHUNK_BYTES = 1024 * 1024
 
 
 def require(condition: bool, message: str) -> None:
@@ -96,6 +106,95 @@ def source_version(root: Path, requested: str | None = None) -> str:
     return selected
 
 
+def source_commit(root: Path) -> str:
+    prefix = checked(["git", "rev-parse", "--show-prefix"], root, capture=True)
+    require(not prefix.strip(), "Package source must be the Git worktree root.")
+    status = checked([
+        "git", "--no-optional-locks", "status", "--porcelain=v1",
+        "--untracked-files=normal", "--ignore-submodules=none", "-z",
+    ], root, capture=True)
+    require(not status, "Package builds require a clean source worktree.")
+    commit = checked(["git", "rev-parse", "--verify", "HEAD"], root, capture=True).decode("ascii").strip()
+    require(COMMIT.fullmatch(commit) is not None, "A package build needs a real source commit.")
+    return commit
+
+
+class NuspecTreeBuilder(ET.TreeBuilder):
+    def __init__(self) -> None:
+        super().__init__()
+        self.metadata_default_namespaces: dict[ET.Element, str] = {}
+        self._default_namespaces = [""]
+        self._pending_default_namespace: str | None = None
+
+    def start_ns(self, prefix: str | None, uri: str | None) -> None:
+        if not prefix:
+            self._pending_default_namespace = uri or ""
+
+    def start(self, tag: str, attrs: dict[str, str]) -> ET.Element:
+        namespace = self._pending_default_namespace
+        if namespace is None:
+            namespace = self._default_namespaces[-1]
+        self._pending_default_namespace = None
+        self._default_namespaces.append(namespace)
+        node = super().start(tag, attrs)
+        if tag.rsplit("}", 1)[-1] == "metadata":
+            self.metadata_default_namespaces[node] = namespace
+        return node
+
+    def end(self, tag: str) -> ET.Element:
+        node = super().end(tag)
+        self._default_namespaces.pop()
+        return node
+
+
+def nuspec_identity_fields(document: ET.Element, builder: NuspecTreeBuilder) -> dict[str, ET.Element]:
+    require(document.tag.rsplit("}", 1)[-1] == "package", "Nuspec root must be a package.")
+    namespace = document.tag[:-len("package")]
+    metadata = [node for node in document if node.tag.rsplit("}", 1)[-1].casefold() == "metadata"]
+    require(
+        len(metadata) == 1 and metadata[0].tag == namespace + "metadata",
+        "Nuspec must contain exactly one metadata element in the package namespace.",
+    )
+    expected_default_namespace = namespace[1:-1] if namespace else ""
+    require(
+        builder.metadata_default_namespaces.get(metadata[0]) == expected_default_namespace,
+        "Nuspec metadata default namespace must match the package namespace.",
+    )
+    fields = {}
+    for name in ("id", "version", "repository"):
+        matches = [node for node in metadata[0] if node.tag.rsplit("}", 1)[-1].casefold() == name]
+        require(
+            len(matches) == 1 and matches[0].tag == namespace + name,
+            f"Nuspec must contain exactly one {name} element in the package namespace.",
+        )
+        fields[name] = matches[0]
+    require(len(fields["id"]) == 0 and len(fields["version"]) == 0,
+            "Nuspec id and version must contain only text.")
+    repository = fields["repository"]
+    require(len(repository) == 0 and not (repository.text or "").strip(),
+            "Nuspec repository must not contain text or child elements.")
+    return fields
+
+
+def read_nuspec_fields(archive: zipfile.ZipFile) -> dict[str, ET.Element]:
+    manifests = [entry for entry in archive.infolist() if entry.filename.endswith(".nuspec")]
+    require(len(manifests) == 1, "Each NuGet archive needs one nuspec.")
+    manifest = manifests[0]
+    require(0 < manifest.file_size <= MAX_NUSPEC_BYTES, "Nuspec byte limit exceeded or file is empty.")
+    with archive.open(manifest) as stream:
+        raw = stream.read(MAX_NUSPEC_BYTES + 1)
+    require(0 < len(raw) <= MAX_NUSPEC_BYTES, "Nuspec byte limit exceeded or file is empty.")
+    require(b"<!DOCTYPE" not in raw.upper() and b"<!ENTITY" not in raw.upper(), "Unsafe nuspec XML.")
+    builder = NuspecTreeBuilder()
+    try:
+        document = safe_xml.parse(raw, tree_builder=builder)
+    except safe_xml.UnsafeXmlError as error:
+        raise ValueError("Unsafe nuspec XML.") from error
+    except safe_xml.InvalidXmlError as error:
+        raise ValueError(f"Nuspec is not well-formed XML: {error}") from error
+    return nuspec_identity_fields(document, builder)
+
+
 def verify_packages(output: Path, ids: tuple[str, ...], build_version: str, commit: str) -> list[dict]:
     expected = {f"{name}.{build_version}.{suffix}" for name in ids for suffix in ("nupkg", "snupkg")}
     actual = {p.name for p in output.iterdir() if p.is_file()}
@@ -104,32 +203,33 @@ def verify_packages(output: Path, ids: tuple[str, ...], build_version: str, comm
     for name in sorted(expected):
         path = output / name
         with zipfile.ZipFile(path) as archive:
-            manifests = [p for p in archive.namelist() if p.endswith(".nuspec")]
-            require(len(manifests) == 1, "Each NuGet archive needs one nuspec.")
-            raw = archive.read(manifests[0])
-            require(b"<!DOCTYPE" not in raw.upper() and b"<!ENTITY" not in raw.upper(), "Unsafe nuspec XML.")
-            document = ET.fromstring(raw)
-            metadata = next((node for node in document if node.tag.rsplit("}", 1)[-1] == "metadata"), None)
-            require(metadata is not None, "Missing package metadata.")
-            fields = {node.tag.rsplit("}", 1)[-1]: node for node in metadata}
+            fields = read_nuspec_fields(archive)
             package_id = fields["id"].text
             require(package_id in ids and fields["version"].text == build_version, "Wrong package ID or version.")
             require(name == f"{package_id}.{build_version}.{path.suffix[1:]}", "Package filename/identity mismatch.")
             repository = fields["repository"]
             require(repository.get("commit") == commit and repository.get("url") == REPOSITORY_URL,
                     "Package source provenance does not match this checkout.")
-            if path.suffix == ".nupkg":
-                for framework in ("net8.0", "net10.0"):
-                    require(any(p.startswith(f"lib/{framework}/") and p.endswith(".dll") for p in archive.namelist()),
-                            f"Missing {framework} library assets.")
+            extension = "dll" if path.suffix == ".nupkg" else "pdb"
+            for framework in ("net8.0", "net10.0"):
+                asset = f"lib/{framework}/{package_id}.{extension}"
+                matching = [member for member in archive.infolist() if member.filename == asset]
+                require(len(matching) == 1 and 0 < matching[0].file_size <= MAX_ASSET_BYTES,
+                        f"Package {name} must contain exactly one nonempty {asset} within the asset byte limit.")
+                size = 0
+                with archive.open(matching[0]) as stream:
+                    while chunk := stream.read(min(ASSET_READ_CHUNK_BYTES, MAX_ASSET_BYTES + 1 - size)):
+                        size += len(chunk)
+                        require(size <= MAX_ASSET_BYTES, f"Package {name} exceeds the asset byte limit: {asset}.")
+                require(size == matching[0].file_size,
+                        f"Package {name} has an asset size different from its header: {asset}.")
         entries.append({"name": name, "bytes": path.stat().st_size, "sha256": file_hash(path)})
     return entries
 
 
 def build(root: Path, output: Path, requested: str | None = None) -> dict:
+    commit = source_commit(root)
     build_version = source_version(root, requested)
-    commit = checked(["git", "rev-parse", "--verify", "HEAD"], root, capture=True).decode().strip()
-    require(COMMIT.fullmatch(commit) is not None, "A package build needs a real source commit.")
     branch = os.environ.get("GITHUB_REF") or checked(
         ["git", "symbolic-ref", "--quiet", "HEAD"], root, capture=True).decode().strip()
     projects = [p for p in inventory.load_inventory(root / "eng" / "packages.json", root) if not p.sample]
@@ -144,10 +244,13 @@ def build(root: Path, output: Path, requested: str | None = None) -> dict:
             f"-p:RepositoryCommit={commit}", f"-p:RepositoryBranch={branch}",
             "-p:PublicRelease=true", "-p:ContinuousIntegrationBuild=true",
         ], root, timeout=600)
+        require(source_commit(root) == commit, "Source revision changed during package build.")
+    files = verify_packages(output, ids, build_version, commit)
+    require(source_commit(root) == commit, "Source revision changed during package build.")
     report = {
         "schemaVersion": 1, "kind": "ci-package-build", "releaseQualified": False,
         "version": build_version, "repository": REPOSITORY, "commit": commit, "ref": branch,
-        "files": verify_packages(output, ids, build_version, commit),
+        "files": files,
     }
     (output / "package-build.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

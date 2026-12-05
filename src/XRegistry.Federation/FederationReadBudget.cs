@@ -43,7 +43,7 @@ public sealed class FederationReadLimits
     public long MaxRequests { get; }
     /// <summary>Maximum distinct input objects.</summary>
     public long MaxObjects { get; }
-    /// <summary>Maximum JSON values and explicit traversal steps.</summary>
+    /// <summary>Maximum cumulative work units, including JSON values, traversal, comparison and output construction.</summary>
     public long MaxWork { get; }
     /// <summary>Maximum source contexts opened by composition.</summary>
     public long MaxSources { get; }
@@ -74,6 +74,7 @@ public sealed class FederationReadBudget
     public FederationReadLimits Limits { get; }
     /// <summary>Bytes successfully charged so far.</summary>
     public long BytesRead { get { lock (gate) { return bytes; } } }
+    internal long RemainingBytes { get { lock (gate) { return Limits.MaxTotalBytes - bytes; } } }
     /// <summary>Requests successfully charged so far.</summary>
     public long Requests { get { lock (gate) { return requests; } } }
     /// <summary>Distinct objects successfully charged so far.</summary>
@@ -84,12 +85,67 @@ public sealed class FederationReadBudget
     public void ChargeRequest() { lock (gate) { Charge(ref requests, 1, Limits.MaxRequests); } }
     /// <summary>Charges exact received bytes, not a declared length.</summary>
     public void ChargeBytes(long count) { lock (gate) { Charge(ref bytes, count, Limits.MaxTotalBytes); } }
+    internal void CheckRemainingBytes(long count, long pendingBytes = 0)
+    {
+        lock (gate)
+        {
+            var remaining = Limits.MaxTotalBytes - bytes;
+            Check(pendingBytes, remaining);
+            Check(count, remaining - pendingBytes);
+        }
+    }
     /// <summary>Charges one new input object.</summary>
-    public void ChargeObject() { lock (gate) { Charge(ref objects, 1, Limits.MaxObjects); } }
-    /// <summary>Charges JSON values or traversal steps.</summary>
+    public void ChargeObject() => ChargeObjects(1);
+    internal void ChargeObjects(long count) { lock (gate) { Charge(ref objects, count, Limits.MaxObjects); } }
+    internal void CheckRemainingObjects(long count) { lock (gate) { Check(count, Limits.MaxObjects - objects); } }
+    /// <summary>Charges work to the operation's cumulative budget.</summary>
     public void ChargeWork(long count = 1) { lock (gate) { Charge(ref work, count, Limits.MaxWork); } }
+    internal void CheckRemainingWork(long count, long pendingWork)
+    {
+        lock (gate)
+        {
+            var remaining = Limits.MaxWork - work;
+            Check(pendingWork, remaining);
+            Check(count, remaining - pendingWork);
+        }
+    }
     /// <summary>Charges a newly opened source context.</summary>
     public void ChargeSource() { lock (gate) { Charge(ref sources, 1, Limits.MaxSources); } }
+    internal void ReserveObject(long byteCount)
+    {
+        lock (gate)
+        {
+            var nextBytes = bytes;
+            Charge(ref nextBytes, byteCount, Limits.MaxTotalBytes);
+            Charge(ref objects, 1, Limits.MaxObjects);
+            bytes = nextBytes;
+        }
+    }
+
+    internal void ReserveReads(long byteCount, int requestCount) => ReserveReads(byteCount, requestCount, 0);
+
+    internal void ReserveReads(long byteCount, int requestCount, int sourceCount, long workCount = 0)
+    {
+        lock (gate)
+        {
+            var nextBytes = bytes;
+            var nextRequests = requests;
+            var nextObjects = objects;
+            var nextSources = sources;
+            var nextWork = work;
+            Charge(ref nextBytes, byteCount, Limits.MaxTotalBytes);
+            Charge(ref nextRequests, requestCount, Limits.MaxRequests);
+            Charge(ref nextObjects, requestCount, Limits.MaxObjects);
+            Charge(ref nextSources, sourceCount, Limits.MaxSources);
+            Charge(ref nextWork, workCount, Limits.MaxWork);
+            bytes = nextBytes;
+            requests = nextRequests;
+            objects = nextObjects;
+            sources = nextSources;
+            work = nextWork;
+        }
+    }
+
     /// <summary>Checks an absolute federation nesting depth.</summary>
     public void CheckHops(int hops) => Check(hops, Limits.MaxHops);
     /// <summary>Checks an absolute traversal depth.</summary>

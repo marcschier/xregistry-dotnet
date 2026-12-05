@@ -1,0 +1,228 @@
+{
+  "schemaVersion": 1,
+  "successorsSha256": "ee52da309223db59b42469e92ff09ed36b6630c7222fb6cd76b6b2f1fe96ab6c",
+  "requirements": [
+    {
+      "id": "http-d16772d16db3482665869a5a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 1694,
+        "lastLine": 1697,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Resource Entity / Resource Metadata vs Resource Document / Serializing Resource Domain-Specific Documents",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "- `Content-Disposition` SHOULD be present and if so, its `filename` parameter MUST be the `<RESOURCE>id` value. This allows for HTTP tooling that is not aware of xRegistry to know the desired filename to use if the HTTP body were to be written to a file.",
+      "review": {
+        "status": "reviewed",
+        "note": "HTTP and bridge cases check the Resource ID as the filename for ordinary and escaped IDs. Current-source execution is pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DocumentSelfMatchesMetadataForResourceAndVersion",
+          "EscapedDocumentSelectionKeepsExactBytesAndSingleEncodedContentLocation"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "http-d16772d16db3482665869a5a-2",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 1732,
+        "lastLine": 1735,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Resource Entity / Resource Metadata vs Resource Document / Serializing Resource Domain-Specific Documents",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "- `Content-Disposition` SHOULD be present and if so, its `filename` parameter MUST be the `<RESOURCE>id` value. This allows for HTTP tooling that is not aware of xRegistry to know the desired filename to use if the HTTP body were to be written to a file.",
+      "review": {
+        "status": "reviewed",
+        "note": "Explicit Version reads retain the Resource ID as the filename, including escaped Resource and Version IDs. Current-source execution is pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DocumentSelfMatchesMetadataForResourceAndVersion",
+          "EscapedDocumentSelectionKeepsExactBytesAndSingleEncodedContentLocation"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "http-c624d6ebeabcb941bc35665b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 2026,
+        "lastLine": 2029,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Resource Entity / `GET /<GROUPS>/<GID>/<RESOURCES>/<RID>`",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "- `Content-Disposition` SHOULD be present and if so, its `filename` parameter MUST be the `<RESOURCE>id` value. This allows for HTTP tooling that is not aware of xRegistry to know the desired filename to use if the HTTP body were to be written to a file.",
+      "review": {
+        "status": "reviewed",
+        "note": "Resource GET cases check ordinary and escaped filenames, including an external-Document redirect. Current-source execution is pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DocumentSelfMatchesMetadataForResourceAndVersion",
+          "DocumentUrlUses303AndAnEmptyBodyWithHostPolicyRatherThanProxyFetching"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "http-0e864bfbbf3cb469ab287dd3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 2170,
+        "lastLine": 2173,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Resource Entity / `PATCH` and `PUT /<GROUPS>/<GID>/<RESOURCES>/<RID>`",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "- `Content-Disposition` SHOULD be present and if so, its `filename` parameter MUST be the `<RESOURCE>id` value. This allows for HTTP tooling that is not aware of xRegistry to know the desired filename to use if the HTTP body were to be written to a file.",
+      "review": {
+        "status": "reviewed",
+        "note": "Resource Document PUT cases check ordinary and escaped filenames; equivalent PATCH coverage remains pending. Current-source execution is pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DocumentSelfMatchesMetadataForResourceAndVersion",
+          "KestrelUsesRawStatusHeadersAndConfiguredRootRatherThanHost"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "http-c47150ac092b9397b3704da8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 2349,
+        "lastLine": 2352,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Resource Entity / `POST /<GROUPS>/<GID>/<RESOURCES>/<RID>`",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "- `Content-Disposition` SHOULD be present and if so, its `filename` parameter MUST be the `<RESOURCE>id` value. This allows for HTTP tooling that is not aware of xRegistry to know the desired filename to use if the HTTP body were to be written to a file.",
+      "review": {
+        "status": "reviewed",
+        "note": "Resource POST cases check the filename for Document creation, update and external-Document redirect responses. Current-source execution is pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "ResourcePostReturnsVersionWithoutCreatedLocation",
+          "DocumentUrlResourcePostReturnsExternalRedirect"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "http-81fc74e52c5d675db59aa95c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 2853,
+        "lastLine": 2856,
+        "section": "xRegistry HTTP Binding / Registry HTTP APIs / Version Entity / `GET /<GROUPS>/<GID>/<RESOURCES>/<RID>/versions/<VID>`",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "- `Content-Disposition` SHOULD be present and if so, its `filename` parameter MUST be the `<RESOURCE>id` value. This allows for HTTP tooling that is not aware of xRegistry to know the desired filename to use if the HTTP body were to be written to a file.",
+      "review": {
+        "status": "reviewed",
+        "note": "Version GET cases check that the filename identifies the Resource rather than the Version, including escaped IDs. Current-source execution is pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DocumentSelfMatchesMetadataForResourceAndVersion",
+          "EscapedDocumentSelectionKeepsExactBytesAndSingleEncodedContentLocation"
+        ],
+        "nativeEvidence": []
+      }
+    }
+  ]
+}

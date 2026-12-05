@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.ObjectModel;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -13,19 +14,59 @@ namespace XRegistry.Http;
 /// <remarks>
 /// This is a representation codec, not complete entity validation. Client input cannot losslessly
 /// represent a literal string equal to null, an empty map, or a non-string any value.
-/// Use a metadata-body request for those values. Map member names are never percent-decoded.
+/// Use a metadata-body request for those values. Map member names use the HTTP header-name encoding.
 /// Conditional definitions use the same activation machinery as RegistryMetadataValidator.
-/// Partial headers must provide the discriminator context needed to select their types.
+/// Partial headers need discriminator context to select their types.
 /// </remarks>
 public static class RegistryHeaderMetadata
 {
+    private const int MaxMapKeyLength = 63;
+    private const int MaxEncodedMapKeyLength = MaxMapKeyLength * 3;
     private static readonly UTF8Encoding s_utf8 = new(false, true);
     private static readonly JsonElement s_null = RegistryJson.Parse("null").RootElement;
 
+    /// <summary>Encodes a valid xRegistry map key for use in an HTTP field name.</summary>
+    /// <param name="key">The case-sensitive xRegistry map key.</param>
+    /// <returns>The key with non-HTTP-token characters percent-encoded.</returns>
+    /// <exception cref="FormatException">The key is not a valid xRegistry map key.</exception>
+    public static string EncodeMapKey(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!RegistryNames.IsAttribute(key, extended: true))
+        {
+            throw new FormatException("The map key is not a valid xRegistry map key.");
+        }
+
+        return RegistryHeaderEncoding.EncodeMapKeyToken(key, MaxEncodedMapKeyLength);
+    }
+
+    /// <summary>Decodes a map key from a case-insensitive HTTP field name.</summary>
+    /// <param name="encodedKey">The encoded field-name portion after the map attribute's first dot.</param>
+    /// <returns>The validated xRegistry map key after one percent-decoding pass.</returns>
+    /// <exception cref="FormatException">The field name or its decoded map key is invalid.</exception>
+    public static string DecodeMapKey(string encodedKey)
+    {
+        ArgumentNullException.ThrowIfNull(encodedKey);
+        if (encodedKey.Length is 0 or > MaxEncodedMapKeyLength ||
+            !encodedKey.All(RegistryHeaderEncoding.IsTokenCharacter))
+        {
+            throw new FormatException("The encoded map key is not a bounded HTTP field-name token.");
+        }
+
+        var key = RegistryHeaderEncoding.Decode(encodedKey.ToLowerInvariant(), MaxMapKeyLength);
+        if (!RegistryNames.IsAttribute(key, extended: true))
+        {
+            throw new FormatException("The decoded map key is not a valid xRegistry map key.");
+        }
+
+        return key;
+    }
+
     /// <summary>Encodes a Document's metadata into an independently owned, case-insensitive header dictionary.</summary>
     /// <remarks>
-    /// Content-Type is separate from xRegistry headers. Client nulls request deletion; a null Content-Type
-    /// is omitted. Responses omit nulls, Document content and unrepresentable complex attributes.
+    /// Content-Type is separate from xRegistry headers. It must name a concrete media type without repeated
+    /// parameter names. Client nulls request deletion; a null Content-Type is omitted. Responses omit nulls,
+    /// Document content and unrepresentable complex attributes.
     /// </remarks>
     public static IReadOnlyDictionary<string, string> Encode(
         RegistryJson metadata, RegistryResourceDefinition resource, RegistryHeaderMetadataDirection direction,
@@ -45,24 +86,37 @@ public static class RegistryHeaderMetadata
             _ = RegistryJson.FromElement(metadata.RootElement, options.Json);
         }
 
-        var definitions = HeaderDefinitions(resource, definition =>
+        Dictionary<string, JsonElement>? metadataValues = null;
+        var definitions = HeaderDefinitions(resource, (definition, charge) =>
         {
             if (direction == RegistryHeaderMetadataDirection.ClientInput && definition.ReadOnly)
             {
                 return default;
             }
 
-            if (metadata.RootElement.TryGetProperty(definition.Name, out var value))
+            if (metadataValues is null)
             {
+                metadataValues = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                foreach (var attribute in metadata.RootElement.EnumerateObject())
+                {
+                    charge(1L + attribute.Name.Length);
+                    metadataValues.Add(attribute.Name, attribute.Value);
+                }
+            }
+
+            if (metadataValues.TryGetValue(definition.Name, out var value))
+            {
+                charge(1L + value.GetRawText().Length);
                 return value;
             }
 
             return direction == RegistryHeaderMetadataDirection.ClientInput && definition.Name == "contenttype" ? s_null : default;
-        }, options.Json, path, partialContext: direction == RegistryHeaderMetadataDirection.ClientInput);
+        }, options.Json, path, partialContext: direction == RegistryHeaderMetadataDirection.ClientInput, chargeWork: options.ChargeWork);
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var budget = new HeaderBudget(options, direction, path);
         foreach (var attribute in metadata.RootElement.EnumerateObject())
         {
+            budget.ChargeWork(1L + attribute.Name.Length);
             var name = "xRegistry-" + attribute.Name;
             if (attribute.Name == resource.Singular || attribute.Name == resource.Singular + "base64")
             {
@@ -97,7 +151,8 @@ public static class RegistryHeaderMetadata
                 if (attribute.Value.ValueKind != JsonValueKind.Null)
                 {
                     var value = attribute.Value.ValueKind == JsonValueKind.String ? attribute.Value.GetString()! : "";
-                    ValidateContentType(value, path);
+                    budget.ChargeWork(1L + value.Length);
+                    ValidateContentType(value, path, enforceScalarLimit: true);
                     budget.Add("Content-Type", value);
                     headers.Add("Content-Type", value);
                 }
@@ -109,14 +164,42 @@ public static class RegistryHeaderMetadata
                 {
                     ValidateClientScalar(attribute.Value, definition!.Type, options.Json, path, name);
                 }
+                else if (direction == RegistryHeaderMetadataDirection.Response && definition?.Type == RegistryValueType.Binary)
+                {
+                    ValidateBinary(attribute.Value, path, name);
+                }
 
-                Add(headers, name, attribute.Value, budget, options.MaxHeaderBytes, path);
+                Add(headers, name, attribute.Value, budget, options.MaxHeaderBytes, path,
+                    definition is not null && HasScalarSizeLimit(definition.Type) ? attribute.Name : null);
             }
             else if (attribute.Value.ValueKind == JsonValueKind.Object &&
-                definition is { Type: RegistryValueType.Map, Item: { } item } && Scalar(item.Type) &&
-                (direction == RegistryHeaderMetadataDirection.ClientInput ||
-                    attribute.Value.EnumerateObject().All(static member => IsScalar(member.Value))))
+                definition is { Type: RegistryValueType.Map, Item: { } item } && Scalar(item.Type))
             {
+                if (direction == RegistryHeaderMetadataDirection.Response)
+                {
+                    var representable = true;
+                    foreach (var member in attribute.Value.EnumerateObject())
+                    {
+                        budget.ChargeWork(1L + member.Name.Length);
+                        if (!IsScalar(member.Value))
+                        {
+                            representable = false;
+                            break;
+                        }
+                    }
+
+                    if (!representable)
+                    {
+                        if (options.RejectUnrepresentableResponseMaps)
+                        {
+                            throw Error("header_error", path,
+                                "A scalar-item map contains a member that cannot be represented as a header.", name);
+                        }
+
+                        continue;
+                    }
+                }
+
                 if (direction == RegistryHeaderMetadataDirection.ClientInput && !attribute.Value.EnumerateObject().Any())
                 {
                     throw Error("header_error", path,
@@ -125,15 +208,26 @@ public static class RegistryHeaderMetadata
 
                 foreach (var member in attribute.Value.EnumerateObject())
                 {
-                    var memberName = name + "." + member.Name;
-                    if (member.Name.Length == 0)
+                    budget.ChargeWork(1L + member.Name.Length);
+                    var sourceName = name + "." + member.Name;
+                    string encodedKey;
+                    try
                     {
-                        throw Error("header_error", path, "The map member header name is empty or duplicated.", memberName);
+                        encodedKey = EncodeMapKey(member.Name);
+                    }
+                    catch (FormatException)
+                    {
+                        throw Error("header_error", path, "The map member name is not a valid xRegistry map key.", sourceName);
                     }
 
+                    var memberName = name + "." + encodedKey;
                     if (direction == RegistryHeaderMetadataDirection.ClientInput && member.Value.ValueKind != JsonValueKind.Null)
                     {
                         ValidateClientScalar(member.Value, item.Type, options.Json, path, memberName);
+                    }
+                    else if (direction == RegistryHeaderMetadataDirection.Response && item.Type == RegistryValueType.Binary)
+                    {
+                        ValidateBinary(member.Value, path, memberName);
                     }
 
                     Add(headers, memberName, member.Value, budget, options.MaxHeaderBytes, path);
@@ -155,7 +249,8 @@ public static class RegistryHeaderMetadata
     /// Any-typed values use the binding's string fallback. Read-only client values remain ignored,
     /// except epoch, versionid and the Resource ID, which participate in server guards.
     /// Fields are bounded and buffered before conditional lookup, so header order does not select types.
-    /// Missing or ignored discriminators do not activate defaults or select a speculative wildcard.
+    /// Without retained context or a known new target, missing or ignored discriminators do not select
+    /// a speculative wildcard. The caller can supply the effective Group and retained or new-target context.
     /// </remarks>
     public static RegistryJson Decode(
         IEnumerable<KeyValuePair<string, IEnumerable<string?>>> headers, RegistryResourceDefinition resource,
@@ -165,21 +260,75 @@ public static class RegistryHeaderMetadata
         ArgumentNullException.ThrowIfNull(resource);
         ArgumentNullException.ThrowIfNull(path);
         options = Validate(direction, options);
+        var retainedMetadata = options.RetainedMetadata;
+        var serverMetadata = options.ServerMetadata;
+        if (direction == RegistryHeaderMetadataDirection.ClientInput && options.Group is { } group &&
+            (!group.Resources.TryGetValue(resource.Plural, out var member) || !ReferenceEquals(member, resource)))
+        {
+            throw new ArgumentException("The Resource definition must belong to the supplied Group.", nameof(options));
+        }
+        if (direction == RegistryHeaderMetadataDirection.ClientInput && options.NewTarget &&
+            retainedMetadata.ValueKind != JsonValueKind.Undefined)
+        {
+            throw new ArgumentException("A new target cannot have retained metadata.", nameof(options));
+        }
+        if (retainedMetadata.ValueKind != JsonValueKind.Undefined)
+        {
+            if (retainedMetadata.ValueKind != JsonValueKind.Object)
+            {
+                throw new ArgumentException("Retained metadata must be an object.", nameof(options));
+            }
+
+            var retainedText = retainedMetadata.GetRawText();
+            options.ChargeWork?.Invoke(retainedText.Length);
+            retainedMetadata = RegistryJson.Parse(retainedText, options.Json).RootElement;
+        }
+        if (serverMetadata.ValueKind != JsonValueKind.Undefined)
+        {
+            if (serverMetadata.ValueKind != JsonValueKind.Object)
+            {
+                throw new ArgumentException("Server metadata must be an object.", nameof(options));
+            }
+
+            var serverText = serverMetadata.GetRawText();
+            options.ChargeWork?.Invoke(serverText.Length);
+            serverMetadata = RegistryJson.Parse(serverText, options.Json).RootElement;
+        }
+
         var metadata = new JsonObject();
         var budget = new HeaderBudget(options, direction, path);
         var fields = ReadFields(headers, budget);
         var byName = fields.ToLookup(static field => field.Name, StringComparer.OrdinalIgnoreCase);
-        var definitions = HeaderDefinitions(resource, definition =>
+        var definitions = HeaderDefinitions(resource, (definition, _) =>
         {
-            if (direction == RegistryHeaderMetadataDirection.ClientInput && definition.ReadOnly)
+            if (direction == RegistryHeaderMetadataDirection.ClientInput &&
+                serverMetadata.ValueKind == JsonValueKind.Object &&
+                serverMetadata.TryGetProperty(definition.Name, out var server) &&
+                server.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
             {
-                return default;
+                return server;
+            }
+
+            if (direction == RegistryHeaderMetadataDirection.ClientInput && (definition.ReadOnly || definition.Immutable))
+            {
+                if (definition.ReadOnly || retainedMetadata.ValueKind == JsonValueKind.Object &&
+                    retainedMetadata.TryGetProperty(definition.Name, out var retained) &&
+                    retained.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
+                {
+                    return RetainedOrDefault(definition);
+                }
             }
 
             var candidates = byName[definition.Name == "contenttype" ? "Content-Type" : "xRegistry-" + definition.Name].ToArray();
             if (candidates.Length == 0)
             {
-                return direction == RegistryHeaderMetadataDirection.ClientInput && definition.Name == "contenttype" ? s_null : default;
+                if (direction == RegistryHeaderMetadataDirection.ClientInput && definition.Name != "contenttype")
+                {
+                    return RetainedOrDefault(definition);
+                }
+
+                return direction == RegistryHeaderMetadataDirection.ClientInput && definition.Name == "contenttype"
+                    ? ResetDefault(definition) : default;
             }
 
             if (candidates.Length != 1)
@@ -196,7 +345,7 @@ public static class RegistryHeaderMetadata
             JsonNode? value;
             if (definition.Name == "contenttype")
             {
-                ValidateContentType(field.Value, path);
+                ValidateContentType(field.Value, path, enforceScalarLimit: direction == RegistryHeaderMetadataDirection.Response);
                 value = JsonValue.Create(field.Value);
             }
             else
@@ -204,8 +353,13 @@ public static class RegistryHeaderMetadata
                 value = Value(DecodeField(field, options.MaxHeaderBytes, path), definition.Type, direction, options.Json, path, field.Name);
             }
 
+            if (value is null && direction == RegistryHeaderMetadataDirection.ClientInput)
+            {
+                return ResetDefault(definition);
+            }
+
             return value is null ? s_null : JsonSerializer.SerializeToElement(value, RegistryMetadataJsonContext.Default.JsonNode);
-        }, options.Json, path, partialContext: true);
+        }, options.Json, path, partialContext: true, chargeWork: options.ChargeWork);
         foreach (var field in fields)
         {
             if (field.Name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase))
@@ -215,7 +369,7 @@ public static class RegistryHeaderMetadata
                     throw Error("header_error", path, "An attribute header must contain one field value.", field.Name);
                 }
 
-                ValidateContentType(field.Value, path);
+                ValidateContentType(field.Value, path, enforceScalarLimit: direction == RegistryHeaderMetadataDirection.Response);
                 metadata["contenttype"] = field.Value;
                 continue;
             }
@@ -234,7 +388,7 @@ public static class RegistryHeaderMetadata
             }
 
             if (direction == RegistryHeaderMetadataDirection.Response && dot < 0 &&
-                attribute is "xregcorrelationid" or "count" or "commit-outcome" &&
+                attribute is "txid" or "xregcorrelationid" or "count" or "commit-outcome" &&
                 !definitions.IsDeclared(attribute))
             {
                 continue;
@@ -272,10 +426,20 @@ public static class RegistryHeaderMetadata
                     metadata[attribute] = map;
                 }
 
-                var key = suffix[(dot + 1)..];
-                if (key.Length == 0 || map.ContainsKey(key))
+                string key;
+                try
                 {
-                    throw Error("header_error", path, "The map member header name is empty or duplicated.", field.Name);
+                    key = DecodeMapKey(suffix[(dot + 1)..]);
+                }
+                catch (FormatException exception)
+                {
+                    throw Error("header_error", path, "The map member header name is invalid.", field.Name,
+                        exception.GetType().Name);
+                }
+
+                if (map.ContainsKey(key))
+                {
+                    throw Error("header_error", path, "The map member header name is duplicated.", field.Name);
                 }
 
                 map[key] = Value(decoded, definition.Item.Type, direction, options.Json, path, field.Name);
@@ -292,11 +456,47 @@ public static class RegistryHeaderMetadata
                     throw Error("header_error", path, "Complex attributes require a metadata-body request.", field.Name);
                 }
 
+                if (direction == RegistryHeaderMetadataDirection.Response &&
+                    HasScalarSizeLimit(definition.Type))
+                {
+                    ValidateTextSize(decoded, attribute, path, field.Name);
+                }
                 metadata[attribute] = Value(decoded, definition.Type, direction, options.Json, path, field.Name);
             }
         }
 
         return RegistryJson.Create(writer => metadata.WriteTo(writer), options.Json);
+
+        JsonElement RetainedOrDefault(RegistryAttributeDefinition definition)
+        {
+            if (retainedMetadata.ValueKind != JsonValueKind.Object)
+            {
+                return options.NewTarget && !definition.ReadOnly ? ResetDefault(definition) : default;
+            }
+
+            if (retainedMetadata.TryGetProperty(definition.Name, out var retained) && retained.ValueKind != JsonValueKind.Null)
+            {
+                return retained;
+            }
+
+            if (definition.ReadOnly)
+            {
+                return default;
+            }
+
+            return ResetDefault(definition);
+        }
+
+        JsonElement ResetDefault(RegistryAttributeDefinition definition)
+        {
+            if (retainedMetadata.ValueKind != JsonValueKind.Object && !options.NewTarget)
+            {
+                return s_null;
+            }
+
+            var value = RegistryConditionalAttributes.EffectiveDefault(definition, options.Group, resource);
+            return value.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? s_null : value;
+        }
     }
 
     private static List<HeaderField> ReadFields(IEnumerable<KeyValuePair<string, IEnumerable<string?>>> headers, HeaderBudget budget)
@@ -335,7 +535,7 @@ public static class RegistryHeaderMetadata
             throw Error("header_error", path, "An attribute header must contain one field value.", field.Name);
         }
 
-        if (!field.Name.All(IsToken))
+        if (!field.Name.All(RegistryHeaderEncoding.IsTokenCharacter))
         {
             throw Error("header_error", path, "A metadata header name cannot be represented unambiguously by HTTP.", field.Name);
         }
@@ -351,9 +551,10 @@ public static class RegistryHeaderMetadata
     }
 
     private static HeaderModel HeaderDefinitions(
-        RegistryResourceDefinition resource, Func<RegistryAttributeDefinition, JsonElement> runtimeValue,
-        RegistryJsonLimits limits, string path, bool partialContext)
+        RegistryResourceDefinition resource, Func<RegistryAttributeDefinition, Action<long>, JsonElement> runtimeValue,
+        RegistryJsonLimits limits, string path, bool partialContext, Action<long>? chargeWork)
     {
+        chargeWork?.Invoke(1L + resource.Attributes.Count + resource.ResourceAttributes.Count);
         var declared = new Dictionary<string, RegistryAttributeDefinition>(resource.Attributes, StringComparer.Ordinal);
         foreach (var definition in resource.ResourceAttributes)
         {
@@ -367,6 +568,8 @@ public static class RegistryHeaderMetadata
         }
 
         var work = 0;
+        var charging = false;
+        Action<long> charge = Charge;
         var missing = new Stack<(RegistryAttributeDefinition Definition, int Depth)>();
         try
         {
@@ -378,7 +581,7 @@ public static class RegistryHeaderMetadata
                     return default;
                 }
 
-                var value = runtimeValue(definition);
+                var value = runtimeValue(definition, charge);
                 if (partialContext && value.ValueKind == JsonValueKind.Undefined)
                 {
                     missing.Push((definition, depth));
@@ -404,7 +607,8 @@ public static class RegistryHeaderMetadata
 
             return new(active, uncertain, path);
         }
-        catch (RegistryException exception) when (exception.Diagnostic.Code == "invalid_attribute")
+        // A callback's diagnostic belongs to the caller, not the conditional model lookup.
+        catch (RegistryException exception) when (!charging && exception.Diagnostic.Code == "invalid_attribute")
         {
             throw Error("invalid_attribute", path, exception.Diagnostic.Message,
                 exception.Diagnostic.Path[1..].Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal));
@@ -420,6 +624,18 @@ public static class RegistryHeaderMetadata
             if (depth > limits.MaxDepth)
             {
                 throw Diagnostics.Error("depth_limit", path, "The conditional metadata lookup depth was exceeded.");
+            }
+
+            Charge(1);
+        }
+
+        void Charge(long count)
+        {
+            if (chargeWork is not null)
+            {
+                charging = true;
+                chargeWork(count);
+                charging = false;
             }
         }
     }
@@ -476,6 +692,11 @@ public static class RegistryHeaderMetadata
             return JsonNode.Parse(parsed.RootElement.GetRawText());
         }
 
+        if (type == RegistryValueType.Binary)
+        {
+            ValidateBinary(value, path, name);
+        }
+
         return JsonValue.Create(value);
     }
 
@@ -494,6 +715,10 @@ public static class RegistryHeaderMetadata
         {
             throw Error("header_error", path, "The value cannot be represented by the model's scalar header type; use a metadata-body request.", name);
         }
+        if (type == RegistryValueType.Binary)
+        {
+            ValidateBinary(value, path, name);
+        }
 
         if (value.ValueKind == JsonValueKind.String && value.GetString() == "null")
         {
@@ -501,30 +726,94 @@ public static class RegistryHeaderMetadata
         }
     }
 
-    private static void ValidateContentType(string value, string path)
+    private static void ValidateTextSize(string value, string attribute, string path, string header)
     {
-        if (!MediaTypeHeaderValue.TryParse(value, out _) || value.Any(static character => character is < ' ' or > '~'))
+        if (!ScalarValues.FitsString(value, ScalarValues.MaxAttributeBytes - attribute.Length))
+        {
+            throw Error("header_error", path, "The scalar attribute name and value exceed 4096 UTF-8 bytes.", header);
+        }
+    }
+
+    private static void ValidateBinary(JsonElement value, string path, string name)
+    {
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            throw Error("header_error", path, "A binary attribute header must contain canonical Base64.", name);
+        }
+        ValidateBinary(value.GetString()!, path, name);
+    }
+
+    private static void ValidateBinary(string value, string path, string name)
+    {
+        if (!ScalarValues.IsCanonicalBase64(value))
+        {
+            throw Error("header_error", path, "A binary attribute header must contain canonical Base64.", name);
+        }
+        // The serialized attribute name and canonical Base64 are ASCII; the transport prefix is not part of the name.
+        if (value.Length > ScalarValues.MaxAttributeBytes - (name.Length - "xRegistry-".Length))
+        {
+            throw Error("header_error", path, "The binary attribute name and Base64 value exceed 4096 bytes.", name);
+        }
+    }
+
+    private static void ValidateContentType(string value, string path, bool enforceScalarLimit)
+    {
+        if (enforceScalarLimit) { ValidateTextSize(value, "contenttype", path, "Content-Type"); }
+        if (!TryParseConcreteMediaType(value, out _))
         {
             throw Error("header_error", path, "The Document Content-Type cannot be represented as an HTTP media type.", "Content-Type");
         }
     }
 
-    private static void Add(Dictionary<string, string> headers, string name, JsonElement value,
-        HeaderBudget budget, int maximum, string path)
+    /// <summary>Parses an ASCII Content-Type field naming one media type without wildcards or repeated parameters.</summary>
+    public static bool TryParseConcreteMediaType(string? value, [NotNullWhen(true)] out MediaTypeHeaderValue? parsed)
     {
-        if (!name.All(IsToken) || headers.ContainsKey(name))
+        parsed = null;
+        if (value is null || value.Any(static character => character > '~' || character < ' ' && character != '\t') ||
+            !MediaTypeHeaderValue.TryParse(value, out var media) ||
+            media.MediaType is not { } type || type.Contains('*'))
+        {
+            return false;
+        }
+        var names = media.Parameters.Count > 1 ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+        foreach (var parameter in media.Parameters)
+        {
+            if (parameter.Value is null || names?.Add(parameter.Name) == false) { return false; }
+        }
+        parsed = media;
+        return true;
+    }
+
+    private static void Add(Dictionary<string, string> headers, string name, JsonElement value,
+        HeaderBudget budget, int maximum, string path, string? scalarAttribute = null)
+    {
+        if (!name.All(RegistryHeaderEncoding.IsTokenCharacter) || headers.ContainsKey(name))
         {
             throw Error("header_error", path, "A metadata header name cannot be represented unambiguously by HTTP.", name);
         }
 
+        var text = ScalarValues.Text(value);
+        budget.ChargeWork(1L + name.Length + text.Length);
+        if (scalarAttribute is not null) { ValidateTextSize(text, scalarAttribute, path, name); }
         string encoded;
+        bool fits;
         try
         {
-            encoded = RegistryHeaderEncoding.Encode(ScalarValues.Text(value), maximum);
+            fits = RegistryHeaderEncoding.TryEncode(text, maximum, out encoded);
         }
         catch (FormatException exception)
         {
             throw Error("header_error", path, "A metadata value cannot be represented within the HTTP header budget.", name, exception.GetType().Name);
+        }
+
+        if (!fits)
+        {
+            if (budget.IsResponse)
+            {
+                throw new RegistryException(new("too_large", "", "The prepared response headers exceed their byte budget."));
+            }
+
+            throw Error("header_error", path, "A metadata value cannot be represented within the HTTP header budget.", name, nameof(FormatException));
         }
 
         budget.Add(name, encoded);
@@ -543,10 +832,11 @@ public static class RegistryHeaderMetadata
         return failure;
     }
 
-    private static bool IsToken(char value) => char.IsAsciiLetterOrDigit(value) || value is '!' or '#' or '$' or '%' or '&' or '\'' or '*'
-        or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
     private static bool IsScalar(JsonElement value) => value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False;
-    private static bool Scalar(RegistryValueType type) => type is not (RegistryValueType.Array or RegistryValueType.Map or RegistryValueType.Object or RegistryValueType.Binary);
+    private static bool Scalar(RegistryValueType type) => type is not (RegistryValueType.Array or RegistryValueType.Map or RegistryValueType.Object);
+
+    private static bool HasScalarSizeLimit(RegistryValueType type) =>
+        Scalar(type) && type is not (RegistryValueType.Any or RegistryValueType.Binary);
 
     private sealed class HeaderField(string name, string value, int count)
     {
@@ -577,8 +867,13 @@ public static class RegistryHeaderMetadata
         private long _bytes;
         private long _count;
 
+        internal bool IsResponse => direction == RegistryHeaderMetadataDirection.Response;
+
+        internal void ChargeWork(long count) => options.ChargeWork?.Invoke(count);
+
         internal void Add(string name, string value)
         {
+            ChargeWork(1L + name.Length + value.Length);
             try
             {
                 _bytes += (long)s_utf8.GetByteCount(name) + s_utf8.GetByteCount(value) + 4;

@@ -26,4 +26,6 @@ public enum StorageFailure
     CommitOutcomeUnknown,
     /// <summary>The instance must be disposed and reopened after a storage failure.</summary>
     UnusableStore,
+    /// <summary>The commit completed, but releasing an associated storage resource failed.</summary>
+    CommitCleanupFailed,
 }

@@ -11,7 +11,7 @@ public sealed partial class RegistryEngine
     {
         private JsonObject InputMetadata()
         {
-            var body = _operation.Metadata is null ? new JsonObject() : ServerJson.Object(_operation.Metadata);
+            var body = SubmittedMetadata is not { } submitted ? new JsonObject() : ServerJson.Object(submitted);
             Strip(body, _operation.Path, true);
             return body;
 

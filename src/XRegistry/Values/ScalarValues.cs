@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers.Text;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -9,10 +10,41 @@ namespace XRegistry;
 
 internal static class ScalarValues
 {
+    internal static bool TryParsePositiveUInt64(string? text, out ulong value)
+    {
+        value = 0;
+        if (string.IsNullOrEmpty(text)) { return false; }
+        foreach (var character in text)
+        {
+            if (!char.IsAsciiDigit(character)) { return false; }
+        }
+        return ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value != 0;
+    }
+
     internal const int MaxAttributeBytes = 4096;
 
     internal static bool FitsString(string text, int maximumBytes) =>
         text.Length <= maximumBytes && Encoding.UTF8.GetByteCount(text) <= maximumBytes;
+
+    internal static bool IsCanonicalBase64(ReadOnlySpan<char> text) => IsCanonicalBase64(text, out _);
+
+    internal static bool IsCanonicalBase64(ReadOnlySpan<char> text, out int decodedLength)
+    {
+        decodedLength = 0;
+        if (text.Length % 4 != 0 || !Base64.IsValid(text, out var length) ||
+            text.IndexOfAny(" \t\r\n") >= 0)
+        {
+            return false;
+        }
+
+        if (!text.IsEmpty && text[^1] == '=' &&
+            !(text[^2] == '=' ? "AQgw".Contains(text[^3]) : "AEIMQUYcgkosw048".Contains(text[^2])))
+        {
+            return false;
+        }
+        decodedLength = length;
+        return true;
+    }
 
     internal static bool Matches(RegistryValueType type, JsonElement value) => Matches(type, value, out _);
 
@@ -46,6 +78,7 @@ internal static class ScalarValues
         text ??= value.GetString()!;
         return type switch
         {
+            RegistryValueType.Binary => IsCanonicalBase64(text),
             RegistryValueType.String => true,
             RegistryValueType.Timestamp => TryTimestamp(text, out _),
             RegistryValueType.Uri or RegistryValueType.Url => UriSyntax.IsReference(text, out _),
@@ -80,7 +113,8 @@ internal static class ScalarValues
                 SameTimestamp(first, second)
             : Equal(left, right);
 
-    internal static bool Allowed(RegistryAttributeDefinition definition, JsonElement value)
+    internal static bool Allowed(RegistryAttributeDefinition definition, JsonElement value,
+        Action<JsonElement> chargeComparison)
     {
         if (!definition.Strict || definition.EnumValues.Count == 0)
         {
@@ -94,21 +128,45 @@ internal static class ScalarValues
                 return false;
             }
 
-            return definition.EnumValues.Any(item => item.ValueKind == JsonValueKind.String &&
-                TryTimestamp(item.GetString()!, out var candidate) && SameTimestamp(timestamp, candidate));
+            foreach (var item in definition.EnumValues)
+            {
+                chargeComparison(item);
+                if (item.ValueKind == JsonValueKind.String &&
+                    TryTimestamp(item.GetString()!, out var candidate) && SameTimestamp(timestamp, candidate))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
-        return definition.EnumValues.Any(item =>
-            definition.IsSystemDefined && definition.Name == "compatibility" &&
-            item.ValueKind == JsonValueKind.String && value.ValueKind == JsonValueKind.String
+        foreach (var item in definition.EnumValues)
+        {
+            chargeComparison(item);
+            if (definition.IsSystemDefined && definition.Name == "compatibility" &&
+                item.ValueKind == JsonValueKind.String && value.ValueKind == JsonValueKind.String
                 ? string.Equals(item.GetString(), value.GetString(), StringComparison.OrdinalIgnoreCase)
-                : Equal(item, value));
+                : Equal(item, value))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool SameTimestamp(string left, string right) =>
         left.AsSpan(0, 19).SequenceEqual(right.AsSpan(0, 19)) &&
         left.AsSpan(19, left.Length - 20).TrimEnd('0').TrimEnd('.')
             .SequenceEqual(right.AsSpan(19, right.Length - 20).TrimEnd('0').TrimEnd('.'));
+
+    internal static int CompareTimestamps(string left, string right)
+    {
+        var seconds = string.CompareOrdinal(left[..19], right[..19]);
+        return seconds != 0 ? seconds : string.CompareOrdinal(
+            left[19..^1].TrimEnd('0').TrimEnd('.'), right[19..^1].TrimEnd('0').TrimEnd('.'));
+    }
 
     internal static string Text(JsonElement value) => value.ValueKind == JsonValueKind.String
         ? value.GetString()!

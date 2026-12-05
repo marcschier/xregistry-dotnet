@@ -37,6 +37,8 @@ internal sealed class ModelCaptureCompiler(RegistryJson source, RegistryModelCom
         {
             throw Diagnostics.Error("model_expansion_limit", path, "Captured model validation exhausted its work budget.");
         }
+        options.ChargeWork?.Invoke(1);
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private void Collect(JsonElement value, string path)
@@ -94,26 +96,28 @@ internal sealed class ModelCaptureCompiler(RegistryJson source, RegistryModelCom
             throw Diagnostics.Error("model_error", path, "An include reference must be a string.");
         }
         var reference = value.GetString()!;
-        if (!UriSyntax.IsReference(reference, out _))
-        {
-            throw Diagnostics.Error("model_error", path, "An include must be a valid URI reference.");
-        }
+        options.ChargeWork?.Invoke(1L + 3L * reference.Length);
+        cancellationToken.ThrowIfCancellationRequested();
         var hash = reference.IndexOf('#');
         var document = hash < 0 ? reference : reference[..hash];
-        var fragment = hash < 0 ? "" : ModelIncludes.DecodeFragment(reference[(hash + 1)..], path);
-        if (fragment.Length != 0 && fragment[0] != '/')
+        var origin = options.SourceUri;
+        Uri? nativeFile = null;
+        if (!UriSyntax.IsReference(reference, out _) &&
+            (origin?.IsFile != true || (nativeFile = ModelIncludes.ReadNativeFile(document, origin)) is null ||
+             hash >= 0 && !UriSyntax.IsReference(reference[hash..], out _)))
         {
-            throw Diagnostics.Error("invalid_json_pointer", path, "An include fragment must be an RFC6901 pointer.");
+            throw Diagnostics.Error("model_error", path, "An include must be a valid URI reference or a supported native path in a file capture.");
         }
-        for (var index = 0; index < fragment.Length; index++)
+        var fragment = hash < 0 ? "" : ModelIncludes.DecodePointer(reference[(hash + 1)..], path);
+        var target = nativeFile;
+        if (target is null && origin is not null && document.Length != 0 &&
+            DocumentUriReference.TryResolve(origin, document, out var resolved) &&
+            !ModelIncludes.ReinterpretsIncludeAuthority(document, origin, resolved))
         {
-            if (fragment[index] == '~' && (++index >= fragment.Length || fragment[index] is not ('0' or '1')))
-            {
-                throw Diagnostics.Error("invalid_json_pointer", path, "An include pointer contains an invalid tilde escape.");
-            }
+            target = resolved;
         }
-        if (document.Length == 0 || options.SourceUri is { } origin &&
-            Uri.TryCreate(origin, document, out var target) && target == origin)
+        if (document.Length == 0 || target is not null &&
+            ModelIncludes.DocumentIdentity(target) == ModelIncludes.DocumentIdentity(origin))
         {
             var selected = ModelIncludes.Select(source.RootElement, fragment, path);
             if (selected.ValueKind != JsonValueKind.Object)

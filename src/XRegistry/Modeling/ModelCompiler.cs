@@ -9,9 +9,11 @@ namespace XRegistry;
 
 internal static partial class ModelCompiler
 {
-    internal static RegistryModel Compile(RegistryJson source, RegistryModelCompilationOptions options)
+    internal static RegistryModel Compile(RegistryJson source, RegistryModelCompilationOptions options,
+        CancellationToken cancellationToken = default)
     {
-        var root = new ModelIncludes(source, options).Expand().RootElement;
+        var resolvedSource = new ModelIncludes(source, options, cancellationToken).Expand();
+        var root = resolvedSource.RootElement;
         CheckObject(root, "");
         CheckMembers(root, "", ["$schema", "description", "documentation", "labels", "attributes", "groups"]);
         var groups = new Dictionary<string, RegistryGroupDefinition>(StringComparer.Ordinal);
@@ -21,13 +23,15 @@ internal static partial class ModelCompiler
         {
             foreach (var entry in groupNodes.EnumerateObject())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var path = Diagnostics.At("/groups", entry.Name);
                 var node = entry.Value;
                 CheckObject(node, path);
                 CheckMembers(node, path, ["plural", "singular", "description", "documentation", "icon",
                     "labels", "modelversion", "modelcompatiblewith", "attributes", "resources", "constraints", "ximportresources"]);
                 var singular = CheckNames(entry.Name, node, path, groupNames, group: true);
-                var resources = CompileResources(OptionalObject(node, "resources", path), path + "/resources");
+                var resources = CompileResources(OptionalObject(node, "resources", path), path + "/resources",
+                    options.ChargeWork, cancellationToken);
                 groups[entry.Name] = new RegistryGroupDefinition(entry.Name, singular)
                 {
                     Annotations = Annotations(node, path),
@@ -36,10 +40,11 @@ internal static partial class ModelCompiler
             }
         }
 
-        CompleteRelationships(groups, groupNodes, options);
+        CompleteRelationships(groups, groupNodes, options, cancellationToken);
         var registryAttributes = SystemAttributes.Registry();
         foreach (var group in groups.Values)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (group.Plural is "model" or "modelsource" or "capabilities" or "capabilitiesoffered" or "export" ||
                 registryAttributes.ContainsKey(group.Plural))
             {
@@ -49,14 +54,16 @@ internal static partial class ModelCompiler
             SystemAttributes.AddCollection(registryAttributes, group.Plural);
         }
 
-        var model = new RegistryModel(source, Annotations(root, ""),
-            CompileAttributes(OptionalObject(root, "attributes", ""), "/attributes", registryAttributes),
-            groups, options.JsonLimits);
+        var model = new RegistryModel(source, resolvedSource, Annotations(root, ""),
+            CompileAttributes(OptionalObject(root, "attributes", ""), "/attributes", registryAttributes,
+                chargeWork: options.ChargeWork, cancellationToken: cancellationToken),
+            groups, options.JsonLimits, options.ChargeWork, cancellationToken);
         _ = model.EffectiveModel;
         return model;
     }
 
-    private static FrozenDictionary<string, RegistryResourceDefinition> CompileResources(JsonElement node, string path)
+    private static FrozenDictionary<string, RegistryResourceDefinition> CompileResources(JsonElement node, string path,
+        Action<long>? chargeWork, CancellationToken cancellationToken)
     {
         var resources = new Dictionary<string, RegistryResourceDefinition>(StringComparer.Ordinal);
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -67,6 +74,7 @@ internal static partial class ModelCompiler
 
         foreach (var entry in node.EnumerateObject())
         {
+            ChargeCompilationWork(chargeWork, cancellationToken);
             var at = Diagnostics.At(path, entry.Name);
             var value = entry.Value;
             CheckObject(value, at);
@@ -76,13 +84,19 @@ internal static partial class ModelCompiler
                 "attributes", "resourceattributes", "metaattributes"]);
             var singular = CheckNames(entry.Name, value, at, names, group: false);
             var hasDocument = Boolean(value, "hasdocument", true, at);
+            var versionModeValue = Member(value, "versionmode");
+            if (versionModeValue.ValueKind == JsonValueKind.Null)
+            {
+                throw Diagnostics.Error("model_error", at + "/versionmode", "A string is required.");
+            }
+
             var versionMode = (Text(value, "versionmode", at) ?? "manual").ToLowerInvariant();
             if (versionMode is not ("manual" or "createdat" or "modifiedat" or "semver"))
             {
                 throw Diagnostics.Error("model_error", at + "/versionmode", "Unknown versionmode.");
             }
 
-            var singleRoot = Boolean(value, "singleversionroot", versionMode != "manual", at);
+            var singleRoot = Boolean(value, "singleversionroot", false, at);
             if (!singleRoot && versionMode != "manual")
             {
                 throw Diagnostics.Error("model_error", at + "/singleversionroot", "This versionmode requires a single root.");
@@ -97,7 +111,7 @@ internal static partial class ModelCompiler
 
             var count = BigInteger.Zero;
             var max = Member(value, "maxversions");
-            if (HasValue(max))
+            if (max.ValueKind != JsonValueKind.Undefined)
             {
                 if (max.ValueKind != JsonValueKind.Number)
                 {
@@ -119,6 +133,7 @@ internal static partial class ModelCompiler
             {
                 foreach (var property in resourceOverrides.EnumerateObject())
                 {
+                    ChargeCompilationWork(chargeWork, cancellationToken);
                     if (!resourceSystem.ContainsKey(property.Name))
                     {
                         throw Diagnostics.Error("model_error", Diagnostics.At(at + "/resourceattributes", property.Name),
@@ -128,8 +143,9 @@ internal static partial class ModelCompiler
             }
 
             var attributes = CompileAttributes(OptionalObject(value, "attributes", at), at + "/attributes",
-                SystemAttributes.Version(singular, hasDocument), versioned: true);
-            CheckResourceAttributeNames(attributes, resourceSystem, at + "/attributes");
+                SystemAttributes.Version(singular, hasDocument), versioned: true,
+                chargeWork: chargeWork, cancellationToken: cancellationToken);
+            CheckResourceAttributeNames(attributes, resourceSystem, at + "/attributes", chargeWork, cancellationToken);
 
             resources[entry.Name] = new RegistryResourceDefinition(entry.Name, singular)
             {
@@ -144,9 +160,10 @@ internal static partial class ModelCompiler
                 StrictValidation = Boolean(value, "strictvalidation", false, at),
                 TypeMap = TypeMap(OptionalObject(value, "typemap", at), at + "/typemap"),
                 Attributes = attributes,
-                ResourceAttributes = CompileAttributes(resourceOverrides, at + "/resourceattributes", resourceSystem),
+                ResourceAttributes = CompileAttributes(resourceOverrides, at + "/resourceattributes", resourceSystem,
+                    chargeWork: chargeWork, cancellationToken: cancellationToken),
                 MetaAttributes = CompileAttributes(OptionalObject(value, "metaattributes", at), at + "/metaattributes",
-                    SystemAttributes.Meta(singular))
+                    SystemAttributes.Meta(singular), chargeWork: chargeWork, cancellationToken: cancellationToken)
             };
         }
 
@@ -155,10 +172,12 @@ internal static partial class ModelCompiler
 
     private static void CheckResourceAttributeNames(
         IReadOnlyDictionary<string, RegistryAttributeDefinition> attributes,
-        IReadOnlyDictionary<string, RegistryAttributeDefinition> resourceAttributes, string path)
+        IReadOnlyDictionary<string, RegistryAttributeDefinition> resourceAttributes, string path,
+        Action<long>? chargeWork, CancellationToken cancellationToken)
     {
         foreach (var attribute in attributes.Values)
         {
+            ChargeCompilationWork(chargeWork, cancellationToken);
             var at = Diagnostics.At(path, attribute.Name);
             if (!attribute.IsSystemDefined && resourceAttributes.ContainsKey(attribute.Name))
             {
@@ -169,7 +188,7 @@ internal static partial class ModelCompiler
             foreach (var branch in attribute.IfValues)
             {
                 CheckResourceAttributeNames(branch.Value, resourceAttributes,
-                    Diagnostics.At(at + "/ifvalues", branch.Key) + "/siblingattributes");
+                    Diagnostics.At(at + "/ifvalues", branch.Key) + "/siblingattributes", chargeWork, cancellationToken);
             }
         }
     }
@@ -183,7 +202,7 @@ internal static partial class ModelCompiler
         }
 
         var singular = Text(node, "singular", path);
-        if (singular is null || !RegistryNames.IsAttribute(singular, maxLength: group ? 63 : 57))
+        if (singular is null || !RegistryNames.IsAttribute(singular, maxLength: group ? 61 : 57))
         {
             throw Diagnostics.Error("model_error", path + "/singular", "A valid singular name is required.");
         }
@@ -198,7 +217,8 @@ internal static partial class ModelCompiler
 
     internal static IReadOnlyDictionary<string, RegistryAttributeDefinition> CompileAttributes(
         JsonElement node, string path, IReadOnlyDictionary<string, RegistryAttributeDefinition>? baseline = null,
-        bool extended = false, bool versioned = false, bool inCollection = false, bool conditional = false)
+        bool extended = false, bool versioned = false, bool inCollection = false, bool nonStatic = false,
+        Action<long>? chargeWork = null, CancellationToken cancellationToken = default)
     {
         var result = baseline is null
             ? new Dictionary<string, RegistryAttributeDefinition>(StringComparer.Ordinal)
@@ -207,6 +227,7 @@ internal static partial class ModelCompiler
         {
             foreach (var entry in node.EnumerateObject())
             {
+                ChargeCompilationWork(chargeWork, cancellationToken);
                 var at = Diagnostics.At(path, entry.Name);
                 result.TryGetValue(entry.Name, out var original);
                 if (entry.Name != "*" && !RegistryNames.IsAttribute(entry.Name, extended) && original is null)
@@ -215,17 +236,18 @@ internal static partial class ModelCompiler
                 }
 
                 result[entry.Name] = CompileAttribute(entry.Name, entry.Value, at, original,
-                    extended, versioned, inCollection, conditional, item: false);
+                    extended, versioned, inCollection, nonStatic, item: false, chargeWork, cancellationToken);
             }
         }
 
         HashSet<string>? names = null;
         foreach (var definition in result.Values)
         {
+            ChargeCompilationWork(chargeWork, cancellationToken);
             if (definition.IfValues.Count > 0)
             {
                 names ??= result.Keys.ToHashSet(StringComparer.Ordinal);
-                CheckConditionalNames(definition, names, path);
+                CheckConditionalNames(definition, names, path, chargeWork, cancellationToken);
             }
         }
 
@@ -233,8 +255,10 @@ internal static partial class ModelCompiler
     }
 
     private static RegistryAttributeDefinition CompileAttribute(string name, JsonElement node, string path,
-        RegistryAttributeDefinition? baseline, bool extended, bool versioned, bool inCollection, bool conditional, bool item)
+        RegistryAttributeDefinition? baseline, bool extended, bool versioned, bool inCollection, bool nonStatic, bool item,
+        Action<long>? chargeWork, CancellationToken cancellationToken)
     {
+        ChargeCompilationWork(chargeWork, cancellationToken);
         if (node.ValueKind == JsonValueKind.String && !item)
         {
             var shortType = ModelTypes.Parse(node.GetString()!, path);
@@ -253,7 +277,7 @@ internal static partial class ModelCompiler
 
         CheckObject(node, path);
         CheckMembers(node, path, item
-            ? ["type", "target", "namecharset", "attributes", "item"]
+            ? ["type", "enum", "strict", "target", "namecharset", "attributes", "item"]
             : ["name", "type", "target", "namecharset", "description", "enum", "strict", "matchversions",
                 "readonly", "immutable", "required", "default", "attributes", "item", "ifvalues"]);
         var declaredName = Text(node, "name", path);
@@ -297,7 +321,7 @@ internal static partial class ModelCompiler
             throw Diagnostics.Error("model_error", path, "A wildcard cannot be required, readonly or conditional.");
         }
 
-        if (definition.MatchVersions && (!versioned || inCollection || conditional || name == "*" || !ModelTypes.IsScalar(type)))
+        if (definition.MatchVersions && (!versioned || inCollection || nonStatic || name == "*" || !ModelTypes.IsScalar(type)))
         {
             throw Diagnostics.Error("model_error", path + "/matchversions", "matchversions requires a static scalar Version attribute outside arrays and maps.");
         }
@@ -328,7 +352,8 @@ internal static partial class ModelCompiler
             definition = definition with
             {
                 Attributes = CompileAttributes(OptionalObject(node, "attributes", path), path + "/attributes",
-                    baseline?.Attributes, definition.NameCharset == "extended", versioned, inCollection, conditional)
+                    baseline?.Attributes, definition.NameCharset == "extended", versioned, inCollection, nonStatic || name == "*",
+                    chargeWork, cancellationToken)
             };
         }
 
@@ -343,7 +368,8 @@ internal static partial class ModelCompiler
             definition = definition with
             {
                 Item = HasValue(itemNode)
-                    ? CompileAttribute("", itemNode, path + "/item", baseline?.Item, false, versioned, true, conditional, item: true)
+                    ? CompileAttribute("", itemNode, path + "/item", baseline?.Item, false, versioned, true, nonStatic,
+                        item: true, chargeWork, cancellationToken)
                     : baseline?.Item
             };
         }
@@ -360,13 +386,17 @@ internal static partial class ModelCompiler
                 throw Diagnostics.Error("model_error", path + "/enum", "enum must be an array for a scalar type.");
             }
 
-            var values = enumeration.EnumerateArray().ToArray();
-            for (var i = 0; i < values.Length; i++)
+            var values = new List<JsonElement>();
+            foreach (var value in enumeration.EnumerateArray())
             {
-                CheckScalar(definition, values[i], Diagnostics.At(path + "/enum", i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                ChargeCompilationWork(chargeWork, cancellationToken,
+                    chargeWork is null ? 1 : 1L + value.GetRawText().Length);
+                CheckScalar(definition, value,
+                    Diagnostics.At(path + "/enum", values.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+                values.Add(value);
             }
 
-            definition = definition with { EnumValues = Array.AsReadOnly(values) };
+            definition = definition with { EnumValues = values.AsReadOnly() };
         }
 
         if (node.TryGetProperty("default", out var defaultValue))
@@ -383,6 +413,8 @@ internal static partial class ModelCompiler
                     throw Diagnostics.Error("model_required_true", path + "/required", "An attribute with a default must be required.");
                 }
 
+                ChargeCompilationWork(chargeWork, cancellationToken,
+                    chargeWork is null ? 1 : 1L + defaultValue.GetRawText().Length);
                 CheckScalar(definition, defaultValue, path + "/default");
             }
             else if (baseline is not null && HasValue(baseline.DefaultValue))
@@ -393,14 +425,15 @@ internal static partial class ModelCompiler
             definition = definition with { DefaultValue = HasValue(defaultValue) ? defaultValue : default };
         }
 
-        if (HasValue(definition.DefaultValue) && !Allowed(definition, definition.DefaultValue))
+        if (HasValue(definition.DefaultValue) &&
+            !Allowed(definition, definition.DefaultValue, chargeWork, cancellationToken))
         {
             throw Diagnostics.Error("model_error", path + "/default", "The default must be allowed by the strict enumeration.");
         }
 
         if (baseline is { Strict: true, EnumValues.Count: > 0 } &&
             (!definition.Strict || definition.EnumValues.Count == 0 ||
-             definition.EnumValues.Any(value => !Allowed(baseline, value))))
+             definition.EnumValues.Any(value => !Allowed(baseline, value, chargeWork, cancellationToken))))
         {
             throw Diagnostics.Error("model_error", path + "/enum", "A specification-defined enumeration cannot be widened.");
         }
@@ -414,18 +447,34 @@ internal static partial class ModelCompiler
             }
 
             var branches = new Dictionary<string, IReadOnlyDictionary<string, RegistryAttributeDefinition>>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string>? allowedBranches = null;
             foreach (var branch in conditions.EnumerateObject())
             {
+                ChargeCompilationWork(chargeWork, cancellationToken);
                 var branchPath = Diagnostics.At(path + "/ifvalues", branch.Name);
                 if (branch.Name.Length == 0 || branch.Name[0] == '^' || branches.ContainsKey(branch.Name))
                 {
                     throw Diagnostics.Error("model_error", branchPath, "A conditional key is empty, reserved or duplicated ignoring case.");
                 }
 
-                if (definition.Strict && definition.EnumValues.Count > 0 &&
-                    !definition.EnumValues.Any(value => string.Equals(ScalarValues.Text(value), branch.Name, StringComparison.OrdinalIgnoreCase)))
+                if (definition.Strict && definition.EnumValues.Count > 0)
                 {
-                    throw Diagnostics.Error("model_error", branchPath, "The conditional key is not in the strict enumeration.");
+                    if (allowedBranches is null)
+                    {
+                        allowedBranches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var value in definition.EnumValues)
+                        {
+                            ChargeCompilationWork(chargeWork, cancellationToken,
+                                chargeWork is null ? 1 : 1L + value.GetRawText().Length);
+                            allowedBranches.Add(ScalarValues.Text(value));
+                        }
+                    }
+
+                    ChargeCompilationWork(chargeWork, cancellationToken, 1L + branch.Name.Length);
+                    if (!allowedBranches.Contains(branch.Name))
+                    {
+                        throw Diagnostics.Error("model_error", branchPath, "The conditional key is not in the strict enumeration.");
+                    }
                 }
 
                 CheckObject(branch.Value, branchPath);
@@ -433,7 +482,8 @@ internal static partial class ModelCompiler
                 var siblings = Member(branch.Value, "siblingattributes");
                 CheckObject(siblings, branchPath + "/siblingattributes");
                 branches[branch.Name] = CompileAttributes(siblings, branchPath + "/siblingattributes",
-                    extended: extended, versioned: versioned, inCollection: inCollection, conditional: true);
+                    extended: extended, versioned: versioned, inCollection: inCollection, nonStatic: true,
+                    chargeWork: chargeWork, cancellationToken: cancellationToken);
             }
 
             definition = definition with { IfValues = branches.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
@@ -442,13 +492,15 @@ internal static partial class ModelCompiler
         return definition;
     }
 
-    private static void CheckConditionalNames(RegistryAttributeDefinition attribute, HashSet<string> names, string path)
+    private static void CheckConditionalNames(RegistryAttributeDefinition attribute, HashSet<string> names, string path,
+        Action<long>? chargeWork, CancellationToken cancellationToken)
     {
         foreach (var branch in attribute.IfValues)
         {
             HashSet<string>? visible = null;
             foreach (var sibling in branch.Value.Values)
             {
+                ChargeCompilationWork(chargeWork, cancellationToken);
                 if (names.Contains(sibling.Name))
                 {
                     throw Diagnostics.Error("model_error",
@@ -460,11 +512,12 @@ internal static partial class ModelCompiler
                 {
                     if (visible is null)
                     {
+                        ChargeCompilationWork(chargeWork, cancellationToken, 1L + names.Count + branch.Value.Count);
                         visible = new HashSet<string>(names, StringComparer.Ordinal);
                         visible.UnionWith(branch.Value.Keys);
                     }
 
-                    CheckConditionalNames(sibling, visible, path);
+                    CheckConditionalNames(sibling, visible, path, chargeWork, cancellationToken);
                 }
             }
         }
@@ -552,8 +605,17 @@ internal static partial class ModelCompiler
         }
     }
 
-    internal static bool Allowed(RegistryAttributeDefinition definition, JsonElement value) =>
-        !definition.Strict || definition.EnumValues.Count == 0 || definition.EnumValues.Any(item => ScalarValues.Equal(item, value));
+    private static bool Allowed(RegistryAttributeDefinition definition, JsonElement value,
+        Action<long>? chargeWork, CancellationToken cancellationToken) =>
+        !definition.Strict || definition.EnumValues.Count == 0 ||
+        ConstraintContains(definition.EnumValues, value, chargeWork, cancellationToken);
+
+    private static void ChargeCompilationWork(Action<long>? chargeWork, CancellationToken cancellationToken, long count = 1)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        chargeWork?.Invoke(count);
+        cancellationToken.ThrowIfCancellationRequested();
+    }
 
     internal static bool HasValue(JsonElement value) => value.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null);
     internal static JsonElement Member(JsonElement node, string name) => node.TryGetProperty(name, out var value) ? value : default;
@@ -599,7 +661,7 @@ internal static partial class ModelCompiler
         var value = Member(node, name);
         return value.ValueKind switch
         {
-            JsonValueKind.Undefined or JsonValueKind.Null => fallback,
+            JsonValueKind.Undefined => fallback,
             JsonValueKind.True => true,
             JsonValueKind.False => false,
             _ => throw Diagnostics.Error("model_error", Diagnostics.At(path, name), "A boolean is required.")

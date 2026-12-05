@@ -65,7 +65,7 @@ public sealed class MessageDefinitionConstraints
     private string? ProtocolContentType()
     {
         var options = ProtocolOptions;
-        switch (Protocol?.ToUpperInvariant())
+        switch (AsciiCase.ToUpper(Protocol))
         {
             case "HTTP":
             case "NATS":

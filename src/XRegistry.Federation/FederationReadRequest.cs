@@ -51,15 +51,32 @@ public sealed record FederationLabelSelector
     public string Value { get; }
 
     /// <summary>Compares against a labels map. An undefined (absent) map never matches.</summary>
-    public bool Matches(JsonElement labels)
+    public bool Matches(JsonElement labels) => Matches(labels, null, default);
+
+    internal bool Matches(JsonElement labels, FederationReadBudget? budget, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (labels.ValueKind == JsonValueKind.Undefined)
         {
             return false;
         }
-        FederationSyntax.Labels(labels);
-        return labels.TryGetProperty(Label, out var value) &&
-            string.Equals(value.GetString(), Value, StringComparison.OrdinalIgnoreCase);
+        FederationJson.RequireObject(labels);
+        JsonElement selected = default;
+        foreach (var label in labels.EnumerateObject())
+        {
+            token.ThrowIfCancellationRequested();
+            var name = label.Name;
+            budget?.ChargeWork(1L + name.Length);
+            if (!FederationSyntax.MapKey(name) || label.Value.ValueKind != JsonValueKind.String)
+            {
+                throw FederationJson.Invalid("Labels must use Core map keys and string values.");
+            }
+            if (string.Equals(name, Label, StringComparison.Ordinal)) { selected = label.Value; }
+        }
+        if (selected.ValueKind == JsonValueKind.Undefined) { return false; }
+        var value = selected.GetString();
+        budget?.ChargeWork(1L + Value.Length + value!.Length);
+        return string.Equals(value, Value, StringComparison.OrdinalIgnoreCase);
     }
 }
 

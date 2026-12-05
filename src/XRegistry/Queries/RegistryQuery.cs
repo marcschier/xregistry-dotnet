@@ -38,6 +38,19 @@ public static partial class RegistryQuery
             ArgumentNullException.ThrowIfNull(filter);
             characters += filter.Length;
         }
+        var expressionCount = 0L;
+        foreach (var branch in request.FilterGroups)
+        {
+            expressionCount += branch.Count;
+            if (expressionCount > budget.Limits.MaxFilterExpressions)
+            {
+                throw Diagnostics.Error("too_large", request.Path.EscapedPath, "The filter expression budget is exhausted.");
+            }
+            foreach (var expression in branch)
+            {
+                characters += expression.Length;
+            }
+        }
 
         if (characters > budget.Limits.MaxQueryCharacters)
         {
@@ -61,7 +74,7 @@ public static partial class RegistryQuery
 
         var captured = request with { Filters = request.Filters.ToArray() };
         var plan = QueryPlan.Compile(captured, path, model, budget.Limits);
-        return new Evaluation(model, source, captured.PublicRoot.AbsoluteUri.TrimEnd('/'), budget)
+        return new Evaluation(model, source, captured.PublicRootIdentity, budget)
             .EvaluateAsync(path, captured, plan);
     }
 
@@ -143,11 +156,8 @@ public static partial class RegistryQuery
             }
             else if (collection && request.DefaultSortById)
             {
-                Sort(selected, (left, right) =>
-                {
-                    budget.Spend();
-                    return StringComparer.OrdinalIgnoreCase.Compare(QueryJson.LeafId(left.EscapedPath), QueryJson.LeafId(right.EscapedPath));
-                });
+                Sort(selected, (left, right) => QueryComparison.CompareIds(
+                    QueryJson.LeafId(left.EscapedPath), QueryJson.LeafId(right.EscapedPath), budget));
             }
 
             return new(path, model, publicRoot, selected, leaves, budget);
@@ -235,7 +245,8 @@ public static partial class RegistryQuery
                     types[left.EscapedPath] == types[right.EscapedPath] ? types[left.EscapedPath] : null, budget.Limits.Json, budget);
                 if (comparison == 0)
                 {
-                    comparison = StringComparer.OrdinalIgnoreCase.Compare(QueryJson.LeafId(left.EscapedPath), QueryJson.LeafId(right.EscapedPath));
+                    comparison = QueryComparison.CompareIds(QueryJson.LeafId(left.EscapedPath),
+                        QueryJson.LeafId(right.EscapedPath), budget);
                 }
 
                 return sort.Value == "desc" ? -Math.Sign(comparison) : comparison;

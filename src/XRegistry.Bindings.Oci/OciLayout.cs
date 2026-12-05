@@ -22,6 +22,7 @@ internal sealed class OciLayout(IDocumentTreeReader tree) : IOciObjectReader
     internal static async ValueTask<byte[]> BootstrapAsync(IDocumentTreeReader tree, string path,
         FederationReadBudget budget, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var context = tree.Context;
         budget.ChargeRequest();
         budget.ChargeObject();
@@ -31,6 +32,7 @@ internal sealed class OciLayout(IDocumentTreeReader tree) : IOciObjectReader
             var stream = await tree.OpenReadAsync(path, cancellationToken).ConfigureAwait(false);
             if (stream is null)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 throw new FederationException(FederationErrorCode.InvalidPackage, "A required OCI layout entrypoint is absent.");
             }
             await using (stream.ConfigureAwait(false))
@@ -46,6 +48,7 @@ internal sealed class OciLayout(IDocumentTreeReader tree) : IOciObjectReader
         {
             throw new FederationException(FederationErrorCode.PolicyDenied, "OCI layout access was denied.", innerException: exception);
         }
+        cancellationToken.ThrowIfCancellationRequested();
         if (context != tree.Context)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The layout context changed during selection.");

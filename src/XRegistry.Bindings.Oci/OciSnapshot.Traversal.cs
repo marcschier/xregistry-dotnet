@@ -8,6 +8,7 @@ namespace XRegistry.Bindings.Oci;
 public sealed partial class OciSnapshot
 {
     private readonly Dictionary<string, OciRecord> records = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RegistryGroupDefinition> instanceGroups = new(StringComparer.Ordinal);
     private long normalizedRecordBytes;
 
     private void CacheRecord(string digest, OciRecord record)
@@ -25,20 +26,27 @@ public sealed partial class OciSnapshot
         {
             var bytes = await session.BytesAsync(manifest.Config, cancellationToken).ConfigureAwait(false);
             System.Text.Json.JsonElement groupMetadata = default;
+            RegistryGroupDefinition? instanceGroup = null;
             if (kind == "version")
             {
-                var parts = OciFormat.Xid(xid);
-                var group = OciRecords.Group(Model, parts);
-                if (group.Constraints.Values.Any(c => c.ResourceType == parts[2] && c.EqualsAttribute is not null))
-                {
-                    var groupXid = OciFormat.SerializedPrefix(xid, 2);
-                    var (_, node) = await EntityNodeAsync(groupXid, cancellationToken).ConfigureAwait(false);
-                    groupMetadata = (await RecordAsync(node.Entries[0], "group", groupXid, cancellationToken).ConfigureAwait(false)).SemanticEntity;
-                }
+                var groupXid = OciFormat.SerializedPrefix(xid, 2);
+                var (_, node) = await EntityNodeAsync(groupXid, cancellationToken).ConfigureAwait(false);
+                groupMetadata = (await RecordAsync(node.Entries[0], "group", groupXid, cancellationToken).ConfigureAwait(false)).SemanticEntity;
+                instanceGroup = instanceGroups[OciFormat.CanonicalXid(groupXid)];
             }
             record = OciRecords.Validate(OciJson.Parse(bytes, session.Budget, cancellationToken), kind, xid,
-                Model, session.Budget, cancellationToken, groupMetadata);
+                Model, session.Budget, cancellationToken, groupMetadata, instanceGroup);
+            RegistryGroupDefinition? validatedGroup = null;
+            string? groupKey = null;
+            if (kind == "group")
+            {
+                groupKey = OciFormat.CanonicalXid(xid);
+                if (instanceGroups.ContainsKey(groupKey)) { throw OciJson.Invalid("A Group has conflicting configs."); }
+                validatedGroup = OciRecords.InstanceGroup(
+                    Model, OciFormat.Xid(xid), record.SemanticEntity, session.Budget, cancellationToken);
+            }
             CacheRecord(manifest.Config.Digest, record);
+            if (groupKey is not null) { instanceGroups.Add(groupKey, validatedGroup!); }
         }
         if (record.Kind != kind || !OciFormat.SameXid(record.Xid, xid)) { throw OciJson.Invalid("A config is reused with contradictory identity."); }
         if (kind == "version")
@@ -238,16 +246,17 @@ public sealed partial class OciSnapshot
         }
     }
 
-    private async ValueTask<OciResourceState> DocumentSourceAsync(string xid, CancellationToken cancellationToken)
+    private async ValueTask<(OciResourceState Source, OciResourceState? Alias)> DocumentSourceAsync(
+        string xid, CancellationToken cancellationToken)
     {
         var state = await ResourceStateAsync(xid, cancellationToken).ConfigureAwait(false);
-        if (!state.Meta.IsAlias) { return state; }
+        if (!state.Meta.IsAlias) { return (state, null); }
         var target = OciJson.Text(state.Meta.Entity, "xref");
         var next = await ResourceStateAsync(target, cancellationToken).ConfigureAwait(false);
         if (next.Meta.IsAlias)
         {
             throw new FederationException(FederationErrorCode.NotFound, "A document cannot follow a second local xref hop.");
         }
-        return next;
+        return (next, state);
     }
 }

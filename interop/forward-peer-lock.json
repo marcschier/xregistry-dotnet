@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/xregistry/server",
+  "branch": "master",
+  "commit": "30fa45f4005a6c9b2646a113115bb5f363464dd2",
+  "image": "ghcr.io/xregistry/xrserver@sha256:a5b538f4395742d4c99fefd324ad99c58913ed5a621371b539ccac26fd309520",
+  "platform": "linux/amd64",
+  "publisherTag": "20261118-30fa45f",
+  "executableVersion": "Version: 30fa45f4005a",
+  "specVersion": "1.0-rc4",
+  "environmentFixtureCheckerPasses": 117,
+  "signedSourceAttestationEstablished": false
+}

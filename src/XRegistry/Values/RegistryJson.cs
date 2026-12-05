@@ -27,22 +27,34 @@ public sealed class RegistryJson
 {
     private static readonly UTF8Encoding s_utf8 = new(false, true);
 
-    private RegistryJson(JsonElement root) => RootElement = root;
+    private RegistryJson(JsonElement root, int encodedByteCount)
+    {
+        RootElement = root;
+        EncodedByteCount = encodedByteCount;
+    }
 
     /// <summary>Gets the owned root, preserving numeric tokens and JSON value kinds.</summary>
     public JsonElement RootElement { get; }
+    internal int EncodedByteCount { get; }
 
     /// <summary>Parses strictly encoded UTF-8, rejecting duplicate names at every depth and exhausted budgets.</summary>
     /// <exception cref="RegistryException">The input is invalid or exceeds a configured limit.</exception>
     public static RegistryJson Parse(ReadOnlySpan<byte> utf8Json, RegistryJsonLimits? limits = null)
+        => Parse(utf8Json, limits, out _);
+
+    internal static RegistryJson Parse(ReadOnlySpan<byte> utf8Json, RegistryJsonLimits? limits, out int nodes)
     {
-        using var document = ParseDocument(utf8Json, limits);
-        return new RegistryJson(document.RootElement.Clone());
+        using var document = ParseDocumentCore(utf8Json, limits, out nodes, out var encodedBytes);
+        return new RegistryJson(document.RootElement.Clone(), encodedBytes);
     }
 
     /// <summary>Validates the same strict JSON contract and transfers an owning document to the caller.</summary>
     /// <remarks>The caller must dispose the returned document. This avoids a second parse for document-based adapters.</remarks>
     public static JsonDocument ParseDocument(ReadOnlySpan<byte> utf8Json, RegistryJsonLimits? limits = null)
+        => ParseDocumentCore(utf8Json, limits, out _, out _);
+
+    private static JsonDocument ParseDocumentCore(ReadOnlySpan<byte> utf8Json, RegistryJsonLimits? limits,
+        out int nodes, out int encodedBytes)
     {
         limits ??= new RegistryJsonLimits();
         limits.Validate();
@@ -69,8 +81,10 @@ public sealed class RegistryJson
                 throw Diagnostics.Error("invalid_json", "", "A JSON value is required.");
             }
 
-            var nodes = 0;
+            var start = reader.TokenStartIndex;
+            nodes = 0;
             ValidateValue(ref reader, limits, "", ref path, ref nodes);
+            encodedBytes = checked((int)(reader.BytesConsumed - start));
             if (reader.Read())
             {
                 throw Diagnostics.Error("invalid_json", "", "Only one JSON value is allowed.");
@@ -140,6 +154,12 @@ public sealed class RegistryJson
     /// <summary>Validates and clones an existing element directly, without a serialization/parsing copy roundtrip.</summary>
     public static RegistryJson FromElement(JsonElement element, RegistryJsonLimits? limits = null)
     {
+        var encodedBytes = ValidateElement(element, limits);
+        return new RegistryJson(element.Clone(), encodedBytes);
+    }
+
+    internal static int ValidateElement(JsonElement element, RegistryJsonLimits? limits)
+    {
         limits ??= new RegistryJsonLimits();
         limits.Validate();
         if (element.ValueKind == JsonValueKind.Undefined)
@@ -148,7 +168,8 @@ public sealed class RegistryJson
         }
 
         var raw = element.GetRawText();
-        if (s_utf8.GetByteCount(raw) > limits.MaxBytes)
+        var encodedBytes = s_utf8.GetByteCount(raw);
+        if (encodedBytes > limits.MaxBytes)
         {
             throw Diagnostics.Error("byte_limit", "", "The JSON exceeds its encoded byte budget.");
         }
@@ -166,7 +187,7 @@ public sealed class RegistryJson
             throw new RegistryException(new("invalid_json", path, "The JSON syntax or nesting depth is invalid."), exception);
         }
 
-        return new RegistryJson(element.Clone());
+        return encodedBytes;
     }
 
     /// <summary>Gets a root object's member presence. A non-object root throws <see cref="InvalidOperationException"/>.</summary>
@@ -180,6 +201,12 @@ public sealed class RegistryJson
     /// <summary>Creates independently owned JSON with a byte-bounded writer, then validates its complete value.</summary>
     /// <remarks>The callback must synchronously write one complete value and must not retain the writer. Callback failures are propagated without returning partial JSON.</remarks>
     public static RegistryJson Create(Action<Utf8JsonWriter> write, RegistryJsonLimits? limits = null)
+    {
+        var buffer = WriteBounded(write, limits);
+        return Parse(buffer.WrittenSpan, limits);
+    }
+
+    internal static BoundedJsonBufferWriter WriteBounded(Action<Utf8JsonWriter> write, RegistryJsonLimits? limits)
     {
         ArgumentNullException.ThrowIfNull(write);
         limits ??= new RegistryJsonLimits();
@@ -199,7 +226,7 @@ public sealed class RegistryJson
             }
         }
 
-        return Parse(buffer.WrittenSpan, limits);
+        return buffer;
     }
 
     private static void ValidateValue(ref Utf8JsonReader reader, RegistryJsonLimits limits,

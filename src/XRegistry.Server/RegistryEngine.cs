@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json.Nodes;
+using XRegistry.Models;
 
 namespace XRegistry.Server;
 
 /// <summary>A bounded, transport-independent core registry with atomic persistence and explicit host policies.</summary>
-public sealed partial class RegistryEngine : IRegistryHostBackend
+public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocumentMetadataRegistryHostBackend
 {
     private const string ModelKey = "$modelsource";
     private readonly RegistryEngineOptions _options;
@@ -25,19 +26,25 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
         ArgumentNullException.ThrowIfNull(authorization);
         ArgumentNullException.ThrowIfNull(options.PublicRoot);
         ArgumentNullException.ThrowIfNull(options.Model);
+        _ = WotRegistryProfiles.Read(options.Model);
         ArgumentNullException.ThrowIfNull(options.TimeProvider);
         ArgumentNullException.ThrowIfNull(options.Limits);
         ArgumentNullException.ThrowIfNull(options.QueryLimits);
-        if (!options.PublicRoot.IsAbsoluteUri || options.PublicRoot.Scheme is not ("https" or "http") ||
-            options.PublicRoot.UserInfo.Length != 0 || options.PublicRoot.Query.Length != 0 || options.PublicRoot.Fragment.Length != 0)
+        if (options.DescriptorPublicationValidator is not null && !options.ProtectPublishedDescriptors)
         {
-            throw new ArgumentException("PublicRoot must be an absolute HTTP(S) URL without credentials, query, or fragment.", nameof(options));
+            throw new ArgumentException("Descriptor publication validation requires protected publication history.", nameof(options));
         }
+        ValidatePublicRoot(options.PublicRoot, nameof(options));
+        var discoveryRegistries = SnapshotDiscoveryRegistries(options.DiscoveryRegistries, nameof(options));
 
         options.Limits.Validate();
         options.QueryLimits.Validate();
         _ = RegistryId.Parse(options.RegistryId);
-        _options = options with { PublicRoot = new Uri(options.PublicRoot.AbsoluteUri.TrimEnd('/')) };
+        _options = options with
+        {
+            PublicRoot = new Uri(options.PublicRoot.AbsoluteUri.TrimEnd('/')),
+            DiscoveryRegistries = discoveryRegistries
+        };
         _persistence = persistence;
         _authorization = authorization;
         _queryCursors = new(options.QueryLimits, options.TimeProvider);
@@ -59,6 +66,66 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
         }
 
         _initialRoot = initial.Metadata;
+    }
+
+    internal static Uri[] SnapshotDiscoveryRegistries(IReadOnlyList<Uri> registries, string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(registries, parameterName);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(registries.Count, 1024, parameterName);
+        var snapshot = registries.ToArray();
+        foreach (var registry in snapshot)
+        {
+            if (registry is not { IsAbsoluteUri: true } || !registry.IsWellFormedOriginalString() ||
+                DocumentUriReference.HasAuthoredUserInfo(registry.OriginalString))
+            {
+                throw new ArgumentException("Discovery requires absolute Registry URLs without user information.", parameterName);
+            }
+        }
+        return snapshot;
+    }
+
+    internal static void ValidatePublicRoot(Uri? root, string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(root, parameterName);
+        if (!root.IsAbsoluteUri || root.Scheme is not ("https" or "http"))
+        {
+            throw new ArgumentException("PublicRoot must be a well-formed absolute HTTP(S) URL without credentials, query, or fragment.", parameterName);
+        }
+        // Disabled URI canonicalization also disables normal fragment and path parsing.
+        try
+        {
+            _ = root.GetComponents(UriComponents.Path, UriFormat.UriEscaped);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new ArgumentException("PublicRoot requires standard URI path and query validation.", parameterName, exception);
+        }
+        if (DocumentUriReference.HasIpv6Scope(root))
+        {
+            throw new ArgumentException("Scoped IPv6 Registry roots are not supported.", parameterName);
+        }
+        if (DocumentUriReference.ReinterpretsIpv4Host(root.OriginalString, root))
+        {
+            throw new ArgumentException("PublicRoot must not contain a host that is reinterpreted as a different IPv4 address.", parameterName);
+        }
+        if (!root.OriginalString.StartsWith(root.Scheme + "://", StringComparison.OrdinalIgnoreCase) ||
+            char.IsWhiteSpace(root.OriginalString[^1]) ||
+            !root.IsWellFormedOriginalString() ||
+            root.OriginalString.IndexOfAny(['?', '#', '\\']) >= 0 ||
+            root.UserInfo.Length != 0 || root.Query.Length != 0 || root.Fragment.Length != 0)
+        {
+            throw new ArgumentException("PublicRoot must be a well-formed absolute HTTP(S) URL without credentials, query, or fragment.", parameterName);
+        }
+        var authority = root.OriginalString.AsSpan(root.Scheme.Length + 3);
+        var slash = authority.IndexOf('/');
+        if ((slash < 0 ? authority : authority[..slash]).Contains('@'))
+        {
+            throw new ArgumentException("PublicRoot must not contain credentials.", parameterName);
+        }
+        if (!UriSyntax.IsReference(root.AbsoluteUri, out var absolute) || !absolute)
+        {
+            throw new ArgumentException("PublicRoot must serialize as an absolute RFC 3986 URL; encode internationalized host names.", parameterName);
+        }
     }
 
     /// <summary>Gets the trusted advertised root, never derived from an incoming request.</summary>
@@ -94,7 +161,23 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (operation.DeploymentCommit is { } deployment &&
+            (operation.Action is not (RegistryAction.Replace or RegistryAction.Patch) ||
+             operation.Path.Kind != RegistryPathKind.Version || operation.Path.ToXid() != deployment.Target.ToXid() ||
+             operation.Parameters.Count != 0 || operation.FilterGroups.Count != 0 || operation.InlinePaths.Count != 0))
+        {
+            throw ServerErrors.Create("invalid_request", operation.Path.EscapedPath,
+                "A deployment commit requires one exact Version mutation without request flags.");
+        }
         await AuthorizeRequestAsync(operation.Action, operation.Path, context, cancellationToken).ConfigureAwait(false);
+        if (operation.MetadataHeaders is not null &&
+            (operation.Metadata is not null || operation.Action is not (RegistryAction.Replace or RegistryAction.Post) ||
+             operation.Path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || operation.Path.IsDetails))
+        {
+            throw ServerErrors.Create("bad_request", operation.Path.EscapedPath,
+                "Metadata headers are exclusive with metadata bodies and require a Document-form Resource or Version write.");
+        }
+
         if (operation.Parameters.Any(static parameter => parameter.Key == "cursor"))
         {
             var queryFlags = RequestFlags.Parse(operation, Limits);
@@ -106,40 +189,166 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
             _ = RegistryJson.FromElement(metadata.RootElement, Limits.Json);
         }
 
-        using var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        if (operation.ExpectedModelRevision is { } expected && expected != StateRevision(snapshot))
+        var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The registry persistence returned no snapshot.");
+        Exception? failure = null;
+        Request? request = null;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (operation.DeploymentCommit is { } guard)
+            {
+                CheckDeploymentCommit(snapshot, operation.Path, guard);
+            }
+            if (operation.WotPublicationPrecondition is { } wot &&
+                ReadWotPublicationHead(snapshot, ServerJson.Key(operation.Path))?.VersionId != wot.VersionId)
+            {
+                throw new RegistryConcurrencyException();
+            }
+            if (operation.ExpectedModelRevision is { } expected && expected != StateRevision(snapshot))
+            {
+                throw new RegistryConcurrencyException();
+            }
+
+            var compiled = LoadModel(snapshot, cancellationToken);
+            var model = compiled.Model;
+            var capabilities = LoadCapabilities(snapshot, cancellationToken);
+            var allowed = Allowed(operation.Path, model);
+            if (!allowed.Contains(operation.Action))
+            {
+                var detailsRequired = operation.Action == RegistryAction.Patch && operation.Path.ResourceType is not null &&
+                    operation.Path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
+                    !operation.Path.IsDetails && model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType].HasDocument;
+                throw ServerErrors.With(detailsRequired ? "details_required" : "action_not_supported", ServerJson.Key(operation.Path),
+                    detailsRequired ? "PATCH requires the metadata view for document-bearing entities." : "This action is not supported on this route.",
+                    ("action", ActionName(operation.Action)));
+            }
+
+            CheckAvailability(operation.Path, operation.Action, capabilities);
+            if (operation.DeploymentCommit is { } stage)
+            {
+                var definition = model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType!];
+                CheckDeploymentTarget(snapshot, operation.Path, stage, definition);
+            }
+            if (operation.Action == RegistryAction.Options)
+            {
+                _ = RequestFlags.Parse(operation, Limits, capabilities);
+                var result = new RegistryResult(RegistryResultKind.Success, operation.Path) { AllowedActions = EffectiveAllowed(operation.Path, allowed, capabilities) };
+                if (context.PrepareResponseAsync is { } prepare)
+                {
+                    await prepare(result, cancellationToken).ConfigureAwait(false);
+                }
+
+                return result;
+            }
+
+            request = new Request(this, operation, context, snapshot, model, compiled.Source, capabilities, cancellationToken);
+            Exception? requestFailure = null;
+            try
+            {
+                return await request.ExecuteAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                requestFailure = exception;
+                throw;
+            }
+            finally
+            {
+                DisposeAfterOperation(request, requestFailure, request.MutationCommitted, "Registry.RequestDisposeFailure");
+            }
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+            throw;
+        }
+        finally
+        {
+            DisposeAfterOperation(snapshot, failure, request?.MutationCommitted == true, "Registry.SnapshotDisposeFailure");
+        }
+    }
+
+    private static void CheckDeploymentCommit(IRegistrySnapshot snapshot, RegistryPath path, RegistryDeploymentCommit guard)
+    {
+        if (snapshot.Generation != guard.Generation)
         {
             throw new RegistryConcurrencyException();
         }
-
-        var compiled = LoadModel(snapshot);
-        var model = compiled.Model;
-        var capabilities = LoadCapabilities(snapshot, cancellationToken);
-        var allowed = Allowed(operation.Path, model);
-        if (!allowed.Contains(operation.Action))
+        if (snapshot.Find(guard.StageKey) is null)
         {
-            var detailsRequired = operation.Action == RegistryAction.Patch && operation.Path.ResourceType is not null &&
-                operation.Path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
-                !operation.Path.IsDetails && model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType].HasDocument;
-            throw ServerErrors.With(detailsRequired ? "details_required" : "action_not_supported", ServerJson.Key(operation.Path),
-                detailsRequired ? "PATCH requires the metadata view for document-bearing entities." : "This action is not supported on this route.",
-                ("action", ActionName(operation.Action)));
+            throw ServerErrors.Create("stage_not_found", path.EscapedPath, "The deployment stage is no longer live.");
         }
+        guard.CheckExpiry();
+    }
 
-        CheckAvailability(operation.Path, operation.Action, capabilities);
-        if (operation.Action == RegistryAction.Options)
+    private static void CheckDeploymentTarget(IRegistrySnapshot snapshot, RegistryPath path, RegistryDeploymentCommit guard,
+        RegistryResourceDefinition definition)
+    {
+        if (RegistryDeploymentProtection.IsProtected(snapshot, path))
         {
-            var result = new RegistryResult(RegistryResultKind.Success, operation.Path) { AllowedActions = EffectiveAllowed(operation.Path, allowed, capabilities) };
-            if (context.PrepareResponseAsync is { } prepare)
+            throw ServerErrors.Create("policy_denied", path.EscapedPath, "The target is protected from deployment.");
+        }
+        if (definition.HasDocument != guard.HasDocument)
+        {
+            throw ServerErrors.Create("validation_error", path.EscapedPath, "The stage descriptor does not match the destination model.");
+        }
+        var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId!);
+        if (snapshot.Find(ServerJson.Key(group)) is null)
+        {
+            throw ServerErrors.Create("validation_error", path.EscapedPath, "Deployment cannot create a destination Group.");
+        }
+        var resource = RegistryPath.ForResource(path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!);
+        if (snapshot.Find(ServerJson.Key(resource)) is { } existing)
+        {
+            var envelope = existing.Metadata.RootElement;
+            if (!OwnedByGrant(envelope) || HasAttribute(envelope, "xref"))
             {
-                await prepare(result, cancellationToken).ConfigureAwait(false);
+                throw ServerErrors.Create("validation_error", path.EscapedPath, "Deployment requires a managed local Resource.");
             }
-
-            return result;
+        }
+        var version = snapshot.Find(ServerJson.Key(path));
+        if ((version is null) != guard.Create)
+        {
+            throw ServerErrors.Create("stale_precondition", path.EscapedPath, "The target no longer matches the deployment mode.");
+        }
+        if (version is not null &&
+            (!OwnedByGrant(version.Metadata.RootElement) ||
+             definition.HasDocument && HasAttribute(version.Metadata.RootElement, definition.Singular + "url")))
+        {
+            throw ServerErrors.Create("validation_error", path.EscapedPath,
+                "Deployment requires a managed Version without an external Document reference.");
         }
 
-        using var request = new Request(this, operation, context, snapshot, model, compiled.Source, capabilities, cancellationToken);
-        return await request.ExecuteAsync().ConfigureAwait(false);
+        bool OwnedByGrant(System.Text.Json.JsonElement envelope) => RegistryDeploymentOwnership.Read(envelope)?.Owner == guard.Owner;
+        static bool HasAttribute(System.Text.Json.JsonElement envelope, string name) =>
+            envelope.GetProperty("attributes").TryGetProperty(name, out var value) &&
+            value.ValueKind != System.Text.Json.JsonValueKind.Null;
+    }
+
+    private static void DisposeAfterOperation(IDisposable resource, Exception? failure, bool committed, string key)
+    {
+        try
+        {
+            resource.Dispose();
+        }
+        catch (Exception cleanupFailure)
+        {
+            if (failure is not null)
+            {
+                failure.Data[key] = cleanupFailure;
+            }
+            else if (committed)
+            {
+                var committedFailure = new RegistryCommittedCleanupException(cleanupFailure);
+                committedFailure.Data[key] = cleanupFailure;
+                throw committedFailure;
+            }
+            else
+            {
+                throw;
+            }
+        }
     }
 
     /// <summary>Authorizes the requested action and returns the model-aware route shape before body decoding.</summary>
@@ -153,7 +362,7 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
     {
         await AuthorizeRequestAsync(action, path, context, cancellationToken).ConfigureAwait(false);
         using var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        var model = LoadModel(snapshot).Model;
+        var model = LoadModel(snapshot, cancellationToken).Model;
         var allowed = Allowed(path, model);
         var capabilities = LoadCapabilities(snapshot, cancellationToken);
         _ = RequestFlags.Parse(new(action, path) { Parameters = parameters }, Limits, capabilities);
@@ -193,8 +402,9 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
         return AuthorizeAsync(context, path, access, cancellationToken);
     }
 
-    private ModelCache LoadModel(IRegistrySnapshot snapshot)
+    private ModelCache LoadModel(IRegistrySnapshot snapshot, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var stored = snapshot.Find(ModelKey);
         if (stored is null)
         {
@@ -216,8 +426,9 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
         RegistryModel model;
         try
         {
-            model = RegistryModel.Compile(RegistryJson.FromElement(frozen, _options.ModelCompilation.JsonLimits),
-                _options.ModelCompilation with { Resolver = null, SourceUri = null });
+            model = RegistryModel.CompileWithCancellation(RegistryJson.FromElement(frozen, _options.ModelCompilation.JsonLimits),
+                _options.ModelCompilation with { Resolver = null, SourceUri = null }, cancellationToken);
+            _ = WotRegistryProfiles.Read(model);
         }
         catch (RegistryException exception)
         {
@@ -225,6 +436,7 @@ public sealed partial class RegistryEngine : IRegistryHostBackend
         }
 
         cache = new(revision, model, RegistryJson.FromElement(stored.Metadata.RootElement.GetProperty("source"), _options.ModelCompilation.JsonLimits));
+        cancellationToken.ThrowIfCancellationRequested();
         Volatile.Write(ref _modelCache, cache);
         return cache;
     }
