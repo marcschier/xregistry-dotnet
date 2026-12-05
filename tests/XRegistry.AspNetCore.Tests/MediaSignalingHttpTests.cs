@@ -280,7 +280,27 @@ public sealed class MediaSignalingHttpTests
                     await client.setLocalDescription(await client.createAnswer())
                     print(json.dumps(dict(answer=base64.b64encode(client.localDescription.sdp.encode()).decode())), flush=True)
                 track = await asyncio.wait_for(stream, 10)
-                frame = await asyncio.wait_for(track.recv(), 10)
+                try:
+                    frame = await asyncio.wait_for(track.recv(), 10)
+                except TimeoutError:
+                    for role, connection in (("sender", sender), ("receiver", receiver)):
+                        report = await connection.getStats()
+                        print(json.dumps({
+                            "role": role,
+                            "ice": connection.iceConnectionState,
+                            "connection": connection.connectionState,
+                            "transports": [
+                                {"dtls": stat.dtlsState, "sent": stat.packetsSent, "received": stat.packetsReceived}
+                                for stat in report.values() if stat.type == "transport"
+                            ],
+                            "videoRtp": [
+                                {"type": stat.type, "packets": (
+                                    stat.packetsSent if stat.type == "outbound-rtp" else stat.packetsReceived)}
+                                for stat in report.values()
+                                if stat.type in ("outbound-rtp", "inbound-rtp") and stat.kind == "video"
+                            ]
+                        }), file=sys.stderr, flush=True)
+                    raise
                 stats = await receiver.getStats()
                 dtls = next(item.dtlsState for item in stats.values() if item.type == "transport")
                 pairs = []
