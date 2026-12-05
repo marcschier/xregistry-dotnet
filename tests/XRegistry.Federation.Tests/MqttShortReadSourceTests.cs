@@ -114,7 +114,8 @@ public class MqttShortReadSourceTests
         {
             throw new TUnit.Core.Exceptions.SkipTestException("Set the broker and Paho package directory for independent MQTT qualification.");
         }
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        // Each read retains the client's deadline; this budget covers the entire sequence.
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = lifetime.Token;
         using var trustRoot = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Setting("CA"), token));
         using var peer = StartIndependentPeer(packages);

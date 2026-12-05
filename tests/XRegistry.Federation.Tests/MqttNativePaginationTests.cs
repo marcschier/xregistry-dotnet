@@ -28,7 +28,8 @@ public sealed class MqttNativePaginationTests
         const string requests = "qualification/deployment/request";
         const string replies = "qualification/deployment/reply";
         const int packetBudget = 64 * 1024;
-        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        // The scenario opens many TLS connections; individual exchanges keep their own deadlines.
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = lifetime.Token;
         using var root = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(
             await File.ReadAllTextAsync(Setting("XREGISTRY_TEST_MQTT_CA"), token));
