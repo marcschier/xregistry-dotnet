@@ -7,7 +7,13 @@ using System.Text.Json;
 
 namespace XRegistry.Federation;
 
-internal sealed record TreeReference(string Kind, string Xid, string Href, long Size, string Sha256);
+internal abstract record TreeReference(string Kind, string Xid);
+
+internal sealed record TreeFileReference(string Kind, string Xid, string Href, long Size, string Sha256)
+    : TreeReference(Kind, Xid);
+
+internal sealed record TreeInlineReference(string Kind, string Xid, JsonElement Content, int Depth)
+    : TreeReference(Kind, Xid);
 
 internal sealed record TreeObject(string Kind, string Xid, JsonElement Data,
     IReadOnlyList<TreeReference> Children, TreeReference? Meta)
@@ -25,11 +31,11 @@ internal static class DocumentTreeFormat
 
     private static readonly string[] s_forbidden =
     [
-        "self", "shortself", "metaurl", "defaultversionurl", "formatvalidated",
-        "formatvalidatedreason", "compatibilityvalidated", "compatibilityvalidatedreason",
+        "self", "shortself", "metaurl", "defaultversionurl", .. DocumentViewVersionFields.Validation,
     ];
 
-    internal static TreeObject Parse(JsonElement data, RegistryModel? model)
+    internal static TreeObject Parse(JsonElement data, RegistryModel? model, FederationReadBudget budget,
+        CancellationToken cancellationToken, int inlineDepth = 0)
     {
         if (FederationJson.String(data, "format") != "xregistry-document-tree")
         {
@@ -45,7 +51,7 @@ internal static class DocumentTreeFormat
             FederationJson.Fields(data, "format", "formatversion", "kind", "xid", "count", "entries");
             var xid = FederationJson.String(data, "xid");
             var parts = FederationSyntax.Xid(xid, true);
-            var entries = References(FederationJson.Required(data, "entries"));
+            var entries = References(FederationJson.Required(data, "entries"), inlineDepth);
             if (Nonnegative(data, "count") != entries.Count)
             {
                 throw FederationJson.Invalid("Index count disagrees with its complete entries array.");
@@ -74,8 +80,8 @@ internal static class DocumentTreeFormat
             throw FederationJson.Invalid("Record kind and typed XID disagree.");
         }
         IReadOnlyList<TreeReference> children = data.TryGetProperty("collections", out var collections)
-            ? References(collections) : [];
-        TreeReference? meta = data.TryGetProperty("meta", out var metaValue) ? Reference(metaValue) : null;
+            ? References(collections, inlineDepth) : [];
+        TreeReference? meta = data.TryGetProperty("meta", out var metaValue) ? Reference(metaValue, inlineDepth) : null;
         if (children.Any(child => child.Kind != "collection") || (meta is not null && meta.Kind != "meta"))
         {
             throw FederationJson.Invalid("Incorrect record reference role.");
@@ -119,21 +125,7 @@ internal static class DocumentTreeFormat
             OrdinaryFields(entity);
             FederationJson.RequireObject(FederationJson.Required(entity, "modelsource"));
             var capabilities = FederationJson.Required(entity, "capabilities");
-            var available = FederationJson.Required(capabilities, "available");
-            FederationJson.RequireObject(available);
-            var access = available.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (!access.Contains("capabilities") || !access.Contains("entities") || !access.Contains("model"))
-            {
-                throw FederationJson.Invalid("Snapshot capabilities must declare Core capabilities, entity and model access.");
-            }
-            foreach (var capability in available.EnumerateObject())
-            {
-                FederationJson.RequireObject(capability.Value);
-                if (Boolean(capability.Value, "mutable"))
-                {
-                    throw FederationJson.Invalid("Snapshot capabilities must not advertise mutations.");
-                }
-            }
+            FederationJson.RequireObject(capabilities);
             if (capabilities.TryGetProperty("flags", out var flags))
             {
                 if (flags.ValueKind != JsonValueKind.Array || flags.EnumerateArray().Any(flag =>
@@ -147,7 +139,6 @@ internal static class DocumentTreeFormat
             {
                 throw FederationJson.Invalid("A directory mapping has complete indexes, not pagination.");
             }
-            FederationCapabilities.GetResolutionOwner(capabilities);
             var snapshot = FederationJson.Required(data, "snapshot");
             FederationJson.Fields(snapshot, "scope", "completeness");
             if (FederationJson.String(snapshot, "scope") != "/" ||
@@ -227,7 +218,8 @@ internal static class DocumentTreeFormat
                     RequireId(entity, "versionid", entityParts[5]);
                     RequireId(entity, "ancestorid", null);
                     Boolean(entity, "isdefault");
-                    ValidateDocument(FederationJson.Required(data, "document"), entity, resource);
+                    ValidateDocument(FederationJson.Required(data, "document"), entity, resource,
+                        budget, cancellationToken);
                 }
             }
         }
@@ -287,9 +279,8 @@ internal static class DocumentTreeFormat
         parts.Length >= 3 && Group(model, parts).Resources.TryGetValue(parts[2], out var resource)
             ? resource : throw FederationJson.Invalid("Unknown Resource model type.");
 
-    internal static TreeReference Reference(JsonElement data)
+    internal static TreeReference Reference(JsonElement data, int inlineDepth)
     {
-        FederationJson.Fields(data, "kind", "xid", "href", "size", "sha256");
         var kind = FederationJson.String(data, "kind");
         if (kind is not ("group" or "resource" or "version" or "meta" or "collection"))
         {
@@ -297,11 +288,23 @@ internal static class DocumentTreeFormat
         }
         var xid = FederationJson.String(data, "xid");
         FederationSyntax.Xid(xid, kind == "collection");
-        return new(kind, xid, Path(data), Size(data), Digest(data));
+        if (data.TryGetProperty("inline", out var inline))
+        {
+            FederationJson.Fields(data, "kind", "xid", "inline");
+            FederationJson.RequireObject(inline);
+            return new TreeInlineReference(kind, xid, inline, inlineDepth + 1);
+        }
+        FederationJson.Fields(data, "kind", "xid", "href", "size", "sha256");
+        return new TreeFileReference(kind, xid, Path(data), Size(data), Digest(data));
     }
 
-    internal static TreeReference LocalDocument(JsonElement data, string xid) =>
+    internal static TreeFileReference LocalDocument(JsonElement data, string xid) =>
         new("document", xid, Path(data), Size(data), Digest(data));
+
+    internal static (long Size, string Sha256)? ExternalIntegrity(JsonElement data) =>
+        data.TryGetProperty("size", out _) || data.TryGetProperty("sha256", out _)
+            ? (Size(data), Digest(data))
+            : null;
 
     internal static bool Boolean(JsonElement data, string name)
     {
@@ -333,7 +336,7 @@ internal static class DocumentTreeFormat
         }
     }
 
-    private static ReadOnlyCollection<TreeReference> References(JsonElement data)
+    private static ReadOnlyCollection<TreeReference> References(JsonElement data, int inlineDepth)
     {
         if (data.ValueKind != JsonValueKind.Array)
         {
@@ -343,7 +346,7 @@ internal static class DocumentTreeFormat
         var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var value in data.EnumerateArray())
         {
-            var reference = Reference(value);
+            var reference = Reference(value, inlineDepth);
             if (!identities.Add(IdentityKey(reference.Xid, reference.Kind == "collection")) ||
                 result.Count != 0 && string.CompareOrdinal(result[^1].Xid, reference.Xid) >= 0)
             {
@@ -399,7 +402,8 @@ internal static class DocumentTreeFormat
         }
     }
 
-    private static void ValidateDocument(JsonElement descriptor, JsonElement entity, RegistryResourceDefinition resource)
+    private static void ValidateDocument(JsonElement descriptor, JsonElement entity, RegistryResourceDefinition resource,
+        FederationReadBudget budget, CancellationToken cancellationToken)
     {
         var kind = FederationJson.String(descriptor, "kind");
         if (kind == "none")
@@ -425,20 +429,18 @@ internal static class DocumentTreeFormat
         {
             FederationJson.Fields(descriptor, "kind", "uri", "base", "size", "sha256");
             var uri = FederationJson.String(descriptor, "uri");
-            FederationJson.UriReference(uri);
-            if (FederationJson.String(entity, resource.Singular + "url") != uri)
+            var absolute = FederationJson.DocumentUrlReference(uri, budget, cancellationToken);
+            var metadataUri = FederationJson.String(entity, resource.Singular + "url");
+            budget.ChargeWork(1L + uri.Length + metadataUri.Length);
+            if (!string.Equals(metadataUri, uri, StringComparison.Ordinal))
             {
                 throw FederationJson.Invalid("External document and metadata URI disagree.");
             }
-            if (!Uri.TryCreate(uri, UriKind.Absolute, out _) && !descriptor.TryGetProperty("base", out _))
+            if (!absolute && !descriptor.TryGetProperty("base", out _))
             {
                 throw FederationJson.Invalid("A relative external document requires an explicit base.");
             }
-            if (descriptor.TryGetProperty("size", out _) || descriptor.TryGetProperty("sha256", out _))
-            {
-                Size(descriptor);
-                Digest(descriptor);
-            }
+            _ = ExternalIntegrity(descriptor);
         }
         else
         {
@@ -448,7 +450,8 @@ internal static class DocumentTreeFormat
         {
             if (descriptor.TryGetProperty(name, out _))
             {
-                FederationJson.AbsoluteUri(FederationJson.String(descriptor, name));
+                FederationJson.DocumentAbsoluteReference(FederationJson.String(descriptor, name), budget,
+                    cancellationToken);
             }
         }
     }

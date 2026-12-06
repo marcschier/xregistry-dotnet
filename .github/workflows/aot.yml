@@ -13,7 +13,632 @@ permissions:
   contents: read
 
 jobs:
+  openusd-fixtures:
+    uses: ./.github/workflows/openusd-fixture.yml
+
+  gstreamer-windows-x64:
+    uses: ./.github/workflows/gstreamer-fixture.yml
+    with:
+      rid: win-x64
+
+  gstreamer-windows-arm64:
+    uses: ./.github/workflows/gstreamer-fixture.yml
+    with:
+      rid: win-arm64
+
+  webrtc-windows-arm64:
+    uses: ./.github/workflows/webrtc-fixture.yml
+
+  native-module-suites:
+    needs: [openusd-fixtures, gstreamer-windows-x64, gstreamer-windows-arm64, webrtc-windows-arm64]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+            framework: net8.0
+          - os: windows-latest
+            rid: win-x64
+            framework: net10.0
+          - os: windows-11-arm
+            rid: win-arm64
+            framework: net8.0
+          - os: windows-11-arm
+            rid: win-arm64
+            framework: net10.0
+          - os: ubuntu-24.04
+            rid: linux-x64
+            framework: net8.0
+          - os: ubuntu-24.04
+            rid: linux-x64
+            framework: net10.0
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            framework: net8.0
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            framework: net10.0
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Install independently hashed oracle dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -c eng/requirements-oracles.lock 'jsonschema[format-nongpl]'
+      - name: Provision isolated Linux ext4 test data volume
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang zlib1g-dev e2fsprogs
+          truncate -s 1G "$RUNNER_TEMP/xregistry-suites.ext4"
+          mkfs.ext4 -q -F "$RUNNER_TEMP/xregistry-suites.ext4"
+          mkdir "$RUNNER_TEMP/xregistry-suites-work"
+          sudo mount -o loop,nosuid,nodev "$RUNNER_TEMP/xregistry-suites.ext4" "$RUNNER_TEMP/xregistry-suites-work"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/xregistry-suites-work"
+      - name: Provision Linux RTSP and RTP peers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install --yes --no-install-recommends \
+            xz-utils python3-gi gir1.2-gst-rtsp-server-1.0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          /usr/bin/python3 - <<'PY'
+          import gi
+
+          gi.require_version("Gst", "1.0")
+          gi.require_version("GstRtspServer", "1.0")
+          from gi.repository import Gst, GstRtspServer
+
+          Gst.init(None)
+          if Gst.version()[:3] != (1, 24, 2):
+              raise SystemExit(f"The RTSP peer requires GStreamer 1.24.2; found {Gst.version_string()}.")
+          missing = [name for name in ("audiotestsrc", "mulawenc", "rtppcmupay")
+                     if Gst.ElementFactory.find(name) is None]
+          if missing:
+              raise SystemExit(f"The RTSP peer is missing GStreamer elements: {', '.join(missing)}.")
+          GstRtspServer.RTSPServer.new()
+          PY
+          case '${{ matrix.rid }}' in
+            linux-x64)
+              arch=amd64
+              mediamtx_sha=be0c05d9c8af8338116977e7f1c3fcb409fbf882075e5ab075cf8baad76a59d2
+              ffmpeg_arch=linux64
+              ffmpeg_sha=3bd3f0fbc19de29dc1ab395ca8539cd4f202d6a95be6a7ff7a8e2ddb966f92da ;;
+            linux-arm64)
+              arch=arm64
+              mediamtx_sha=47784081da54c0608ea4dc359f5cfb19880209434769c532b3ed3a67ea99c29d
+              ffmpeg_arch=linuxarm64
+              ffmpeg_sha=ecc3b94e08441bbb1d1ed4e1d27c6000d8f8e7069a74661db639b8228fce6fdd ;;
+            *) exit 1 ;;
+          esac
+          peer=$(mktemp -d "$RUNNER_TEMP/xregistry-media.XXXXXX")
+          curl_flags=(--fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --retry 3)
+          curl "${curl_flags[@]}" \
+            "https://github.com/bluenviron/mediamtx/releases/download/v1.21.4/mediamtx_v1.21.4_linux_$arch.tar.gz" \
+            --output "$peer/mediamtx.tar.gz"
+          ffmpeg="ffmpeg-n8.1.3-1018-g945159fc5b-$ffmpeg_arch-gpl-8.1"
+          curl "${curl_flags[@]}" \
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$ffmpeg.tar.xz" \
+            --output "$peer/ffmpeg.tar.xz"
+          printf '%s  %s\n' "$mediamtx_sha" "$peer/mediamtx.tar.gz" "$ffmpeg_sha" "$peer/ffmpeg.tar.xz" | sha256sum --check
+          tar -xzf "$peer/mediamtx.tar.gz" -C "$peer" mediamtx
+          tar -xJf "$peer/ffmpeg.tar.xz" -C "$peer" --strip-components=2 "$ffmpeg/bin/ffmpeg"
+          printf 'XREGISTRY_TEST_FFMPEG=%s\nXREGISTRY_TEST_GSTREAMER_PYTHON=/usr/bin/python3\nXREGISTRY_TEST_MEDIAMTX=%s\n' \
+            "$peer/ffmpeg" "$peer/mediamtx" >> "$GITHUB_ENV"
+      - name: Provision Windows x64 FFmpeg and MediaMTX peers
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'xregistry-media'
+          New-Item -ItemType Directory -Path $peer | Out-Null
+          $ffmpeg = 'ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-8.1'
+          $archives = @(
+            @{
+              Name = "$ffmpeg.zip"
+              Url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$ffmpeg.zip"
+              Sha256 = '69f58130894c67902d03a475cc3faec8ed621118f803b32a954d430035762264'
+            }
+            @{
+              Name = 'mediamtx_v1.21.4_windows_amd64.zip'
+              Url = 'https://github.com/bluenviron/mediamtx/releases/download/v1.21.4/mediamtx_v1.21.4_windows_amd64.zip'
+              Sha256 = '835645b2700ffce4d2b6cb04bfa0aadce95335da6dfc0d7c2114e6da585734f8'
+            }
+          )
+          foreach ($asset in $archives) {
+            $archive = Join-Path $peer $asset.Name
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --retry 3 $asset.Url --output $archive
+            if ($LASTEXITCODE -ne 0) { throw "Download failed: $($asset.Name)." }
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $asset.Sha256) {
+              throw "Archive digest mismatch: $($asset.Name)."
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $peer
+          }
+          $ffmpegPath = Join-Path $peer "$ffmpeg\bin\ffmpeg.exe"
+          $mediamtxPath = Join-Path $peer 'mediamtx.exe'
+          foreach ($path in @($ffmpegPath, $mediamtxPath)) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing media peer: $path." }
+          }
+          "XREGISTRY_TEST_FFMPEG=$ffmpegPath", "XREGISTRY_TEST_MEDIAMTX=$mediamtxPath" >> $env:GITHUB_ENV
+      - name: Provision the pinned Windows Arm64 FFmpeg peer
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $name = 'ffmpeg-n8.1.3-1018-g945159fc5b-winarm64-gpl-8.1'
+          $root = Join-Path $env:RUNNER_TEMP 'xregistry-media'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $archive = Join-Path $root "$name.zip"
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+            --max-time 120 --retry 3 "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/$name.zip" `
+            --output $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Arm64 FFmpeg download failed.' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne
+              '2c33782b84f6f6693a6a850a0905cfe570cc49016514c72c4c20b71ae52bfdd8') {
+            throw 'Windows Arm64 FFmpeg archive digest mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $root
+          $peer = Join-Path $root "$name\bin\ffmpeg.exe"
+          $version = & $peer -version
+          if ($LASTEXITCODE -ne 0 -or $version[0] -notmatch '^ffmpeg version n8\.1\.3-1018-g945159fc5b\b') {
+            throw 'Windows Arm64 FFmpeg version check failed.'
+          }
+          "XREGISTRY_TEST_FFMPEG=$peer" >> $env:GITHUB_ENV
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: matrix.rid == 'win-arm64'
+        with:
+          go-version: '1.27.2'
+          architecture: arm64
+          cache: false
+      - name: Build the pinned Windows Arm64 MediaMTX and TURN peers
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'xregistry-go-peers'
+          ./eng/Build-WindowsArm64GoPeers.ps1 -WorkDirectory $work
+          $media = Join-Path $work 'mediamtx.exe'
+          $turn = Join-Path $work 'turn-peer.exe'
+          $version = & $media --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join "`n").Trim() -ne 'v1.21.4') {
+            throw 'Windows Arm64 MediaMTX version check failed.'
+          }
+          "XREGISTRY_TEST_MEDIAMTX=$media", "XREGISTRY_TURN_PEER=$turn" >> $env:GITHUB_ENV
+      - name: Require Windows fixture build evidence
+        id: windows-fixture-ids
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GST_X64_ARTIFACT_ID: ${{ needs.gstreamer-windows-x64.outputs.artifact-id }}
+          GST_ARM64_ARTIFACT_ID: ${{ needs.gstreamer-windows-arm64.outputs.artifact-id }}
+          OPENUSD_ARTIFACT_ID: ${{ needs.openusd-fixtures.outputs.windows-artifact-id }}
+          WEBRTC_ARTIFACT_ID: ${{ needs.webrtc-windows-arm64.outputs.artifact-id }}
+        run: |
+          $arm = '${{ matrix.rid }}' -eq 'win-arm64'
+          $gst = if ($arm) { $env:GST_ARM64_ARTIFACT_ID } else { $env:GST_X64_ARTIFACT_ID }
+          if ($gst -notmatch '^[0-9]+$' -or ($arm -and
+              ($env:OPENUSD_ARTIFACT_ID -notmatch '^[0-9]+$' -or $env:WEBRTC_ARTIFACT_ID -notmatch '^[0-9]+$'))) {
+            throw 'The Windows fixture build did not produce its required artifacts.'
+          }
+          "gstreamer=$gst" >> $env:GITHUB_OUTPUT
+      - name: Download the built Windows GStreamer peer
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.windows-fixture-ids.outputs.gstreamer }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/gstreamer-fixture
+          digest-mismatch: error
+      - name: Verify the built Windows GStreamer peer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'gstreamer-fixture'
+          $archive = Join-Path $bundle 'gstreamer.tar.gz'
+          $checksum = (Get-Content -LiteralPath (Join-Path $bundle 'SHA256') -Raw).Trim()
+          if ($checksum -notmatch '^[0-9a-fA-F]{64}$' -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'GStreamer fixture archive digest mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'gstreamer-peer'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          tar.exe -xzf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the GStreamer fixture.' }
+          $bin = Join-Path $root 'bin'
+          $peer = Join-Path $bin 'python.exe'
+          $env:PATH = "$bin;$env:PATH"
+          $env:GI_TYPELIB_PATH = Join-Path $root 'lib\girepository-1.0'
+          $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $root 'lib\gstreamer-1.0'
+          $env:GST_PLUGIN_SCANNER_1_0 = Join-Path $root 'libexec\gstreamer-1.0\gst-plugin-scanner.exe'
+          $env:GST_REGISTRY_1_0 = Join-Path $env:RUNNER_TEMP 'gstreamer-registry.bin'
+          & $peer -B eng/check-gstreamer-peer.py '${{ matrix.rid }}'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows GStreamer peer preflight failed.' }
+          "XREGISTRY_TEST_GSTREAMER_PYTHON=$peer", "GI_TYPELIB_PATH=$env:GI_TYPELIB_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0=$env:GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GST_PLUGIN_SCANNER_1_0=$env:GST_PLUGIN_SCANNER_1_0",
+            "GST_REGISTRY_1_0=$env:GST_REGISTRY_1_0" >> $env:GITHUB_ENV
+          if ('${{ matrix.rid }}' -eq 'win-arm64') {
+            $broker = Join-Path $bin 'mosquitto.exe'
+            $passwordTool = Join-Path $bin 'mosquitto_passwd.exe'
+            if (!(Test-Path -LiteralPath $broker -PathType Leaf) -or
+                !(Test-Path -LiteralPath $passwordTool -PathType Leaf)) {
+              throw 'The Windows Arm64 fixture archive lacks its pinned MQTT broker.'
+            }
+            $version = & $broker -h
+            if ($LASTEXITCODE -ne 0 -or $version[0] -notmatch '^mosquitto version 2\.1\.2$') {
+              throw 'The Windows Arm64 MQTT broker version check failed.'
+            }
+            "XREGISTRY_MQTT_BROKER_DIRECTORY=$bin" >> $env:GITHUB_ENV
+          }
+      - name: Provision the isolated Linux WebRTC peer
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo systemctl mask coturn.service
+          sudo apt-get install --yes --no-install-recommends coturn
+          peer=$(mktemp -d "$RUNNER_TEMP/xregistry-webrtc.XXXXXX")
+          python -m pip install --require-hashes --only-binary=:all: --target "$peer" -r eng/requirements-webrtc-peer.lock
+          printf 'XREGISTRY_TEST_AIORTC=%s\n' "$peer" >> "$GITHUB_ENV"
+      - name: Provision the Linux MQTT peers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          case '${{ matrix.rid }}' in
+            linux-x64)
+              arch=amd64
+              digest=22075095e8790eec5592ff3c213b1974cd51aa458275af2f8b0595af4c385df2 ;;
+            linux-arm64)
+              arch=arm64
+              digest=44ecf60b9f613d1a6c9f92cdb7e897e52d9a1db1eb10b5398704affcc9d79a02 ;;
+            *) exit 1 ;;
+          esac
+          paho=$(mktemp -d "$RUNNER_TEMP/xregistry-paho.XXXXXX")
+          python -m pip install --require-hashes --only-binary=:all: --target "$paho" -r eng/requirements-mqtt-peer.lock
+          PYTHONPATH="$paho" python -c 'import paho.mqtt.client'
+          image="docker.io/library/eclipse-mosquitto@sha256:$digest"
+          docker pull --platform "linux/$arch" "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$arch"
+          printf 'XREGISTRY_TEST_MQTT_PAHO=%s\nXREGISTRY_MQTT_FIXTURE_IMAGE=%s\n' "$paho" "$image" >> "$GITHUB_ENV"
+      - name: Provision the Linux x64 OpenUSD peer
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          usd=$(mktemp -d "$RUNNER_TEMP/xregistry-openusd.XXXXXX")
+          python -m venv "$usd"
+          "$usd/bin/python" -m pip install --require-hashes --only-binary=:all: -r eng/requirements-openusd-peer.lock
+          "$usd/bin/python" -c 'from pxr import Sdf'
+          printf 'XREGISTRY_TEST_OPENUSD_PYTHON=%s\n' "$usd/bin/python" >> "$GITHUB_ENV"
+      - name: Provision Windows x64 Python peers
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'xregistry-python-peers'
+          python -m venv $peer
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create the Python peer environment.' }
+          $peerPython = Join-Path $peer 'Scripts\python.exe'
+          & $peerPython -m pip install --require-hashes --only-binary=:all: `
+            -r eng/requirements-webrtc-peer.lock -r eng/requirements-mqtt-peer.lock -r eng/requirements-openusd-peer.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install the pinned Python peers.' }
+          & $peerPython -c 'import aiortc, aiohttp, paho.mqtt.client; from pxr import Sdf'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not import the pinned Python peers.' }
+          $packages = Join-Path $peer 'Lib\site-packages'
+          "XREGISTRY_TEST_AIORTC=$packages", "XREGISTRY_TEST_MQTT_PAHO=$packages", "XREGISTRY_TEST_OPENUSD_PYTHON=$peerPython" >> $env:GITHUB_ENV
+      - name: Require Linux Arm64 OpenUSD build evidence
+        if: matrix.rid == 'linux-arm64'
+        shell: bash
+        env:
+          OPENUSD_ARTIFACT_ID: ${{ needs.openusd-fixtures.outputs.artifact-id }}
+        run: |
+          if [[ ! "$OPENUSD_ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo 'The pinned Linux Arm64 OpenUSD fixture build did not produce an artifact.' >&2
+            exit 1
+          fi
+      - name: Download the built Linux Arm64 OpenUSD peer
+        if: matrix.rid == 'linux-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.openusd-fixtures.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openusd-fixture
+          digest-mismatch: error
+      - name: Verify the built Linux Arm64 OpenUSD peer
+        if: matrix.rid == 'linux-arm64'
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get install --yes --no-install-recommends libtbb12
+          bundle="$RUNNER_TEMP/openusd-fixture"
+          (cd "$bundle" && sha256sum --strict --check SHA256SUMS)
+          usd=$(mktemp -d "$RUNNER_TEMP/xregistry-openusd.XXXXXX")
+          tar -xzf "$bundle/openusd.tar.gz" -C "$usd"
+          peer="$usd/openusd-python"
+          {
+            printf '#!/usr/bin/env bash\n'
+            printf 'export PYTHONPATH=%q\n' "$usd/lib/python"
+            printf 'export LD_LIBRARY_PATH=%q${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\n' "$usd/lib"
+            printf 'exec %q "$@"\n' "$(command -v python)"
+          } > "$peer"
+          chmod +x "$peer"
+          "$peer" -c 'from pxr import Sdf, Usd; assert Usd.GetVersion() == (0, 26, 5); assert Sdf.Layer.CreateAnonymous("fixture.usda")'
+          printf 'XREGISTRY_TEST_OPENUSD_PYTHON=%s\n' "$peer" >> "$GITHUB_ENV"
+      - name: Download the built Windows Arm64 OpenUSD peer
+        if: matrix.rid == 'win-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.openusd-fixtures.outputs.windows-artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/openusd-windows-fixture
+          digest-mismatch: error
+      - name: Verify the built Windows Arm64 OpenUSD peer
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'openusd-windows-fixture'
+          $archive = Join-Path $bundle 'openusd.tar.gz'
+          $checksum = (Get-Content -LiteralPath (Join-Path $bundle 'SHA256') -Raw).Trim()
+          if ($checksum -notmatch '^[0-9a-fA-F]{64}$' -or
+              (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'OpenUSD fixture archive digest mismatch.'
+          }
+          $root = Join-Path $env:RUNNER_TEMP 'openusd-peer'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          tar.exe -xzf $archive -C $root
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the OpenUSD fixture.' }
+          ./eng/Initialize-OpenUsdWindowsFixture.ps1 -InstallDirectory $root `
+            -EnvironmentDirectory (Join-Path $env:RUNNER_TEMP 'openusd-python')
+      - name: Provision Windows Arm64 Paho
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $packages = Join-Path $env:RUNNER_TEMP 'xregistry-paho'
+          python -m pip install --require-hashes --only-binary=:all: --target $packages -r eng/requirements-mqtt-peer.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Could not install pinned Windows Arm64 Paho.' }
+          python -c 'import sys; sys.path.insert(0, sys.argv[1]); import paho.mqtt.client' $packages
+          if ($LASTEXITCODE -ne 0) { throw 'Could not import pinned Windows Arm64 Paho.' }
+          "XREGISTRY_TEST_MQTT_PAHO=$packages" >> $env:GITHUB_ENV
+      - name: Download the built Windows Arm64 WebRTC wheels
+        if: matrix.rid == 'win-arm64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.webrtc-windows-arm64.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/webrtc-fixture
+          digest-mismatch: error
+      - name: Provision Windows Arm64 WebRTC Python peers
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c 'import sysconfig; assert sysconfig.get_platform() == "win-arm64"'
+          $bundle = Join-Path $env:RUNNER_TEMP 'webrtc-fixture'
+          $lock = Join-Path $env:RUNNER_TEMP 'webrtc-runtime.lock'
+          $packages = Join-Path $env:RUNNER_TEMP 'xregistry-webrtc'
+          python -B eng/lock-built-webrtc-wheels.py $bundle $lock
+          if ((Get-FileHash -LiteralPath $lock).Hash -ne
+              (Get-FileHash -LiteralPath (Join-Path $bundle 'runtime.lock')).Hash) {
+            throw 'Windows Arm64 WebRTC wheels do not match the retained producer lock.'
+          }
+          python -m pip install --require-hashes --only-binary=:all: --find-links $bundle --target $packages -r $lock
+          python -c 'import sys; sys.path.insert(0, sys.argv[1]); import aiohttp, aiortc; from av import Codec; Codec("libx264", "w")' $packages
+          "XREGISTRY_TEST_AIORTC=$packages", 'XREGISTRY_TEST_WEBRTC_VIDEO_CODEC=video/H264' >> $env:GITHUB_ENV
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: matrix.rid == 'win-x64'
+        with:
+          go-version: '1.26.10'
+          cache: false
+      - name: Build the independent Windows x64 TURN peer
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        working-directory: eng/turn-peer
+        env:
+          CGO_ENABLED: '0'
+          GOTOOLCHAIN: local
+        run: |
+          $peer = Join-Path $env:RUNNER_TEMP 'xregistry-turn-peer.exe'
+          go build -mod=readonly -trimpath -o $peer .
+          if ($LASTEXITCODE -ne 0) { throw 'Windows TURN peer build failed.' }
+          go mod verify
+          if ($LASTEXITCODE -ne 0) { throw 'Windows TURN peer module verification failed.' }
+          "XREGISTRY_TURN_PEER=$peer" >> $env:GITHUB_ENV
+      - name: Provision the portable Windows x64 MQTT broker
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'mosquitto-2.1.2-windows-x64.exe'
+          $broker = Join-Path $env:RUNNER_TEMP 'xregistry-mosquitto'
+          $url = 'https://mosquitto.org/files/binary/win64/mosquitto-2.1.2-install-windows-x64.exe'
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --retry 3 $url --output $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Windows MQTT broker download failed.' }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '58008AD7A22ADA0B4073AFA415801746E027C5F583E4FA52D0F4E9193B98D6AA') {
+            throw 'Windows MQTT broker archive digest mismatch.'
+          }
+          $extract = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          & $extract x -y "-o$broker" $archive 'mosquitto.exe' 'mosquitto_passwd.exe' '*.dll'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows MQTT broker extraction failed.' }
+          "XREGISTRY_MQTT_BROKER_DIRECTORY=$broker" >> $env:GITHUB_ENV
+      - name: Publish and execute complete generic native and matching managed suites
+        shell: pwsh
+        run: |
+          $artifacts = Join-Path $env:GITHUB_WORKSPACE 'artifacts/native-suites'
+          New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
+          $work = if ($IsLinux) { Join-Path $env:RUNNER_TEMP 'xregistry-suites-work' } else { $env:RUNNER_TEMP }
+          $suiteCommand = @(
+            'eng/run_native_suites.py'
+            '--framework', '${{ matrix.framework }}', '--rid', '${{ matrix.rid }}'
+            '--artifacts-root', $artifacts, '--work-root', $work
+            '--check-discovery', '--report-observed-test-ids'
+          )
+          if ($IsLinux) {
+            $turnCommand = @('eng/test-webrtc-turn.py', '--', 'python') + $suiteCommand
+            ./eng/test-mqtt-deployment.ps1 -ContainerRuntime docker -Image $env:XREGISTRY_MQTT_FIXTURE_IMAGE `
+              -ScratchRoot $work -FixtureCommand python -FixtureArguments $turnCommand
+          } elseif ($IsWindows) {
+            $turnCommand = @('--', 'python') + $suiteCommand
+            ./eng/test-mqtt-deployment.ps1 -BrokerDirectory $env:XREGISTRY_MQTT_BROKER_DIRECTORY `
+              -ScratchRoot $work -FixtureCommand $env:XREGISTRY_TURN_PEER -FixtureArguments $turnCommand
+          } else {
+            python @suiteCommand
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Native suite execution failed.' }
+      - name: Retain native suite source, binary, case and rejected-control evidence
+        if: always()
+        id: suite-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-module-suites-${{ matrix.rid }}-${{ matrix.framework }}
+          path: |
+            artifacts/native-suites/*/*.json
+            artifacts/native-suites/*/*/*.json
+            artifacts/native-suites/*/*/*.log
+            artifacts/native-suites/*/*/results/**
+            artifacts/native-suites/*/*/control-results/**
+            artifacts/native-suites/*/*/native/**
+            artifacts/native-suites/*/*/build/bin/**/XRegistry.*.Tests.dll
+          if-no-files-found: error
+          retention-days: 14
+      - name: Wait for the uploaded native suite evidence to be listed
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.suite-artifact.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.suite-artifact.outputs.artifact-digest }}
+        run: ./eng/Wait-GitHubArtifact.ps1 -ArtifactId $env:ARTIFACT_ID -ArtifactDigest $env:ARTIFACT_DIGEST
+      - name: Download the retained native suite evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.suite-artifact.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/native-suite-downloaded
+          digest-mismatch: error
+      - name: Rebuild the native suite report from the downloaded evidence
+        shell: pwsh
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'native-suite-downloaded'
+          $entries = @(Get-ChildItem -LiteralPath $download -Force)
+          if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw 'Expected one downloaded native suite run directory.' }
+          python eng/run_native_suites.py verify-observed-run --run $entries[0].FullName --framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}' --require-complete
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded native suite report verification failed.' }
+      - name: Unmount only this job's suite test data volume
+        if: always() && runner.os == 'Linux'
+        shell: bash
+        run: |
+          if mountpoint -q "$RUNNER_TEMP/xregistry-suites-work"; then
+            sudo umount "$RUNNER_TEMP/xregistry-suites-work"
+          fi
+          rm -f "$RUNNER_TEMP/xregistry-suites.ext4"
+
+  native-module-matrix:
+    needs: native-module-suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Download the eight native suite artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-module-suites-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/native-suite-matrix
+          digest-mismatch: error
+      - name: Verify native suite source and discovery across the matrix
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'native-suite-matrix'
+          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 8) { throw 'Expected exactly eight native suite artifacts.' }
+          $cells = foreach ($framework in @('net8.0', 'net10.0')) {
+            foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
+              $entries = @(Get-ChildItem -LiteralPath (Join-Path $root "native-module-suites-$rid-$framework") -Force)
+              if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw "Expected one native suite run for $rid/$framework." }
+              '--cell', $framework, $rid, $entries[0].FullName
+            }
+          }
+          $report = Join-Path $env:RUNNER_TEMP 'native-suite-matrix-report.json'
+          python eng/run_native_suites.py verify-observed-matrix @cells --output $report
+          if ($LASTEXITCODE -ne 0) { throw 'The downloaded native suite matrix failed verification.' }
+      - name: Retain the verified native suite matrix report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-suite-matrix-report
+          path: ${{ runner.temp }}/native-suite-matrix-report.json
+          if-no-files-found: error
+          retention-days: 14
+
+  native-embedding-feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      artifact-id: ${{ steps.shared-feed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Pack one feed for the native consumer matrix
+        shell: pwsh
+        run: |
+          $before = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Producer source check failed before packing.' }
+          $build = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'embedding-pack')
+          ./eng/test-embedding-packages.ps1 -PackOnly -ArtifactsRoot $build.FullName
+          $stage = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'embedding-shared')
+          $proof = Join-Path $stage.FullName 'committed-source.json'
+          $after = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA --output $proof
+          if ($LASTEXITCODE -ne 0 -or $before -cne $after) { throw 'Producer source check failed after packing.' }
+          $runs = @(Get-ChildItem -LiteralPath $build.FullName -Directory)
+          if ($runs.Count -ne 1) { throw 'Expected exactly one shared feed producer run.' }
+          $feed = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'feed')
+          foreach ($name in @('source-before.json', 'source-after-pack.json', 'versions.json', 'feed-hashes.json')) {
+            Copy-Item -LiteralPath (Join-Path $runs[0].FullName $name) -Destination $stage.FullName
+          }
+          Get-ChildItem -LiteralPath (Join-Path $runs[0].FullName 'feed') -Filter '*.nupkg' -File |
+            Copy-Item -Destination $feed.FullName
+          python ./tests/PackageSmoke/EmbeddingEvidence.py verify-feed --run $stage.FullName --source-commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Shared feed artifact verification failed.' }
+      - name: Retain the shared native consumer feed
+        id: shared-feed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-embedding-feed
+          path: ${{ runner.temp }}/embedding-shared
+          if-no-files-found: error
+          retention-days: 14
+
   native-all-package-consumers:
+    needs: native-embedding-feed
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -54,14 +679,35 @@ jobs:
           mkdir "$RUNNER_TEMP/xregistry-embedding-work"
           sudo mount -o loop,nosuid,nodev,noexec "$RUNNER_TEMP/xregistry-embedding.ext4" "$RUNNER_TEMP/xregistry-embedding-work"
           sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/xregistry-embedding-work"
-      - name: Restore exact repository package graph
-        run: dotnet restore XRegistry.slnx
-      - name: Pack and execute all eleven packages from a fresh feed/cache
+      - name: Download the exact shared package feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-embedding-feed.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/embedding-shared
+          digest-mismatch: error
+      - name: Execute the shared thirteen-package feed with an isolated cache
         shell: pwsh
         run: |
+          $before = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Consumer source check failed before execution.' }
           $work = if ($IsLinux) { Join-Path $env:RUNNER_TEMP 'xregistry-embedding-work' } else { $env:RUNNER_TEMP }
-          ./eng/test-embedding-packages.ps1 -RuntimeIdentifier '${{ matrix.rid }}' -Framework '${{ matrix.framework }}' -WorkRoot $work
+          $feed = Join-Path $env:RUNNER_TEMP 'embedding-shared'
+          ./eng/test-embedding-packages.ps1 -RuntimeIdentifier '${{ matrix.rid }}' -Framework '${{ matrix.framework }}' -WorkRoot $work -PackageSourceRun $feed
+          $runs = @(Get-ChildItem -LiteralPath 'artifacts/embedding' -Directory)
+          if ($runs.Count -ne 1) { throw 'Expected exactly one consumer run.' }
+          $proof = Join-Path $runs[0].FullName 'committed-source.json'
+          $after = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA --output $proof
+          if ($LASTEXITCODE -ne 0 -or $before -cne $after) { throw 'Consumer source check failed after execution.' }
+      - name: Inventory the embedding artifact payload
+        shell: pwsh
+        run: |
+          $runs = @(Get-ChildItem -LiteralPath 'artifacts/embedding' -Directory)
+          if ($runs.Count -ne 1) { throw 'The embedding gate must produce exactly one run directory.' }
+          python ./tests/PackageSmoke/EmbeddingEvidence.py inventory-artifact --summary (Join-Path $runs[0].FullName 'summary.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Embedding artifact inventory failed.' }
       - name: Retain package, source, native and JIT-control evidence
+        id: embedding-artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -70,9 +716,38 @@ jobs:
             artifacts/embedding/*/*.json
             artifacts/embedding/*/*.log
             artifacts/embedding/*/feed/*
+            artifacts/embedding/*/fixtures/**
+            artifacts/embedding/*/package-assemblies/**
+            artifacts/embedding/*/consumer-build/*/bin/**
             artifacts/embedding/*/native/**
           if-no-files-found: error
+          include-hidden-files: true
           retention-days: 14
+      - name: Wait for the uploaded embedding evidence to be listed
+        shell: pwsh
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.embedding-artifact.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.embedding-artifact.outputs.artifact-digest }}
+        run: ./eng/Wait-GitHubArtifact.ps1 -ArtifactId $env:ARTIFACT_ID -ArtifactDigest $env:ARTIFACT_DIGEST
+      - name: Download the retained embedding evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.embedding-artifact.outputs.artifact-id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          merge-multiple: true
+          path: ${{ github.workspace }}/artifacts/embedding-downloaded/${{ matrix.rid }}-${{ matrix.framework }}
+          digest-mismatch: error
+      - name: Verify the downloaded embedding evidence
+        shell: pwsh
+        run: |
+          $download = Join-Path (Get-Location).Path 'artifacts/embedding-downloaded/${{ matrix.rid }}-${{ matrix.framework }}'
+          $entries = @(Get-ChildItem -LiteralPath $download -Force)
+          if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw 'The downloaded embedding artifact must contain exactly one run directory and no other entries.' }
+          python ./tests/PackageSmoke/EmbeddingEvidence.py verify-artifact --summary (Join-Path $entries[0].FullName 'summary.json') --framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}'
+          if ($LASTEXITCODE -ne 0) { throw 'Downloaded embedding evidence verification failed.' }
       - name: Unmount only this job's consumer work directory
         if: always() && runner.os == 'Linux'
         shell: bash
@@ -81,6 +756,111 @@ jobs:
             sudo umount "$RUNNER_TEMP/xregistry-embedding-work"
           fi
           rm -f "$RUNNER_TEMP/xregistry-embedding.ext4"
+
+  native-embedding-matrix:
+    needs: [native-all-package-consumers, native-embedding-feed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Download the original producer feed for matrix comparison
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-embedding-feed.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/embedding-shared
+          digest-mismatch: error
+      - name: Download the eight consumer evidence artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-all-packages-*
+          path: ${{ runner.temp }}/embedding-matrix
+          digest-mismatch: error
+      - name: Verify the shared identity across all consumer cells
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'embedding-matrix'
+          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 8) { throw 'Expected exactly eight consumer artifacts.' }
+          $cells = foreach ($framework in @('net8.0', 'net10.0')) {
+            foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
+              $entries = @(Get-ChildItem -LiteralPath (Join-Path $root "native-all-packages-$rid-$framework") -Force)
+              if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw "Expected one evidence directory for $rid/$framework." }
+              '--cell', $framework, $rid, (Join-Path $entries[0].FullName 'summary.json')
+            }
+          }
+          $feed = Join-Path $env:RUNNER_TEMP 'embedding-shared'
+          $report = Join-Path $env:RUNNER_TEMP 'native-embedding-matrix-report.json'
+          python ./eng/run_native_suites.py verify-embedding-matrix --producer-run $feed --commit $env:GITHUB_SHA @cells --output $report
+          if ($LASTEXITCODE -ne 0) { throw 'The downloaded embedding matrix failed verification.' }
+      - name: Retain the verified embedding matrix report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-embedding-matrix-report
+          path: ${{ runner.temp }}/native-embedding-matrix-report.json
+          if-no-files-found: error
+
+  native-candidate-evidence:
+    needs: [native-module-matrix, native-embedding-matrix, native-sample-matrix]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the verified matrix reports from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*-matrix-report
+          merge-multiple: false
+          path: ${{ runner.temp }}/native-candidate-inputs
+          digest-mismatch: error
+      - name: Bind the native suite, consumer, and sample matrices to one candidate
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'native-candidate-inputs'
+          $suitePath = Join-Path $root 'native-suite-matrix-report/native-suite-matrix-report.json'
+          $embeddingPath = Join-Path $root 'native-embedding-matrix-report/native-embedding-matrix-report.json'
+          $samplePath = Join-Path $root 'native-sample-matrix-report/native-sample-matrix-report.json'
+          $suite = Get-Content -LiteralPath $suitePath -Raw | ConvertFrom-Json
+          $embedding = Get-Content -LiteralPath $embeddingPath -Raw | ConvertFrom-Json
+          $sample = Get-Content -LiteralPath $samplePath -Raw | ConvertFrom-Json
+          if ($suite.schemaVersion -ne 1 -or $embedding.schemaVersion -ne 1 -or $sample.schemaVersion -ne 1 -or
+              $suite.scope -cne 'development-native-tunit-matrix' -or
+              $embedding.scope -cne 'development-native-embedding-matrix' -or
+              $sample.scope -cne 'development-native-sample-reports' -or
+              $sample.releaseQualified -isnot [bool] -or $sample.releaseQualified -or @($sample.cells).Count -ne 12 -or
+              $embedding.producerFeedVerified -isnot [bool] -or !$embedding.producerFeedVerified) {
+            throw 'Expected verified development suite, consumer, and sample matrices and the original producer feed.'
+          }
+          if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}\z' -or
+              $suite.sourceCommit -cne $env:GITHUB_SHA -or $embedding.sourceCommit -cne $env:GITHUB_SHA -or
+              $sample.sourceCommit -cne $env:GITHUB_SHA -or
+              $suite.sourceSha256 -cnotmatch '^[0-9a-f]{64}\z' -or
+              $suite.sourceSha256 -cne $embedding.trackedSourceSha256 -or
+              $suite.sourceSha256 -cne $sample.trackedSourceSha256 -or
+              $embedding.sourceSha256 -cnotmatch '^[0-9a-f]{64}\z') {
+            throw 'The verified matrices do not bind the same candidate checkout and producer feed.'
+          }
+          $report = [ordered]@{
+            schemaVersion = 1
+            scope = 'development-native-candidate'
+            releaseQualified = $false
+            sourceCommit = $env:GITHUB_SHA
+            trackedSourceSha256 = $suite.sourceSha256
+            producerSourceManifestSha256 = $embedding.sourceSha256
+            suiteMatrixSha256 = (Get-FileHash -LiteralPath $suitePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            embeddingMatrixSha256 = (Get-FileHash -LiteralPath $embeddingPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            sampleMatrixSha256 = (Get-FileHash -LiteralPath $samplePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $report | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'native-candidate-report.json')
+      - name: Retain the development candidate report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-candidate-report
+          path: ${{ runner.temp }}/native-candidate-report.json
+          if-no-files-found: error
 
   native-model-consumers:
     strategy:
@@ -168,8 +948,20 @@ jobs:
         if: matrix.framework == 'net10.0'
         shell: pwsh
         run: |
+          $before = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'FileServer source check failed before execution.' }
           $data = Join-Path $env:RUNNER_TEMP 'xregistry-native-data'
-          ./eng/test-file-server.ps1 -RuntimeIdentifier '${{ matrix.rid }}' -DataRoot $data
+          $log = Join-Path $env:RUNNER_TEMP 'file-server-sample.log'
+          ./eng/test-file-server.ps1 -RuntimeIdentifier '${{ matrix.rid }}' -DataRoot $data 2>&1 | Tee-Object -FilePath $log
+          $logHash = python ./eng/specification/native_publish.py $log
+          if ($LASTEXITCODE -ne 0) { throw 'FileServer native publish diagnostics did not verify.' }
+          $after = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0 -or $before -cne $after) { throw 'FileServer source check failed after execution.' }
+          $evidence = 'artifacts/file-server-native/${{ matrix.rid }}/evidence'
+          $reportHash = (Get-FileHash -LiteralPath "$evidence/evidence.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Copy-Item -LiteralPath $log -Destination "$evidence/sample-run.log"
+          @{ commit = $env:GITHUB_SHA; sha256 = $after; sampleRunLogSha256 = $logHash; sampleReportSha256 = $reportHash } | ConvertTo-Json |
+            Set-Content -LiteralPath "$evidence/committed-source.json" -Encoding utf8NoBOM
       - name: Retain native durable HTTP sample evidence
         if: always() && matrix.framework == 'net10.0'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -229,13 +1021,31 @@ jobs:
         run: dotnet restore XRegistry.slnx
       - name: Execute actual native client over independent snapshots
         shell: pwsh
-        run: ./eng/test-client-sample.ps1 -RuntimeIdentifier '${{ matrix.rid }}'
+        run: |
+          $before = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Client source check failed before execution.' }
+          $log = Join-Path $env:RUNNER_TEMP 'client-sample.log'
+          ./eng/test-client-sample.ps1 -RuntimeIdentifier '${{ matrix.rid }}' 2>&1 | Tee-Object -FilePath $log
+          $logHash = python ./eng/specification/native_publish.py $log
+          if ($LASTEXITCODE -ne 0) { throw 'Client native publish diagnostics did not verify.' }
+          $after = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0 -or $before -cne $after) { throw 'Client source check failed after execution.' }
+          $evidence = 'artifacts/client-native/${{ matrix.rid }}'
+          $reportHash = (Get-FileHash -LiteralPath "$evidence/qualification.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Copy-Item -LiteralPath $log -Destination "$evidence/sample-run.log"
+          @{ commit = $env:GITHUB_SHA; sha256 = $after; sampleRunLogSha256 = $logHash; sampleReportSha256 = $reportHash } | ConvertTo-Json |
+            Set-Content -LiteralPath "$evidence/committed-source.json" -Encoding utf8NoBOM
       - name: Retain native client qualification
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-client-sample-${{ matrix.rid }}
-          path: artifacts/client-native/${{ matrix.rid }}/qualification.json
+          path: |
+            artifacts/client-native/${{ matrix.rid }}/qualification.json
+            artifacts/client-native/${{ matrix.rid }}/committed-source.json
+            artifacts/client-native/${{ matrix.rid }}/sample-run.log
+            artifacts/client-native/${{ matrix.rid }}/native-executable.bin
+            artifacts/client-native/${{ matrix.rid }}/managed-control.dll
           if-no-files-found: error
 
   native-bridge-sample:
@@ -262,6 +1072,9 @@ jobs:
         with:
           global-json-file: global.json
           dotnet-version: '10.0.x'
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
       - name: Native Linux compiler prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang zlib1g-dev
@@ -269,7 +1082,22 @@ jobs:
         run: dotnet restore XRegistry.slnx
       - name: Execute the native producer bridge and JIT negative control
         shell: pwsh
-        run: ./eng/test-bridge-sample.ps1 -RuntimeIdentifier '${{ matrix.rid }}'
+        run: |
+          $before = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge source check failed before execution.' }
+          $log = Join-Path $env:RUNNER_TEMP 'bridge-sample.log'
+          ./eng/test-bridge-sample.ps1 -RuntimeIdentifier '${{ matrix.rid }}' 2>&1 | Tee-Object -FilePath $log
+          $logHash = python ./eng/specification/native_publish.py $log
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge native publish diagnostics did not verify.' }
+          $after = python ./eng/run_native_suites.py verify-source --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0 -or $before -cne $after) { throw 'Bridge source check failed after execution.' }
+          $evidence = 'artifacts/bridge-native/${{ matrix.rid }}/evidence'
+          $reports = @(Get-ChildItem -LiteralPath $evidence -Recurse -File -Filter 'evidence.json')
+          if ($reports.Count -ne 1) { throw 'Expected exactly one bridge sample report.' }
+          $reportHash = (Get-FileHash -LiteralPath $reports[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Copy-Item -LiteralPath $log -Destination "$evidence/sample-run.log"
+          @{ commit = $env:GITHUB_SHA; sha256 = $after; sampleRunLogSha256 = $logHash; sampleReportSha256 = $reportHash } | ConvertTo-Json |
+            Set-Content -LiteralPath "$evidence/committed-source.json" -Encoding utf8NoBOM
       - name: Retain native bridge identity and HTTP evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -277,3 +1105,61 @@ jobs:
           name: native-bridge-sample-${{ matrix.rid }}
           path: artifacts/bridge-native/${{ matrix.rid }}/evidence
           if-no-files-found: error
+
+  native-sample-matrix:
+    needs: [native-storage, native-client-sample, native-bridge-sample]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+      - name: Download native client evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-client-sample-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/native-sample-matrix
+          digest-mismatch: error
+      - name: Download native FileServer evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-file-server-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/native-sample-matrix
+          digest-mismatch: error
+      - name: Download native FederationBridge evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-bridge-sample-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/native-sample-matrix
+          digest-mismatch: error
+      - name: Verify the native sample reports and source across the matrix
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'native-sample-matrix'
+          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 12) { throw 'Expected exactly twelve sample artifacts.' }
+          $samples = [ordered]@{
+            client = 'native-client-sample'
+            'file-server' = 'native-file-server'
+            bridge = 'native-bridge-sample'
+          }
+          $cells = foreach ($sample in $samples.Keys) {
+            foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
+              '--cell', $sample, $rid, (Join-Path $root "$($samples[$sample])-$rid")
+            }
+          }
+          $report = Join-Path $env:RUNNER_TEMP 'native-sample-matrix-report.json'
+          python eng/verify_native_samples.py @cells --output $report
+          if ($LASTEXITCODE -ne 0) { throw 'The downloaded native sample matrix failed verification.' }
+      - name: Retain the verified native sample matrix report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-sample-matrix-report
+          path: ${{ runner.temp }}/native-sample-matrix-report.json
+          if-no-files-found: error
+          retention-days: 14

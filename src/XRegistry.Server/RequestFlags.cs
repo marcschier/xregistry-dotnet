@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace XRegistry.Server;
@@ -15,6 +14,7 @@ internal sealed class RequestFlags
     internal string? SetDefault { get; private set; }
     internal JsonNode? Epoch { get; private set; }
     internal List<string> Filters { get; } = [];
+    internal List<IReadOnlyList<string>> FilterGroups { get; } = [];
     internal string? Sort { get; private set; }
     internal ulong? Limit { get; private set; }
     internal string? Cursor { get; private set; }
@@ -25,20 +25,81 @@ internal sealed class RequestFlags
     {
         var flags = new RequestFlags();
         var singletons = new HashSet<string>(StringComparer.Ordinal);
-        var characters = 0;
+        long characters = 0;
         var inlineSpecified = false;
+        if ((operation.FilterGroups.Count != 0 || operation.InlinePaths.Count != 0) &&
+            operation.Parameters.Any(static parameter => parameter.Key == "cursor"))
+        {
+            throw ServerErrors.Create("bad_cursor", operation.Path.EscapedPath,
+                "A continuation must use its opaque cursor without added query values.");
+        }
+        if (operation.FilterGroups.Count != 0)
+        {
+            if (operation.Parameters.Any(static parameter => parameter.Key == "filter"))
+            {
+                throw ServerErrors.Create("bad_filter", operation.Path.EscapedPath,
+                    "Structured and textual filters cannot be combined.");
+            }
+            if (capabilities is not null && !capabilities.Flags.Contains("filter"))
+            {
+                throw ServerErrors.With("unsupported_operation", operation.Path.EscapedPath,
+                    "The requested flag is not enabled by the Registry.", ("flag", "filter"));
+            }
+            foreach (var group in operation.FilterGroups)
+            {
+                if (group is null || group.Count == 0)
+                {
+                    throw ServerErrors.Create("bad_filter", operation.Path.EscapedPath, "A filter group must contain expressions.");
+                }
+                var captured = new List<string>();
+                foreach (var expression in group)
+                {
+                    if (string.IsNullOrEmpty(expression))
+                    {
+                        throw ServerErrors.Create("bad_filter", operation.Path.EscapedPath, "A filter expression is required.");
+                    }
+                    Charge((long)expression.Length + 1);
+                    captured.Add(expression);
+                }
+                flags.FilterGroups.Add(captured);
+            }
+        }
+        if (operation.InlinePaths.Count != 0)
+        {
+            if (operation.Parameters.Any(static parameter => parameter.Key == "inline"))
+            {
+                throw ServerErrors.Create("bad_inline", operation.Path.EscapedPath,
+                    "Structured and textual inline paths cannot be combined.");
+            }
+            if (capabilities is not null && !capabilities.Flags.Contains("inline"))
+            {
+                throw ServerErrors.With("unsupported_operation", operation.Path.EscapedPath,
+                    "The requested flag is not enabled by the Registry.", ("flag", "inline"));
+            }
+            inlineSpecified = true;
+            foreach (var path in operation.InlinePaths)
+            {
+                if (string.IsNullOrEmpty(path))
+                {
+                    throw ServerErrors.Create("bad_inline", operation.Path.EscapedPath, "An inline path is required.");
+                }
+                Charge((long)path.Length + 1);
+                flags.Inline.Add(path);
+            }
+        }
         foreach (var parameter in operation.Parameters)
         {
-            characters += parameter.Key.Length + (parameter.Value?.Length ?? 0) + 2;
-            if (characters > limits.MaxQueryCharacters)
-            {
-                throw ServerErrors.Create("too_large", operation.Path.EscapedPath, "The query exceeds its character budget.");
-            }
+            Charge((long)parameter.Key.Length + (parameter.Value?.Length ?? 0) + 2);
 
             if (capabilities is not null &&
-                (parameter.Key is "binary" or "collections" or "doc" or "epoch" or "filter" or "ignore" or "inline" or "setdefaultversionid" or "sort" or "specversion" &&
+                (parameter.Key is "binary" or "collections" or "doc" or "epoch" or "filter" or "ignore" or "inline" or "limit" or "setdefaultversionid" or "sort" or "specversion" &&
                     !capabilities.Flags.Contains(parameter.Key) || parameter.Key == "limit" && !capabilities.Pagination))
             {
+                if (operation.RequireEnabledFlags)
+                {
+                    throw ServerErrors.With("unsupported_operation", operation.Path.EscapedPath,
+                        "The requested flag is not enabled by the Registry.", ("flag", parameter.Key));
+                }
                 continue;
             }
 
@@ -85,19 +146,39 @@ internal sealed class RequestFlags
                     flags.Sort = parameter.Value;
                     break;
                 case "limit":
-                    if (operation.Action is not (RegistryAction.Read or RegistryAction.Head) ||
-                        operation.Path.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection) ||
-                        !ulong.TryParse(parameter.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) || limit == 0)
+                    if (operation.Action is not (RegistryAction.Read or RegistryAction.Head))
                     {
                         throw ServerErrors.With("bad_flag", operation.Path.EscapedPath, "limit requires a positive UInt64 on an initial collection read.", ("flag", "limit"));
+                    }
+
+                    if (operation.Path.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
+                    {
+                        throw ServerErrors.Create("pagination_noncollection", operation.Path.EscapedPath,
+                            "Can't use pagination on a non-collection result set.");
+                    }
+
+                    if (!ScalarValues.TryParsePositiveUInt64(parameter.Value, out var limit))
+                    {
+                        throw ServerErrors.With("bad_flag", operation.Path.EscapedPath,
+                            "limit requires a positive UInt64 on an initial collection read.", ("flag", "limit"));
                     }
 
                     flags.Limit = limit;
                     break;
                 case "cursor":
-                    if (operation.Action is not (RegistryAction.Read or RegistryAction.Head) ||
-                        operation.Path.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection) ||
-                        operation.Parameters.Count != 1 || string.IsNullOrEmpty(parameter.Value))
+                    if (operation.Action is not (RegistryAction.Read or RegistryAction.Head))
+                    {
+                        throw ServerErrors.Create("bad_cursor", operation.Path.EscapedPath,
+                            "A continuation must use its opaque URL without added or modified parameters.");
+                    }
+
+                    if (operation.Path.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
+                    {
+                        throw ServerErrors.Create("pagination_noncollection", operation.Path.EscapedPath,
+                            "Can't use pagination on a non-collection result set.");
+                    }
+
+                    if (operation.Parameters.Count != 1 || string.IsNullOrEmpty(parameter.Value))
                     {
                         throw ServerErrors.Create("bad_cursor", operation.Path.EscapedPath, "A continuation must use its opaque URL without added or modified parameters.");
                     }
@@ -136,11 +217,9 @@ internal sealed class RequestFlags
 
                     try
                     {
-                        flags.Epoch = JsonNode.Parse(RegistryJson.Parse(parameter.Value ?? "", limits.Json).RootElement.GetRawText());
-                        if (flags.Epoch is not null)
-                        {
-                            _ = ServerJson.Unsigned(flags.Epoch, operation.Path.EscapedPath);
-                        }
+                        var epoch = RegistryJson.Parse(parameter.Value ?? "", limits.Json).RootElement;
+                        _ = ServerJson.Unsigned(epoch, operation.Path.EscapedPath);
+                        flags.Epoch = JsonValue.Create(epoch);
                     }
                     catch (RegistryException exception)
                     {
@@ -178,11 +257,7 @@ internal sealed class RequestFlags
                     flags.SetDefault = parameter.Value;
                     break;
                 case "specversion":
-                    var version = parameter.Value?.ToLowerInvariant();
-                    var parts = version?.Split('-', 2);
-                    if (parts is not { Length: 2 } || parts[1] != "rc4" ||
-                        !(parts[0] == "1.0" || parts[0].StartsWith("1.0.", StringComparison.Ordinal) &&
-                          parts[0][4..].Length != 0 && parts[0][4..].All(char.IsAsciiDigit)))
+                    if (!IsCurrentSpecVersion(parameter.Value))
                     {
                         throw ServerErrors.With("unsupported_specversion", operation.Path.EscapedPath, "Only specification version 1.0-rc4 is supported.",
                             ("specversion", parameter.Value ?? ""), ("list", "1.0-rc4"));
@@ -202,6 +277,23 @@ internal sealed class RequestFlags
         }
 
         return flags;
+
+        void Charge(long count)
+        {
+            characters += count;
+            if (characters > limits.MaxQueryCharacters)
+            {
+                throw ServerErrors.Create("too_large", operation.Path.EscapedPath, "The query exceeds its character budget.");
+            }
+        }
+    }
+
+    internal static bool IsCurrentSpecVersion(string? version)
+    {
+        var parts = version?.Split('-', 2);
+        return parts is { Length: 2 } && string.Equals(parts[1], "rc4", StringComparison.OrdinalIgnoreCase) &&
+            (parts[0] == "1.0" || parts[0].StartsWith("1.0.", StringComparison.Ordinal) &&
+                parts[0].Length > 4 && parts[0][4..].All(char.IsAsciiDigit));
     }
 
     internal static bool Includes(IReadOnlyList<string> inline, string name, bool configuration = false) =>

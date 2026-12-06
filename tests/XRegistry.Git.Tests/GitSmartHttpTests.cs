@@ -47,6 +47,36 @@ public class GitSmartHttpTests
     }
 
     [Test]
+    [Arguments("refs/heads/a\u0085b")]
+    [Arguments("refs/heads/a\u009fb")]
+    [Arguments("refs/heads/rocket-\ud83d\ude80")]
+    public async Task V2NegotiationPreservesGitValidUnicodeRefs(string revision)
+    {
+        var posts = new List<string>();
+        var oid = Fixtures.Id(GitHashAlgorithm.Sha256, "commit");
+        await using var server = await StartAsync(
+            Packets("version 2\n", "ls-refs\n", "fetch\n", "object-format=sha256\n"),
+            body =>
+            {
+                posts.Add(body);
+                return body.Contains("command=ls-refs", StringComparison.Ordinal)
+                    ? Packets(oid + " " + revision + "\n")
+                    : V2Pack(Fixtures.Pack(GitHashAlgorithm.Sha256, "snapshot"));
+            });
+
+        var snapshot = await GitSmartHttpClient.FetchAsync(
+            new Uri(new Uri(server.Urls.Single()), "/repo.git"), revision,
+            new() { AllowLoopbackHttp = true, RootPath = "" });
+
+        await Assert.That(snapshot.SelectedId.ToString()).IsEqualTo(oid);
+        await Assert.That(snapshot.CommitId.ToString()).IsEqualTo(oid);
+        await Assert.That(Convert.ToHexString(snapshot.ReadBlob("nested/raw.bin").Content)).IsEqualTo("00FF0D0A62696E6172790A");
+        await Assert.That(posts.Count).IsEqualTo(2);
+        await Assert.That(posts[0]).Contains("ref-prefix " + revision + "\n");
+        await Assert.That(posts[1]).Contains("want " + oid + "\n");
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task LegacyNegotiationSupportsSidebandAndRawPackWithoutUnadvertisedCapabilities(bool sideband)
@@ -95,6 +125,78 @@ public class GitSmartHttpTests
             new Uri(new Uri(server.Urls.Single()), "/repo.git"), "refs/heads/main",
             new() { AllowLoopbackHttp = true, RootPath = "" })).Throws<GitDataException>();
         await Assert.That(requests).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(GitHashAlgorithm.Sha1, "commit", "commit", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha1, "tag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha1, "tag", "commit", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha1, "commit", "root", GitFailure.MissingObject)]
+    [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "root", GitFailure.MissingObject)]
+    [Arguments(GitHashAlgorithm.Sha256, "commit", "commit", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha256, "tag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha256, "tag", "commit", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha256, "commit", "root", GitFailure.MissingObject)]
+    [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "root", GitFailure.MissingObject)]
+    public async Task MissingSelectionAndPinnedTreeHaveDifferentFailures(
+        GitHashAlgorithm algorithm, string selectedName, string missingName, GitFailure expectedFailure)
+    {
+        using var source = new MemoryStream(Fixtures.Pack(algorithm, "snapshot"));
+        var objects = GitObjectReader.ReadPack(source, algorithm);
+        var missing = Fixtures.Id(algorithm, missingName);
+        var selected = Fixtures.Id(algorithm, selectedName);
+        var entries = new List<byte>();
+        uint count = 0;
+        foreach (var value in objects.Objects.Where(value => value.Id.ToString() != missing))
+        {
+            if (value.Length == 0)
+            {
+                entries.AddRange(BinaryTestData.ObjectHeader((int)value.Type, 0));
+                entries.AddRange(Convert.FromHexString("789C030000000001"));
+            }
+            else
+            {
+                entries.AddRange(BinaryTestData.Entry((int)value.Type, value.Content));
+            }
+            count++;
+        }
+
+        var partialPack = BinaryTestData.Pack(algorithm, entries.ToArray(), count);
+        using var verified = new MemoryStream(partialPack);
+        await Assert.That(GitObjectReader.ReadPack(verified, algorithm).Count).IsEqualTo((int)count);
+        var requests = new List<string>();
+        await using var server = await StartAsync(
+            Packets("version 2\n", "ls-refs\n", "fetch\n",
+                algorithm == GitHashAlgorithm.Sha1 ? "object-format=sha1\n" : "object-format=sha256\n"),
+            body =>
+            {
+                requests.Add(body);
+                return body.Contains("command=ls-refs", StringComparison.Ordinal)
+                    ? Packets(selected + " refs/heads/main\n")
+                    : V2Pack(partialPack);
+            });
+
+        var failure = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(
+            new Uri(new Uri(server.Urls.Single()), "/repo.git"), "refs/heads/main",
+            new()
+            {
+                AllowLoopbackHttp = true,
+                RootPath = "",
+                TrustedRegistryRootSha256 = algorithm == GitHashAlgorithm.Sha1 ? new string('0', 64) : null
+            })).Throws<GitDataException>()
+            ?? throw new InvalidOperationException("Expected the requested snapshot to be unavailable.");
+
+        await Assert.That(failure.Failure).IsEqualTo(expectedFailure);
+        if (expectedFailure == GitFailure.PathNotFound)
+        {
+            var cause = failure.InnerException as GitDataException
+                ?? throw new InvalidOperationException("Expected the unavailable object to remain the cause.");
+            await Assert.That(cause.Failure).IsEqualTo(GitFailure.MissingObject);
+        }
+        await Assert.That(requests.Count).IsEqualTo(2);
+        await Assert.That(requests[1]).Contains("want " + selected + "\n");
     }
 
     [Test]

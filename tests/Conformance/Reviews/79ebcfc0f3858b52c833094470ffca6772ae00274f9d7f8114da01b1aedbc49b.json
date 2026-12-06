@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "successorsSha256": "02d56d797c829b78a3b3e4555c6cfb28f9edab42d32333e69bff8cd4c9952d9c",
+  "requirements": [
+    {
+      "id": "api-c7d9837229e0f025c9f3b849-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/models/api/spec.md",
+        "sha256": "f3e750d342e3bdeb3a61e3464c9c9154540a9cf15394c40a0c6ffe4fe358dce5",
+        "firstLine": 268,
+        "lastLine": 272,
+        "section": "API Registry Service - Version 0.1 (Working Draft) / API Registry / API Resources / API Version `format`",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/api/spec.md"
+      },
+      "owner": "api",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- All Versions of an API Resource MUST use the same complete `format` value, compared case-insensitively. The API Registry MUST enforce this comparison independently of Core's `matchversions` aspect, which compares string values exactly, including case. Thus `OpenAPI/3.0` and `OpenAPI/3.1` require separate Resources even if the described service contract is unchanged.",
+      "review": {
+        "status": "reviewed",
+        "note": "RegistryEngine independently compares API Version format identifiers with ApiVersionFormatsEqual before ordinary Core matchversions checks. Ordinary writes and complete Resource reconciliation accept case-only changes while preserving authored spelling; distinct format versions/families fail atomically without adding a Version or changing stored state. Core string matchversions remains ordinal and case-sensitive, including API and nested paths. No language-validation, compatibility-policy or native/platform qualification is inferred.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ApiVersionFormatsEqualJsonNodeUsesOrdinalCaseInsensitiveCompleteIdentifierEquality",
+          "ApiVersionFormatsEqualJsonElementUsesOrdinalCaseInsensitiveCompleteIdentifierEquality",
+          "ApiVersionFormatCaseOnlyAndExactValuesAreAcceptedByOrdinaryMutation",
+          "ApiGroupAndVersionFormatsRejectDistinctCompleteFormatOnMutation",
+          "ApiVersionFormatsCaseOnlyAndExactValuesAreAcceptedDuringCompleteResourceReconciliation",
+          "DistinctApiVersionFormatsAreRejectedDuringCompleteResourceReconciliationWithoutChangingStoredState",
+          "ApiMatchVersionsRemainCaseSensitiveForFormatAndNestedPaths",
+          "NonApiStringMatchVersionsRemainOrdinalAndCaseSensitive"
+        ],
+        "nativeEvidence": []
+      }
+    }
+  ]
+}

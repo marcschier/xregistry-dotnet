@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "successorsSha256": "3d4fdaba7e2297e3c358156f2af8eb08da45d6c4f4fb02586c8397df849e5937",
+  "requirements": [
+    {
+      "id": "http-2013b4353365ddd314431dd6-1",
+      "source": {
+        "path": "tests/Conformance/Successors/upstream-d290b1ec/core/http.md",
+        "sha256": "5d2db740d225ee9e854a291007c55c44867fa6c3a27335e3e29dcdf41f65534e",
+        "firstLine": 3254,
+        "lastLine": 3257,
+        "section": "xRegistry HTTP Binding / HTTP Header Processing / HTTP Header Names",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d290b1ec38d9e5436decb5ba0854f2321401a118",
+        "status": "merged",
+        "sourceId": "upstream-d290b1ec",
+        "role": "normative",
+        "originalPath": "core/http.md"
+      },
+      "owner": "http",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The allowable characters for HTTP header name differs from that of what xRegistry allows for map-key names. Therefore, any map-key name that appears as an HTTP header MUST have those non-HTTP compliant characters percent encoded.",
+      "review": {
+        "status": "reviewed",
+        "note": "A valid Core map key can contain a colon, which is not an HTTP field-name character. The codec and Bridge encode it as %3A; the codec decodes member names once and rejects invalid or duplicate keys. Client, primary-server and Bridge regressions passed before the aggregate switched to the shared model-aware encoder; the current source needs a rerun.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "MapHeaderNamesEncodeColonAndRoundTripValidatedKeys",
+          "MapHeaderNamesDecodeEscapesOnceAndPreserveDots",
+          "MapHeaderNamesRejectAliasesAfterDecoding",
+          "InvalidEncodedMapHeaderNamesProduceHeaderErrors",
+          "MapHeaderNamesEnforceKeyLengthAndEncodedByteBudget",
+          "EncodedMapKeysRoundTripThroughClientAndActualServer",
+          "BridgeEncodesColonMapKeysInDocumentResponse",
+          "OneMountPreservesRawQueryMetadataHeadersBodyStatusAndIsolatesCredentials"
+        ],
+        "nativeEvidence": []
+      }
+    }
+  ]
+}

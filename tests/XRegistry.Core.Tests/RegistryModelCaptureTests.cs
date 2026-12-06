@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -22,6 +23,97 @@ public class RegistryModelCaptureTests
         var error = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, resolved));
         await Assert.That(error.Code).IsEqualTo("model_error");
         await Assert.That(error.Path).IsEqualTo("/attributes/copy/type");
+    }
+
+    [Test]
+    [Arguments("/models/root.json#/attributes/original")]
+    [Arguments("//example.test/models/root.json#/attributes/original")]
+    public async Task RootAndNetworkPathIncludesOfSourceAreCheckedAsLocal(string reference)
+    {
+        var source = RegistryJson.Parse(
+            $$$$"""{"attributes":{"original":{"type":"string"},"copy":{"$include":"{{{{reference}}}}"}}}""");
+        var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+
+        var error = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, resolved,
+            new() { SourceUri = new Uri("https://example.test/models/root.json") }));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/attributes/copy/type");
+    }
+
+    [Test]
+    [Arguments(@"C:\models\root model.json#/attributes/original", "file:///C:/models/root%20model.json", true)]
+    [Arguments(@"C:\models\external model.json#/attributes/original", "file:///C:/models/root%20model.json", false)]
+    [Arguments(@".\root model.json#/attributes/original", "file:///C:/models/root%20model.json", true)]
+    [Arguments(@".\external model.json#/attributes/original", "file://files.example.test/share/root%20model.json", false)]
+    [Arguments("./root model.json#/attributes/original", "file:///opt/models/root%20model.json", true)]
+    [Arguments("./external model.json#/attributes/original", "file:///opt/models/root%20model.json", false)]
+    [Arguments("/opt/models/root model.json#/attributes/original", "file:///opt/models/root%20model.json", true)]
+    [Arguments("/opt/models/external model.json#/attributes/original", "file:///opt/models/root%20model.json", false)]
+    [Arguments(@"\\files.example.test\share\root model.json#/attributes/original", "file://files.example.test/share/root%20model.json", true)]
+    [Arguments(@"\\files.example.test\other\root model.json#/attributes/original", "file://files.example.test/share/root%20model.json", false)]
+    public async Task NativeFileIncludesPreserveKnownLocalCaptureConstraints(string reference, string origin, bool local)
+    {
+        var source = RegistryJson.Parse(
+            $$$$"""{"attributes":{"original":{"type":"string"},"copy":{"$include":"{{{{JsonEncodedText.Encode(reference)}}}}"}}}""");
+        var matching = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"string"}}}""");
+        var different = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+        var options = new RegistryModelCompilationOptions { SourceUri = new Uri(origin) };
+        var captured = RegistryModel.CompileCaptured(source, matching, options);
+        await Assert.That(captured.Source.RootElement.GetProperty("attributes").GetProperty("copy")
+            .GetProperty("$include").GetString()).IsEqualTo(reference);
+        if (local)
+        {
+            var failure = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, different, options));
+            await Assert.That(failure.Path).IsEqualTo("/attributes/copy/type");
+        }
+        else
+        {
+            var external = RegistryModel.CompileCaptured(source, different, options);
+            await Assert.That(external.Attributes["copy"].Type).IsEqualTo(RegistryValueType.Integer);
+        }
+        var wrongEnvironment = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, matching,
+            new() { SourceUri = new Uri("https://example.test/models/root%20model.json") }));
+        await Assert.That(wrongEnvironment.Path).IsEqualTo("/attributes/copy/$include");
+    }
+
+    [Test]
+    public async Task BackslashFileIncludeRequiresAWindowsFileOrigin()
+    {
+        var source = RegistryJson.Parse("""{"$include":".\\external model.json"}""");
+        var failure = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, RegistryJson.Parse("{}"),
+            new() { SourceUri = new Uri("file:///opt/models/root.json") }));
+        await Assert.That(failure.Code).IsEqualTo("model_error");
+        await Assert.That(failure.Path).IsEqualTo("/$include");
+    }
+
+    [Test]
+    [Arguments("""{"$include":"\\\\127.1\\share\\external model.json"}""")]
+    [Arguments("""{"$include":"\\\\.\\share\\external model.json"}""")]
+    [Arguments("""{"$include":"\\\\files.example.test\\"}""")]
+    public async Task NativeUncIncludesRequireAnUnambiguousAuthorityAndAShare(string authored)
+    {
+        var failure = TestErrors.Capture(() => RegistryModel.CompileCaptured(RegistryJson.Parse(authored),
+            RegistryJson.Parse("{}"), new() { SourceUri = new Uri("file://files.example.test/share/root.json") }));
+        await Assert.That(failure.Code).IsEqualTo("model_error");
+        await Assert.That(failure.Path).IsEqualTo("/$include");
+    }
+
+    [Test]
+    [Arguments("https://127.0.0.1/model.json", "https://127.1/model.json#/attributes/original")]
+    [Arguments("https://127.0.0.1/model.json", "https://0x7f000001/model.json#/attributes/original")]
+    [Arguments("https://127.0.0.1/model.json", "//127.1/model.json#/attributes/original")]
+    [Arguments("https://127.1/model.json", "https://127.0.0.1/model.json#/attributes/original")]
+    [Arguments("https://127.1/model.json", "model.json#/attributes/original")]
+    public async Task NumericRegisteredNameIncludesAreNotMistakenForTheCanonicalIpv4Source(string origin, string reference)
+    {
+        var source = RegistryJson.Parse(
+            $$$$"""{"attributes":{"original":{"type":"string"},"copy":{"$include":"{{{{reference}}}}"}}}""");
+        var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+        var model = RegistryModel.CompileCaptured(source, resolved,
+            new() { SourceUri = new Uri(origin) });
+
+        await Assert.That(model.Attributes["original"].Type).IsEqualTo(RegistryValueType.String);
+        await Assert.That(model.Attributes["copy"].Type).IsEqualTo(RegistryValueType.Integer);
     }
 
     [Test]
@@ -61,6 +153,31 @@ public class RegistryModelCaptureTests
         await Assert.That(model.Source.RootElement.GetProperty("$include").GetString())
             .IsEqualTo("https://never-fetch.invalid/captured.json#/model");
         await Assert.That(model.EffectiveModel.RootElement.GetProperty("groups").GetProperty("mirrors").TryGetProperty("ximportresources", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task CompiledResolvedSourceCanBeReplayedWithoutIncludesOrAcquisition()
+    {
+        var source = RegistryJson.Parse("""
+            {"attributes":{"original":{"type":"string"},"copy":{"$include":"#/attributes/original"}},
+              "groups":{"originals":{"singular":"original","resources":{"files":{"singular":"file"}}},
+                "mirrors":{"singular":"mirror","ximportresources":["/originals/files"]}}}
+            """);
+        var compiled = RegistryModel.Compile(source);
+        var resolved = compiled.ResolvedSource.RootElement;
+        await Assert.That(resolved.GetProperty("attributes").GetProperty("copy").GetProperty("type").GetString())
+            .IsEqualTo("string");
+        await Assert.That(resolved.GetProperty("attributes").GetProperty("copy").TryGetProperty("$include", out _))
+            .IsFalse();
+        await Assert.That(resolved.GetProperty("groups").GetProperty("mirrors").GetProperty("ximportresources")[0].GetString())
+            .IsEqualTo("/originals/files");
+        var replayed = RegistryModel.CompileCaptured(compiled.Source, compiled.ResolvedSource);
+        await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(replayed.ResolvedSource.RootElement.GetRawText()),
+            JsonNode.Parse(resolved.GetRawText()))).IsTrue();
+        await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(replayed.EffectiveModel.RootElement.GetRawText()),
+            JsonNode.Parse(compiled.EffectiveModel.RootElement.GetRawText()))).IsTrue();
+        await Assert.That(ReferenceEquals(replayed.Groups["originals"].Resources["files"],
+            replayed.Groups["mirrors"].Resources["files"])).IsTrue();
     }
 
     [Test]
@@ -182,6 +299,68 @@ public class RegistryModelCaptureTests
         var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
         var error = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, resolved,
             new() { SourceUri = new Uri("https://capture.example/root.json") }));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/attributes/copy/type");
+    }
+
+    [Test]
+    public async Task ScopedQueryIncludeOfSourceChecksCapturedLocalMembers()
+    {
+        var source = RegistryJson.Parse("""
+            {"attributes":{"original":{"type":"string"},"copy":{
+              "$include":"?rev=old#/attributes/original"}}}
+            """);
+        var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+        var error = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, resolved,
+            new() { SourceUri = new Uri("http://user@[fe80::1%251]/model.json?rev=old") }));
+
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/attributes/copy/type");
+    }
+
+    [Test]
+    public async Task DifferentScopedQueryRemainsAnExternalCapture()
+    {
+        var source = RegistryJson.Parse("""
+            {"attributes":{"original":{"type":"string"},"copy":{
+              "$include":"?rev=new#/attributes/original"}}}
+            """);
+        var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+        var model = RegistryModel.CompileCaptured(source, resolved,
+            new() { SourceUri = new Uri("http://user@[fe80::1%251]/model.json?rev=old") });
+
+        await Assert.That(model.Attributes["original"].Type).IsEqualTo(RegistryValueType.String);
+        await Assert.That(model.Attributes["copy"].Type).IsEqualTo(RegistryValueType.Integer);
+    }
+
+    [Test]
+    [Arguments("https://first@example.test/model.json", "https://second@example.test/model.json")]
+    [Arguments("https://first@example.test/model.json", "https://example.test/model.json")]
+    [Arguments("https://@example.test/model.json", "https://example.test/model.json")]
+    public async Task CapturedIncludesWithDifferentUserInfoAreNotAssumedLocal(string origin, string reference)
+    {
+        var source = RegistryJson.Parse(
+            $$$$"""{"attributes":{"original":{"type":"string"},"copy":{"$include":"{{{{reference}}}}#/attributes/original"}}}""");
+        var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+
+        var model = RegistryModel.CompileCaptured(source, resolved, new() { SourceUri = new Uri(origin) });
+
+        await Assert.That(model.Attributes["original"].Type).IsEqualTo(RegistryValueType.String);
+        await Assert.That(model.Attributes["copy"].Type).IsEqualTo(RegistryValueType.Integer);
+    }
+
+    [Test]
+    public async Task EquivalentUrisWithTheSameUserInfoStillCheckCapturedLocalMembers()
+    {
+        var source = RegistryJson.Parse("""
+            {"attributes":{"original":{"type":"string"},"copy":{
+              "$include":"https://first@example.test/model.json#/attributes/original"}}}
+            """);
+        var resolved = RegistryJson.Parse("""{"attributes":{"original":{"type":"string"},"copy":{"type":"integer"}}}""");
+
+        var error = TestErrors.Capture(() => RegistryModel.CompileCaptured(source, resolved,
+            new() { SourceUri = new Uri("https://first@EXAMPLE.test:443/model.json") }));
+
         await Assert.That(error.Code).IsEqualTo("model_error");
         await Assert.That(error.Path).IsEqualTo("/attributes/copy/type");
     }

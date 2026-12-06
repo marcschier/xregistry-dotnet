@@ -72,15 +72,15 @@ public sealed partial class RegistryEngine
     {
         private PreparedQueryCursor? _pendingCursor;
 
+        private bool ShouldStartPagination() =>
+            _capabilities.Pagination && (_operation.Action is RegistryAction.Read or RegistryAction.Head) &&
+            (!_operation.RequireExplicitPageLimit || _flags.Limit.HasValue);
+
         private async ValueTask<RegistryResult> PreparePageAsync(RegistryPath path)
         {
             QueryWork.Spend();
             _readDependencies.Add(ServerJson.Key(path));
             var children = await OrderedChildrenAsync(path, "").ConfigureAwait(false);
-            if (_querySelection is null)
-            {
-                children = children.OrderBy(static entity => LeafId(entity.Key), StringComparer.OrdinalIgnoreCase).ToList();
-            }
 
             if (children.Count > _engine._options.QueryLimits.MaxCursorRecords)
             {
@@ -91,6 +91,8 @@ public sealed partial class RegistryEngine
             var perPage = (int)Math.Min(_flags.Limit ?? ulong.MaxValue, (ulong)_engine._options.QueryLimits.MaxPageRecords);
             var pages = new List<FrozenQueryPage>();
             var current = new JsonObject();
+            Dictionary<string, InlinedRegistryDocument>? currentDocuments = null;
+            List<NestedDescriptorMetadata>? currentDescriptors = null;
             long currentBytes = 2;
             long bytes = 0;
             var total = 0;
@@ -104,9 +106,11 @@ public sealed partial class RegistryEngine
                 }
 
                 var id = LeafId(entity.Key);
+                _inlinedDocuments = null;
+                _nestedDescriptors = null;
                 var metadata = await RenderEntityAsync(logical, _flags.Inline, "/" + Pointer(id)).ConfigureAwait(false);
                 var own = ServerJson.Own(metadata, _engine.Limits.Json with { MaxBytes = maximum });
-                var itemBytes = PropertyNameSize(id) + System.Text.Encoding.UTF8.GetByteCount(own.RootElement.GetRawText());
+                var itemBytes = PropertyNameSize(id) + own.EncodedByteCount;
                 if (itemBytes + 2 > maximum)
                 {
                     throw ServerErrors.Create("too_large", logical.EscapedPath, "One projected record cannot fit within the page byte budget.");
@@ -119,6 +123,17 @@ public sealed partial class RegistryEngine
 
                 currentBytes += itemBytes + (current.Count == 0 ? 0 : 1);
                 current[id] = metadata;
+                if (_inlinedDocuments is { } documents)
+                {
+                    QueryWork.Spend(documents.Count);
+                    currentDocuments ??= new(StringComparer.Ordinal);
+                    foreach (var item in documents) { currentDocuments.TryAdd(item.Key, item.Value); }
+                }
+                if (_nestedDescriptors is { } descriptors)
+                {
+                    QueryWork.Spend(descriptors.Count);
+                    (currentDescriptors ??= []).AddRange(descriptors);
+                }
                 total++;
                 if (bytes + currentBytes > _engine._options.QueryLimits.MaxCursorBytes)
                 {
@@ -131,18 +146,28 @@ public sealed partial class RegistryEngine
                 Finish();
             }
 
-            if (pages.Count == 1)
+            if (pages.Count == 1 && !_operation.RetainSinglePageCursor)
             {
+                var self = new RegistryPageLink("self", new Uri("", UriKind.Relative))
+                {
+                    Offset = total == 0 ? null : 0UL,
+                    Limit = _flags.Limit ?? (ulong)_engine._options.QueryLimits.MaxPageRecords
+                };
                 return new(RegistryResultKind.Success, path, RegistryJson.Parse(pages[0].Json, _engine.Limits.Json with { MaxBytes = maximum }))
                 {
                     ContentType = "application/json; charset=utf-8",
-                    Page = new((ulong)total, null, [])
+                    InlinedDocuments = pages[0].InlinedDocuments,
+                    NestedDescriptors = pages[0].NestedDescriptors,
+                    Page = new((ulong)total, null, [self])
                 };
             }
 
             var candidate = new PreparedQueryCursor(ServerJson.Key(path), _engine.PublicRoot.AbsoluteUri.TrimEnd('/'),
-                ModelRevision(_snapshot), QueryBinding.Caller(_context.Caller, QueryWork), QueryBinding.Query(_operation.Parameters, QueryWork),
+                ModelRevision(_snapshot), QueryBinding.Caller(_context.Caller, QueryWork),
+                QueryBinding.Query(_operation.Parameters, _flags.FilterGroups,
+                    _operation.InlinePaths.Count == 0 ? [] : _flags.Inline, QueryWork),
                 pages.ToArray(), _readDependencies.Order(StringComparer.Ordinal).ToArray(), total,
+                _flags.Limit ?? (ulong)_engine._options.QueryLimits.MaxPageRecords,
                 _engine._options.TimeProvider.GetUtcNow() + _engine._options.QueryLimits.CursorLifetime,
                 _engine._options.TimeProvider.GetTimestamp(), _capabilities.Revision,
                 _engine._options.AllowCapabilityUpdates || _capabilities.Mutable("capabilities") || _snapshot.Find(CapabilitiesKey) is not null);
@@ -164,9 +189,12 @@ public sealed partial class RegistryEngine
 
                 var json = ServerJson.Encode(current, maximum);
                 _ = RegistryJson.Parse(json, _engine.Limits.Json with { MaxBytes = maximum });
-                pages.Add(new(json, current.Count));
+                pages.Add(new(json, current.Count, (ulong)(total - current.Count), currentDocuments?.Values.ToArray() ?? [],
+                    currentDescriptors?.ToArray() ?? []));
                 bytes += json.Length;
                 current = new JsonObject();
+                currentDocuments = null;
+                currentDescriptors = null;
                 currentBytes = 2;
             }
         }

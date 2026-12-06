@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json.Nodes;
+using XRegistry.Models;
 
 namespace XRegistry.Server;
 
@@ -17,8 +18,9 @@ public sealed partial class RegistryEngine
             RegistryModel next;
             try
             {
-                next = await _engine.ExternalCallAsync(_ => ValueTask.FromResult(
-                    RegistryModel.Compile(source, _engine._options.ModelCompilation)), "/modelsource", _ct).ConfigureAwait(false);
+                next = await _engine.ExternalCallAsync(token => ValueTask.FromResult(
+                    RegistryModel.CompileWithCancellation(source, _engine._options.ModelCompilation, token)),
+                    "/modelsource", _ct).ConfigureAwait(false);
             }
             catch (RegistryException exception) when (exception.Diagnostic.Code != "server_busy")
             {
@@ -33,6 +35,7 @@ public sealed partial class RegistryEngine
             }
 
             _ = next.EffectiveModel;
+            _ = WotRegistryProfiles.Read(next);
             CheckVersionModes(next, _capabilities);
             _ct.ThrowIfCancellationRequested();
             var previous = _model;
@@ -77,10 +80,26 @@ public sealed partial class RegistryEngine
                 Work();
                 if (record.Key.StartsWith('$'))
                 {
+                    if (record.Key.StartsWith(WotAllocationsKey + "/", StringComparison.Ordinal) &&
+                        (WotRegistryProfiles.Read(previous) != WotRegistryProfiles.Read(next) ||
+                         IncrementalResourceChanged(previous, next, record.Key[WotAllocationsKey.Length..])))
+                    {
+                        throw ServerErrors.Create("model_compliance_error", "/model",
+                            "An allocated WoT endpoint cannot switch profiles in place.");
+                    }
                     continue;
                 }
 
                 var path = RegistryPath.Parse(record.Key);
+                if (path.Kind == RegistryPathKind.Version &&
+                    IsWotResource(previous.Groups[path.GroupType!].Resources[path.ResourceType!]) &&
+                    (WotRegistryProfiles.Read(previous) != WotRegistryProfiles.Read(next) ||
+                     WotRegistryProfiles.Read(previous) == WotVersionProfile.Incremental &&
+                     IncrementalResourceChanged(previous, next, record.Key)))
+                {
+                    throw ServerErrors.Create("model_compliance_error", "/model",
+                        "A WoT endpoint with published revisions cannot switch profiles in place.");
+                }
                 if (path.GroupType is not null && !next.Groups.ContainsKey(path.GroupType) ||
                     path.ResourceType is not null && !next.Groups[path.GroupType!].Resources.ContainsKey(path.ResourceType))
                 {
@@ -104,12 +123,21 @@ public sealed partial class RegistryEngine
                 else if (path.Kind == RegistryPathKind.Version)
                 {
                     versionsToValidate.Add(entity);
-                }
+                    var previousResource = previous.Groups[path.GroupType!].Resources[path.ResourceType!];
+                    var hasDocument = ResourceDefinition(path).HasDocument;
+                    if (hasDocument && !previousResource.HasDocument)
+                    {
+                        throw ServerErrors.Create("model_compliance_error", "/model",
+                            "Existing metadata-only Versions cannot be converted to Document-bearing Versions by a model update.");
+                    }
 
-                if (path.Kind == RegistryPathKind.Version && entity.HadDocument && !ResourceDefinition(path).HasDocument)
-                {
-                    throw ServerErrors.With("hasdocument_violation", entity.Key, "Existing Versions have Documents that the new model would prohibit.",
-                        ("plural", ResourceDefinition(path).Plural));
+                    if (!hasDocument && (entity.HadDocument || previousResource.HasDocument &&
+                        ServerJson.Text(entity.Attributes, previousResource.Singular + "url") is not null))
+                    {
+                        throw ServerErrors.With("hasdocument_violation", entity.Key,
+                            "Existing Versions have Documents that the new model would prohibit.",
+                            ("plural", previousResource.Plural));
+                    }
                 }
 
                 try
@@ -142,6 +170,15 @@ public sealed partial class RegistryEngine
             }
         }
 
+        private static bool IncrementalResourceChanged(RegistryModel previous, RegistryModel next, string key)
+        {
+            var path = RegistryPath.Parse(key);
+            return !next.Groups.TryGetValue(path.GroupType!, out var group) ||
+                !group.Resources.TryGetValue(path.ResourceType!, out var resource) ||
+                !IsWotResource(resource) ||
+                previous.Groups[path.GroupType!].Resources[path.ResourceType!].Singular != resource.Singular;
+        }
+
         private JsonObject FreezeModel()
         {
             var frozen = ServerJson.Object(_model.EffectiveModel);
@@ -170,8 +207,8 @@ public sealed partial class RegistryEngine
                 }
             }
 
-            _ = RegistryModel.Compile(ServerJson.Own(frozen, _engine._options.ModelCompilation.JsonLimits),
-                _engine._options.ModelCompilation with { Resolver = null, SourceUri = null });
+            _ = RegistryModel.CompileWithCancellation(ServerJson.Own(frozen, _engine._options.ModelCompilation.JsonLimits),
+                _engine._options.ModelCompilation with { Resolver = null, SourceUri = null }, _ct);
             return frozen;
         }
     }

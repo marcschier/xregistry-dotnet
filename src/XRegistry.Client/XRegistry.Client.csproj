@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\XRegistry\XRegistry.csproj" />
+    <InternalsVisibleTo Include="XRegistry.Federation" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="SharpZipLib" />

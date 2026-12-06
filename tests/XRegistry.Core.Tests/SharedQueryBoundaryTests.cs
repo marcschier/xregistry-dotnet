@@ -239,6 +239,51 @@ public class SharedQueryBoundaryTests
         await Assert.That(() => new RegistryQueryRequest(RegistryPath.Parse("/"), new Uri(root))).Throws<ArgumentException>();
     }
 
+    [Test]
+    [Arguments("https://127.1/catalog/", "https://127.1/catalog")]
+    [Arguments("https://2130706433/catalog/", "https://2130706433/catalog")]
+    [Arguments("https://0x7f000001/catalog/", "https://0x7f000001/catalog")]
+    [Arguments("https://127.0.0.1/catalog/", "https://127.0.0.1/catalog")]
+    [Arguments("https://127.1.example/catalog/", "https://127.1.example/catalog")]
+    public async Task QueryFactsAndCollectionLinksRetainTheTrustedRootAuthority(string root, string expected)
+    {
+        var source = Small();
+        using var budget = new RegistryQueryBudget();
+        var path = RegistryPath.Parse("/entries");
+        var unfiltered = await RegistryQuery.EvaluateAsync(SmallModel, source,
+            new RegistryQueryRequest(path, new Uri(root)), budget);
+        var filtered = await RegistryQuery.EvaluateAsync(SmallModel, source,
+            new RegistryQueryRequest(path, new Uri(root))
+            {
+                Filters = [$"self={expected}/entries/a"]
+            }, budget);
+
+        await Assert.That(Ids(filtered)).IsEqualTo("a");
+        await Assert.That(unfiltered.CollectionUrl(path, 1)).IsEqualTo(expected + "/entries");
+    }
+
+    [Test]
+    [Arguments("https://[fe80::1%253]/catalog")]
+    [Arguments("https://[fe80::1%254]/catalog")]
+    [Arguments("https://127.1/caf\u00e9")]
+    public async Task UnsupportedQueryRootIdentityIsRejectedInsteadOfBeingChanged(string root)
+    {
+        await Assert.That(() => new RegistryQueryRequest(RegistryPath.Parse("/"), new Uri(root)))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task QueryRootLengthLimitUsesThePreservedAuthority()
+    {
+        const string prefix = "https://127.1/";
+        var atLimit = prefix + new string('a', 8192 - prefix.Length);
+        var request = new RegistryQueryRequest(RegistryPath.Parse("/"), new Uri(atLimit));
+
+        await Assert.That(request.PublicRoot.OriginalString).IsEqualTo(atLimit);
+        await Assert.That(() => new RegistryQueryRequest(RegistryPath.Parse("/"), new Uri(atLimit + "a")))
+            .Throws<ArgumentException>();
+    }
+
     private static MemoryQuerySource Small()
     {
         var source = new MemoryQuerySource();

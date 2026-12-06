@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json.Nodes;
+using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
@@ -140,15 +141,19 @@ public sealed partial class ProducerRegistryView
         {
             var versionId = path.VersionId?.Value ?? RequiredString(alias.TargetMeta!, "defaultversionid");
             var actual = alias.Target + "/versions/" + versionId;
-            var selected = await alias.Source.ReadAsync(new(FederationOperation.Document, actual), token).ConfigureAwait(false);
-            CheckDocumentIdentity(actual, selected.SelectedXid);
             var version = Entity(await alias.Source.ReadAsync(new(FederationOperation.Entity, actual), token).ConfigureAwait(false));
             var ownVersion = alias.Owner + "/versions/" + versionId;
             var projectedPath = PathFor(ownVersion, true);
             var projected = Reidentify(await NormalizeAsync(alias.Source, version,
                 PathFor(actual, true), token).ConfigureAwait(false), projectedPath);
             await ValidateAliasConstraintsAsync(alias, projected, projectedPath, token).ConfigureAwait(false);
-            return Result(ownVersion, Element(projected), selected.Document, selected.ExternalDocument);
+            var selected = await alias.Source.ReadAsync(new(FederationOperation.Document, actual), token).ConfigureAwait(false);
+            CheckDocumentIdentity(actual, selected.SelectedXid);
+            if (path.Kind == RegistryPathKind.Resource)
+            {
+                projected = await ProjectResourceDocumentAsync(projected, path, token).ConfigureAwait(false);
+            }
+            return DocumentResult(alias.Source, selected, Element(projected), token, ownVersion);
         }
         return Result(LogicalPath(path), Element(await AliasMetadataAsync(alias, path, token).ConfigureAwait(false)));
     }
@@ -181,7 +186,7 @@ public sealed partial class ProducerRegistryView
             return version;
         }
         var targetResource = FederationReadResult.FromMetadata(alias.Target, alias.Source.Context,
-            RegistryJson.Parse(alias.TargetEntity!.ToJsonString()).RootElement);
+            RegistryJson.Create(writer => alias.TargetEntity!.WriteTo(writer)).RootElement);
         var projected = await MaterializeAsync(alias.Source, targetResource, PathFor(alias.Target, true), token).ConfigureAwait(false);
         projected = Reidentify(projected, path);
         projected["metaurl"] = Url(alias.Owner + "/meta");
@@ -192,28 +197,52 @@ public sealed partial class ProducerRegistryView
 
     private async ValueTask ValidateAliasConstraintsAsync(AliasState alias, JsonObject projected, RegistryPath path, CancellationToken token)
     {
-        var group = _model.Groups[path.GroupType!];
+        var context = await GroupContextAsync(path, token).ConfigureAwait(false);
+        var group = context.Definition;
         var resource = Resource(path)!;
-        if (!group.Constraints.Values.Any(c => c.ResourceType == resource.Plural)) { return; }
-        var metadata = await GroupContextAsync(path, token).ConfigureAwait(false);
+        var apiResource = RegistryMetadataValidator.IsApiResource(group, resource);
+        if (!apiResource && !group.Constraints.Values.Any(c => c.ResourceType == resource.Plural)) { return; }
+        var metadata = context.Metadata;
         try
         {
             if (!_aliasModelChecks.Contains((alias.Source, alias.Owner)))
             {
                 await VersionsAsync(alias.Source, alias.Target, token).ConfigureAwait(false);
+                JsonNode? firstFormat = null;
+                var firstVersion = true;
                 foreach (var (id, version) in _modelVersions[(alias.Source, alias.Target)])
                 {
                     token.ThrowIfCancellationRequested();
-                    ChargeGroupConstraintWork(group, resource, token);
                     var value = Reidentify(version.DeepClone().AsObject(), PathFor(alias.Owner + "/versions/" + id, true));
-                    RegistryMetadataValidator.ValidateGroupConstraints(RegistryJson.Parse(value.ToJsonString(), JsonLimits()),
-                        group, resource, metadata, ModelJsonLimits(), token);
+                    var versionMetadata = EncodeMetadata(value);
+                    RegistryMetadataValidator.ValidateGroupConstraints(versionMetadata,
+                        group, resource, metadata, ModelJsonLimits(), _budget.ChargeWork, token);
+                    if (apiResource)
+                    {
+                        FederationJson.ChargeDomainField(versionMetadata.RootElement, "format", _budget, token);
+                        FederationJson.ChargeDomainField(metadata, "format", _budget, token);
+                        RegistryDomainRules.ValidateApiVersionMetadata(versionMetadata.RootElement, metadata, token);
+                        if (!firstVersion && !RegistryMetadataValidator.ApiVersionFormatsEqual(firstFormat, value["format"]))
+                        {
+                            throw new FederationException(FederationErrorCode.InvalidPackage,
+                                "The selected API alias's Versions do not use one case-insensitively equal format identifier.",
+                                "api_format_mismatch");
+                        }
+                        firstFormat = value["format"];
+                        firstVersion = false;
+                    }
                 }
                 _aliasModelChecks.Add((alias.Source, alias.Owner));
             }
-            ChargeGroupConstraintWork(group, resource, token);
-            RegistryMetadataValidator.ValidateGroupConstraints(RegistryJson.Parse(projected.ToJsonString(), JsonLimits()),
-                group, resource, metadata, ModelJsonLimits(), token);
+            var projectedMetadata = EncodeMetadata(projected);
+            RegistryMetadataValidator.ValidateGroupConstraints(projectedMetadata,
+                group, resource, metadata, ModelJsonLimits(), _budget.ChargeWork, token);
+            if (apiResource)
+            {
+                FederationJson.ChargeDomainField(projectedMetadata.RootElement, "format", _budget, token);
+                FederationJson.ChargeDomainField(metadata, "format", _budget, token);
+                RegistryDomainRules.ValidateApiVersionMetadata(projectedMetadata.RootElement, metadata, token);
+            }
         }
         catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
     }

@@ -13,6 +13,9 @@ Valid `%25` escapes are decoded once; a literal `%2e%2e` filename is not a
 parent traversal. Original encoded dot aliases remain rejected even when a
 `Uri` was constructed from a native path. Foreign native path forms and legacy
 drive-bar spelling fail explicitly rather than selecting a different root.
+An encoded drive-relative prefix is also rejected after decoding. A POSIX
+name containing a pipe is not treated as a Windows drive unless the pipe
+follows a drive letter.
 
 Windows traversal holds ancestor handles without delete sharing and opens each
 component with reparse-point checks. Linux traversal uses directory-relative
@@ -28,23 +31,35 @@ select another spelling. Dedicated root/intermediate/file case regressions
 supplement reparse and boundary tests.
 
 The reader checks file size on the opened handle and verifies size/mtime again
-on stream disposal. A prevented write remains prevented; an observed mutation
-is an explicit `InconsistentSnapshot` failure. A missing file is null to the
-mapping adapter; permissions, links, invalid types and exhausted limits are not
-represented as missing files.
+on stream disposal. A non-empty read that reaches end of file before the
+captured length reports `InconsistentSnapshot`, even if the length and
+timestamp are later restored. A positive partial read alone is valid. A missing
+file is null to the mapping adapter; permissions, links, invalid types and
+exhausted limits are not represented as missing files.
 
 The mapping layer verifies descriptor length/SHA-256 before parsing or
 returning content and distinguishes empty Documents from documentless Versions.
-Its root hash is captured context, not proof that a live directory is an
-immutable filesystem snapshot.
+When the selected context supplies a root SHA-256, the reader checks it before
+parsing. Otherwise it computes the hash from the captured root bytes. That hash
+does not prove that a live directory is an immutable filesystem snapshot.
+
+A metadata reference either embeds a complete record or index or points to a
+separate file. A tree can combine both forms, but a single reference cannot.
+Inline targets have no storage path. Their containing file's verified bytes pin
+them. Loading a file charges its inline targets to the shared object and work
+budgets, including targets outside a selective read. Their semantics are checked
+only when visited. Inline nesting is bounded per containing file. A separately
+referenced file starts a new inline-depth count.
 
 Captured Registry, Group, ordinary Meta and Version metadata is checked against
 the compiled model before it is cached or returned, including conditional
-required fields, scalar rules and owning-Group equals constraints. Document
-requests perform the same metadata checks before opening domain bytes. The
-storage representation's omitted navigation/configuration fields do not waive
-validation of ordinary metadata. Filtered definitions are cached by effective
-model identity; owning Group reads reuse the pinned metadata cache.
+required fields and scalar rules. Version checks merge the owning Group's
+instance `constraints` with its Group-type defaults, enums and equals rules
+without changing stored metadata. Document requests perform these checks before
+opening domain bytes. The storage representation's omitted navigation and
+configuration fields do not waive validation of ordinary metadata. Filtered
+definitions are cached by effective model identity; owning Group reads reuse the
+pinned metadata cache.
 
 For `hasdocument: false`, ordinary model-admitted fields named like the Resource,
 `<RESOURCE>base64` or `<RESOURCE>url` remain metadata. Their exact JSON and
@@ -62,28 +77,56 @@ fractions, rather than a narrower `DateTimeOffset` parser.
 
 Complete Version collections and Resource views check their default flags,
 ancestry, retention, single-root and `matchversions` constraints before
-returning. Exact Version reads verify the selected ancestor chain and the
-complete index's retention bound. A model with cross-Version constraints
-requires its sibling Version metadata too, never unrelated domain bytes.
-Ancestry depth and work are bounded; matching numbers remain exact and
-timestamps compare normalized instants without truncating their fractions.
-The returned storage metadata retains its original representation.
+returning. The `createdat`, `modifiedat` and `semver` modes also require one
+ordered ancestry chain. A non-sticky default identifies the newest leaf by
+`createdat`, with case-insensitive Version ID ordering for ties. A Resource
+limited to one Version cannot have a sticky default.
+
+Exact Version reads verify the selected ancestor chain and the complete index's
+retention bound. A model with cross-Version constraints requires sibling Version
+metadata too, never unrelated domain bytes. A manual read without those
+constraints does not establish default selection across unvisited siblings.
+Ancestry depth and work are bounded; matching numbers remain exact and timestamps
+compare normalized instants without truncating their fractions. The returned
+storage metadata retains its original representation.
 
 `DirectoryMapping.ValidateAsync` explicitly walks the whole internal closure,
 verifies every local Document including empty files, and returns the root hash,
-closure class and counts of distinct metadata/local-document files. It does
-not build a full JSON response, enumerate unreferenced project files, follow
-catalog/provenance links or retrieve external-only domain Documents. Linked
+closure class and counts of distinct metadata/local-document files. Its metadata
+count does not include inline records or indexes. It does not build a full JSON
+response, enumerate unreferenced project files, follow catalog/provenance links
+or retrieve external-only domain Documents. Linked
 snapshots can retain those external descriptors; offline-complete snapshots
 reject them even during an ordinary metadata read that visits the descriptor.
 Budget, context, cancellation and integrity failures return no partial
 validation receipt. Ordinary selective reads do not prove unvisited closure.
+An interrupted file read reports `inconsistent_snapshot`; a short read
+that returns bytes is progress, not a failure. A stable EOF followed by a
+descriptor size or digest mismatch reports `integrity_error`.
+Directory Mapping checks for cancellation after opening, reading, and
+closing a source stream. It discards the result if cancellation occurs
+at any of those boundaries.
+If both the read and stream close fail, the close failure is available on
+the original exception as `Data["DirectoryMapping.StreamDisposeFailure"]`.
 
 Captured include material also uses `RegistryModel.CompileCaptured`: malformed
 original directives and contradictions with known locally authored/imported
 members fail before child reads. Original and resolved sources and `modelbase`
-remain distinct capture context. No mutable include is re-fetched, and
-unretained external include provenance is not claimed independently verified.
+remain distinct capture context. The returned `modelbase` retains its fragment.
+Include-document identity ignores that fragment but retains the query. No
+mutable include is re-fetched, and unretained external include provenance is not
+claimed independently verified.
+When `modelbase` is a `file:` URI, the capture can retain supported native
+path spellings. Same-document includes still check the captured definitions;
+the mapping opens neither those targets nor any external include target.
+Local include and Resource import chains honor the read session's depth limit
+as well as the model compiler's own limits.
+
+A Federation `model` read returns the interpreted model with the original
+source and any captured resolved source. If `entity.model` is absent, the
+mapping returns its compiled model. The mapping does not fetch includes or
+rewrite `registry.json`. Model comparison and read construction use the same
+work budget.
 
 The reader tests include the three dot-alias regressions. Their Linux x64
 Native AOT execution is reader evidence, not qualification of the local
@@ -152,20 +195,25 @@ canonical Windows names are checked before binding bootstrap. Linux child
 selection is relative to the opened authorization anchor; Windows retains the
 existing no-delete-sharing ancestor pins.
 
-`Context.Source` remains the selected File locator. Document-tree contexts
-retain the root-byte hash without an immutable-filesystem claim. OCI contexts
-retain the verified root digest in `Revision` and the original selector in
-`RequestedRevision`. `Capabilities` and the non-null compiled `Model` come from
-the selected binding. Results are the same complete shared federation
-envelopes used by the parent resolver; OCI raw configs are not exposed as API
-entities.
+`Context.Source` remains the selected File locator. `Context.FileOrigin`
+records the selected layout, the original File root SHA-256 and whether the
+source guarantees an immutable filesystem snapshot. The raw File reader
+reports no such guarantee. The origin remains attached to detached results,
+including catalog-selected and producer results, and does not become Core
+metadata.
 
-The raw File reader never claims an immutable filesystem snapshot. OCI's
-`Context.IsImmutable` describes the verified content-addressed selected graph,
-not an immutable filesystem volume or an atomic upstream capture. The public
-layout and File locator remain separate from that root commitment. Both layout
-modes retain a producer-owned federation capability without invoking a catalog
-crawler.
+The selected root hash initially appears in both `Context.RootSha256` and
+`Context.FileOrigin.RootSha256`. A captured Core graph has its own root bytes
+and hash. Reconstructing that graph retains the original File root separately.
+If a caller supplies a File root commitment, the reader rejects a mismatch
+before interpreting the selected root. OCI contexts also retain the verified
+root digest in `Revision` and the original selector in
+`RequestedRevision`. OCI's `Context.IsImmutable` describes the verified
+content-addressed graph, not an immutable filesystem volume or an atomic
+upstream capture. `Capabilities` and the non-null compiled `Model` come from
+the selected binding. Both layouts retain a producer-owned federation
+capability without invoking a catalog crawler. OCI raw configs are not exposed
+as API entities.
 
 For external-only OCI Documents, the shared read returns an unfetched
 `ExternalDocument` with `{"kind":"external","uri":"..."}`, no `Document` bytes,
@@ -286,8 +334,9 @@ two minutes, configurable up to ten minutes. Native filesystem calls still
 complete under the operating system's I/O contract.
 
 The receipt exposes `Context`, `EntryPointSha256`, `ObjectsWritten` and
-`ObjectsReused`. Its Registry root digest is distinct from the hash of mutable
-`index.json`.
+`ObjectsReused`. Its context identifies the OCI layout and Registry root
+digest, but does not assert an immutable filesystem snapshot. The Registry
+root digest is distinct from the hash of mutable `index.json`.
 
 ### Cancellation, faults and acknowledgement
 
@@ -309,8 +358,8 @@ Only owned, still-temporary files are removed during cleanup.
 
 ## Qualification and bounded scope
 
-The tests live in `FileRegistrySourceTests.cs` and
-`FileOciLayoutPublicationTests.cs`.
+The tests live in `FileDocumentTreeReaderTests.cs`, `FileRegistrySourceTests.cs`
+and `FileOciLayoutPublicationTests.cs`.
 Read tests use the independent frozen mapping and OCI corpora, not writer output
 as their sole oracle. Actual publication is inspected through `OciSnapshot`
 and the frozen `tools\oci_examples.py` subprocess for both linked and
@@ -320,7 +369,10 @@ offline-complete packages.
 | --- | --- |
 | Explicit modes and references, no fallback | `FrozenLayoutsDispatchExplicitly`, `ReferenceRulesAndUnknownLayoutsFailBeforeReads`, `SelectedLayoutNeverFallsBack` |
 | Uniform unfetched external Document contract through File OCI dispatch | `LinkedOciFileSourceReturnsTheSharedUnfetchedDocumentDescriptor` |
+| File origin, supplied root commitments and producer results | `EveryFileReadRetainsTheLayoutAndFilesystemGuarantee`, `SuppliedFileRootCommitmentsAreVerifiedAndRetained`, `MismatchedFileRootCommitmentsRejectBeforeRootInterpretation`, `FileBackedProducerResultsRetainOriginOutsideCoreMetadata`, `CapturedGraphRetainsOriginalFileRootSeparatelyFromGraphCommitment` |
+| Observed early end of file and valid empty or end reads | `ObservedPrematureEndIsInconsistentSnapshot`, `CapturedLengthAndEmptyReadReturnNormalEndOfFile` |
 | Caller authorization and original path safety | `AuthorizedBoundaryIsComponentAware`, `CatalogAdvertisementsRequireAnExplicitAuthorizedBoundary`, `UnsafeOriginalLocatorsCannotBecomeNormalizedAuthorizedPaths`, `AuthorizedRootsAndSelectedRootsNeverFollowReparseOrSymbolicLinks` |
+| Drive-relative and legacy drive prefixes, POSIX pipe names | `DriveRelativeUrisCannotBecomePosixRoots`, `EscapedLegacyDrivePrefixesAreRejectedOnBothPlatforms`, `EscapedAbsoluteDriveRemainsAbsoluteOnlyOnWindows`, `PosixNamesContainingPipesAreNotWindowsDrivePrefixes` |
 | Owned lifetimes and error cleanup | `OwnedSourceAndReturnedResultsHaveSeparateLifetimes`, `FailedBootstrapClosesBothOwnedRootAndBoundaryAnchors` |
 | Actual durable local publication and exact bytes | `FreshLayoutPublishesExactBytesAndDurableReference`, `IndependentPythonOracleAcceptsActuallyPublishedLayout` |
 | No overwrite of bad content-addressed files | `ExistingCorruptDigestBytesAreNeverOverwrittenOrPublished` (wrong size and same-size corruption) |
@@ -330,11 +382,10 @@ offline-complete packages.
 
 Build outputs are isolated from shared project PDBs:
 
-The current full File suite passed **73/73 on Release net8.0, 73/73 on Release
-net10.0, and 73/73 in the net10.0 win-x64 Native AOT executable**, with zero
-failures or skips. This includes all 20 original reader cases and 53 new
-integration/publication cases. The native PE has no CLR directory. Scoped
-formatting verification also passed.
+The current File suite passes **all 147 cases on Release net8.0 and on
+Release net10.0**. An earlier source revision passed all 73 cases in the
+net10.0 win-x64 Native AOT executable, whose PE has no CLR directory. That
+native run does not qualify the current source.
 
 ```powershell
 dotnet test --project tests\XRegistry.File.Tests\XRegistry.File.Tests.csproj -c Release -f net8.0 --artifacts-path artifacts\file-integration-build --no-ansi --results-directory artifacts\file-integration-build\results\net8
@@ -353,10 +404,11 @@ and complete sample composition remain host responsibilities.
 
 ### Linux x64 execution
 
-The current relocated File suite passed 75/75 cases on .NET 10 Linux x64
+An earlier relocated File suite passed all 75 cases on .NET 10 Linux x64
 Native AOT, including the actual local OCI publisher on an isolated ext4
 volume. The non-root container had a read-only root, no external network, and
 no installed .NET runtime. Its published output carries the unchanged mapping,
 OCI and Python-oracle fixtures instead of finding a sibling checkout.
-ARM64, mapped-share and physical power-loss qualification are not covered by
-this evidence; see the [roadmap](roadmap.md#durability-and-performance).
+This run does not qualify the current source. ARM64, mapped-share and physical
+power-loss qualification are also not covered by this evidence. See the
+[roadmap](roadmap.md#durability-and-performance).

@@ -1,0 +1,20 @@
+<!-- Copyright (c) 2026 xregistry-dotnet contributors. -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>XRegistry.Publication</PackageId>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\XRegistry\XRegistry.csproj" />
+    <ProjectReference Include="..\XRegistry.Models\XRegistry.Models.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.Publication.Tests" />
+    <InternalsVisibleTo Include="XRegistry.Federation" />
+    <InternalsVisibleTo Include="XRegistry.AspNetCore" />
+    <InternalsVisibleTo Include="XRegistry.Publication.Server" />
+  </ItemGroup>
+</Project>

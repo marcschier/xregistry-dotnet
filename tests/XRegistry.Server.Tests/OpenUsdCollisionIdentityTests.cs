@@ -128,6 +128,68 @@ public class OpenUsdCollisionIdentityTests
     }
 
     [Test]
+    public async Task ConcurrentCandidateClaimsRequireReassignmentFromTheCommittedSiblingState()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var first = CreateOpenUsd(store);
+        var second = CreateOpenUsd(store);
+        await Seed(first);
+        const string collection = "/usdassetgroups/g/usdassets";
+        const string candidate = "a.b";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var prepared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var participants = 0;
+        var context = new RegistryOperationContext(Writer().Caller)
+        {
+            PrepareResponseAsync = async (_, token) =>
+            {
+                if (Interlocked.Increment(ref participants) == 2) { prepared.SetResult(); }
+                await prepared.Task.WaitAsync(token);
+            }
+        };
+        var events = (await first.ReadEventBatchesAsync(Writer())).Count;
+        var outcomes = await Task.WhenAll(Attempt(first, "a/b"), Attempt(second, "a.b"));
+        var winner = outcomes.Single(outcome => outcome.Committed).Identifier;
+        var loser = outcomes.Single(outcome => !outcome.Committed).Identifier;
+        var candidatePath = $"{collection}/{candidate}$details";
+        var committed = (await Send(first, RegistryAction.Read, candidatePath)).Metadata!.RootElement;
+        await Assert.That(committed.GetProperty("assetidentifier").GetString()).IsEqualTo(winner);
+        await Assert.That((await first.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events + 1);
+        await ExpectCode(() => Send(second, RegistryAction.Replace, candidatePath,
+            Artifact(loser, "Texture", "Opaque/1.0").ToJsonString()), "invalid_attribute");
+
+        var assigned = OpenUsdIdentifiers.AssignSymbolicId(loser, new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["scene.usda"] = "scene.usda",
+            [committed.GetProperty("usdassetid").GetString()!] = committed.GetProperty("assetidentifier").GetString()!
+        }, 256, 2);
+        await Assert.That(assigned).IsEqualTo(OpenUsdIdentifiers.CreateSymbolicIdCollisionCandidate(loser, 256));
+        var retryPath = $"{collection}/{assigned}$details";
+        await Send(second, RegistryAction.Replace, retryPath, Artifact(loser, "Texture", "Opaque/1.0").ToJsonString());
+        await Assert.That((await Send(first, RegistryAction.Read, retryPath)).Metadata!.RootElement
+            .GetProperty("assetidentifier").GetString()).IsEqualTo(loser);
+        await Assert.That((await Send(first, RegistryAction.Read, candidatePath)).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(committed.GetRawText());
+        await Assert.That((await first.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events + 2);
+
+        async Task<(string Identifier, bool Committed)> Attempt(RegistryEngine engine, string identifier)
+        {
+            try
+            {
+                await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse($"{collection}/{candidate}$details"))
+                {
+                    Metadata = RegistryJson.Parse(Artifact(identifier, "Texture", "Opaque/1.0").ToJsonString())
+                }, context, timeout.Token);
+                return (identifier, true);
+            }
+            catch (RegistryConcurrencyException)
+            {
+                return (identifier, false);
+            }
+        }
+    }
+
+    [Test]
     public async Task RealSecondaryHashCollisionFailsAtomicallyWithoutInventingAThirdId()
     {
         var engine = CreateOpenUsd();
@@ -150,14 +212,23 @@ public class OpenUsdCollisionIdentityTests
     }
 
     [Test]
-    public async Task AnUnoccupiedCandidateCannotBeReplacedByUnconditionalHashing()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task AnUnoccupiedCandidateCannotBeReplacedByUnconditionalHashing(bool atLengthLimit)
     {
         var engine = CreateOpenUsd();
         await Seed(engine);
+        const string collection = "/usdassetgroups/g/usdassets";
+        var source = atLengthLimit ? new string('a', 128) : "a.b";
+        var fallback = OpenUsdIdentifiers.CreateSymbolicIdCollisionCandidate(source, 128);
+        var metadata = Artifact(source, "Texture", "Opaque/1.0").ToJsonString();
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/g/usdassets/a.b.2e7336dc$details",
-            Artifact("a.b", "Texture", "Opaque/1.0").ToJsonString()), "invalid_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, $"{collection}/{fallback}$details", metadata), "invalid_attribute");
         await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var candidate = $"{collection}/{source}$details";
+        await Send(engine, RegistryAction.Replace, candidate, metadata);
+        var retained = (await Send(engine, RegistryAction.Read, candidate)).Metadata!.RootElement;
+        await Assert.That(retained.GetProperty("usdassetid").GetString()).IsEqualTo(source);
     }
 
     [Test]
@@ -176,6 +247,34 @@ public class OpenUsdCollisionIdentityTests
             .Metadata!.RootElement.GetProperty("assetidentifier").GetString()).IsEqualTo("a/b");
         await Assert.That((await Send(engine, RegistryAction.Read, "/usdassetgroups/g/usdassets/a.b.2e7336dc$details"))
             .Metadata!.RootElement.GetProperty("assetidentifier").GetString()).IsEqualTo("a.b");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DuplicateSourceReservationsRejectTheEntireGroupInEitherMemberOrder(bool reverse)
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = CreateOpenUsd(persistence);
+        var group = Group();
+        var assets = group["usdassets"]!.AsObject();
+        var ids = reverse ? new[] { "a.b.2e7336dc", "a.b" } : ["a.b", "a.b.2e7336dc"];
+        foreach (var id in ids)
+        {
+            assets[id] = Artifact("a.b", "Texture", "Opaque/1.0");
+        }
+
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/g", group.ToJsonString()), "invalid_attribute");
+        using var snapshot = await persistence.ReadSnapshotAsync();
+        await Assert.That(snapshot.Generation).IsEqualTo(0L);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/usdassetgroups/g"), "not_found");
+
+        assets.Remove("a.b.2e7336dc");
+        await Send(engine, RegistryAction.Replace, "/usdassetgroups/g", group.ToJsonString());
+        var version = (await Send(engine, RegistryAction.Read, "/usdassetgroups/g/usdassets/a.b/versions/1$details"))
+            .Metadata!.RootElement;
+        await Assert.That(version.GetProperty("assetidentifier").GetString()).IsEqualTo("a.b");
     }
 
     [Test]
@@ -393,8 +492,15 @@ public class OpenUsdCollisionIdentityTests
         await Send(engine, RegistryAction.Replace, "/usdassetgroups/Pump", legal.ToJsonString());
         var collision = Group();
         collision["name"] = "pump";
+        var before = (await Send(engine, RegistryAction.Read, "/usdassetgroups/Pump")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await Assert.That(async () => await Send(engine, RegistryAction.Replace, "/usdassetgroups/pump",
+            collision.ToJsonString())).Throws<RegistryException>();
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/pump.0b203c46",
             collision.ToJsonString()), "invalid_attribute");
+        await Assert.That((await Send(engine, RegistryAction.Read, "/usdassetgroups/Pump")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
         var unnecessary = Group();
         unnecessary["name"] = "a/b";
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/a.b.c14cddc0",

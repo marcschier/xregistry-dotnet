@@ -56,6 +56,108 @@ public class DirectoryMappingTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MappingReportsStreamCloseFailuresWithoutReplacingTheReadFailure(bool failRead)
+    {
+        var tree = MemoryTreeReader.Load();
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        tree.Open = path => path == "documents/n1.bin"
+            ? new FaultingMappingStream(tree.Files[path], failRead)
+            : new MemoryStream(tree.Files[path], writable: false);
+        var failure = await Assert.That(async () =>
+            await mapping.ReadAsync(new(FederationOperation.Document, Version))).Throws<FederationException>();
+        await Assert.That(failure!.Message).IsEqualTo(failRead ? "The read failed." : "The close check failed.");
+        if (failRead)
+        {
+            await Assert.That((failure.Data["DirectoryMapping.StreamDisposeFailure"] as FederationException)?.Message)
+                .IsEqualTo("The close check failed.");
+        }
+    }
+
+    private sealed class FaultingMappingStream(byte[] bytes, bool failRead) : MemoryStream(bytes, writable: false)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            failRead ? ValueTask.FromException<int>(new FederationException(FederationErrorCode.Unavailable, "The read failed.")) :
+                base.ReadAsync(buffer, cancellationToken);
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The close check failed.");
+            }
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ShortReadsCompleteAtTheExactOrMaximumObjectLimit(bool useMaximumLimit)
+    {
+        var tree = MemoryTreeReader.Load();
+        tree.Files["registry.json"] = [.. tree.Files["registry.json"], .. Encoding.UTF8.GetBytes(new string(' ', 131_072))];
+        tree.Open = path => new ChunkedMappingStream(tree.Files[path]);
+        var limit = useMaximumLimit ? int.MaxValue : tree.Files["registry.json"].Length;
+        var budget = new FederationReadBudget(new(maxObjectBytes: limit));
+        await using var mapping = await DirectoryMapping.OpenAsync(tree, budget);
+        var result = await mapping.ReadAsync(new(FederationOperation.Document, Version));
+        await Assert.That(await ReadHex(result.Document!)).IsEqualTo("7B2268656C6C6F223A22776F726C64227D0A");
+    }
+
+    private sealed class ChunkedMappingStream(byte[] bytes) : MemoryStream(bytes, writable: false)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, 1021)], cancellationToken);
+    }
+
+    [Test]
+    [Arguments("open", 0)]
+    [Arguments("data", 1)]
+    [Arguments("eof", 2)]
+    [Arguments("close", 2)]
+    public async Task CancelledDocumentAcquisitionDiscardsTheResultAndClosesTheStream(string phase, int reads)
+    {
+        var tree = MemoryTreeReader.Load();
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        using var cancellation = new CancellationTokenSource();
+        using var document = new CancellingMappingStream(tree.Files["documents/n1.bin"], phase, cancellation);
+        tree.Open = path =>
+        {
+            if (path != "documents/n1.bin") { return new MemoryStream(tree.Files[path], writable: false); }
+            if (phase == "open") { cancellation.Cancel(); }
+            return document;
+        };
+        var failure = await Assert.That(async () =>
+            await mapping.ReadAsync(new(FederationOperation.Document, Version), cancellation.Token))
+            .Throws<OperationCanceledException>();
+        await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
+        await Assert.That(document.Reads).IsEqualTo(reads);
+        await Assert.That(document.CanRead).IsFalse();
+    }
+
+    private sealed class CancellingMappingStream(byte[] bytes, string phase, CancellationTokenSource cancellation)
+        : MemoryStream(bytes, writable: false)
+    {
+        internal int Reads { get; private set; }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            var count = base.Read(buffer.Span);
+            if (phase == (count == 0 ? "eof" : "data")) { cancellation.Cancel(); }
+            return ValueTask.FromResult(count);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && phase == "close") { cancellation.Cancel(); }
+            base.Dispose(disposing);
+        }
+    }
+
+    [Test]
     public async Task MetadataOnlyDiffersFromEmptyBinary()
     {
         var tree = MemoryTreeReader.Load();

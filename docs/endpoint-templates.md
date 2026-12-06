@@ -18,7 +18,18 @@ Only authored validation is installed in server storage validation, not
 definitions use an opaque Core `any` authoring boundary. The existing
 `RegistryEngine` Endpoint marker dispatch invokes
 `RegistryDomainRules.ValidateEndpointMetadata`, which now delegates authored
-checks to this module. Core's ordinary URI, name, and enum rules remain unchanged.
+checks to this module. Core URI, name and enum validation remains separate from
+Endpoint materialization. W07 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Endpoint define these opaque authoring containers and leave resolved
+protocol checks to the consumer stage.
+
+Core `uritemplate` scalar validation checks the
+[RFC 6570 syntax](https://www.rfc-editor.org/rfc/rfc6570#section-2), including
+reserved operators, without expanding templates. RFC 6570 does not define an
+expansion for those operators. Endpoint option materialization accepts only
+the Level-1 expressions described below.
+
 The source correction was captured separately by the parent; this implementation
 does not patch model sources, resources, manifests, locks, or the corpus.
 
@@ -129,8 +140,13 @@ expanded again. Malformed braces in templateable locations fail explicitly.
 `cleansession=true`; Kafka `acks=1`. It returns a JSON `Undefined` element for an
 absent option without a default. It does not inject defaults into either JSON
 snapshot or invent serializer defaults not specified by the Endpoint tables.
-`Protocol` recognizes case-insensitive predefined names and the AMQP/MQTT
-shorthands. `IsDeployed` interprets metadata, not reachability.
+`Protocol` recognizes predefined names and the AMQP and MQTT shorthands with
+ASCII case-insensitive comparison. Unicode case mappings, such as U+017F to `S`,
+do not select a predefined protocol. W49 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Core define this comparison. W19 in the same issue proposes explicit
+Endpoint model branches for the AMQP and MQTT shorthands. `IsDeployed`
+interprets metadata, not reachability.
 Use `RegistryNumber` for semantic numeric access: `2e0` is an exact integer even
 though `JsonElement.GetInt32()` does not accept every legal integer spelling.
 
@@ -148,7 +164,7 @@ contract; a descriptive `-` role-table cell is not turned into a prohibition.
 | HTTP | HTTP/HTTPS network URIs, method/header tokens, duplicate header retention, field-value controls, carrier enums, and declared CloudEvents format versus HTTP Content-Type. |
 | AMQP[/1.0] | AMQP/AMQPS URIs, option enums, native strings/booleans/maps/arrays, and unsigned timeout. `node` is a string, not an invented URI-only field. Container-specific node/terminus resolution remains deferred; explicit `node` overrides the URI path without bypassing URI checks. |
 | MQTT[/5.0], MQTT/3.1.1 | MQTT/MQTTS paths must be concrete topics after one URI percent decoding. TCP/SSL/WSS forms must have **no path**, including no trailing `/`. Topic/filter exclusion, wildcard placement, Will references, shared-group dependencies, and the 65,535-byte MQTT string limit are checked. |
-| KAFKA | Nonempty `bootstrap.servers`, one host and explicit port per value, supported listener forms, required consumer group for `consumer`, forbidden group for `subscriber`, and consumer-only offset/autocommit settings. Custom listener names require an explicit security mapping. |
+| KAFKA | Nonempty `bootstrap.servers`, one scheme-free `host:port` per value, required consumer group for `consumer`, forbidden group for `subscriber`, and consumer-only offset/autocommit settings. Listener-style schemes and the alternative `uri` field are rejected. |
 | NATS | NATS/TLS/WS URIs with an explicit port; concrete subjects, legal filter tokens, subject/filter exclusion, and queue-group dependency. |
 
 URI-valued network addresses use strict lexical URI checks without rewriting
@@ -158,6 +174,13 @@ and explicit ports outside `1..65535`. Network-address parsing also requires a
 host supported by `System.Uri`; it is not a universal parser for every future URI
 address form. Relative nonempty authorization URI references remain permitted.
 These are consumer checks, not newly imposed storage rules.
+
+Kafka bootstrap values now follow the selected successor specification's client
+address format. Replace listener addresses such as `SSL://broker:9093` with
+`broker:9093` in `bootstrap.servers` and supply transport security separately.
+Authored templates are still stored without resolving their values; consumer
+materialization rejects schemes after expansion. It no longer strips a listener
+prefix or returns a `kafka_listener_security` deferral.
 
 Authorization alternatives remain configuration metadata. `type` and `mechanism`
 are not invented as universally required fields; a supplied mechanism requires

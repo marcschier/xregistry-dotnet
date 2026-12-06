@@ -1,0 +1,10 @@
+# Copyright (c) 2026 xregistry-dotnet contributors.
+# SPDX-License-Identifier: MIT
+
+# Independent OpenUSD fixture: CPython 3.12/3.13 on Linux and Windows x64.
+# Linux Arm64 uses the same release built in .github/workflows/openusd-fixture.yml.
+usd-core==26.5 \
+    --hash=sha256:6d887b010c756508d2e1f770626201f1f4ba5227c052c1135ba9c19932c4da8e \
+    --hash=sha256:b077ea37dfeb15ca6b24ca33b65c2fe9b1656138e1fda74e4eae9793a149a7d5 \
+    --hash=sha256:caa2447252aeada8c158faacd4d448f29cf1617aeccef5bb954734b93c8f3f62 \
+    --hash=sha256:dd4d3de388e6dfec91fa5ee9fa29800d43ebe86cbf7a10380ec02b15386fca67

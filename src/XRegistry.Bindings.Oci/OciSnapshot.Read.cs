@@ -93,11 +93,15 @@ public sealed partial class OciSnapshot
         var parts = OciFormat.Xid(target);
         var encoded = target[1..].Split('/');
         var owner = "/" + string.Join('/', encoded.Take(4));
-        var state = await DocumentSourceAsync(owner, cancellationToken).ConfigureAwait(false);
+        var (state, alias) = await DocumentSourceAsync(owner, cancellationToken).ConfigureAwait(false);
         var versionId = parts.Length == 6 ? parts[5] : OciJson.Text(state.Meta.Entity, "defaultversionid");
         var requestedVersion = parts.Length != 6 ? null :
             OciFormat.SameXid(owner, state.Resource.Xid) ? target : state.Resource.Xid + "/versions/" + encoded[5];
         var (_, record, manifest) = await VersionAsync(state, versionId, cancellationToken, requestedVersion).ConfigureAwait(false);
+        if (alias is not null)
+        {
+            await ValidateSelectedApiAliasVersionAsync(alias, state, record, cancellationToken).ConfigureAwait(false);
+        }
         return (record, manifest);
     }
 

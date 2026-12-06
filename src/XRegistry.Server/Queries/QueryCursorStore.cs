@@ -8,11 +8,12 @@ using System.Text.Json;
 
 namespace XRegistry.Server;
 
-internal sealed record FrozenQueryPage(byte[] Json, int Records);
+internal sealed record FrozenQueryPage(byte[] Json, int Records, ulong Offset, InlinedRegistryDocument[] InlinedDocuments,
+    NestedDescriptorMetadata[] NestedDescriptors);
 
 internal sealed class PreparedQueryCursor(
     string collection, string root, string modelRevision, byte[] caller, byte[] query,
-    FrozenQueryPage[] pages, string[] dependencies, int records, DateTimeOffset expires, long createdTimestamp,
+    FrozenQueryPage[] pages, string[] dependencies, int records, ulong limit, DateTimeOffset expires, long createdTimestamp,
     string capabilitiesRevision, bool checkCapabilities)
 {
     internal string Collection { get; } = collection;
@@ -23,18 +24,23 @@ internal sealed class PreparedQueryCursor(
     internal FrozenQueryPage[] Pages { get; } = pages;
     internal string[] Dependencies { get; } = dependencies;
     internal int Records { get; } = records;
+    internal ulong Limit { get; } = limit;
     internal DateTimeOffset Expires { get; } = expires;
     internal long CreatedTimestamp { get; } = createdTimestamp;
     internal string CapabilitiesRevision { get; } = capabilitiesRevision;
     internal bool CheckCapabilities { get; } = checkCapabilities;
     internal string[] Tokens { get; } = pages.Select(static _ => Token()).ToArray();
-    internal long ChargedBytes => Pages.Sum(static page => (long)page.Json.Length + 64) +
+    internal long ChargedBytes => Pages.Sum(static page => (long)page.Json.Length + 64 +
+         page.InlinedDocuments.Sum(static item =>
+             Encoding.UTF8.GetByteCount(item.VersionXid) * 2L + (item.Digest?.Length ?? 0) * 2L + 80) +
+         page.NestedDescriptors.Sum(static item => (item.Path.EscapedPath.Length + (long)item.Pointer.Length) * 2 + 128)) +
         Dependencies.Sum(static path => Encoding.UTF8.GetByteCount(path) * 2L + 64) +
         Tokens.Length * 256L + Encoding.UTF8.GetByteCount(Collection + Root + ModelRevision) * 2L + Caller.Length + Query.Length + 512;
 
     internal RegistryResult Result(int index, RegistryPath path, RegistryJsonLimits limits)
     {
         var links = new List<RegistryPageLink>();
+        links.Add(Link("self", index));
         if (index < Pages.Length - 1)
         {
             links.Add(Link("next", index + 1));
@@ -45,17 +51,26 @@ internal sealed class PreparedQueryCursor(
             links.Add(Link("prev", index - 1));
         }
 
-        links.Add(Link("first", 0));
-        links.Add(Link("last", Pages.Length - 1));
+        if (Pages.Length > 1)
+        {
+            links.Add(Link("first", 0));
+            links.Add(Link("last", Pages.Length - 1));
+        }
         return new(RegistryResultKind.Success, path, RegistryJson.Parse(Pages[index].Json, limits))
         {
+            InlinedDocuments = Pages[index].InlinedDocuments,
+            NestedDescriptors = Pages[index].NestedDescriptors,
             ContentType = "application/json; charset=utf-8",
             Page = new((ulong)Records, Expires, links.AsReadOnly())
         };
     }
 
     private RegistryPageLink Link(string relation, int page) => new(relation,
-        new Uri(Root + Collection + "?cursor=" + Tokens[page], UriKind.Absolute));
+        new Uri(Root + Collection + "?cursor=" + Tokens[page], UriKind.Absolute))
+    {
+        Offset = relation == "self" && Pages[page].Records != 0 ? Pages[page].Offset : null,
+        Limit = relation == "self" ? Limit : null
+    };
 
     private static string Token() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
         .TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -239,7 +254,8 @@ internal static class QueryBinding
         return SHA256.HashData(buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length)));
     }
 
-    internal static byte[] Query(IReadOnlyList<KeyValuePair<string, string?>> parameters, QueryBudget budget)
+    internal static byte[] Query(IReadOnlyList<KeyValuePair<string, string?>> parameters,
+        IReadOnlyList<IReadOnlyList<string>> filterGroups, IReadOnlyList<string> inlinePaths, QueryBudget budget)
     {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -251,6 +267,21 @@ internal static class QueryBinding
                 Write(writer, "name", parameter.Key, budget);
                 Write(writer, "value", parameter.Value, budget);
                 writer.WriteEndObject();
+            }
+            foreach (var group in filterGroups)
+            {
+                writer.WriteStartArray();
+                foreach (var expression in group)
+                {
+                    budget.Spend(expression.Length + 1L);
+                    writer.WriteStringValue(expression);
+                }
+                writer.WriteEndArray();
+            }
+            foreach (var path in inlinePaths)
+            {
+                budget.Spend(path.Length + 1L);
+                writer.WriteStringValue(path);
             }
 
             writer.WriteEndArray();

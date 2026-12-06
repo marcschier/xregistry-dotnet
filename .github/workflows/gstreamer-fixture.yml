@@ -1,0 +1,157 @@
+# Copyright (c) 2026 xregistry-dotnet contributors.
+# SPDX-License-Identifier: MIT
+
+name: build-gstreamer-fixture
+
+on:
+  workflow_call:
+    inputs:
+      rid:
+        type: string
+        required: true
+    outputs:
+      artifact-id:
+        value: ${{ jobs.windows.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: ${{ inputs.rid == 'win-arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 90
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned native MSYS2 distribution
+        shell: pwsh
+        env:
+          FIXTURE_RID: ${{ inputs.rid }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msys = Join-Path $env:RUNNER_TEMP 'msys64'
+          switch ($env:FIXTURE_RID) {
+            'win-x64' {
+              $file = 'msys2-base-x86_64-20261120.tar.xz'
+              $digest = 'bd267f65e3656706d5e3b27d4f7d6c498e8ee3a54fcc3be200b7079bfc01f74a'
+              $env:MSYSTEM = 'UCRT64'
+            }
+            'win-arm64' {
+              $file = 'msys2-arm64-20261120.exe'
+              $digest = '727a09f3c010bacaaeb4af2f3a28f90893c3e7d6a632086dffa8d4eae2cc8759'
+              $env:MSYSTEM = 'CLANGARM64'
+            }
+            default { throw 'Unsupported MSYS2 fixture RID.' }
+          }
+          $archive = Join-Path $env:RUNNER_TEMP $file
+          curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+            --max-time 180 --retry 3 "https://github.com/msys2/msys2-installer/releases/download/2026-11-20/$file" --output $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $digest) {
+            throw 'The pinned MSYS2 distribution digest does not match.'
+          }
+          if ($env:FIXTURE_RID -eq 'win-arm64') {
+            $process = Start-Process -FilePath $archive -ArgumentList @(
+              'in', '--confirm-command', '--accept-messages', '--root', ('"' + $msys.Replace('\', '/') + '"')
+            ) -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "MSYS2 installer failed: $($process.ExitCode)." }
+          } else {
+            tar.exe -xf $archive -C $env:RUNNER_TEMP
+          }
+          $env:CHERE_INVOKING = '1'
+          $bash = Join-Path $msys 'usr\bin\bash.exe'
+          # A core upgrade can require opening a new MSYS2 shell before upgrading other packages.
+          & $bash -lc 'pacman --noconfirm -Syu'
+          & $bash -lc 'pacman --noconfirm -Syu'
+          "MSYSTEM=$env:MSYSTEM", "CHERE_INVOKING=1" >> $env:GITHUB_ENV
+      - name: Build and verify the Windows GStreamer 1.24.2 fixture
+        shell: pwsh
+        env:
+          FIXTURE_RID: ${{ inputs.rid }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bash = Join-Path $env:RUNNER_TEMP 'msys64\usr\bin\bash.exe'
+          $script = Join-Path $env:RUNNER_TEMP 'build-gstreamer.sh'
+          $body = @'
+          set -euo pipefail
+          case "$FIXTURE_RID" in
+            win-x64)
+              packages=mingw-w64-ucrt-x86_64; prefix=/ucrt64
+              toolchain=("$packages-gcc") ;;
+            win-arm64)
+              packages=mingw-w64-clang-aarch64; prefix=/clangarm64
+              toolchain=("$packages-clang" "$packages-lld" "$packages-headers" "$packages-crt" "$packages-compiler-rt")
+              export CC=clang CXX=clang++ ;;
+            *) echo 'Unsupported GStreamer fixture RID.' >&2; exit 1 ;;
+          esac
+          work=$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/gst-build.XXXXXX")
+          bundle="$(cygpath -u "$RUNNER_TEMP")/gstreamer-fixture"
+          revision=2d8273151571fcab887cc81de48e87aeb61b5c06
+          source_sha=b5898b4713d891288c12b67c9a3bdf49dd5d22645bb830cd7f383c57eecaf127
+          mingw_patch=429faf6213f9eed213441887aa86b4520990d99e
+          patch_sha=072d2d5e243d486497d2ce0fc25257d614f9655a2939a9c99b1b575150a7b5ee
+          mkdir "$work/runtime" "$bundle"
+          install_packages() {
+            for attempt in 1 2 3; do
+              if pacman --noconfirm --needed -S "$@"; then return 0; fi
+              if [[ "$attempt" == 3 ]]; then return 1; fi
+              sleep "$((attempt * 5))"
+            done
+          }
+          install_packages "$packages-python-gobject" "$packages-gobject-introspection-runtime" "$packages-orc"
+          cp -a "$prefix/." "$work/runtime/"
+          install_packages bison flex patch "${toolchain[@]}" "$packages-meson" "$packages-ninja" \
+            "$packages-pkgconf" "$packages-gobject-introspection"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --retry 3 "https://codeload.github.com/GStreamer/gstreamer/tar.gz/$revision" \
+            --output "$work/source.tar.gz"
+          printf '%s  %s\n' "$source_sha" "$work/source.tar.gz" | sha256sum --check
+          mkdir "$work/source"
+          tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --retry 3 "https://github.com/GStreamer/gstreamer/commit/$mingw_patch.patch" \
+            --output "$work/mingw.patch"
+          printf '%s  %s\n' "$patch_sha" "$work/mingw.patch" | sha256sum --check
+          patch -d "$work/source" -p1 --batch --forward --fuzz=0 < "$work/mingw.patch"
+          meson setup "$(cygpath -m "$work/build")" "$(cygpath -m "$work/source")" \
+            --prefix "$(cygpath -m "$work/runtime")" --libdir lib --buildtype release --wrap-mode nodownload \
+            -Dc_std=gnu11 \
+            -Dauto_features=disabled -Dugly=disabled -Dbad=disabled -Drtsp_server=enabled \
+            -Dintrospection=enabled -Dtools=enabled -Dorc-source=system -Dbuild-tools-source=system -Dorc=enabled \
+            -Dgst-plugins-base:audiotestsrc=enabled -Dgst-plugins-good:law=enabled \
+            -Dgst-plugins-good:rtp=enabled -Dgst-plugins-good:rtpmanager=enabled -Dgst-plugins-good:udp=enabled
+          meson compile -C "$(cygpath -m "$work/build")" -j 2
+          meson install -C "$(cygpath -m "$work/build")" --no-rebuild
+          export PATH="$work/runtime/bin:$PATH"
+          export GI_TYPELIB_PATH="$(cygpath -w "$work/runtime/lib/girepository-1.0")"
+          export GST_PLUGIN_SYSTEM_PATH_1_0="$(cygpath -w "$work/runtime/lib/gstreamer-1.0")"
+          export GST_PLUGIN_SCANNER_1_0="$(cygpath -w "$work/runtime/libexec/gstreamer-1.0/gst-plugin-scanner.exe")"
+          export GST_REGISTRY_1_0="$(cygpath -w "$work/registry.bin")"
+          "$work/runtime/bin/python.exe" -B eng/check-gstreamer-peer.py "$FIXTURE_RID"
+          if [[ "$FIXTURE_RID" == win-arm64 ]]; then
+            bash eng/build-mosquitto-windows-fixture.sh "$work/mqtt" "$work/runtime" |
+              tee "$bundle/mqtt-build.log"
+          fi
+          tar -czf "$bundle/gstreamer.tar.gz" -C "$work/runtime" .
+          (
+            cd "$bundle"
+            sha256sum gstreamer.tar.gz | cut -d ' ' -f1 > SHA256
+            printf 'revision=%s\nsource-sha256=%s\narchitecture=%s\n' "$revision" "$source_sha" "$FIXTURE_RID"
+            printf 'mingw-patch=%s\npatch-sha256=%s\n' "$mingw_patch" "$patch_sha"
+            pacman -Q
+          ) > "$bundle/build-provenance.txt"
+          '@
+          [IO.File]::WriteAllText($script, $body.Replace("`r`n", "`n") + "`n")
+          & $bash -l $script
+      - name: Upload the verified Windows fixture
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gstreamer-1.24.2-${{ inputs.rid }}
+          path: ${{ runner.temp }}/gstreamer-fixture
+          if-no-files-found: error
+          retention-days: 14

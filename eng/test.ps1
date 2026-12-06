@@ -8,7 +8,9 @@ param(
     [string]$Project,
     [ValidateRange(1, 32)]
     [int]$MaxParallelTestModules = 2,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [ValidateRange(1, [int]::MaxValue)]
+    [int]$MaxParallelTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,6 +33,9 @@ try {
     if ($Project) { $arguments += @('--project', $Project) }
     else { $arguments += @('--solution', 'XRegistry.slnx') }
     if ($NoBuild) { $arguments += '--no-build' }
+    if ($PSBoundParameters.ContainsKey('MaxParallelTests')) {
+        $arguments += @('--maximum-parallel-tests', $MaxParallelTests)
+    }
     & dotnet @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Managed tests failed or did not execute required cases.' }
 }

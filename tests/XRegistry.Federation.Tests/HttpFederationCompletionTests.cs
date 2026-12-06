@@ -1,10 +1,12 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Http;
 using static XRegistry.Federation.Tests.HttpFederationReadSourceTests;
 
 namespace XRegistry.Federation.Tests;
@@ -12,12 +14,499 @@ namespace XRegistry.Federation.Tests;
 public class HttpFederationCompletionTests
 {
     [Test]
+    [Arguments(FederationRepresentation.ApiView)]
+    [Arguments(FederationRepresentation.DocumentView)]
+    public async Task HttpEntityEnvelopesHonorTheConfiguredDepth(FederationRepresentation representation)
+    {
+        const string xid = "/documents/g/assets/a";
+        const string apiSelf = "https://registry.example/mount" + xid + "$details";
+        var deep = new string('[', 70) + "1.2300e+4" + new string(']', 70);
+        var self = representation == FederationRepresentation.DocumentView ? "#" : apiSelf;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + xid + "$details", () => Json(
+                $$"""{"xid":"{{xid}}","assetid":"a","self":"{{self}}","opaque":""" + deep + "}"));
+        });
+        var mount = new Uri(new Uri(app.Urls.Single()), "/mount/");
+        using var source = await HttpFederationReadSource.OpenAsync(mount,
+            new() { AllowLoopbackHttp = true }, new() { Limits = new(maxJsonDepth: 96) });
+        var request = new FederationReadRequest(FederationOperation.Entity, xid, representation: representation);
+        var result = await source.ReadAsync(request);
+        var entity = result.Metadata.GetProperty("entity");
+        await Assert.That(entity.GetProperty("opaque").GetRawText()).IsEqualTo(deep);
+        await Assert.That(entity.GetProperty("self").GetString())
+            .IsEqualTo(representation == FederationRepresentation.DocumentView ? "#/entity" : apiSelf);
+    }
+
+    [Test]
+    [Arguments("metaurl", false, false)]
+    [Arguments("metaurl", true, false)]
+    [Arguments("metaurl", true, true)]
+    [Arguments("versionsurl", false, false)]
+    [Arguments("versionsurl", true, false)]
+    [Arguments("versionsurl", true, true)]
+    [Arguments("defaultversionurl", false, false)]
+    [Arguments("defaultversionurl", true, false)]
+    [Arguments("defaultversionurl", true, true)]
+    [Arguments("self", true, false)]
+    public async Task DocumentViewPreservesUninlinedNavigationWithoutFollowingItButRequiresPointersForIncludedTargets(
+        string property, bool included, bool wrongFragment)
+    {
+        const string xid = "/documents/g/assets/a";
+        var link = wrongFragment ? "#" : "https://not-authorized.invalid/never-follow";
+        var entity = new JsonObject { ["xid"] = xid, ["assetid"] = "a", ["self"] = "#" };
+        var meta = new JsonObject { ["xid"] = xid + "/meta", ["self"] = "#/meta", ["defaultversionid"] = "v1" };
+        if (property == "defaultversionurl")
+        {
+            meta[property] = link;
+            entity["meta"] = meta;
+        }
+        else
+        {
+            entity[property] = link;
+        }
+        if (included)
+        {
+            if (property == "metaurl") { entity["meta"] = meta; }
+            if (property is "versionsurl" or "defaultversionurl")
+            {
+                entity["versions"] = new JsonObject
+                {
+                    ["v1"] = new JsonObject
+                    {
+                        ["xid"] = xid + "/versions/v1",
+                        ["versionid"] = "v1",
+                        ["self"] = "#/versions/v1"
+                    }
+                };
+            }
+        }
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, paths);
+            app.MapGet("/mount/documents/g/assets/a$details", () => Json(entity.ToJsonString()));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var observations = source.Observations.Count;
+        var request = new FederationReadRequest(FederationOperation.Entity, xid);
+        if (included)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            var captured = result.Metadata.GetProperty("entity");
+            await Assert.That(captured.GetProperty("self").GetString()).IsEqualTo("#/entity");
+            var navigation = property == "defaultversionurl" ? captured.GetProperty("meta") : captured;
+            await Assert.That(navigation.GetProperty(property).GetString()).IsEqualTo(link);
+        }
+        await Assert.That(source.Observations.Count).IsEqualTo(observations + 1);
+    }
+
+    [Test]
+    [Arguments(true, "#/assets", false, "#/entity/assets")]
+    [Arguments(true, "#", false, null)]
+    [Arguments(true, "#/assets", true, null)]
+    [Arguments(false, "https://example.test/opaque?cursor=%41", false, "https://example.test/opaque?cursor=%41")]
+    public async Task DocumentViewCollectionPointersIdentifyOnlyTheirIncludedMaps(
+        bool inlined, string link, bool wrongMember, string? expected)
+    {
+        const string xid = "/documents/g";
+        var entity = new JsonObject { ["xid"] = xid, ["self"] = "#", ["assetsurl"] = link };
+        if (inlined)
+        {
+            entity["assets"] = new JsonObject
+            {
+                ["a"] = new JsonObject
+                {
+                    ["xid"] = wrongMember ? "/documents/g/assets/b" : "/documents/g/assets/a",
+                    ["self"] = "#/assets/a"
+                }
+            };
+        }
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + xid, () => Json(entity.ToJsonString()));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var before = source.Observations.Count;
+        var request = new FederationReadRequest(FederationOperation.Entity, xid);
+        if (expected is null)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(wrongMember
+                ? FederationErrorCode.InvalidPackage : FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("assetsurl").GetString()).IsEqualTo(expected);
+        }
+        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+    }
+
+    [Test]
+    [Arguments("""{"a":{"self":"#/assets/a"},"A":{"self":"#/assets/A"}}""", "invalid or colliding Core ID")]
+    [Arguments("""{"bad key":{"self":"#/assets/bad%20key"}}""", "invalid or colliding Core ID")]
+    [Arguments("[]", "object keyed by Core IDs")]
+    public async Task InlinedDocumentViewCollectionsRejectMalformedMemberKeys(string members, string error)
+    {
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents/g", () =>
+                Json($$"""{"xid":"/documents/g","self":"#","assetsurl":"#/assets","assets":{{members}}}"""));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var failure = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity, "/documents/g")));
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Message).Contains(error);
+    }
+
+    [Test]
+    [Arguments("{}", "0", null)]
+    [Arguments("""{"a":{"self":"#/assets/a"}}""", "1", null)]
+    [Arguments("""{"a":{"self":"#/assets/a"}}""", "2", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("{}", "\"0\"", FederationErrorCode.InvalidPackage)]
+    [Arguments("{}", "-1", FederationErrorCode.InvalidPackage)]
+    public async Task SuppliedInlinedCollectionCountMustMatchItsMap(
+        string members, string count, FederationErrorCode? error)
+    {
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents/g", () =>
+                Json($$"""{"xid":"/documents/g","self":"#","assetscount":{{count}},"assets":{{members}}}"""));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Entity, "/documents/g");
+        if (error is { } expected)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(expected);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("assetscount").GetRawText()).IsEqualTo(count);
+        }
+    }
+
+    [Test]
+    [Arguments("/documents/g", "/documents/g", "documentid", "\"other\"", FederationRepresentation.DocumentView)]
+    [Arguments("/documents/g/assets/a", "/documents/g/assets/a$details", "assetid", "\"other\"", FederationRepresentation.DocumentView)]
+    [Arguments("/documents/g/assets/a/meta", "/documents/g/assets/a/meta", "assetid", "42", FederationRepresentation.DocumentView)]
+    [Arguments("/documents/g/assets/a/versions/v1", "/documents/g/assets/a/versions/v1$details", "versionid", "\"V1\"", FederationRepresentation.DocumentView)]
+    [Arguments("/documents/g/assets/a", "/documents/g/assets/a$details", "assetid", "\"other\"", FederationRepresentation.ApiView)]
+    [Arguments("/documents/g/assets/a/versions/v1", "/documents/g/assets/a/versions/v1$details", "versionid", "\"V1\"", FederationRepresentation.ApiView)]
+    public async Task SuppliedMetadataIdentifiersMustMatchTheTypedPosition(
+        string xid, string path, string member, string id, FederationRepresentation representation)
+    {
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + path, () => Json($$"""{"xid":"{{xid}}","self":"#","{{member}}":{{id}}}"""));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var failure = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity, xid, representation: representation)));
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Message).Contains(member + " must match");
+    }
+
+    [Test]
+    [Arguments("""{"doc":true}""", false)]
+    [Arguments("""["doc",false]""", true)]
+    public async Task MalformedEnabledFlagsDoNotAuthorizeDocumentView(string flags, bool inlined)
+    {
+        var caps = $$"""{"flags":{{flags}}}""";
+        await using var app = await StartAsync(app =>
+        {
+            if (!inlined)
+            {
+                Bootstrap(app, [], capabilities: caps);
+                return;
+            }
+            var model = RegistryModel.Compile(RegistryJson.Parse(ModelSource)).EffectiveModel.RootElement.GetRawText();
+            app.MapGet("/mount/", () => Json($$$"""
+                {"xid":"/","specversion":"1.0-rc4","model":{{{model}}},"capabilities":{{{caps}}}}
+                """));
+        });
+        var failure = await Assert.That(async () =>
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+                new() { AllowLoopbackHttp = true });
+        }).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Message).Contains("array of strings");
+    }
+
+    [Test]
+    [Arguments("checked", null)]
+    [Arguments("unadvertised", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("wrong-self", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("wrong-count", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("wrong-registry", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("omitted-collection", FederationErrorCode.InconsistentSnapshot)]
+    public async Task AdvertisedRegistryExportChecksLocalPointersWithoutClaimingASnapshot(
+        string scenario, FederationErrorCode? error)
+    {
+        var exportRequests = 0;
+        var otherRequests = 0;
+        var effective = RegistryModel.Compile(RegistryJson.Parse(ModelSource)).EffectiveModel.RootElement.GetRawText();
+        await using var app = await StartAsync(app =>
+        {
+            var available = scenario == "unadvertised" ? "{}" : """{"export":{}}""";
+            app.MapGet("/mount/", () => Json($$$"""
+                {"registryid":"test","xid":"/","specversion":"1.0-rc4","model":{{{effective}}},"capabilities":{"available":{{{available}}}}}
+                """));
+            app.MapGet("/mount/export", () =>
+            {
+                exportRequests++;
+                var registry = scenario == "wrong-registry" ? "other" : "test";
+                var self = scenario == "wrong-self" ? "#/documents/elsewhere" : "#/documents/g";
+                var count = scenario == "wrong-count" ? 2 : 1;
+                var assetsUrl = scenario == "omitted-collection" ? "#/documents/g/assets" : "/mount/documents/g/assets";
+                return Json($$$"""
+                    {"registryid":"{{{registry}}}","specversion":"1.0-rc4","xid":"/","self":"#",
+                     "documentscount":{{{count}}},"documentsurl":"#/documents",
+                     "documents":{"g":{"xid":"/documents/g","self":"{{{self}}}","documentid":"g","assetsurl":"{{{assetsUrl}}}"}} }
+                    """);
+            });
+            app.MapGet("/mount/documents/g/assets", () =>
+            {
+                otherRequests++;
+                return Results.NotFound();
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        if (error is null)
+        {
+            var result = await source.ReadExportAsync();
+            var root = result.Metadata.GetProperty("entity");
+            await Assert.That(root.GetProperty("self").GetString()).IsEqualTo("#/entity");
+            await Assert.That(root.GetProperty("documentsurl").GetString()).IsEqualTo("#/entity/documents");
+            var group = root.GetProperty("documents").GetProperty("g");
+            await Assert.That(group.GetProperty("self").GetString()).IsEqualTo("#/entity/documents/g");
+            await Assert.That(group.GetProperty("assetsurl").GetString()).IsEqualTo("/mount/documents/g/assets");
+            await Assert.That(source.Context.IsImmutable).IsFalse();
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await source.ReadExportAsync()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(error.Value);
+        }
+        await Assert.That(exportRequests).IsEqualTo(scenario == "unadvertised" ? 0 : 1);
+        await Assert.That(otherRequests).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false, "metaurl", "#/meta")]
+    [Arguments(false, "defaultversionurl", "#/versions/v1")]
+    [Arguments(true, "defaultversionurl", "#")]
+    public async Task DocumentViewRejectsLocalNavigationToAnOmittedMetaOrDefault(
+        bool standaloneMeta, string member, string target)
+    {
+        const string xid = "/documents/g/assets/a";
+        var path = standaloneMeta ? xid + "/meta" : xid;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + (standaloneMeta ? path : path + "$details"), () =>
+            {
+                var root = new JsonObject { ["xid"] = path, ["self"] = "#" };
+                if (!standaloneMeta && member == "defaultversionurl")
+                {
+                    root["meta"] = new JsonObject { ["self"] = "#/meta", ["defaultversionid"] = "v1", [member] = target };
+                }
+                else { root[member] = target; }
+                return Json(root.ToJsonString());
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var failure = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity, path)));
+        await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(failure.Message).Contains(member);
+        await Assert.That(failure.Message).Contains("target omitted");
+    }
+
+    [Test]
+    [Arguments("""{"modelsource":{},"MODELSOURCE":{"mutable":false}}""", true)]
+    [Arguments("""{"export":{},"EXPORT":{"mutable":false}}""", false)]
+    [Arguments("""{"modelsource":true}""", false)]
+    [Arguments("""{"modelsource":{"mutable":"false"}}""", true)]
+    [Arguments("""["modelsource"]""", false)]
+    public async Task MalformedAvailableCapabilitiesCannotAuthorizeOptionalReads(string available, bool inlined)
+    {
+        var caps = $$"""{"available":{{available}}}""";
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            if (!inlined)
+            {
+                Bootstrap(app, requests, capabilities: caps);
+                return;
+            }
+            var model = RegistryModel.Compile(RegistryJson.Parse(ModelSource)).EffectiveModel.RootElement.GetRawText();
+            app.MapGet("/mount/", () => Json($$$"""
+                {"xid":"/","specversion":"1.0-rc4","model":{{{model}}},"capabilities":{{{caps}}}}
+                """));
+            app.MapGet("/mount/modelsource", () =>
+            {
+                requests.Add("/mount/modelsource");
+                return Json(ModelSource);
+            });
+        });
+        var failure = await Assert.That(async () =>
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+                new() { AllowLoopbackHttp = true });
+        }).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Message).Contains("capability available");
+        await Assert.That(requests.Contains("/mount/modelsource")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("disabled", FederationErrorCode.PolicyDenied)]
+    [Arguments("follow", null)]
+    [Arguments("loop", FederationErrorCode.LimitExceeded)]
+    [Arguments("hop-limit", FederationErrorCode.LimitExceeded)]
+    [Arguments("outside", FederationErrorCode.PolicyDenied)]
+    [Arguments("caller-denied", FederationErrorCode.PolicyDenied)]
+    [Arguments("wrong-xid", FederationErrorCode.InvalidPackage)]
+    public async Task MetadataRedirectsRequireOptInAndStayWithinTheSelectedRegistry(
+        string scenario, FederationErrorCode? error)
+    {
+        const string xid = "/documents/g/assets/a";
+        const string original = "/mount" + xid + "$details";
+        const string target = "/mount/documents/g/representation";
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet(original, (HttpContext context) =>
+            {
+                requests.Add(context.Request.Path + context.Request.QueryString);
+                context.Response.Headers.Location = scenario switch
+                {
+                    "loop" => "?doc",
+                    "outside" => "/elsewhere/representation",
+                    _ => "../representation?cursor=%41"
+                };
+                return Results.StatusCode(307);
+            });
+            app.MapGet(target, (HttpContext context) =>
+            {
+                requests.Add(context.Request.Path + context.Request.QueryString);
+                if (scenario == "hop-limit")
+                {
+                    context.Response.Headers.Location = "/mount/third";
+                    return Results.StatusCode(308);
+                }
+                return scenario == "wrong-xid"
+                    ? Json("""{"xid":"/documents/g/assets/b","self":"#"}""")
+                    : Json("""{"xid":"/documents/g/assets/a","self":"#"}""");
+            });
+        });
+        var credentials = 0;
+        var admissions = new List<(string Source, string Target)>();
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (_, _) =>
+                {
+                    credentials++;
+                    return ValueTask.FromResult<System.Net.Http.Headers.AuthenticationHeaderValue?>(null);
+                }
+            },
+            new()
+            {
+                FollowSameRegistryRedirects = scenario != "disabled",
+                CanFollowRegistryLink = (from, to) =>
+                {
+                    admissions.Add((from.PathAndQuery, to.PathAndQuery));
+                    return scenario != "caller-denied";
+                },
+                Limits = new FederationReadLimits(maxHops: 1)
+            });
+        var before = credentials;
+        var request = new FederationReadRequest(FederationOperation.Entity, xid);
+        if (error is { } expected)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(expected);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(xid);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo("#/entity");
+        }
+        var followed = scenario is "follow" or "wrong-xid" or "hop-limit";
+        await Assert.That(string.Join('|', requests)).IsEqualTo(
+            followed ? original + "?doc|" + target + "?cursor=%41" : original + "?doc");
+        await Assert.That(credentials - before).IsEqualTo(followed ? 2 : 1);
+        if (scenario == "caller-denied")
+        {
+            await Assert.That(admissions.Single()).IsEqualTo((original + "?doc", target + "?cursor=%41"));
+        }
+    }
+
+    [Test]
+    [Arguments(true, true, true)]
+    [Arguments(true, false, true)]
+    [Arguments(false, true, true)]
+    [Arguments(false, false, true)]
+    [Arguments(true, true, false)]
+    [Arguments(false, true, false)]
+    public async Task ApiViewSelfSuffixFollowsTheResourceModel(bool hasDocument, bool correct, bool sameEntity)
+    {
+        var xid = hasDocument ? "/documents/g/assets/a/versions/v1" : "/categories/g/registries/a";
+        var path = "/mount" + xid + (hasDocument ? "$details" : "");
+        var linkXid = sameEntity ? xid : hasDocument ? "/documents/g/assets/a/versions/V1" : "/categories/g/registries/A";
+        var self = "https://registry.example/public" + linkXid + (hasDocument == correct ? "$details" : "");
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet(path, () => Json($$"""{"xid":"{{xid}}","self":"{{self}}"}"""));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var before = source.Observations.Count;
+        var request = new FederationReadRequest(FederationOperation.Entity, xid, representation: FederationRepresentation.ApiView);
+        if (correct && sameEntity)
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo(self);
+        }
+        else
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+    }
+
+    [Test]
     public async Task EnabledFlagNamesRetainCoreCaseInsensitiveSemantics()
     {
         var paths = new List<string>();
         await using var app = await StartAsync(app =>
         {
-            Bootstrap(app, paths, capabilities: """{"available":{"modelsource":{}},"flags":["DOC"]}""");
+            Bootstrap(app, paths, capabilities: """{"available":{"modelsource":{}},"flags":["DOC","future-extension"]}""");
             app.MapGet("/mount/documents/g/assets/a$details", () => Json("""
                 {"xid":"/documents/g/assets/a","assetid":"a","self":"#"}
                 """));
@@ -29,45 +518,694 @@ public class HttpFederationCompletionTests
     }
 
     [Test]
-    public async Task CaseCollidingCollectionMembersAreNotACompleteCoreCollection()
+    [Arguments(false, FederationErrorCode.InvalidPackage)]
+    [Arguments(true, FederationErrorCode.InconsistentSnapshot)]
+    public async Task CaseCollidingCollectionMembersAreNotACompleteCoreCollection(
+        bool splitPages, FederationErrorCode expected)
     {
         var paths = new List<string>();
         await using var app = await StartAsync(app =>
         {
             Bootstrap(app, paths);
-            app.MapGet("/mount/documents/g/assets", () => Json("""
-                {"a":{"xid":"/documents/g/assets/a","assetid":"a"},
-                 "A":{"xid":"/documents/g/assets/A","assetid":"A"}}
-                """));
+            app.MapGet("/mount/documents/g/assets", (HttpContext context) =>
+            {
+                if (!splitPages)
+                {
+                    return Json("""
+                        {"a":{"xid":"/documents/g/assets/a","assetid":"a"},
+                         "A":{"xid":"/documents/g/assets/A","assetid":"A"}}
+                        """);
+                }
+                if (context.Request.Query["page"] == "two")
+                {
+                    return Json("""{"A":{"xid":"/documents/g/assets/A","assetid":"A"}}""");
+                }
+                context.Response.Headers.Link = "<?page=two>;rel=next;count=2";
+                return Json("""{"a":{"xid":"/documents/g/assets/a","assetid":"a"}}""");
+            });
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
             new() { AllowLoopbackHttp = true });
         var error = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Collection,
             "/documents/g/assets", representation: FederationRepresentation.ApiView)));
-        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(error.Code).IsEqualTo(expected);
     }
 
     [Test]
-    public async Task DocumentViewLabelSelectionUsesTheExplicitDefaultVersionMetadata()
+    [Arguments("stage", "", "/documents/empty")]
+    [Arguments("stage", "null", "/documents/literal")]
+    [Arguments("stage", "CAF\u00c9", "/documents/composed")]
+    [Arguments("stage", "CAFE\u0301", "/documents/decomposed")]
+    [Arguments("release.channel", "STABLE", "/documents/dotted")]
+    [Arguments("release", "stable", null)]
+    public async Task HttpCollectionSelectionKeepsLabelKeysAndValuesLiteral(
+        string key, string value, string? expected)
+    {
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, [], capabilities: """{"flags":null}""");
+            app.MapGet("/mount/documents", () => Json("""
+                {
+                  "absent":{"xid":"/documents/absent"},
+                  "empty":{"xid":"/documents/empty","labels":{"stage":""}},
+                  "literal":{"xid":"/documents/literal","labels":{"stage":"null"}},
+                  "composed":{"xid":"/documents/composed","labels":{"stage":"caf\u00e9"}},
+                  "decomposed":{"xid":"/documents/decomposed","labels":{"stage":"cafe\u0301"}},
+                  "dotted":{"xid":"/documents/dotted","labels":{"release.channel":"stable"}}
+                }
+                """));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var before = source.Observations.Count;
+        var request = new FederationReadRequest(FederationOperation.Collection, "/documents", new(key, value),
+            FederationRepresentation.ApiView);
+        if (expected is null)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.NotFound);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(expected);
+        }
+        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+        await Assert.That(source.Observations[^1].RequestUri.PathAndQuery).IsEqualTo("/mount/documents");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DocumentViewSelectionValidatesNonmatchingMembers(bool corrupt)
+    {
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            var otherSelf = corrupt ? "#/a" : "#/b";
+            app.MapGet("/mount/documents", () => Json($$$"""
+                {
+                  "a":{"xid":"/documents/a","self":"#/a","labels":{"stage":"prod"}},
+                  "b":{"xid":"/documents/b","self":"{{{otherSelf}}}","labels":{"stage":"test"}}
+                }
+                """));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Collection, "/documents", new("stage", "prod"));
+        if (corrupt)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo("/documents/a");
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo("#/entity");
+        }
+    }
+
+    [Test]
+    [Arguments("true", "false", null)]
+    [Arguments("false", "false", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("true", "true", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("\"true\"", "false", FederationErrorCode.InvalidPackage)]
+    public async Task DocumentViewLabelSelectionUsesTheExplicitDefaultVersionMetadata(
+        string selectedMarker, string otherMarker, FederationErrorCode? error)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, paths);
+            app.MapGet("/mount/documents/g/assets", () => Json($$$$$"""
+                {"a":{"xid":"/documents/g/assets/a","assetid":"a","self":"#/a",
+                  "meta":{"xid":"/documents/g/assets/a/meta","assetid":"a","self":"#/a/meta","defaultversionid":"v1"},
+                  "versions":{
+                    "v1":{"xid":"/documents/g/assets/a/versions/v1","versionid":"v1","self":"#/a/versions/v1",
+                          "isdefault":{{{{{selectedMarker}}}}},"labels":{"stage":"production"}},
+                    "v2":{"xid":"/documents/g/assets/a/versions/v2","versionid":"v2","self":"#/a/versions/v2",
+                          "isdefault":{{{{{otherMarker}}}}},"labels":{"stage":"development"}}
+                  }}}
+                """));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Collection, "/documents/g/assets", new("stage", "PRODUCTION"));
+        if (error is { } expected)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(expected);
+            return;
+        }
+        var result = await source.ReadAsync(request);
+        await Assert.That(result.SelectedXid).IsEqualTo("/documents/g/assets/a");
+        await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo("#/entity");
+        await Assert.That(result.Metadata.GetProperty("entity").GetProperty("versions").GetProperty("v1").GetProperty("labels")
+            .GetProperty("stage").GetString()).IsEqualTo("production");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DocumentViewAliasSelectionRejectsRetargetingDuringLabelProjection(bool retargeted)
+    {
+        const string xid = "/documents/g/assets/alias";
+        const string original = "/documents/g/assets/original";
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents/g/assets", (HttpContext context) =>
+            {
+                requests.Add(context.Request.Path + context.Request.QueryString);
+                return Json($$$"""
+                    {"alias":{"xid":"{{{xid}}}","self":"#/alias","meta":{"xid":"{{{xid}}}/meta","self":"#/alias/meta",
+                      "xref":"{{{original}}}"
+                    }}
+                    }
+                    """);
+            });
+            app.MapGet("/mount" + xid + "$details", (HttpContext context) =>
+            {
+                requests.Add(context.Request.Path);
+                return Json($$$"""{"xid":"{{{xid}}}","versionid":"v1","labels":{"stage":"prod"}}""");
+            });
+            app.MapGet("/mount" + xid + "/meta", (HttpContext context) =>
+            {
+                requests.Add(context.Request.Path);
+                var target = retargeted ? "/documents/g/assets/new" : original;
+                return Json($$"""{"xid":"{{xid}}/meta","xref":"{{target}}"}""");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Collection, "/documents/g/assets", new("stage", "prod"));
+        if (retargeted)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(xid);
+            var entity = result.Metadata.GetProperty("entity");
+            await Assert.That(entity.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo(original);
+            await Assert.That(entity.TryGetProperty("versions", out _)).IsFalse();
+        }
+        await Assert.That(string.Join('|', requests)).IsEqualTo(
+            "/mount/documents/g/assets?doc|/mount" + xid + "$details|/mount" + xid + "/meta");
+    }
+
+    [Test]
+    [Arguments(404, "not_found", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(503, "busy", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(403, "access_denied", FederationErrorCode.PolicyDenied)]
+    public async Task DocumentViewSelectionDoesNotTreatFailedMemberMetadataAsAbsence(
+        int status, string type, FederationErrorCode expected)
     {
         var paths = new List<string>();
         await using var app = await StartAsync(app =>
         {
             Bootstrap(app, paths);
             app.MapGet("/mount/documents/g/assets", () => Json("""
-                {"a":{"xid":"/documents/g/assets/a","assetid":"a","self":"#/a",
-                  "meta":{"xid":"/documents/g/assets/a/meta","assetid":"a","self":"#/a/meta","defaultversionid":"v1"},
-                  "versions":{"v1":{"xid":"/documents/g/assets/a/versions/v1","versionid":"v1","self":"#/a/versions/v1","labels":{"stage":"production"}},
-                              "v2":{"xid":"/documents/g/assets/a/versions/v2","versionid":"v2","self":"#/a/versions/v2","labels":{"stage":"development"}}}}}
+                {"a":{"xid":"/documents/g/assets/a","assetid":"a","self":"#/a"}}
                 """));
+            app.MapGet("/mount/documents/g/assets/a$details", () => Results.Text(
+                $$"""{"type":"#{{type}}","detail":"member metadata unavailable"}""",
+                "application/problem+json", statusCode: status));
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
             new() { AllowLoopbackHttp = true });
-        var result = await source.ReadAsync(new(FederationOperation.Collection, "/documents/g/assets", new("stage", "PRODUCTION")));
-        await Assert.That(result.SelectedXid).IsEqualTo("/documents/g/assets/a");
-        await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo("#/entity");
-        await Assert.That(result.Metadata.GetProperty("entity").GetProperty("versions").GetProperty("v1").GetProperty("labels")
-            .GetProperty("stage").GetString()).IsEqualTo("production");
+        var error = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Collection,
+            "/documents/g/assets", new("stage", "production"))));
+        await Assert.That(error.Code).IsEqualTo(expected);
+        await Assert.That(error.HttpStatusCode).IsEqualTo(status);
+        await Assert.That(error.HttpProblemDetails.GetProperty("type").GetString()).IsEqualTo("#" + type);
+        await Assert.That(source.Observations.Count(entry => entry.SelectedXid == "/documents/g/assets/a")).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ExplicitVersionReadDoesNotAcceptADifferentCaseVersion(bool document)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        var responses = 0;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + xid, (HttpContext context) =>
+            {
+                responses++;
+                context.Response.Headers["xRegistry-versionid"] = "V1";
+                return Results.Bytes([1], "application/octet-stream");
+            });
+            app.MapGet("/mount" + xid + "$details", () =>
+            {
+                responses++;
+                return Json("""{"xid":"/documents/g/assets/a/versions/V1","versionid":"V1"}""");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var failure = await FailureAsync(() => source.ReadAsync(new(
+            document ? FederationOperation.Document : FederationOperation.Entity, xid,
+            representation: FederationRepresentation.ApiView)));
+        await Assert.That(failure.Code).IsEqualTo(
+            document ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.InvalidPackage);
+        if (document) { await Assert.That(failure.HttpStatusCode).IsEqualTo(200); }
+        await Assert.That(responses).IsEqualTo(1);
+        await Assert.That(source.Observations[^1].RequestUri.AbsolutePath)
+            .IsEqualTo("/mount" + xid + (document ? "" : "$details"));
+    }
+
+    [Test]
+    [Arguments("/documents/g/assets/a/versions/v%3A1", "a", true, null)]
+    [Arguments("/documents/g/assets/b/versions/v%3A1", "a", true, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("/documents/g/assets/a/versions/v%3A1", "A", true, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("https://example.test/versions/v1", "a", true, FederationErrorCode.InvalidPackage)]
+    [Arguments("/documents/g/assets/b/versions/v%3A1", "a", false, FederationErrorCode.InconsistentSnapshot)]
+    public async Task RawDocumentIdentityChecksAllSuppliedCoreIdentityHeaders(
+        string reportedXid, string reportedResourceId, bool raw, FederationErrorCode? error)
+    {
+        const string xid = "/documents/g/assets/a/versions/v%3A1";
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents/g/assets/a/versions/v:1", (HttpContext context) =>
+            {
+                context.Response.Headers["xRegistry-xid"] = RegistryHeaderEncoding.Encode(reportedXid);
+                context.Response.Headers["xRegistry-assetid"] = reportedResourceId;
+                context.Response.Headers["xRegistry-versionid"] = "v%3A1";
+                if (raw) { return Results.Bytes([1], "application/octet-stream"); }
+                context.Response.Headers.Location = "https://example.test/document";
+                return Results.StatusCode(303);
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var before = source.Observations.Count;
+        var request = new FederationReadRequest(FederationOperation.Document, xid);
+        if (error is { } expected)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(expected);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(raw ? 200 : 303);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(xid);
+            await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("01");
+        }
+        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+    }
+
+    [Test]
+    [Arguments(200, "\"pinned\"", true)]
+    [Arguments(200, null, false)]
+    [Arguments(200, "\"changed\"", false)]
+    [Arguments(200, "W/\"pinned\"", false)]
+    [Arguments(200, "repeated", false)]
+    [Arguments(206, "\"pinned\"", false)]
+    [Arguments(303, "\"pinned\"", false)]
+    [Arguments(304, "\"pinned\"", false)]
+    [Arguments(307, "\"pinned\"", false)]
+    [Arguments(412, "\"pinned\"", false)]
+    [Arguments(412, "uncodable-problem", false)]
+    public async Task ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes(
+        int status, string? replyEtag, bool succeeds)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        const string route = "/mount" + xid;
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet(route, (HttpContext http) =>
+            {
+                requests.Add(http.Request.Path + "|" + http.Request.Headers.IfMatch);
+                if (replyEtag == "uncodable-problem")
+                {
+                    http.Response.Headers.ContentEncoding = "unsupported";
+                    return Results.Text("""{"type":"#precondition_failed"}""", "application/problem+json", statusCode: status);
+                }
+                if (replyEtag == "repeated")
+                {
+                    http.Response.Headers.Append("ETag", "\"pinned\"");
+                    http.Response.Headers.Append("ETag", "\"pinned\"");
+                }
+                else if (replyEtag is not null) { http.Response.Headers.ETag = replyEtag; }
+                if (status is 303 or 307) { http.Response.Headers.Location = route[..^1] + "2"; }
+                return status == 200 ? Results.Bytes([0, 255], "application/octet-stream") : Results.StatusCode(status);
+            });
+            app.MapGet(route[..^1] + "2", (HttpContext http) =>
+            {
+                requests.Add(http.Request.Path);
+                return Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true },
+            new() { FollowSameRegistryRedirects = true });
+        var before = source.Observations.Count;
+        await Assert.That(async () => await source.ReadDocumentIfMatchAsync("/documents/g/assets/a", "\"pinned\""))
+            .Throws<ArgumentException>();
+        await Assert.That(async () => await source.ReadDocumentIfMatchAsync(xid, "W/\"pinned\""))
+            .Throws<ArgumentException>();
+        await Assert.That(source.Observations.Count).IsEqualTo(before);
+        ValueTask<FederationReadResult> Read() => source.ReadDocumentIfMatchAsync(xid, "\"pinned\"");
+        if (succeeds)
+        {
+            var result = await Read();
+            await Assert.That(result.SelectedXid).IsEqualTo(xid);
+            await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Read()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(status);
+        }
+        await Assert.That(requests.Single()).IsEqualTo(route + "|\"pinned\"");
+        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+    }
+
+    [Test]
+    [Arguments(null, null)]
+    [Arguments("inline; filename=a", null)]
+    [Arguments("attachment; filename=\"\\a\"", null)]
+    [Arguments("attachment; FILENAME=\"a\"", null)]
+    [Arguments("attachment; filename=v1", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("attachment; filename=A", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("attachment; filename=\"path/a\"", FederationErrorCode.InvalidPackage)]
+    [Arguments("attachment; filename=a; FILENAME=a", FederationErrorCode.InvalidPackage)]
+    [Arguments("attachment; filename*=UTF-8''a", FederationErrorCode.InvalidPackage)]
+    public async Task RawVersionContentDispositionUsesTheCoreResourceId(string? disposition, FederationErrorCode? error)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + xid, (HttpContext http) =>
+            {
+                if (disposition is not null) { http.Response.Headers.ContentDisposition = disposition; }
+                return Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        ValueTask<FederationReadResult> Read() => source.ReadAsync(new(FederationOperation.Document, xid));
+        if (error is null)
+        {
+            await Assert.That(await DirectoryMappingTests.ReadHex((await Read()).Document!)).IsEqualTo("00FF");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Read()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(error.Value);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+            await Assert.That(failure.Message).Contains("Content-Disposition");
+        }
+    }
+
+    [Test]
+    [Arguments(null, true)]
+    [Arguments("application/example+json; profile=\"sensor\"", true)]
+    [Arguments("application/*", false)]
+    [Arguments("not a media type", false)]
+    [Arguments("application/json; charset=utf-8; CHARSET=ascii", false)]
+    public async Task RawDocumentPreservesOnlyValidSuppliedContentType(string? type, bool valid)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + xid, async (HttpContext context) =>
+            {
+                if (type is not null) { context.Response.Headers.ContentType = type; }
+                await context.Response.Body.WriteAsync(new byte[] { 0, 255 }, context.RequestAborted);
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Document, xid);
+        if (!valid)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+            return;
+        }
+        var result = await source.ReadAsync(request);
+        await Assert.That(result.Document!.ContentType).IsEqualTo(type);
+        await Assert.That(await DirectoryMappingTests.ReadHex(result.Document)).IsEqualTo("00FF");
+    }
+
+    [Test]
+    [Arguments(null, true)]
+    [Arguments("https://external.example.test/document", false)]
+    [Arguments("../external-document", false)]
+    public async Task RawExactVersionCannotReturnInlineBytesWithAnExternalDocumentUrl(string? documentUrl, bool accepted)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, requests);
+            app.MapGet("/mount" + xid, (HttpContext http) =>
+            {
+                requests.Add(http.Request.Path);
+                if (documentUrl is not null) { http.Response.Headers["xRegistry-asseturl"] = documentUrl; }
+                return Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        var count = requests.Count;
+        ValueTask<FederationReadResult> Read() => source.ReadAsync(new(FederationOperation.Document, xid));
+        if (accepted)
+        {
+            await Assert.That(await DirectoryMappingTests.ReadHex((await Read()).Document!)).IsEqualTo("00FF");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Read()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+            await Assert.That(failure.Message).Contains("local bytes and an external Document URL");
+        }
+        await Assert.That(requests.Count).IsEqualTo(count + 1);
+    }
+
+    [Test]
+    [Arguments("raw", null)]
+    [Arguments("details", null)]
+    [Arguments("relative", FederationErrorCode.InvalidPackage)]
+    [Arguments("query", FederationErrorCode.InvalidPackage)]
+    [Arguments("other", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("redirect-other", FederationErrorCode.InconsistentSnapshot)]
+    public async Task RawVersionSelfHeaderMustIdentifyTheSelectedVersion(string scenario, FederationErrorCode? error)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        const string route = "/mount" + xid;
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, requests);
+            app.MapGet(route, (HttpContext http) =>
+            {
+                requests.Add(http.Request.Path);
+                var exact = $"{http.Request.Scheme}://{http.Request.Host}{route}";
+                http.Response.Headers["xRegistry-self"] = scenario switch
+                {
+                    "relative" => route,
+                    "query" => exact + "?doc",
+                    "details" => exact + "$details",
+                    "other" or "redirect-other" => exact[..^1] + "2",
+                    _ => exact
+                };
+                return scenario == "redirect-other" ? Results.StatusCode(303) :
+                    Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        var count = requests.Count;
+        ValueTask<FederationReadResult> Read() => source.ReadAsync(new(FederationOperation.Document, xid));
+        if (error is null)
+        {
+            var result = await Read();
+            await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Read()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(error.Value);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(scenario == "redirect-other" ? 303 : 200);
+            await Assert.That(failure.Message).Contains("xRegistry-self");
+        }
+        await Assert.That(requests.Count).IsEqualTo(count + 1);
+    }
+
+    [Test]
+    [Arguments(null, false, null)]
+    [Arguments("v1", false, null)]
+    [Arguments("/mount/documents/g/assets/a/versions/v%31", false, null)]
+    [Arguments("V1", false, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("v2", false, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("v1$details", false, FederationErrorCode.InvalidPackage)]
+    [Arguments("v1?doc", false, FederationErrorCode.InvalidPackage)]
+    [Arguments("v1", true, FederationErrorCode.InvalidPackage)]
+    public async Task RawExactVersionContentLocationMustIdentifyTheSameRepresentation(
+        string? location, bool repeat, FederationErrorCode? error)
+    {
+        const string xid = "/documents/g/assets/a/versions/v1";
+        var requests = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, requests);
+            app.MapGet("/mount" + xid, (HttpContext http) =>
+            {
+                requests.Add(http.Request.Path);
+                if (location is not null) { http.Response.Headers.Append("Content-Location", location); }
+                if (repeat) { http.Response.Headers.Append("Content-Location", location); }
+                return Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
+        var count = requests.Count;
+        ValueTask<FederationReadResult> Read() => source.ReadAsync(new(FederationOperation.Document, xid));
+        if (error is null)
+        {
+            var result = await Read();
+            await Assert.That(result.SelectedXid).IsEqualTo(xid);
+            await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Read()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(error.Value);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+        }
+        await Assert.That(requests.Count).IsEqualTo(count + 1);
+    }
+
+    [Test]
+    [Arguments("a/versions/v%3A1$details", null)]
+    [Arguments("/mount/documents/g/assets/a/versions/v:1", null)]
+    [Arguments("a/versions/V%3A1$details", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments("/outside/documents/g/assets/a/versions/v:1", FederationErrorCode.InvalidPackage)]
+    public async Task DefaultResourceContentLocationIsCheckedWithoutFollowingIt(string location, FederationErrorCode? error)
+    {
+        const string xid = "/documents/g/assets/a";
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + xid + "$details", (HttpContext context) =>
+            {
+                context.Response.Headers.ContentLocation = location;
+                return Json("""{"xid":"/documents/g/assets/a","versionid":"v:1"}""");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var before = source.Observations.Count;
+        var request = new FederationReadRequest(FederationOperation.Entity, xid, representation: FederationRepresentation.ApiView);
+        if (error is { } expected)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(expected);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("versionid").GetString()).IsEqualTo("v:1");
+        }
+        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+    }
+
+    [Test]
+    [Arguments(false, "false", null)]
+    [Arguments(true, "true", null)]
+    [Arguments(true, "false", FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(true, "FALSE", FederationErrorCode.InvalidPackage)]
+    public async Task RawDocumentDefaultMarkerCannotContradictTheSelection(
+        bool defaultRead, string marker, FederationErrorCode? error)
+    {
+        const string resource = "/documents/g/assets/a";
+        const string version = resource + "/versions/v1";
+        var metadataReads = 0;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + resource + "/meta", () =>
+            {
+                metadataReads++;
+                return Json("""{"xid":"/documents/g/assets/a/meta","defaultversionid":"v1"}""");
+            });
+            app.MapGet("/mount" + version, (HttpContext context) =>
+            {
+                context.Response.Headers["xRegistry-isdefault"] = marker;
+                return Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Document, defaultRead ? resource : version);
+        if (error is { } expected)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(expected);
+            await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(version);
+            await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
+        }
+        await Assert.That(metadataReads).IsEqualTo(defaultRead ? error is null ? 2 : 1 : 0);
+    }
+
+    [Test]
+    [Arguments("v:1", true)]
+    [Arguments("v%3A1", false)]
+    public async Task DefaultDocumentSelectionEncodesCoreIdOnlyWhenBuildingTheVersionUrl(string defaultId, bool valid)
+    {
+        const string resource = "/documents/g/assets/a";
+        const string version = resource + "/versions/v%3A1";
+        var versionReads = 0;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + resource + "/meta", () =>
+                Json($$"""{"xid":"{{resource}}/meta","defaultversionid":"{{defaultId}}"}"""));
+            app.MapGet("/mount" + resource + "/versions/v:1", () =>
+            {
+                versionReads++;
+                return Results.Bytes([0, 255], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var request = new FederationReadRequest(FederationOperation.Document, resource);
+        if (valid)
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(version);
+            await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
+        }
+        else
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(versionReads).IsEqualTo(valid ? 1 : 0);
     }
 
     [Test]
@@ -91,6 +1229,28 @@ public class HttpFederationCompletionTests
     }
 
     [Test]
+    [Arguments("v\"1\"")]
+    [Arguments("\"v\"%31")]
+    public async Task GroupedVersionHeadersAreDecodedBeforeComparingCoreIdentity(string header)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, paths);
+            app.MapGet("/mount/documents/g/assets/a/versions/v1", (HttpContext context) =>
+            {
+                context.Response.Headers["xRegistry-versionid"] = header;
+                return Results.Bytes(new byte[] { 0, 255 }, "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var result = await source.ReadAsync(new(FederationOperation.Document, "/documents/g/assets/a/versions/v1"));
+        await Assert.That(result.SelectedXid).IsEqualTo("/documents/g/assets/a/versions/v1");
+        await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
+    }
+
+    [Test]
     public async Task APreviouslySelectedDefaultCannotBecomeASuccessfulAbsentCapture()
     {
         var paths = new List<string>();
@@ -101,7 +1261,8 @@ public class HttpFederationCompletionTests
                 {"xid":"/documents/g/assets/a/meta","defaultversionid":"v1"}
                 """));
             app.MapGet("/mount/documents/g/assets/a/versions/v1", () => Results.Text(
-                """{"type":"https://example.test/core#not_found","detail":"removed"}""", "application/problem+json", statusCode: 404));
+                """{"type":"https://github.com/xregistry/spec/blob/main/core/spec.md#not_found","detail":"removed"}""",
+                "application/problem+json", statusCode: 404));
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
             new() { AllowLoopbackHttp = true });
@@ -126,6 +1287,8 @@ public class HttpFederationCompletionTests
 
     [Test]
     [Arguments("%GG", FederationErrorCode.InvalidPackage)]
+    [Arguments("v1,other", FederationErrorCode.InvalidPackage)]
+    [Arguments("\"v1\",other", FederationErrorCode.InvalidPackage)]
     [Arguments("other", FederationErrorCode.InconsistentSnapshot)]
     public async Task InvalidOrMismatchedVersionHeadersFailWithStructuredOutcomes(string header, FederationErrorCode expected)
     {
@@ -198,6 +1361,36 @@ public class HttpFederationCompletionTests
     }
 
     [Test]
+    [Arguments(1, false)]
+    [Arguments(2, true)]
+    public async Task HttpModelIncludesHonorSessionDepthBeforeAcquiringAnotherDocument(int depth, bool complete)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app => Bootstrap(app, paths,
+            capturedModelSource: """{"$include":"https://models.example/first"}"""));
+        var resolver = new CapturedModelResolver(nested: true);
+        var root = new Uri(new Uri(app.Urls.Single()), "/mount/");
+        if (complete)
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(root,
+                new() { AllowLoopbackHttp = true }, new() { ModelResolver = resolver, Limits = new(maxDepth: depth) });
+            await Assert.That(source.Model.Groups["documents"].Resources["assets"].HasDocument).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(async () =>
+            {
+                using var source = await HttpFederationReadSource.OpenAsync(root,
+                    new() { AllowLoopbackHttp = true }, new() { ModelResolver = resolver, Limits = new(maxDepth: depth) });
+            }).Throws<FederationException>() ?? throw new InvalidOperationException("Expected model depth rejection.");
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        }
+        await Assert.That(resolver.Calls).IsEqualTo(depth);
+        await Assert.That(resolver.Requested!.AbsoluteUri)
+            .IsEqualTo(complete ? "https://models.example/complete" : "https://models.example/first");
+    }
+
+    [Test]
     public async Task ModelIncludesUseOnlyTheExplicitResolverAndShareTheSessionBudgets()
     {
         var paths = new List<string>();
@@ -248,23 +1441,49 @@ public class HttpFederationCompletionTests
     }
 
     [Test]
-    public async Task NotModifiedWithoutAStoredRepresentationIsAnIncompleteCapture()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NotModifiedWithoutAStoredRepresentationIsAnIncompleteCapture(bool previouslyRead)
     {
         var paths = new List<string>();
+        var requests = 0;
+        var conditional = false;
         await using var app = await StartAsync(app =>
         {
             Bootstrap(app, paths);
-            app.MapGet("/mount/documents/g/assets/a$details", () => Results.StatusCode(304));
+            app.MapGet("/mount/documents/g/assets/a$details", (HttpContext context) =>
+            {
+                requests++;
+                conditional |= context.Request.Headers.ContainsKey("If-None-Match") ||
+                    context.Request.Headers.ContainsKey("If-Modified-Since") ||
+                    context.Request.Headers.ContainsKey("If-Match") ||
+                    context.Request.Headers.ContainsKey("If-Range");
+                if (previouslyRead && requests == 1)
+                {
+                    context.Response.Headers.ETag = "W/\"observed\"";
+                    return Json("""{"xid":"/documents/g/assets/a","assetid":"a"}""");
+                }
+                return Results.StatusCode(304);
+            });
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
             new() { AllowLoopbackHttp = true });
-        var error = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity, "/documents/g/assets/a",
-            representation: FederationRepresentation.ApiView)));
+        var request = new FederationReadRequest(FederationOperation.Entity, "/documents/g/assets/a",
+            representation: FederationRepresentation.ApiView);
+        if (previouslyRead)
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo("/documents/g/assets/a");
+            await Assert.That(source.Observations[^1].ETag).IsEqualTo("W/\"observed\"");
+        }
+        var error = await FailureAsync(() => source.ReadAsync(request));
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(error.HttpStatusCode).IsEqualTo(304);
+        await Assert.That(conditional).IsFalse();
+        await Assert.That(requests).IsEqualTo(previouslyRead ? 2 : 1);
     }
 
-    private sealed class CapturedModelResolver : IRegistryModelResolver
+    private sealed class CapturedModelResolver(bool nested = false) : IRegistryModelResolver
     {
         internal int Calls { get; private set; }
         internal Uri? Requested { get; private set; }
@@ -273,7 +1492,8 @@ public class HttpFederationCompletionTests
         {
             Calls++;
             Requested = documentUri;
-            return RegistryJson.Parse(ModelSource);
+            return RegistryJson.Parse(nested && documentUri.AbsolutePath == "/first"
+                ? """{"$include":"./complete"}""" : ModelSource);
         }
     }
 }

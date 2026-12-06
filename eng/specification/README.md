@@ -119,7 +119,195 @@ newly created artifacts; cleanup failures are reported explicitly. This is not
 a multi-file crash-recovery protocol: interruption can leave unlisted artifacts,
 which verification rejects rather than silently adopting or deleting.
 
+## Working-draft model sources
+
+An unmerged draft model must not change the correction manifest: any manifest
+change invalidates requirement reviews, even when the model is outside the
+normative oracle. `eng/draft-models.json` records each draft model's source
+GitHub repository (the repository that contains the pinned commit), source
+commit, path and SHA-256. The model synchronizer copies only bytes whose digest
+matches that entry from `tests/Conformance/DraftSources`.
+`python -B eng\sync_models.py --check` rejects missing or changed sources.
+
+A packaged draft model is an implementation input, not a released requirement
+or conformance result. Its API validation and operation behavior still require
+separate implementation and tests.
+
+The selected API model uses the Git blob from PR #571 at `b6a3e152`. The
+previous `14c29119` snapshot remains packaged as `api-legacy` with its original
+CRLF bytes and hash. That snapshot matches the commit's LF Git blob after line
+ending normalization, but is not byte-identical to it.
+
+The HTTP/1.1, HTTP/2 and HTTP/3 model branches are pinned as review-only
+artifacts from PR #571 head `a1da400e` in `eng/specification/successors.json`.
+`sync_models.py` packages those source files without changing them, but
+`BuiltInRegistryModels` does not add their versioned selectors to the compiled
+models.
+
+The Media Endpoint and Message snapshots select the exact PR #571 Git blobs at
+`b6a3e152`. The earlier `811de7d2` snapshots remain packaged as `-legacy`
+resources. The selected Endpoint snapshot already uses the corrected
+`/messagegroups` target. Both Media Message include locators still resolve to
+the active corrected Message model, not to the packaged Media Message snapshot
+whose `query` is a string map. Model synchronization takes the HTTP `query`
+array definition from the retained `upstream-4165ba00` model and preserves the
+other SPEC-020 fields.
+The Media model and its protocol options are byte-identical at both revisions.
+
+PR #775 merged `HTTP` as the selector for all HTTP versions at `c196b8c`.
+PR #571 at `b6a3e152` removes the versioned branches from its Endpoint and
+Message models and refreshes the embedded Media snapshots.
+The compiled models and HTTP-specific runtime rules now use the complete
+`HTTP` selector without regard to case. Other protocol identifiers retain their
+authored spelling and follow the applicable model; explicit Media validation
+requires a supported Media selector. These changes have not yet been executed.
+
+The Endpoint and Message prose at `upstream-c196b8c4` is retained as a
+review-only successor. It contains the selector correction as well as later
+Message status and MQTT content-type changes relative to `801aaf21`. The
+Endpoint and Message normative composition remains at `upstream-d290b1ec`;
+retaining this successor does not transfer its predecessor's reviews or
+establish execution evidence.
+
+The Registry model uses a separately frozen successor artifact.
+`SUCCESSOR_MODELS` in `eng/sync_models.py` selects
+`pr571-d757328e/workingdrafts/models/registry/model.json` from the verified
+successor inventory rather than the historical correction chain. That model
+and its selected specification both define the advertisement discriminator as
+`binding`. A missing selected artifact rejects synchronization; it does not
+silently restore the historical `name` vocabulary. This selection does not
+rewrite either retained source or transfer earlier requirement evidence.
+
+Retained draft sources and packaged model resources disable Git text conversion.
+Their pinned hashes cover the retained bytes, including CRLF line endings where
+present. Tooling checks the retained files' Git attributes and staged blob hashes
+as well as their worktree bytes, so a locally passing copy cannot hide
+normalization in a fresh checkout. Do not change provenance hashes to accommodate
+line-ending conversion.
+
 ## Review workflow
+
+The previously reviewed merged-source snapshot is frozen at
+`801aaf218a3d954c87f5014eb00c37aff93c001b`. Its retained snapshot includes the
+nine merged normative documents, domain models, all sixteen domain schema
+outputs, the generator, its tests and the OpenAPI template. The nine normative
+documents are byte-identical to the selected `upstream-d290b1ec` sources, so
+their existing source-qualified clauses and reviews remain selected.
+`freeze_successors.py` verifies this equality before writing anything; a
+different normative document requires an explicit composition change rather
+than transferring its predecessor's evidence. The newer snapshot's files are
+review-only inputs, not duplicate requirements or an implicit override.
+
+The effective successor composition is:
+
+| Documents | Selected source |
+| --- | --- |
+| Core, model, HTTP, events, Endpoint, Message, Schema, and CloudEvents | `upstream-d290b1ec`, verified byte-identical through frozen `801aaf21` |
+| Pagination | `pr689-7af5c684`; the merged predecessor remains available with its archived reviews |
+| Registry, OpenUSD, API, Media Endpoints, federation, HTTP federation, mapping, File, Git, OCI and Publication | `pr571-d757328e` |
+| OPC UA binding | `pr571-f69085fb`, including the canonical `deprecated` event correction |
+| WoT | `pr571-890b4a62` |
+| Publication design | `pr571-d757328e`, selected informative design rather than a normative document |
+| MQTT and downstream deployment binding profiles | `pr571-a20aed15` |
+| Descriptor model and bundle behavior | `pr796-2791038c` |
+
+The WoT closure schema and regression source at `pr571-aafe5b18` are a narrow
+artifact supplement. The corrected schema permits an empty authored `href`
+whose captured effective base identifies an external document. It retains the
+eight canonical operators already specified by the selected WoT source.
+The files and license remain review-only in the extraction inventory; the
+normative composition and historical schema bytes are unchanged. Retaining
+this artifact does not implement closure validation.
+
+The OPC UA source at `pr571-2c460f9a` is a review-only supplement for the W28
+alias document-view correction. Only its section 8.2 alias clause is selected;
+the active binding source remains `pr571-f69085fb`. A provenance test requires
+the retained files to differ only in that clause.
+
+The OPC UA source at `pr571-da752b20` is a review-only supplement for the W29
+deprecation-event precedence correction in section 9.1. A provenance test
+requires it to differ from `pr571-2c460f9a` only in that clause. The active
+binding source and the selected alias correction do not change.
+
+The Publication source at `pr571-b9fcc009` is a review-only supplement for
+the W30 reference comparison correction. Only the corrected reference-ID
+comparison is selected; `pr571-d757328e` remains the active Publication source.
+A provenance test requires the retained files to differ only in that clause.
+
+The HTTP selector models at `a1da400e`, PR #715 and PR #716 remain separate
+review-only inputs. Approved clause-level proposal selections are documented in
+[specification feedback](../../docs/spec-feedback.md). Neither the newer merged
+artifact snapshot nor a composition refresh marks requirements implemented or
+qualified.
+
+The alignment intake retains the changed merged files at `4165ba00` and
+review inputs from all nine selected non-draft PRs. The MQTT, deployment, and
+Descriptor specifications add normative requirements without replacing an
+active document. The Pagination draft replaces the merged Pagination selection,
+but not the HTTP binding selection. The #799 Events document replaces the
+previous active Events successor. The earlier successor's reviewed rows live
+in the content-addressed archive; the historical baseline is unchanged.
+The #799 Core and HTTP documents remain review-only except for their exact
+transaction-ID blocks. The event schema remains review-only.
+The pinned #802 Primer is informative and does not add active obligations.
+Its eight pruning scenarios are executable evidence for Core retention.
+HTTP regressions also cover its binary attribute and sorted map guidance.
+Select overlapping clauses only after comparing each proposal with its merge
+base, merged main, and overlapping proposals. For an additive clause in a
+review-only normative file, `selectedBlocks` lists the inclusive line ranges
+of complete extracted blocks. The ledger keeps each block's original line
+numbers, section, and whole-file hash. This selects the JSON `binary` clause
+from #677 and the type namespace clause from #789 without selecting the rest
+of either Core source. Model synchronization selects the verified merged HTTP query declaration
+from this snapshot.
+For overlapping normative text, `replaces` pairs a selected block's `new`
+range with an `old` range in a named normative successor at the same path.
+Both ranges must match complete extracted obligations. The explicit
+retirement command archives the old row without retiring other blocks from
+that source. The #689 HTTP `Content-Type` clause and six RFC 6266
+`Content-Disposition` clauses use this selection; the binary header clause
+is additive. The map-key encoding section replaces the prior header-name
+clause and adds its separately extracted encoding and decoding obligations. `DocumentResponseUsesAttachmentFilenameAndNativeMediaType`
+checks the quoted Resource ID on Resource and exact Version GET and HEAD
+responses and on Resource Document PUT and POST responses.
+`DocumentPatchRequiresDetailsAndDoesNotChangeTheDocument` checks why the
+filename rule does not  to PATCH: the Document route rejects PATCH,
+and `$details` PATCH returns metadata without changing the Document bytes.
+The #715 API format consistency block replaces its #571 counterpart. The
+ledger retains #715's exact wording and documents the conflict with the
+unchanged model; the approved API-specific comparison leaves Core unchanged.
+Nine independent #716 Media blocks cover model composition, role options,
+Message exclusion, passive reads, SRT Stream IDs, WebRTC signaling references,
+the pinned WHEP dependency, and SDP declaration syntax. The competing codec
+compatibility provisions remain review-only under the no-matrix decision.
+The Descriptor format and profile files referenced by
+[xregistry/spec#796](https://github.com/xregistry/spec/pull/796) are retained
+from [cloudevents/spec#1406](https://github.com/cloudevents/spec/pull/1406)
+as dependency evidence. The CloudEvents proposal is not an independent
+implementation target.
+
+The approved `a20aed15` Publication, Registry domain, HTTP Federation,
+Directory Mapping, File, Git, and OCI specifications replace their
+`d757328e` clauses. The older sources and review archives remain available.
+Review status and implementation evidence for the new clauses are recorded
+independently of the archives.
+
+The tooling suite reproduces all four Avro schemas retained from
+[xregistry/spec#789](https://github.com/xregistry/spec/pull/789) using its
+pinned generator, the merged `4165ba00` Message model, and the retained
+`801aaf21` Endpoint and Schema models. This checks the selected Avro artifacts
+separately from the historical multi-format baseline. It does not activate the
+proposal's Core namespace clause in the requirements ledger.
+
+After an intentional source refresh, use
+`python eng\specification\manage.py generate --retire-superseded` to archive
+requirements from retained sources that are now review-only. This explicit
+operation verifies each retired clause against its original source and writes
+a content-addressed review archive under `tests/Conformance/Reviews`. The active
+ledger records the archive's path and hash; later generation verifies those
+bytes. Historical clauses and missing or modified source evidence cannot be
+retired through this command. Ordinary generation still rejects disappearing
+requirements.
 
 `generate` extracts uppercase normative keywords from prose blocks and table
 rows in the seventeen explicitly listed normative documents. It records
@@ -128,9 +316,21 @@ owners. Fenced examples and HTML comments are not keyword requirements.
 
 Extraction is deliberately **not semantic completeness**. One block can contain
 multiple obligations; algorithms, schemas and examples can impose requirements
-that keyword extraction misses. Review each family and its artifact inventory,
-split or supplement procedural cases through a reviewed tool/schema evolution,
+that keyword extraction misses. Review each family and its artifact inventory
 and map actual public test cases. Do not fabricate case IDs.
+
+Record a supplemental obligation in `semantic-obligations.json` when the
+keyword inventory misses behavior grounded in an active normative document.
+Each entry identifies the source `path`, whole-file `sha256`, inclusive
+`lines`, `section` and a reviewer-written `text` with explicit requirement
+strength. Use the ledger's source path, including the full retained corpus
+path for a successor. Cite the normative clause that gives a referenced
+schema or example its force; review-only material cannot introduce a
+requirement. Generation preserves existing keyword IDs and adds supplemental
+rows as unreviewed and pending. After semantic sign-off, any change to the
+supplemental inventory requires explicit reset and repeat review.
+Release scope selection and native evidence mapping reject a ledger that
+does not match the current supplemental inventory.
 
 Edit each requirement's `review` and `implementation` fields in
 `tests/Conformance/requirements.json`. Reviewed rows need a rationale and
@@ -147,12 +347,64 @@ rows in an otherwise pending ledger require explicit reset and repeat review.
 An entirely unreviewed ledger must be regenerated before `check` succeeds;
 regeneration does not turn pending work into qualification evidence.
 
+## JSON-LD expansion vectors
+
+Run the internal WoT replacement processor against the pinned W3C JSON-LD 1.1
+expansion manifest with `python eng\test-jsonld-vectors.py --archive <archive>
+--work-root <scratch-directory>`. The script's help lists the archive URL. The
+script verifies the archive digest before extracting fixtures and the upstream
+license. It writes the fixture hashes, one result per manifest entry, and a
+same-process runtime record for .NET 8 and .NET 10. To also compare local
+Native AOT builds of `XRegistry.JsonLd.VectorProbe`, pass `--native-probes
+<net8-executable> <net10-executable>`. The script requires matching native OS
+and process architectures, the expected runtime major, zero JIT-compiled
+methods, and byte-identical reports from the matching managed controls.
+This comparison does not verify the executables' source provenance or
+qualify a release. Context resolution uses
+only extracted fixtures. The
+vector probe disables the WoT-specific handling that preserves URI templates
+as text on semantic Form targets for later routing.
+Captured context URI policy checks the authored spelling before URI
+normalization or context lookup. IPv6 scope identifiers and numeric IPv4
+spellings that would be reinterpreted are rejected without acquiring a document.
+
+The gate compares positive outputs and exact negative diagnostics. For each
+matching positive vector it records the encoded UTF-8 byte count and verifies
+that the exact budget preserves the output and one byte less is rejected.
+It records JSON-LD 1.0-only cases as out of scope. Passing this gate does not establish
+authored-occurrence parity or qualify the production WoT path for Native AOT.
+Captured graph discovery, retained Thing Model lineage, bound Publication replay,
+projection selection, form routing, definition relocation, envelope preparation,
+and standalone WoT readers use the bounded processor. The retired processor
+and its packages are confined to the Federation test project for differential
+and regression tests.
+
+For a processor-only Native AOT diagnostic, publish `XRegistry.JsonLd.VectorProbe`
+for the host RID with `PublishAot=true`, `TrimmerSingleWarn=false` and
+`IlcTreatWarningsAsErrors=true`. Run the resulting executable with the
+verified fixture `tests` directory, an output JSONL path, and a new runtime
+proof path. Compare the report with the managed report for the same framework
+and fixture set. Check the native proof for zero JIT-compiled methods, the
+expected runtime major and OS, and matching process and OS architecture.
+The managed control must report a positive JIT count and `nativeAot: false`.
+This diagnostic uses project references and does not qualify packaged consumers.
+
 ## Native execution receipts and release
 
-`release` first performs consistency checks, then rejects incomplete semantic
-review, empty inventories, unreviewed/unqualified requirements, missing native
-cells and changed or invalid execution receipts. Each applicable requirement
-needs the eight net8/net10 Windows/Linux x64/ARM64 cells.
+`release` first performs consistency checks. Stable release requires at least
+one applicable requirement in the selected inventory and rejects incomplete
+semantic review, missing implementation or qualification evidence, missing native cells,
+and changed or invalid execution receipts. Each applicable requirement needs
+the eight net8/net10 Windows/Linux x64/ARM64 cells.
+
+`python eng\specification\manage.py status` retains the combined ledger counts
+and reports `releaseScope` separately, using the stable gate's source selection.
+Its totals exclude superseded requirements and do not verify native receipts.
+Use `python eng\specification\manage.py release --strict` to run the stable
+specification gate against an alpha checkout without changing `version.json`.
+If semantic review is still incomplete, the gate reports how many selected
+clauses need review, implementation, or qualification, and lists remaining
+implementation counts by owner. These counts exclude superseded requirements.
 
 A receipt referenced by `nativeEvidence` contains `schemaVersion: 1`,
 `framework`, `rid`, `nativeExecutable: true`, `passedTestIds`, `failedTestIds`
@@ -162,5 +414,18 @@ receipts from actual runner/native-process evidence, not synthesize green data.
 Receipt structure and hashes are consistency checks, not signatures or proof
 against a malicious release operator.
 
-The current release command is expected to fail while the implementation is
-incomplete. A green provenance check must never be represented as conformance.
+The stable gate rejects even a complete set of schema 1 receipts because
+they do not bind the evidence to the release source. For local strict
+qualification, pass `--native-cell FRAMEWORK RID RUN` once per cell to
+`release --strict`. `RUN` is the retained suite directory, not a matrix
+summary. Keep these directories outside the checkout: the verifier requires
+the exact clean commit and the ledger already checked by the release gate.
+It checks the raw native and managed results,
+discovery records, and passing requirement coverage. Do not mix detached
+matrix evidence with ledger receipt entries.
+
+With detached evidence, selected requirements must be reviewed and
+implemented before the matrix is checked. They need not claim qualification
+in the committed ledger before the corresponding executions exist.
+The detached check does not change ledger status or qualify package archives,
+packaged consumers, or samples. A green provenance check is not conformance.

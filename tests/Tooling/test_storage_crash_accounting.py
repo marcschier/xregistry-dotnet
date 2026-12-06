@@ -8,6 +8,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -78,6 +79,45 @@ class StorageCrashAccountingTests(unittest.TestCase):
         with patch.object(tool.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "probe")):
             with self.assertRaises(subprocess.CalledProcessError):
                 tool.inspect(Path("probe"), Path("data"), {0})
+
+    def test_changed_binary_does_not_produce_passing_crash_evidence(self) -> None:
+        for binary in ("probe", "control"):
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                probe, control, report = (root / name for name in ("probe", "control", "report.json"))
+                probe.write_bytes(b"native")
+                control.write_bytes(b"managed")
+
+                def run_case(*args):
+                    (root / binary).write_bytes(b"changed")
+                    return {"case": args[2], "generation": 0, "records": 0, "removedOrphans": 1}
+
+                with patch.object(tool.argparse.ArgumentParser, "parse_args", return_value=SimpleNamespace(
+                        probe=probe, root=root, report=report, managed_control=control, races=1)), \
+                        patch.object(tool, "run_case", side_effect=run_case), \
+                        patch.object(tool.subprocess, "run", return_value=SimpleNamespace(
+                            returncode=2, stderr=tool.NATIVE_REQUIRED + "\n", stdout="")):
+                    with self.assertRaisesRegex(RuntimeError, "changed during"):
+                        tool.main()
+                self.assertNotEqual(json.loads(report.read_bytes())["status"], "passed")
+
+    def test_control_exit_two_requires_the_native_execution_diagnostic(self) -> None:
+        for stderr, stdout in (("Unable to start the application.\n", ""),
+                               (tool.NATIVE_REQUIRED + "\n", "PREPARED\n")):
+            with self.subTest(stderr=stderr, stdout=stdout), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                probe, control, report = (root / name for name in ("probe", "control", "report.json"))
+                probe.write_bytes(b"native")
+                control.write_bytes(b"managed")
+                with patch.object(tool.argparse.ArgumentParser, "parse_args", return_value=SimpleNamespace(
+                        probe=probe, root=root, report=report, managed_control=control, races=1)), \
+                        patch.object(tool, "run_case") as run_case, \
+                        patch.object(tool.subprocess, "run", return_value=SimpleNamespace(
+                            returncode=2, stderr=stderr, stdout=stdout)):
+                    with self.assertRaisesRegex(RuntimeError, "did not reject JIT execution"):
+                        tool.main()
+                run_case.assert_not_called()
+                self.assertNotEqual(json.loads(report.read_bytes())["status"], "passed")
 
     @staticmethod
     def committed() -> dict:

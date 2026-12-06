@@ -1,0 +1,144 @@
+# Copyright (c) 2026 xregistry-dotnet contributors.
+# SPDX-License-Identifier: MIT
+
+name: build-openusd-fixture
+
+on:
+  workflow_call:
+    outputs:
+      artifact-id:
+        value: ${{ jobs.linux-arm64.outputs.artifact-id }}
+      windows-artifact-id:
+        value: ${{ jobs.windows-arm64.outputs.artifact-id }}
+
+permissions:
+  contents: read
+
+jobs:
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Build and verify the OpenUSD 26.5 Python fixture
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libtbb-dev ninja-build
+          revision=2095fafafd033fa23386d7ec6d58c7cc33974518
+          source_sha=694274f5b5751ba49c229f8413b4437e83ad8cd9472fcce943de577d42d7de31
+          work=$(mktemp -d "$RUNNER_TEMP/openusd-build.XXXXXX")
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --retry 3 "https://codeload.github.com/PixarAnimationStudios/OpenUSD/tar.gz/$revision" \
+            --output "$work/source.tar.gz"
+          printf '%s  %s\n' "$source_sha" "$work/source.tar.gz" | sha256sum --check
+          mkdir "$work/source"
+          tar -xzf "$work/source.tar.gz" --directory "$work/source" --strip-components=1
+          cmake -S "$work/source" -B "$work/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$work/install" \
+            -DPython3_EXECUTABLE="$(command -v python)" \
+            -DPXR_BUILD_TESTS=OFF -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF \
+            -DPXR_BUILD_IMAGING=OFF -DPXR_BUILD_USD_IMAGING=OFF -DPXR_BUILD_USDVIEW=OFF \
+            -DPXR_ENABLE_PYTHON_SUPPORT=ON
+          cmake --build "$work/build" --parallel 2
+          cmake --install "$work/build"
+          export PYTHONPATH="$work/install/lib/python"
+          export LD_LIBRARY_PATH="$work/install/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          python -c 'from pxr import Sdf, Usd; assert Usd.GetVersion() == (0, 26, 5); assert Sdf.Layer.CreateAnonymous("fixture.usda")'
+          bundle="$RUNNER_TEMP/openusd-fixture"
+          mkdir "$bundle"
+          tar -czf "$bundle/openusd.tar.gz" -C "$work/install" .
+          (
+            cd "$bundle"
+            sha256sum openusd.tar.gz > SHA256SUMS
+            printf 'revision=%s\nsource-sha256=%s\narchitecture=%s\n' "$revision" "$source_sha" "$(uname -m)"
+            python --version
+            cmake --version
+            c++ --version
+            dpkg-query -W libtbb-dev
+          ) > "$bundle/build-provenance.txt"
+      - name: Upload the verified Linux Arm64 fixture
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openusd-26.5-linux-arm64
+          path: ${{ runner.temp }}/openusd-fixture
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Build and verify the Windows Arm64 OpenUSD 26.5 fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c 'import sysconfig; assert sysconfig.get_platform() == "win-arm64"'
+          $work = Join-Path $env:RUNNER_TEMP 'usd-build'
+          $install = Join-Path $work 'install'
+          $bundle = Join-Path $env:RUNNER_TEMP 'openusd-windows-fixture'
+          New-Item -ItemType Directory -Path $work, $bundle | Out-Null
+          $revision = '2095fafafd033fa23386d7ec6d58c7cc33974518'
+          $sourceSha = '694274f5b5751ba49c229f8413b4437e83ad8cd9472fcce943de577d42d7de31'
+          $tbbVersion = '2021.12.0'
+          $tbbSha = 'fe6ca052b5bdd2c6e0616b360c9b0dcbcc46e01bbd0aa8fd0517c17fc58931db'
+          $archives = @(
+            @{ Url = "https://codeload.github.com/PixarAnimationStudios/OpenUSD/tar.gz/$revision"; Name = 'usd.tar.gz'; Hash = $sourceSha }
+            @{ Url = "https://codeload.github.com/uxlfoundation/oneTBB/zip/refs/tags/v$tbbVersion"; Name = 'tbb.zip'; Hash = $tbbSha }
+          )
+          foreach ($source in $archives) {
+            $archive = Join-Path $work $source.Name
+            curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' `
+              --max-time 120 --retry 3 $source.Url --output $archive
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $source.Hash) {
+              throw "Source archive digest mismatch: $($source.Name)."
+            }
+            tar.exe -xf $archive -C $work
+          }
+          $tbb = Join-Path $install 'tbb'
+          cmake -S "$work\oneTBB-$tbbVersion" -B "$work\tbb-build" -A ARM64 `
+            "-DCMAKE_INSTALL_PREFIX=$tbb" '-DCMAKE_POLICY_VERSION_MINIMUM=3.10' -DTBB_TEST=OFF -DTBB_STRICT=OFF
+          cmake --build "$work\tbb-build" --config Release --parallel 2
+          cmake --install "$work\tbb-build" --config Release
+          cmake -S "$work\OpenUSD-$revision" -B "$work\usd-build" -A ARM64 `
+            "-DCMAKE_INSTALL_PREFIX=$install" "-DCMAKE_PREFIX_PATH=$tbb" `
+            "-DPython3_EXECUTABLE=$((Get-Command python).Source)" -DPXR_FIND_TBB_IN_CONFIG=ON `
+            -DPXR_BUILD_TESTS=OFF -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF `
+            -DPXR_BUILD_IMAGING=OFF -DPXR_BUILD_USD_IMAGING=OFF -DPXR_BUILD_USDVIEW=OFF `
+            -DPXR_ENABLE_PYTHON_SUPPORT=ON
+          cmake --build "$work\usd-build" --config Release --parallel 2
+          cmake --install "$work\usd-build" --config Release
+          ./eng/Initialize-OpenUsdWindowsFixture.ps1 -InstallDirectory $install -EnvironmentDirectory "$work\preflight"
+          $output = Join-Path $bundle 'openusd.tar.gz'
+          tar.exe -czf $output -C $install .
+          (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash |
+            Set-Content -LiteralPath (Join-Path $bundle 'SHA256') -Encoding ascii
+          @("revision=$revision", "source-sha256=$sourceSha", "onetbb=$tbbVersion", "onetbb-sha256=$tbbSha",
+            'architecture=win-arm64', (python --version), (cmake --version),
+            (Get-Content "$work\usd-build\CMakeCache.txt" | Where-Object { $_ -match '^CMAKE_GENERATOR(:|_PLATFORM:)' })) |
+            Set-Content -LiteralPath (Join-Path $bundle 'build-provenance.txt') -Encoding utf8
+      - name: Upload the verified Windows Arm64 fixture
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openusd-26.5-win-arm64
+          path: ${{ runner.temp }}/openusd-windows-fixture
+          if-no-files-found: error
+          retention-days: 14

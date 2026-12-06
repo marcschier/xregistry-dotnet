@@ -1,0 +1,17 @@
+<!-- Copyright (c) 2026 xregistry-dotnet contributors. -->
+<!-- SPDX-License-Identifier: MIT -->
+
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>XRegistry.Bindings.OpcUa.Server</PackageId>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.OpcUa.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="OPCFoundation.NetStandard.Opc.Ua.Server" />
+    <ProjectReference Include="..\XRegistry.Server\XRegistry.Server.csproj" />
+    <ProjectReference Include="..\XRegistry.Federation\XRegistry.Federation.csproj" />
+  </ItemGroup>
+</Project>

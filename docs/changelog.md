@@ -88,6 +88,13 @@ predecessor chain, reasons, and regression test IDs are verified by the
 | SPEC-019 | HTTP/NATS/MQTT/Kafka declarations lacked common `type`; MQTT lacked `required`. The corrected models add the common fields and explicit native value representations. | Message model/prose and generated-schema successors plus materializer/Server tests. |
 | SPEC-020 | SPEC-019 initially placed documentation on an item shape where Core disallows annotations. The successor moves documentation to the owning attributes without weakening Core. | Message successor and the final corrected oracle. |
 
+A staged SPEC-021 successor restores the merged HTTP `query` array of objects
+with `name` and `value` members to follow
+[xregistry/spec#774](https://github.com/xregistry/spec/pull/774). It supersedes
+the string-map representation that SPEC-008 chose. The packaged Message model
+already uses the array. The ledger entry, generated schemas and corrected
+oracle have not yet been updated or run.
+
 The correction sequence advanced the independent corrected oracle while keeping
 the same 38 explicit OPC-UA exclusions. Rejected receipts for concurrent ledger
 changes and subtest/XML accounting mismatches remain evidence that the

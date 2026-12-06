@@ -13,6 +13,9 @@ internal sealed class BoundedJsonBufferWriter(int maxBytes) : IBufferWriter<byte
 
     internal ReadOnlySpan<byte> WrittenSpan => _output.AsSpan(0, _written);
 
+    // Allow worst-case escaping and the writer's small-buffer allowance.
+    internal static long ScratchCapacityLimit(int maxBytes) => 4096L + 6L * maxBytes;
+
     public void Advance(int count)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
@@ -36,9 +39,11 @@ internal sealed class BoundedJsonBufferWriter(int maxBytes) : IBufferWriter<byte
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(sizeHint);
-        // UTF-8 writer hints reserve worst-case escaping space, not actual encoded bytes.
-        // Keep that reservation separate from the budget-capped committed output.
         var required = Math.Max(4096, sizeHint);
+        if (required > ScratchCapacityLimit(maxBytes))
+        {
+            throw Diagnostics.Error("byte_limit", "", "The JSON writer exceeds its scratch byte budget.");
+        }
         if (required > _scratch.Length)
         {
             _scratch = new byte[required];

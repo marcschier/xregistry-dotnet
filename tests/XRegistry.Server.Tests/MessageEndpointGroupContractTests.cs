@@ -58,6 +58,31 @@ public class MessageEndpointGroupContractTests
     }
 
     [Test]
+    public async Task BorrowedMessagesMustKeepTheReferringGroupEnvelope()
+    {
+        var engine = CreateDomain(RegistryModelKind.Message);
+        const string target = "/messagegroups/source/messages/target";
+        const string alias = "/messagegroups/referring/messages/alias";
+        const string compatible = """{"envelope":"cloudevents/1.0","envelopemetadata":{}}""";
+        const string reference = """{"meta":{"xref":"/messagegroups/source/messages/target"}}""";
+        await Send(engine, RegistryAction.Replace, target, "{}");
+        await Send(engine, RegistryAction.Replace, "/messagegroups/referring", """{"envelope":"CloudEvents/1.0"}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, alias, reference), "invalid_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, alias), "not_found");
+
+        await Send(engine, RegistryAction.Patch, target, compatible);
+        await Send(engine, RegistryAction.Replace, alias, reference);
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, target, "{}"), "invalid_attribute");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        foreach (var path in new[] { target, alias })
+        {
+            var message = await Send(engine, RegistryAction.Read, path);
+            await Assert.That(message.Metadata!.RootElement.GetProperty("envelope").GetString()).IsEqualTo("cloudevents/1.0");
+        }
+    }
+
+    [Test]
     public async Task EndpointEnvelopeVersionCannotBeBroadenedByAChild()
     {
         var engine = CreateDomain(RegistryModelKind.Endpoint);

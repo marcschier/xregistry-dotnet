@@ -12,6 +12,41 @@ namespace XRegistry.Oci.Tests;
 public class OciModelSemanticsTests
 {
     [Test]
+    [Arguments(1, false)]
+    [Arguments(2, true)]
+    public async Task CapturedOciModelIncludesHonorSessionDepth(int depth, bool complete)
+    {
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var source = record["modelresolved"]!.DeepClone().AsObject();
+            var attributes = source["attributes"] as JsonObject;
+            if (attributes is null) { source["attributes"] = attributes = new JsonObject(); }
+            attributes["first"] = new JsonObject { ["$include"] = "#/attributes/second" };
+            attributes["second"] = new JsonObject { ["$include"] = "#/attributes/third" };
+            attributes["third"] = new JsonObject { ["type"] = "string" };
+            var model = RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()));
+            record["entity"]!["modelsource"] = source;
+            record["modelresolved"] = JsonNode.Parse(model.ResolvedSource.RootElement.GetRawText());
+            record["entity"]!["model"] = JsonNode.Parse(model.EffectiveModel.RootElement.GetRawText());
+        });
+
+        var budget = new FederationReadBudget(new(maxDepth: depth));
+        if (complete)
+        {
+            await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline", budget);
+            await Assert.That(snapshot.ResolvedModelSource.GetProperty("attributes").GetProperty("first")
+                .GetProperty("type").GetString()).IsEqualTo("string");
+        }
+        else
+        {
+            await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree, "offline", budget).AsTask(),
+                FederationErrorCode.LimitExceeded);
+        }
+        await Assert.That(tree.Reads.Count).IsEqualTo(complete ? 5 : 4);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task VersionReadsDischargeOwningGroupEqualsConstraints(bool agrees)
@@ -96,6 +131,8 @@ public class OciModelSemanticsTests
     [Arguments("alias-remote")]
     [Arguments("computed")]
     [Arguments("bad-timestamp")]
+    [Arguments("group-deprecation")]
+    [Arguments("meta-deprecation")]
     public async Task FullClosureRejectsContradictoryCoreRecordSemantics(string mutation)
     {
         var tree = MemoryLayout.Load();
@@ -103,6 +140,12 @@ public class OciModelSemanticsTests
         {
             if (media != GraphFixture.Config) { return GraphFixture.Encode(record); }
             var xid = record["entity"]!["xid"]!.GetValue<string>();
+            if (xid == "/dirs/main" && mutation == "group-deprecation" ||
+                xid == OciDocumentTests.Sample + "/meta" && mutation == "meta-deprecation")
+            {
+                record["entity"]!["deprecated"] = JsonNode.Parse(
+                    """{"effective":"2030-01-01T00:00:00Z","removal":"2029-12-31T23:59:59Z"}""");
+            }
             if (xid == OciDocumentTests.Sample + "/meta" && mutation == "default-missing") { record["entity"]!["defaultversionid"] = "v99"; }
             if (xid == "/dirs/main/files/alias/meta" && mutation == "alias-remote") { record["entity"]!["xref"] = "https://remote.example.org/files/target"; }
             if (xid == OciDocumentTests.Sample + "/versions/v1")
@@ -135,6 +178,7 @@ public class OciModelSemanticsTests
     [Arguments("include-shape")]
     [Arguments("missing-mutable")]
     [Arguments("missing-entities")]
+    [Arguments("shortself-type")]
     [Arguments("xref-type")]
     public async Task CapturedModelAndCapabilitiesMustActuallyDescribeTheReadOnlySnapshot(string mutation)
     {
@@ -151,10 +195,151 @@ public class OciModelSemanticsTests
                 case "include-shape": record["entity"]!["modelsource"] = new JsonObject { ["$include"] = 7 }; break;
                 case "missing-mutable": record["entity"]!["capabilities"]!["available"]!["entities"]!.AsObject().Remove("mutable"); break;
                 case "missing-entities": record["entity"]!["capabilities"]!["available"]!.AsObject().Remove("entities"); break;
+                case "shortself-type": record["entity"]!["capabilities"]!["shortself"] = "false"; break;
                 case "xref-type": record["entity"]!["model"]!["groups"]!["dirs"]!["resources"]!["files"]!["metaattributes"]!["xref"]!["type"] = 7; break;
             }
         });
         await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree, "offline").AsTask(), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    [Arguments("", "true")]
+    [Arguments("formats", "true")]
+    [Arguments("formats", """[""]""")]
+    [Arguments("ignores", """[false]""")]
+    [Arguments("specversions", """[1]""")]
+    [Arguments("specversions", """["2.0"]""")]
+    [Arguments("versionmodes", "1")]
+    [Arguments("versionmodes", """["semver"]""")]
+    [Arguments("compatibilities", "[]")]
+    [Arguments("compatibilities", """{"avro/*":true}""")]
+    [Arguments("compatibilities", """{"avro/*":[1]}""")]
+    [Arguments("compatibilities", """{"avro/*":[],"AVRO/*":[]}""")]
+    [Arguments("compatibilities", """{"json/*":["backward"]}""")]
+    [Arguments("custom", """["*"]""")]
+    public async Task SnapshotRejectsInvalidCapturedCoreCapabilityShapes(string name, string json)
+    {
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var capabilities = record["entity"]!["capabilities"]!.AsObject();
+            capabilities["formats"] = new JsonArray("avro/1.11");
+            capabilities[name] = JsonNode.Parse(json);
+        });
+
+        await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree, "offline").AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Count).IsEqualTo(5);
+        await Assert.That(tree.DisposedStreams).IsEqualTo(tree.Reads.Count);
+    }
+
+    [Test]
+    public async Task SnapshotPreservesValidCapabilitiesAndNestedExtensions()
+    {
+        var tree = MemoryLayout.Load();
+        JsonNode? expected = null;
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var capabilities = record["entity"]!["capabilities"]!.AsObject();
+            capabilities["available"]!["entities"]!["detail"] = new JsonObject { ["source"] = "capture" };
+            capabilities["custom"] = new JsonObject { ["enabled"] = true };
+            capabilities["custommixed"] = new JsonArray("*", 1);
+            capabilities["formats"] = new JsonArray("avro/1.11");
+            capabilities["ignores"] = new JsonArray("epoch");
+            capabilities["specversions"] = new JsonArray("1.0-RC4", "2.0");
+            capabilities["versionmodes"] = new JsonArray("MANUAL", "semver");
+            capabilities["compatibilities"] = new JsonObject { ["AVRO/*"] = new JsonArray("backward") };
+            expected = capabilities.DeepClone();
+        });
+
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+        var native = await snapshot.ReadAsync(new(FederationOperation.Capabilities, "/"));
+        var federation = await ((IFederationReadSource)snapshot).ReadAsync(new(FederationOperation.Capabilities, "/"));
+        await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(native.Value.GetRawText()), expected)).IsTrue();
+        await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(federation.Metadata.GetRawText()), expected)).IsTrue();
+    }
+
+    [Test]
+    public async Task SnapshotRejectsCompatibilityFormatsWithoutEnabledFormats()
+    {
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var capabilities = record["entity"]!["capabilities"]!.AsObject();
+            capabilities.Remove("formats");
+            capabilities["compatibilities"] = new JsonObject { ["avro"] = new JsonArray("backward") };
+        });
+        await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree, "offline").AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Count).IsEqualTo(5);
+    }
+
+    [Test]
+    public async Task SnapshotAcceptsAnEmptyCompatibilityMapWithoutEnabledFormats()
+    {
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var capabilities = record["entity"]!["capabilities"]!.AsObject();
+            capabilities.Remove("formats");
+            capabilities["compatibilities"] = new JsonObject();
+        });
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+        var result = await snapshot.ReadAsync(new(FederationOperation.Capabilities, "/"));
+        await Assert.That(result.Value.GetProperty("compatibilities").EnumerateObject().Any()).IsFalse();
+    }
+
+    [Test]
+    public async Task SnapshotCapabilityPatternsUseTheSharedWorkBudgetAndCancellation()
+    {
+        static MemoryLayout Tree(string pattern)
+        {
+            var tree = MemoryLayout.Load();
+            GraphFixture.Record(tree, "/", record =>
+            {
+                var capabilities = record["entity"]!["capabilities"]!.AsObject();
+                capabilities["formats"] = new JsonArray(new string('x', 96) + "target");
+                capabilities["compatibilities"] = new JsonObject { [pattern] = new JsonArray("backward") };
+            });
+            return tree;
+        }
+
+        var simpleBudget = new FederationReadBudget();
+        await using var simple = await OciSnapshot.OpenLayoutAsync(Tree("*target"), "offline", simpleBudget);
+        var pattern = "*" + new string('x', 24) + "*target";
+        var measured = new FederationReadBudget();
+        await using var baseline = await OciSnapshot.OpenLayoutAsync(Tree(pattern), "offline", measured);
+        await Assert.That(measured.Work).IsGreaterThan(simpleBudget.Work + 2000);
+
+        var exactBudget = new FederationReadBudget(new(maxWork: measured.Work));
+        await using var exact = await OciSnapshot.OpenLayoutAsync(Tree(pattern), "offline", exactBudget);
+        await Assert.That(exactBudget.Work).IsEqualTo(measured.Work);
+        var limitedTree = Tree(pattern);
+        await Check.Error(() => OciSnapshot.OpenLayoutAsync(limitedTree, "offline",
+            new(new(maxWork: measured.Work - 1))).AsTask(), FederationErrorCode.LimitExceeded);
+        await Assert.That(limitedTree.Reads.Count).IsEqualTo(5);
+
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        var canceledTree = Tree(pattern);
+        var canceledBudget = new FederationReadBudget();
+        await Assert.That(async () => await OciSnapshot.OpenLayoutAsync(canceledTree, "offline", canceledBudget, cancellation.Token))
+            .Throws<OperationCanceledException>();
+        await Assert.That(canceledTree.Reads.Count).IsEqualTo(0);
+        await Assert.That(canceledBudget.Work).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DocumentViewSuppressesShortselfRegardlessOfItsCapability(bool enabled)
+    {
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, "/", record => record["entity"]!["capabilities"]!["shortself"] = enabled);
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+        var capabilities = await snapshot.ReadAsync(new(FederationOperation.Capabilities, "/"));
+        var version = await snapshot.ReadAsync(new(FederationOperation.Entity, OciDocumentTests.Sample + "/versions/v1"));
+
+        await Assert.That(capabilities.Value.GetProperty("shortself").GetBoolean()).IsEqualTo(enabled);
+        await Assert.That(version.Value.TryGetProperty("shortself", out _)).IsFalse();
     }
 
     [Test]

@@ -40,6 +40,7 @@ $evidence = [ordered]@{
     managedHostSha256 = (Get-FileHash -LiteralPath $managed -Algorithm SHA256).Hash.ToLowerInvariant()
     runtimeIdentifier = $rid
     passedHttpCases = 0
+    httpChecks = @()
 }
 $process = $null
 $handler = $null
@@ -70,7 +71,7 @@ function Read-RuntimeInfo {
             foreach ($property in $json.RootElement.EnumerateObject()) {
                 if (-not $names.Add($property.Name)) { throw 'Duplicate runtime-info property.' }
             }
-            if ($names.Count -ne 11 -or $json.RootElement.GetProperty('schemaVersion').GetInt32() -ne 1 -or
+            if ($names.Count -ne 12 -or $json.RootElement.GetProperty('schemaVersion').GetInt32() -ne 1 -or
                 $json.RootElement.GetProperty('application').GetString() -ne 'XRegistry.FederationBridge' -or
                 $json.RootElement.GetProperty('framework').GetString() -ne 'net10.0') {
                 throw 'Runtime-info identifies a different application/schema/framework.'
@@ -78,6 +79,7 @@ function Read-RuntimeInfo {
             $null = $json.RootElement.GetProperty('dynamicCodeSupported').GetBoolean()
             $null = $json.RootElement.GetProperty('dynamicCodeCompiled').GetBoolean()
             $null = $json.RootElement.GetProperty('nativeAot').GetBoolean()
+            $null = $json.RootElement.GetProperty('runtimeMajor').GetInt32()
             $null = $json.RootElement.GetProperty('jitCompiledMethods').GetInt64()
             foreach ($property in @('runtimeIdentifier', 'processArchitecture', 'osArchitecture', 'runtimeDescription')) {
                 if ([string]::IsNullOrWhiteSpace($json.RootElement.GetProperty($property).GetString())) { throw 'Incomplete runtime identity.' }
@@ -92,12 +94,16 @@ function Read-RuntimeInfo {
     }
 }
 
+function Test-HostRuntimeInfo {
+    param($Info)
+    return $Info.runtimeMajor -eq 10 -and $Info.runtimeIdentifier -ceq $rid -and $Info.processArchitecture -ceq $architecture -and
+        $Info.osArchitecture -ceq $architecture
+}
+
 function Test-NativeInfo {
     param($Info)
-    return $Info.nativeAot -eq $true -and $Info.dynamicCodeSupported -eq $false -and
-        $Info.dynamicCodeCompiled -eq $false -and $Info.jitCompiledMethods -eq 0 -and
-        $Info.runtimeIdentifier -ceq $rid -and $Info.processArchitecture -ceq $architecture -and
-        $Info.osArchitecture -ceq $architecture
+    return (Test-HostRuntimeInfo $Info) -and $Info.nativeAot -eq $true -and
+        $Info.dynamicCodeSupported -eq $false -and $Info.dynamicCodeCompiled -eq $false -and $Info.jitCompiledMethods -eq 0
 }
 
 try {
@@ -107,7 +113,7 @@ try {
     $dotnet = (Get-Command dotnet -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $jitInfo = Read-RuntimeInfo -Executable $dotnet -Arguments @("`"$managed`"", '--runtime-info') -Name 'jit-runtime'
     $evidence['jitNegativeControl'] = $jitInfo
-    if ((Test-NativeInfo $jitInfo) -or $jitInfo.nativeAot -ne $false -or $jitInfo.jitCompiledMethods -le 0) {
+    if (-not (Test-HostRuntimeInfo $jitInfo) -or $jitInfo.nativeAot -ne $false -or $jitInfo.jitCompiledMethods -le 0) {
         throw 'The actual JIT negative control did not demonstrate rejected JIT execution.'
     }
     $config = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'bridge.demo.json') -Raw | ConvertFrom-Json
@@ -169,6 +175,7 @@ try {
         }
     }
     finally { $expandedRoot.Dispose() }
+    $evidence.httpChecks += 'explicit-capability-inlining'
     $evidence.passedHttpCases++
     $metadata = $client.GetAsync($root + '/categories/main/registries/site').GetAwaiter().GetResult()
     try {
@@ -178,6 +185,7 @@ try {
             $entity.self -ne ($root + '/categories/main/registries/site')) {
             throw 'Native metadata-only view failed.'
         }
+        $evidence.httpChecks += 'metadata-only-view'
         $evidence.passedHttpCases++
     }
     finally { $metadata.Dispose() }
@@ -187,6 +195,7 @@ try {
         if ([int]$document.StatusCode -ne 200 -or [Convert]::ToHexString($bytes) -ne '7B2268656C6C6F223A22776F726C64227D0A') {
             throw 'The native host did not preserve the literal document bytes.'
         }
+        $evidence.httpChecks += 'exact-document-bytes'
         $evidence.passedHttpCases++
     }
     finally { $document.Dispose() }
@@ -195,14 +204,15 @@ try {
         $write = $client.PutAsync($root + '/documents/main/assets/item', $body).GetAwaiter().GetResult()
         try {
             if ([int]$write.StatusCode -ne 405) { throw 'The aggregate accepted a mutation.' }
+            $evidence.httpChecks += 'aggregate-rejects-mutation'
             $evidence.passedHttpCases++
         }
         finally { $write.Dispose() }
     }
     finally { $body.Dispose() }
     $cases = @(
-        [pscustomobject]@{ Uri = "http://127.0.0.1:$port/registries/missing"; Status = 404 },
-        [pscustomobject]@{ Uri = $root + '?doc'; Status = 200 }
+        [pscustomobject]@{ Uri = "http://127.0.0.1:$port/registries/missing"; Status = 404; Check = 'missing-registry' },
+        [pscustomobject]@{ Uri = $root + '?doc'; Status = 200; Check = 'core-document-view' }
     )
     foreach ($case in $cases) {
         $response = $client.GetAsync($case.Uri).GetAwaiter().GetResult()
@@ -212,11 +222,12 @@ try {
             }
             if ($case.Status -eq 200) {
                 $view = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
-                if ($view.self -ne '#/' -or $view.PSObject.Properties.Name -contains 'model' -or
+                if ($view.self -cne '#' -or $view.PSObject.Properties.Name -contains 'model' -or
                     $view.PSObject.Properties.Name -contains 'modelsource') {
                     throw 'The native Core document view did not return its actual response-local shape.'
                 }
             }
+            $evidence.httpChecks += $case.Check
             $evidence.passedHttpCases++
         }
         finally { $response.Dispose() }

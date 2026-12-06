@@ -17,6 +17,31 @@ public class OciTransportBoundaryTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task CancelledOciReadDoesNotAcceptDataOrEof(bool eof)
+    {
+        using var cancellation = new CancellationTokenSource();
+        using var stream = new CancellingObjectStream(eof ? [] : [1, 2], cancellation);
+        var budget = new FederationReadBudget(new(maxTotalBytes: 1));
+        var failure = await Assert.That(async () =>
+            await OciObjectSession.ReadAsync(stream, budget, 2, cancellation.Token)).Throws<OperationCanceledException>();
+        await Assert.That(failure!.CancellationToken).IsEqualTo(cancellation.Token);
+        await Assert.That(budget.BytesRead).IsEqualTo(0L);
+    }
+
+    private sealed class CancellingObjectStream(byte[] bytes, CancellationTokenSource cancellation)
+        : MemoryStream(bytes, writable: false)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = base.Read(buffer.Span);
+            cancellation.Cancel();
+            return ValueTask.FromResult(read);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task ResponseBodyDeadlinesAndCallerCancellationDisposeTheOwnedStream(bool callerCancels)
     {
         using var cancellation = new CancellationTokenSource();

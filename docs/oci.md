@@ -40,6 +40,11 @@ an HTTP facade.
 | `OciSnapshotInput` / `OciSnapshotWriter.CreateAsync` | Capture immutable portable records and exact documents, construct a deterministic native graph, and validate it through the same reader before making it publishable. |
 | `OciSnapshotPackage` / `IOciPublisher` | Owned immutable objects and bottom-up publication; commit the selected reference last. `CreateLayoutEntryPoint` supplies a bounded single-root layout entrypoint for a safe File host. |
 
+OCI checks for cancellation after opening a response and after each
+stream read, including EOF. It does not accept bytes returned after
+cancellation. Local layout bootstrap also checks after closing each
+entrypoint, before interpreting the bytes.
+
 ### Local layout composition
 
 ```csharp
@@ -102,6 +107,11 @@ not replace or prevent computing the SHA-256 pin.
 Tags are never re-resolved after selection. A missing pinned descendant cannot
 trigger a retry at a newer root. Redirects are not followed and produce
 `policy_denied`; Bearer token negotiation produces `unsupported_operation`.
+In a local layout, a tag only matches descriptors with the OCI index media
+type and xRegistry Registry artifact type. An unrelated artifact with
+the same tag does not make the selection ambiguous.
+Unqualified selection requires one distinct eligible root digest. If
+multiple entries advertise that digest, their declared sizes must agree.
 Provide repository-authorized credentials rather than relying on implicit token
 realm acquisition. There is no plaintext fallback. Upload-session locations
 must remain inside the explicitly authorized HTTPS repository before credentials
@@ -131,8 +141,10 @@ The original `modelsource`, full `model`, and include-resolved
 uses the profile's `modelresolved` spelling. The real `RegistryModel` compiler
 interprets the captured resolved source, preserving `ximportresources` type
 identity; no runtime model types or substitute model compiler are generated.
-Original include URLs are provenance, not consumption instructions. Declared
-empty and imported collections are retained.
+Original include URLs are provenance, not consumption instructions. Local
+include and Resource import chains honor the read session's depth limit
+as well as the model compiler's own limits. Declared empty and imported
+collections are retained.
 
 The frozen independent fixture's full model declares Meta `xref` as local
 `xid`, whereas Core's general model declares `url`. Validation accepts that
@@ -176,6 +188,12 @@ same-Registry, same-Resource-model-type hop; dangling and second-hop targets are
 `not_found`. Label selection uses default-Version labels for Resources and
 one-hop aliases, checks all necessary shards, and compares literal values
 case-insensitively without wildcards or Unicode normalization.
+
+For an API alias, a selective Document or label lookup checks the consumed target
+Version's format against the referring API Group. When the target exists and is
+not itself an alias, `ValidateAsync()` checks every target Version and their
+case-insensitive format equality. An `api` Resource in another Group remains
+subject to its model-declared rules.
 
 `embedded` documents retain exact opaque bytes, domain content type, and
 optional original `base`/`origin`. These URIs never become the OCI acquisition
@@ -302,12 +320,16 @@ upload protocol, then child manifests/indexes by digest, then the root, and
 finally the explicit tag/reference. No automatic publication retry occurs.
 Failures can leave harmless unreferenced immutable objects. A lost response
 after a mutation can have an unknown remote outcome; it is not proof of rollback.
-Blob existence probing/cross-repository mounts are not used.
-The draft recommends these reuse optimizations with SHOULD, not MUST. This
-producer deliberately publishes its already owned, verified bytes to one
-explicitly authorized repository and requires a positive publication
-acknowledgement. No source-repository authorization/mount context is inferred;
-no execution or qualification of those optimizations is claimed.
+Set `OciDistributionOptions.ReuseExistingBlobs` to check the destination
+repository with HEAD before uploading each blob. The publisher skips upload
+only when the response confirms the digest and supplies one valid, matching
+`Content-Length`. Missing evidence or an
+unsupported HEAD falls back to upload; contradictory evidence or policy
+failure stops publication. To permit cross-repository mounts, set
+`BlobMountSource` to a different repository on the same origin that the caller
+is authorized to read. A `201` must confirm the digest; a `202` continues with
+the returned, destination-scoped upload session. The client never infers a
+mount source or follows a redirect.
 
 For a local layout, the safe File host can stream `package.Objects` to their
 digest-derived locations, write `oci-layout` version `1.0.0`, and atomically
@@ -331,6 +353,11 @@ records into unbounded cached metadata. Work for normalized JSON values is
 charged to the cumulative work budget. Exact input-byte counters are not
 inflated by those semantic copies.
 
+Bootstrap charges captured and interpreted model traversals and their comparison
+to the same work budget. A model read charges each model and source copy before
+encoding. If the work or result-size limit is exceeded, the read returns an error
+without opening another object or returning partial metadata.
+
 Exact objects are buffered only within these bounds, then returned as owned
 read-only streams through `FederationDocument`/`OciSnapshotObject`. A result's
 bytes and JSON survive source/session disposal. A session rejects concurrent
@@ -348,7 +375,35 @@ match.
 
 ## Evidence and current boundaries
 
-The current metadata-only field-plane suite passes **270/270 OCI tests on each
+On Windows x64, ORAS 1.4.0 copied the frozen `offline` layout using
+`oras cp --from-oci-layout --to-oci-layout`. A separate ORAS 1.3.0 run
+published the same layout to a disposable Distribution 3 registry over
+loopback HTTP and copied it back by digest. The pinned Python validator
+independently verified both layouts at root digest
+`sha256:c937f902c54ca9c63e510bab3b4ec07ec3775ad338ac030ac93d916a736efba6`.
+The original and returned inventories matched, and all 99 reachable objects
+were byte-identical, including four Documents and the zero-byte Document blob.
+The .NET File and OCI bindings validated the actual returned layout by digest
+on .NET 8 and .NET 10. They rejected tag and unqualified selection because
+the copied root descriptor did not advertise the xRegistry artifact type.
+This tests the copier against one registry, not authenticated HTTPS or
+arbitrary Distribution deployments.
+
+In a separate loopback test, the .NET writer built a snapshot from the frozen
+records and documents and published it using `OciDistributionClient` over
+certificate-pinned HTTPS to Distribution 3.1.2. The client reopened the tag
+and verified the new root and its 91-object closure, including all four
+Documents. This test used no repository credentials or cross-repository mounts.
+With `ReuseExistingBlobs` enabled, a second publication to a new tag reused all
+30 blobs, including the zero-byte blob, without starting an upload. Both
+.NET 8 and .NET 10 reopened the new tag and verified the same 91-object closure.
+A separate Basic-authenticated HTTPS run mounted all 30 blobs into another
+repository and verified the same closure on both frameworks. When the mount
+source did not contain the zero-byte blob, Distribution returned `202` and
+the client completed the upload. An anonymous read was denied. This fixture
+does not qualify repository-specific permission scopes or Bearer negotiation.
+
+The earlier metadata-only field-plane suite passed **all 270 OCI tests on each
 managed TFM**. Its cases cover ordinary object/string/URL-looking
 values, nested and top-level nulls, missing/null default inputs, wrong types,
 actual document-field rejection, complete closure and producer/read round
@@ -359,8 +414,9 @@ annotations, and explicit unsupported-view/root-absence outcomes. Independent
 original/SPEC-005 producer oracles and existing graph/publication/credential
 controls also run.
 
-These are managed results, not fresh source-matched Linux/ARM64 or feed
-qualification. NativeAOT and trimming analyzers remain enabled.
+The current Windows Release suite passes 598 cases across .NET 8 and .NET 10.
+These managed results do not qualify the current source for native execution,
+Linux, ARM64 or feed consumption. NativeAOT and trimming analyzers remain enabled.
 
 The explicit project is `tests\XRegistry.Oci.Tests\XRegistry.Oci.Tests.csproj`,
 using CPM-pinned TUnit 1.74.0 and Microsoft.Testing.Platform. It links the
@@ -398,7 +454,7 @@ transitively. OCI does not use it for document wrapping or decompression.
 | Escaped selectors, stored spelling, decoded IDs and local pointers | `EscapedSelectorRetainsRequestSpellingAndSelectsTheFrozenIdentity`, `LiteralAndEscapedSelectorsResolveTheSameStoredColonAndAtIdentity`, `MetadataUsesDecodedIdsAndLocalPointersButPreservesStoredXidSpelling`, `FederationEnvelopeRetainsStoredCollectionIdentityAndDecodedNavigation` |
 | Strict one-pass URI syntax, exact component bounds and identity collisions | `EscapedSelectorsRejectSeparatorsDoubleDecodingAndInvalidEncoding`, `MalformedStoredUriKeysFailBeforeAcquiringAnyCollectionMember`, `EncodedSelectorsKeepCoreDecodedAndEncodedComponentBounds`, `EscapedSelectorIdentityRemainsCaseSensitive`, `FullValidationRejectsSiblingUriAliasesEvenWhenTheirDescriptorsShareADigest` |
 | Canonical producer keys and bounded cross-shard selection | `ProducerCanonicalizesCoreXidsButNotDocumentBytesUrlsOrExtensionStrings`, `EquivalentInputXidSpellingsProduceTheSameCanonicalGraph`, `CanonicalUriKeysKeepBytewiseShardOrderingAndBoundedAliasLookup`, `NoncanonicalRoutingKeysAndBoundsAreRejectedWithoutRewritingPinnedObjects`, `LegacyNoncanonicalShardKeysRequireExplicitMigration` |
-| Budgets, cancellation, concurrency and ownership | `BootstrapBudgetsHaveInclusiveExactLimits`, `WorkDepthAndResultExhaustionNeverReturnPartialSuccess`, `CancellationReentryAndDisposalKeepOwnershipAndAllowLaterSequentialReads`, `ConcurrentReadAndDisposalAreRejectedUntilTheOwningReadCompletes`, `ResponseBodyDeadlinesAndCallerCancellationDisposeTheOwnedStream` |
+| Budgets, cancellation, concurrency and ownership | `BootstrapBudgetsHaveInclusiveExactLimits`, `CapturedModelBootstrapHonorsInclusiveSharedWorkLimits`, `ModelReadsChargeCopiedValuesAndHonorInclusiveWorkLimits`, `ModelReadsHonorInclusiveResultSizeAndCancellation`, `WorkDepthAndResultExhaustionNeverReturnPartialSuccess`, `CancellationReentryAndDisposalKeepOwnershipAndAllowLaterSequentialReads`, `ConcurrentReadAndDisposalAreRejectedUntilTheOwningReadCompletes`, `ResponseBodyDeadlinesAndCallerCancellationDisposeTheOwnedStream` |
 | HTTPS routes, credentials and token/redirect denial | `DistributionUsesManifestAndBlobRoutesAndPinsTagOnce`, `UnauthorizedRedirectAndTokenFlowNeverForwardCredentials`, `AmbientCredentialsAddedAfterConstructionAreNotSent` |
 | Deterministic coherent producer, 999 entities and byte-driven splits | `EquivalentInputsProduceIdenticalRootsAndInputOwnershipPreventsTornCaptures`, `WriterPartitionsLargeCollectionsWithoutA256EntityCap`, `WriterSplitsByExactBytesBelowTheDescriptorLimitAndRejectsImpossibleEntries`, `WriterSplitsImmediatelyBeforeTheIndependentExactEncodedIndexBoundary` |
 | Independent writer validation and publication | `IndependentPythonOracleAcceptsProducedLayouts`, `PublisherCommitsReferenceOnlyAfterEveryBlobAndChildManifest`, `DistributionPublishesOrdinaryBlobsAndNestedManifestsBeforeTheSelectedTag`, `UploadSessionDestinationsRequireIndependentRepositoryScopedAuthorization` |

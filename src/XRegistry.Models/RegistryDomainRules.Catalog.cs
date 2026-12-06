@@ -34,14 +34,17 @@ public static partial class RegistryDomainRules
             if (metadata.TryGetProperty(name, out var value))
             {
                 var text = CatalogText(value, "/" + name, allowEmpty: true);
-                var syntaxText = CatalogUriSyntaxText(text);
-                if (!Uri.IsWellFormedUriString(syntaxText, UriKind.RelativeOrAbsolute))
+                var networkPath = text.StartsWith("//", StringComparison.Ordinal);
+                var syntaxText = networkPath ? "https:" + text : CatalogUriSyntaxText(text);
+                if (!Uri.IsWellFormedUriString(syntaxText, UriKind.RelativeOrAbsolute) &&
+                    (!UriSyntax.IsReference(text, out var absoluteReference) || absoluteReference))
                 {
                     throw Invalid("Expected a catalog URI reference.", "/" + name);
                 }
-                if (Uri.TryCreate(syntaxText, UriKind.Absolute, out _))
+                var colon = text.IndexOf(':');
+                if (networkPath || colon > 0 && Uri.CheckSchemeName(text[..colon]))
                 {
-                    CatalogAbsoluteUri(text, "/" + name);
+                    CatalogAbsoluteUri(networkPath ? syntaxText : text, "/" + name);
                 }
             }
         }
@@ -63,7 +66,7 @@ public static partial class RegistryDomainRules
             {
                 ValidateCatalogBinding(profile, path);
             }
-            if (profile.GetProperty("name").GetString() == "http")
+            if (profile.GetProperty("binding").GetString() == "http")
             {
                 explicitHttp = true;
                 matchingHttp |= string.Equals(profile.GetProperty("endpoint").GetString(), httpRoot, StringComparison.Ordinal);
@@ -110,8 +113,8 @@ public static partial class RegistryDomainRules
 
     private static void ValidateCatalogCommonAdvertisement(JsonElement advertisement, string path, CancellationToken cancellationToken)
     {
-        CatalogFields(advertisement, path, "name", "endpoint", "priority", "parameters");
-        _ = CatalogRequiredText(advertisement, "name", path);
+        CatalogFields(advertisement, path, "binding", "endpoint", "priority", "parameters");
+        _ = CatalogRequiredText(advertisement, "binding", path);
         CatalogAbsoluteUri(CatalogRequiredText(advertisement, "endpoint", path), At(path, "endpoint"));
         if (advertisement.TryGetProperty("priority", out var priority))
         {
@@ -228,15 +231,7 @@ public static partial class RegistryDomainRules
         {
             throw Invalid("Expected an absolute catalog URI.", path);
         }
-        var authority = value.AsSpan(value.IndexOf(':', StringComparison.Ordinal) + 1);
-        var userInformation = uri.UserInfo.Length != 0;
-        if (authority.StartsWith("//", StringComparison.Ordinal))
-        {
-            authority = authority[2..];
-            var end = authority.IndexOfAny('/', '?', '#');
-            userInformation |= (end < 0 ? authority : authority[..end]).Contains('@');
-        }
-        if (userInformation)
+        if (uri.UserInfo.Length != 0 || DocumentUriReference.HasAuthoredUserInfo(value))
         {
             throw Invalid("Embedded credentials are prohibited in catalog URIs.", path);
         }

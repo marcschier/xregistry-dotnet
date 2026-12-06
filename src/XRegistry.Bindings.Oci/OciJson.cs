@@ -104,8 +104,16 @@ internal static class OciJson
 
     internal static JsonNode? Copy(JsonElement value) => JsonNode.Parse(value.GetRawText());
 
-    internal static bool Equal(JsonElement left, JsonElement right) =>
-        JsonNode.DeepEquals(Copy(left), Copy(right));
+    internal static bool Equal(JsonElement left, JsonElement right,
+        FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        Charge(left, budget, cancellationToken);
+        var leftCopy = Copy(left);
+        Charge(right, budget, cancellationToken);
+        var rightCopy = Copy(right);
+        cancellationToken.ThrowIfCancellationRequested();
+        return JsonNode.DeepEquals(leftCopy, rightCopy);
+    }
 
     internal static bool Includes(JsonElement value)
     {

@@ -39,9 +39,16 @@ No project is marked release-qualified by this foundation.
 `DiscoverAsync(RegistryDiscoveryLocation.Host)` explicitly reads the hosting
 origin's `/.well-known/xregistry` instead. These are distinct mechanisms in the
 core specification; the host path is not mounted under a Registry prefix.
-Unavailable or malformed discovery is an error, not an empty result or an
-automatic fallback. Advertised absolute URLs remain ordered, opaque data:
-discovery does not fetch or authorize them. The credential provider receives
+Single-endpoint discovery reports an unavailable or malformed response as an
+error. To probe both endpoints, call `DiscoverBothAsync()`. HTTP 404 yields
+`null` for that location, distinct from a successful empty advertisement.
+Other errors stop the operation and propagate. A successful response must
+declare `application/json`; a supplied charset must be UTF-8. The entry limit
+applies to each endpoint separately. Advertised URLs must be absolute and
+cannot contain user information. Each result preserves its own order and
+duplicates. To identify exact repeats across the two lists, compare
+`Uri.OriginalString` with `StringComparer.Ordinal`. Discovery does not fetch or
+authorize advertised URLs. The credential provider receives
 the actual selected discovery URI and can reject host-wide credential use.
 
 `ReadCollectionPagesAsync` yields independently owned `RegistryCollectionPage`
@@ -64,10 +71,53 @@ ordered/repeated flags and empty values. RFC relative-path resolution occurs
 without percent-decoding opaque cursors. Every target must stay within the
 configured origin and Registry root before credentials or dispatch.
 
-Pages must be HTTP 200 JSON objects keyed by record IDs. Duplicate IDs, cycles,
-ambiguous next links, invalid/changing counts, violated limits and incomplete
-advertised totals fail explicitly. `RegistryPaginationOptions` bounds total
+Pages must have a successful HTTP 2xx status and a JSON object whose members
+are objects keyed by valid Registry IDs. The client does not request byte
+ranges and rejects `206 Partial Content` or a response with `Content-Range`
+before yielding that page or following its next link. A malformed or repeated
+`Content-Type`, including media ranges or duplicate parameter names, also
+rejects that page without following its link. An empty or invalid body is not
+treated as an empty collection. Duplicate IDs, including case-only repeats
+across pages, cycles, and ambiguous next links fail explicitly. So do invalid or
+changing counts and limits, invalid offsets, and incomplete advertised totals.
+Counts on `self`, `next`, `prev`,
+`first` and `last` links are checked across the sequence. The client does not
+follow `self` automatically. `RegistryPaginationOptions` bounds total
 pages, records, decoded bytes and elapsed time. Per-response limits still apply.
+When two unanchored links have the same opaque reference, an offset supplied
+on either link applies to both. When the current page position is known, an
+advertised `next` offset cannot point inside that page.
+An initial `limit` starts the sequence at record zero, even if the first
+page is empty or omits its `self` offset. The first page cannot advertise a
+nonzero `self` offset or a `prev` link. Any offset on its `next` link must
+equal the number of records on the first page.
+Once an offset establishes a position in the sequence, later offsets cannot
+overlap or skip records, even if an intervening page omits its offset.
+The first advertised offset cannot point before the number of records already
+read. On a terminal page, a `last` offset can establish its position when
+no earlier offset is known.
+A count advertised later also bounds navigation offsets from earlier pages.
+A limit first advertised on a later page still bounds every page read.
+An advertised `last` offset cannot change and must agree with the position
+of the terminal page. On an earlier page, it cannot precede an advertised
+`next` offset or leave too little room for records already read, even when
+those pages omit their offsets.
+An advertised page offset must leave room for every record on that page
+and later offsetless pages within the unsigned 64-bit offset range. A `prev`
+offset must precede its page. The client checks this even when that page's
+position can only be inferred from an offset advertised elsewhere in the
+sequence.
+A `prev` link without an offset is also invalid if a later offset shows
+that its page was at the start of the set.
+An empty page cannot be the target of an advertised record offset, including
+an offset on a `last` link when the empty page is terminal. It can still
+advertise a `next` offset for a nonempty continuation.
+The Link parser checks URI-reference syntax even for links it does not follow.
+It rejects malformed relation lists and preserves valid extension relation URIs.
+`RegistryCollectionPage.ExpiresAt` exposes the page's HTTP `Expires` header.
+An invalid date or repeated header is treated as already expired; a missing
+header returns null.
+The timestamp does not change traversal or establish snapshot consistency.
 Anchored pagination links require a different context and are explicitly
 unsupported by this helper. Redirects/errors are not retried. Earlier yielded
 pages remain partial results if a later page fails; enumeration is not an atomic
@@ -100,12 +150,27 @@ Normal TLS certificate/hostname validation remains enabled.
 
 ## Header strings
 
-The shared `XRegistry.Http.RegistryHeaderEncoding` codec follows the pinned
-HTTP attribute-value rules: UTF-8, canonical uppercase percent escapes, legacy
-quoted-string unescaping, exactly one percent-decoding round, strict invalid
-Unicode rejection, and separate encoded/decoded byte bounds.
-Decoded CR/LF is attribute data; it must be re-encoded, not concatenated into a
-raw HTTP header. Model-dependent scalar conversion remains a separate layer.
+The shared `XRegistry.Http.RegistryHeaderEncoding` codec percent-encodes
+UTF-8 using uppercase escapes. It also encodes spaces, quotes, percent signs
+and commas, so an encoded scalar comma cannot be mistaken for a list separator.
+`DecodeValues` splits unquoted commas, removes groups at any position and
+performs one percent-decoding pass. It trims unencoded outer spaces and tabs
+from each value while retaining grouped and percent-encoded whitespace.
+An empty quoted group still marks a value boundary: whitespace between
+that group and other content in the same value is retained.
+`Decode` accepts exactly one value. Document metadata attributes use that
+scalar form. Both methods reject malformed escapes and invalid UTF-8.
+`TryEncode` returns false when the encoded value exceeds its byte limit and
+throws when it encounters invalid Unicode.
+
+The decoder bounds both decoded bytes and encoded input. For `DecodeValues`,
+the sum of each input field's length plus one cannot exceed six times the
+decoded-byte limit plus eight times the value limit plus eight. Backslashes are
+literal characters in this grouped syntax. The older frozen HTTP binding
+requires backslash unescaping in quoted strings. That historical rule is not
+implemented by the current decoder. Decoded CR and LF characters are attribute
+data and must be re-encoded rather than concatenated into a raw HTTP header.
+Model-dependent scalar conversion remains a separate layer.
 
 ## Model-aware Document metadata
 
@@ -148,6 +213,24 @@ Neither method changes an error status into success. Check the status and
 representation before choosing how to read it; malformed metadata headers do
 not prevent separately consuming the Document bytes.
 
+`TransactionId` reads the optional `xRegistry-txid` response header on
+success or error without consuming the body. It returns the opaque value
+as sent, apart from HTTP field padding. Reading this property throws
+`InvalidDataException` for an empty, malformed, or repeated field; the
+status and body remain available.
+
+`GetIfMatchAsync` sends a single GET with an explicit strong ETag. Use the
+same path, query, content negotiation, and authorization scope that supplied
+the validator. A `412` response remains a `412`; the client does not retry
+or reuse a stored body. Weak tags, wildcards, and lists are rejected before
+dispatch.
+
+On ASP.NET Core hosts, `RegistryHttpOptions.EnableDocumentIfMatch` opts into
+strong ETags and strong `If-Match` evaluation for authorized raw Document
+GET and HEAD requests. The tag is scoped to the Registry path, media type,
+and response bytes. Do not enable this option if middleware transforms the
+response. It does not enable HTTP ranges or cache revalidation.
+
 Both APIs use `XRegistry.Http.RegistryHeaderMetadata`, extracted from the
 actual ASP.NET Core `HeaderMetadata` implementation. ASP.NET Core is now a
 thin adapter around this Core codec, retaining its existing standardized
@@ -169,14 +252,34 @@ The public Core `Encode` and `Decode` methods require an explicit
   `xRegistry-commit-outcome` remain available through `Headers` rather than
   becoming entity attributes.
 
+Decode `xRegistry-xregcorrelationid` with `RegistryHeaderEncoding.Decode`
+before comparing it with the interaction ID in an event. A custom backend's
+interaction ID can contain characters that require HTTP header encoding.
+
+The event correlation header has the same name as a projected
+`xregcorrelationid` attribute. When a Document mutation returns an interaction
+ID, the server puts that ID in the header even if the attribute has another
+value. A model-aware decoder can interpret the ID as the attribute. A wildcard
+model can also cause that attribute or a `count` attribute to be omitted during
+header decoding. Read these attributes from `$details` instead. The binding
+does not yet define how to distinguish the correlation and attribute values.
+
+When the bundled ASP.NET Core server reports an unknown commit outcome, or a
+generation conflict or confirmed commit followed by a cleanup failure,
+`xRegistry-commit-outcome` reports `unknown`, `not-committed` or `committed`,
+respectively. Those responses instruct the caller not to retry automatically.
+Other errors with attached cleanup failures retain their original HTTP or
+disconnect behavior and may not include this header. Other servers can define
+different response contracts.
+
 ### Conditional definitions (`ifvalues`)
 
 All bounded raw fields are collected before looking up conditional types.
 A discriminator can therefore appear before or after its siblings, including
 at a deeper conditional level. Selection uses the existing metamodel's
 case-insensitive comparison against the scalar's string serialization. Numeric
-discriminators and conditional values retain exact JSON tokens. Legacy
-unquoting and one percent-decoding pass occur before a header becomes a typed
+discriminators and conditional values retain exact JSON tokens. Group removal
+and one percent-decoding pass occur before a header becomes a typed
 discriminator.
 
 Active named definitions take precedence over wildcards; a conditional wildcard
@@ -187,22 +290,39 @@ existing Core `invalid_attribute` diagnostic and attribute `name`. Unknown or
 unavailable conditional header types fail with `header_error` and the actual
 header `name`.
 
-`Content-Type` can be a discriminator too. The ASP.NET adapter supplies it to
-the shared codec when the model uses it in `ifvalues`; the engine still owns
-the normal Document content-type processing. An absent request Content-Type
-means clearing, not an unknown retained value, per frozen `core/http.md`
-lines 434-441. Other omitted request discriminators are not inferred from
-stored state or from model defaults. Read-only discriminator input is ignored,
-not trusted to select writable siblings; returned read-only discriminator
-values can select response types.
+`Content-Type` can be a discriminator too. The ASP.NET adapter forwards it with
+the `xRegistry-*` fields when the model uses it in `ifvalues`. The engine still
+owns the normal Document content-type processing. An absent request
+Content-Type means clearing, not an unknown retained value, per frozen
+`core/http.md` lines 434-441. A supplied read-only discriminator is ignored.
+The retained server-owned value can select writable sibling types. Returned
+read-only discriminator values can select response types.
 
-For a conditional write, supply the relevant **writable** discriminators and
-their ancestors together with the siblings. Unchanged discriminator values may
-be included (frozen `core/http.md`, lines 1602-1608). No implicit GET, model
-prefetch, Document read, synthesized default, or second dispatch fills in the
-context. Ordinary entity type, enumeration, required-value and authorization
-checks remain with the existing validator/engine; case-insensitive condition
-matching does not make an otherwise invalid enumeration value valid.
+A Document-form PUT omits unchanged attributes, so the engine decodes its
+headers inside the mutation snapshot. An omitted discriminator takes the
+target Version's retained value, passed to the codec as
+`RegistryHeaderMetadataOptions.RetainedMetadata`. A Version PUT uses that
+Version. A Resource PUT uses its existing default Version and separately
+validates any submitted `xRegistry-versionid`. If retained metadata lacks a
+discriminator, or the request sets it to null, its model default selects a
+type when one exists. The absent `Content-Type` clearing rule is unchanged.
+A POST, or a PUT that creates the Version, has no retained context. The codec
+does not infer defaults in that case. This can reject a conditional sibling
+whose type depends on a creation default. The decoder also does not account
+for Group-specific default overrides when selecting header types. Retained
+values select types but are never emitted as submitted metadata.
+
+The model-aware client encoder does not use retained metadata. Include the
+relevant **writable** discriminators and their ancestors with conditional
+siblings. Unchanged values may be included (frozen `core/http.md`, lines
+1602-1608). A sibling controlled by a read-only discriminator cannot be
+encoded this way. A metadata-body request can update that sibling separately,
+but a single Document write requires a raw HTTP request from another transport.
+The helper does not perform a GET, prefetch a model, read the Document or
+dispatch a second request to obtain context. Ordinary entity type,
+enumeration, required-value and authorization checks remain with the existing
+validator/engine; case-insensitive condition matching does not make an
+otherwise invalid enumeration value valid.
 
 Header projections can legitimately be incomplete. For example, this Resource
 `attributes` fragment admits both `{"kind":"counter","reading":42}` and
@@ -220,7 +340,7 @@ Header projections can legitimately be incomplete. For example, this Resource
 }
 ```
 
-Without `xRegistry-kind`, the raw field `xRegistry-reading: 42` does not say
+Without `xRegistry-kind` or a retained `kind`, the raw field `xRegistry-reading: 42` does not say
 which of those types applies. The decoder reports missing discriminator
 context instead of silently using the wildcard. The same protection applies
 when a missing second discriminator could introduce a conflicting definition.
@@ -238,8 +358,9 @@ lines 457-489; scalar response headers are a projection under
   `reading` of type `integer` can have valid metadata
   `{"kind":"null","reading":42}`. It cannot be written as a Document header
   request: `core/http.md` lines 1603-1608 define `null` as deletion, and
-  lines 3239-3247 require legacy unquoting followed by one percent-decoding
-  pass. Neither `"null"` nor `%6Eull` escapes that meaning. The independent
+  lines 3239-3247 require unquoting followed by one percent-decoding pass.
+  The selected successor also removes groups and percent-decodes values.
+  Neither `"null"` nor `%6Eull` escapes that meaning. The independent
   `ConditionalStringNullIsNotARequestDiscriminatorEscape` case proves the
   request/response distinction.
 - A map of objects can place `kind.ifvalues` inside each item's `attributes`,
@@ -255,16 +376,17 @@ private header syntax is introduced.
 ### Representability and nulls
 
 `contenttype` is carried only by the standard `Content-Type` field. Its media
-type must be valid printable ASCII; it is not percent-encoded/decoded. In the
-new overload, absent or null `contenttype` omits that header, which the frozen
+type uses ASCII HTTP syntax, including horizontal tabs where that syntax permits
+them. It is not percent-encoded or percent-decoded. In the new overload, absent
+or null `contenttype` omits that header, which the frozen
 HTTP binding defines as **clearing** the stored content type on an update.
 There is no separate competing content-type argument.
 
 Other absent attributes remain absent (unchanged on update). Empty strings
 produce present empty field values. An explicit JSON null produces `null`,
 requesting deletion, including deletion of a complex top-level attribute.
-The request sentinel is case-sensitive and is interpreted **after** legacy
-unquoting and one percent-decoding pass. Consequently the literal string
+The request sentinel is case-sensitive and is interpreted **after** group
+removal and one percent-decoding pass. Consequently the literal string
 `"null"` cannot be written through these headers: quoting it or unnecessarily
 escaping its letters does not disambiguate it. The client rejects it and
 requires a `$details` metadata-body write; it never invents an escape convention
@@ -280,12 +402,25 @@ a lossless substitute for every metadata JSON value.
 
 Scalar-valued maps use `xRegistry-<attribute>.<member>` and are sent as **whole
 map replacements**, not per-member patches. Dots after the first dot remain
-part of the member name; names are not percent-decoded. Empty member names,
-non-HTTP-token names (including otherwise legal Core map keys containing `:`),
-and case-insensitive collisions fail rather than being renamed or combined.
-An empty map cannot be distinguished from an omitted map through member
-headers, so client encoding rejects `{}`; use the metadata-body representation
-for that value, or null when deletion is intended.
+part of the member name. A colon in a member name is sent as `%3A`. The
+decoder normalizes the HTTP name to lowercase before one percent-decoding pass
+because HTTP header names are case-insensitive. Invalid keys, malformed escapes
+and different header names that decode to the same key produce `header_error`.
+Intermediaries can use `RegistryHeaderMetadata.EncodeMapKey` and `DecodeMapKey`
+for the member-name suffix without decoding the rest of the metadata.
+Extensions that define a different key grammar can use
+`RegistryHeaderEncoding.EncodeMapKeyToken` and `DecodeMapKeyToken` for the
+pinned HTTP draft's wire encoding, then validate the decoded key against
+that grammar. These methods preserve the spelling they receive, but cannot
+recover uppercase letters already lowercased by the HTTP transport.
+An empty map cannot be distinguished from an omitted map through member headers,
+so client encoding rejects `{}`; use the metadata-body representation for that
+value, or null when deletion is intended.
+
+For response encoding, a scalar-item map containing a non-scalar member is
+omitted by default. Direct codec callers can set
+`RegistryHeaderMetadataOptions.RejectUnrepresentableResponseMaps` to reject that
+response instead. This option does not change client-input encoding.
 
 Non-null arrays, objects, and complex-valued maps need a metadata-body request.
 `any` headers decode as strings as specified by the binding; a non-string
@@ -306,6 +441,11 @@ dispatch. A non-null `<resource>url` requires an empty **seekable** stream so
 the client can establish emptiness without reading; otherwise use a
 metadata-body request. The client does not follow that URL.
 
+For buffered and streamed requests, the client rejects non-ASCII `Content-Type`
+values, wildcards, and repeated parameter names before requesting credentials or
+reading the stream. Horizontal tabs remain valid where the media type grammar
+allows whitespace.
+
 There is no Authorization, Host, cookie, proxy, or arbitrary conditional-header
 option. Model attributes with such names remain prefixed `xRegistry-` metadata,
 not transport overrides. This slice uses metadata `epoch` guards; it does not
@@ -322,6 +462,11 @@ Outgoing budgets cover the generated metadata fields, including Content-Type,
 not transport-generated Host/Content-Length or separately supplied credentials.
 Response decoding counts **all** supplied response/content fields, including
 fields that are not metadata.
+Separately, the model-aware codec checks the 4096-byte Core scalar limit for
+declared top-level text attributes when encoding headers or decoding a
+response. It counts the attribute name and decoded UTF-8 value, not the
+`xRegistry-` prefix or percent escapes. For `Content-Type`, it counts the
+logical attribute name `contenttype`.
 
 Metadata uses `MaxMetadataBytes` and `MaxJsonDepth`, plus the Core defaults of
 100,000 JSON nodes, 1,024 characters per number token, and an absolute explicit
@@ -333,6 +478,11 @@ Header reading does not restart that deadline or advance `BodyBytesRead`.
 For models with conditions, `MaxNodes` also bounds conditional-definition
 visits/additions (including unresolved branch traversal), and `MaxDepth` bounds
 conditional nesting. JSON byte/node/depth limits remain separately enforced.
+Core callers can use `RegistryHeaderMetadataOptions.ChargeWork` to account
+conversion against a cumulative operation budget. Supplied retained metadata
+must be a JSON object. Decoding applies the JSON limits and charges its text
+length before copying it. If the callback throws, conversion stops without
+returning partial headers or metadata.
 
 The focused regression suites are `RegistryHeaderMetadataTests` in Core and
 `RegistryDocumentHeaderTests` in Http. They include independent literal wire
@@ -358,16 +508,19 @@ dotnet test --project tests\XRegistry.AspNetCore.Tests\XRegistry.AspNetCore.Test
 
 ### Conditional-header verification
 
-The current suite includes **25 Core conditional cases and 13 Http conditional
-cases** in the same two test files. Focused checks cover 118 Core header cases
-and the 13 HTTP cases. Independently authored models/raw fields exercise
-unordered conditional scalars, conditional map encoding in both directions,
-unsafe missing-discriminator wildcard fallback,
+The conditional-header verification included **25 Core conditional cases and
+13 Http conditional cases** in the same two test files. Focused checks covered
+118 Core header cases and the 13 HTTP cases. Independently authored models and
+raw fields exercise unordered conditional scalars, conditional map encoding in
+both directions, unsafe missing-discriminator wildcard fallback,
 Content-Type context in the actual ASP.NET adapter, and omitted Content-Type's
 clearing semantics. Evidence logs are retained under
 `D:\artifacts\client-header-build\conditional\logs`.
 
-The complete affected projects pass with zero failures or skips:
+The following complete project runs passed with zero failures or skips before
+the response-map option, Bridge projection, conversion-work accounting,
+native Content-Type whitespace and grouped-value changes. They do not verify
+those changes:
 
 | Execution | net8.0 | net10.0 |
 | --- | ---: | ---: |

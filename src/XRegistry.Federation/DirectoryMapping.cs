@@ -15,8 +15,9 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
     private readonly IDocumentTreeReader _reader;
     private readonly NativeRegistryContext _selectedContext;
     private readonly FederationReadBudget _budget;
-    private readonly Dictionary<string, TreeReference> _allocations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TreeFileReference> _allocations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, TreeObject> _objects = new(StringComparer.Ordinal);
+    private readonly Dictionary<TreeInlineReference, TreeObject> _inlineObjects = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, byte[]> _documents = new(StringComparer.Ordinal);
     private readonly TreeObject _root;
     private readonly RegistryModel _model;
@@ -26,7 +27,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
     private DirectoryMapping(IDocumentTreeReader reader, NativeRegistryContext selected,
         FederationReadBudget budget, TreeObject root, RegistryModel model, string rootHash,
-        DocumentTreeModelValidation modelValidation)
+        DocumentTreeModelValidation modelValidation, NativeFileOrigin? fileOrigin)
     {
         _reader = reader;
         _selectedContext = selected;
@@ -37,7 +38,9 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         Context = new(selected.Binding, selected.Source, selected.Revision, selected.IsImmutable, rootHash)
         {
             RootPath = selected.RootPath,
-            RequestedRevision = selected.RequestedRevision
+            RequestedRevision = selected.RequestedRevision,
+            CatalogOrigin = selected.CatalogOrigin,
+            FileOrigin = fileOrigin
         };
         _objects.Add("registry.json", root);
         _allocations.Add("registry.json", new("registry", "/", "registry.json", 0, rootHash));
@@ -57,10 +60,20 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         ArgumentNullException.ThrowIfNull(reader);
         budget ??= new();
         var selected = reader.Context;
+        var fileOrigin = selected.FileOriginFor("document-tree");
         budget.ChargeSource();
         var bytes = await ReadBytesAsync(reader, selected, "registry.json", budget, true, cancellationToken).ConfigureAwait(false);
+        var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        if (selected.RootSha256 is not null && selected.RootSha256 != digest)
+        {
+            throw new FederationException(FederationErrorCode.IntegrityError, "The root bytes do not match the selected root commitment.");
+        }
+        fileOrigin = selected.FileOriginFor("document-tree", digest);
+
         var data = FederationJson.Parse(bytes, budget, cancellationToken);
-        var root = DocumentTreeFormat.Parse(data, null);
+        var root = DocumentTreeFormat.Parse(data, null, budget, cancellationToken);
+        ChargeInlineObjects(data, budget, cancellationToken);
+        CapturedCapabilityValidation.Validate(FederationJson.Required(root.Entity, "capabilities"), budget, cancellationToken);
         var source = FederationJson.Required(root.Entity, "modelsource");
         var hasIncludes = ContainsIncludes(source);
         var resolved = data.TryGetProperty("resolvedmodelsource", out var value) ? value : default;
@@ -80,35 +93,39 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             };
             var options = new RegistryModelCompilationOptions
             {
-                SourceUri = data.TryGetProperty("modelbase", out var modelBase) ? new Uri(modelBase.GetString()!) : null,
+                SourceUri = data.TryGetProperty("modelbase", out var modelBase)
+                    ? FederationJson.WithoutFragment(FederationJson.AbsoluteUri(modelBase.GetString()!)) : null,
                 MaxIncludeDocuments = 0,
+                MaxIncludeDepth = Math.Min(32, budget.Limits.MaxDepth),
+                MaxResourceImportDepth = Math.Min(64, budget.Limits.MaxDepth),
                 MaxExpandedNodes = limits.MaxNodes,
                 JsonLimits = limits,
+                ChargeWork = count =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    budget.ChargeWork(count);
+                },
             };
             model = RegistryModel.CompileCaptured(RegistryJson.FromElement(source, limits),
                 RegistryJson.FromElement(resolved.ValueKind == JsonValueKind.Undefined ? source : resolved, limits),
                 options, cancellationToken);
+            FederationJson.CountWork(model.EffectiveModel.RootElement, budget, cancellationToken);
         }
         catch (RegistryException exception)
         {
             throw FederationJson.FromCore(exception);
         }
 
-        if (root.Entity.TryGetProperty("model", out var full) && !EqualJson(full, model.EffectiveModel.RootElement))
+        if (root.Entity.TryGetProperty("model", out var full) &&
+            !FederationJson.EqualBounded(full, model.EffectiveModel.RootElement, budget, cancellationToken))
         {
             throw FederationJson.Invalid("Captured full model contradicts the effective model.");
         }
 
-        root = DocumentTreeFormat.Parse(data, model);
-        var digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-        if (selected.RootSha256 is not null && selected.RootSha256 != digest)
-        {
-            throw new FederationException(FederationErrorCode.IntegrityError, "The root bytes do not match the selected root commitment.");
-        }
-
+        root = DocumentTreeFormat.Parse(data, model, budget, cancellationToken);
         var validation = new DocumentTreeModelValidation(model, budget);
         validation.Validate(root, default, cancellationToken);
-        return new DirectoryMapping(reader, selected, budget, root, model, digest, validation);
+        return new DirectoryMapping(reader, selected, budget, root, model, digest, validation, fileOrigin);
     }
 
     /// <summary>Reads an exact entity, complete collection, document, model, or capabilities without implicit external acquisition.</summary>
@@ -129,19 +146,18 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
             if (request.Operation == FederationOperation.Model)
             {
-                var result = new JsonObject { ["modelsource"] = Copy(_root.Entity.GetProperty("modelsource")) };
-                foreach (var name in new[] { "model" })
-                {
-                    if (_root.Entity.TryGetProperty(name, out var value))
-                    {
-                        result[name] = Copy(value);
-                    }
-                }
+                var interpreted = _root.Entity.TryGetProperty("model", out var fullModel)
+                    ? fullModel : _model.EffectiveModel.RootElement;
+                var source = _root.Entity.GetProperty("modelsource");
+                FederationJson.CountWork(interpreted, _budget, cancellationToken);
+                FederationJson.CountWork(source, _budget, cancellationToken);
+                var result = new JsonObject { ["model"] = Copy(interpreted), ["modelsource"] = Copy(source) };
 
                 foreach (var name in new[] { "resolvedmodelsource", "modelbase" })
                 {
                     if (_root.Data.TryGetProperty(name, out var value))
                     {
+                        FederationJson.CountWork(value, _budget, cancellationToken);
                         result[name] = Copy(value);
                     }
                 }
@@ -176,6 +192,10 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
                 request.Operation == FederationOperation.Collection).ConfigureAwait(false);
             if (request.Operation == FederationOperation.Collection)
             {
+                if (request.Selector is null && request.Parts.Length != 5)
+                {
+                    return await CollectionResultAsync(item, null, cancellationToken).ConfigureAwait(false);
+                }
                 var members = await CollectionMembersAsync(item, cancellationToken).ConfigureAwait(false);
                 if (request.Parts.Length == 5)
                 {
@@ -183,42 +203,31 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
                     var state = await VersionStateAsync(owner, item, cancellationToken).ConfigureAwait(false);
                     await ValidateVersionSetAsync(state, members, cancellationToken).ConfigureAwait(false);
                 }
-                if (request.Selector is not null)
+                if (request.Selector is { } selector)
                 {
-                    var matches = new List<TreeObject>();
+                    TreeObject? match = null;
+                    var ambiguous = false;
                     foreach (var member in members)
                     {
                         var effective = await EffectiveLabelsAsync(member, cancellationToken).ConfigureAwait(false);
-                        if (request.Selector.Matches(effective))
+                        if (selector.Matches(effective, _budget, cancellationToken))
                         {
-                            matches.Add(member);
+                            ambiguous |= match is not null;
+                            match = member;
                         }
                     }
 
-                    if (matches.Count != 1)
+                    if (match is not { } selected || ambiguous)
                     {
-                        throw new FederationException(matches.Count == 0 ? FederationErrorCode.NotFound : FederationErrorCode.Ambiguous,
+                        throw new FederationException(ambiguous ? FederationErrorCode.Ambiguous : FederationErrorCode.NotFound,
                             "The complete collection did not have exactly one literal-label match.");
                     }
 
-                    item = matches[0];
+                    item = selected;
                 }
                 else
                 {
-                    var entities = new JsonObject();
-                    foreach (var member in members)
-                    {
-                        var id = FederationSyntax.Xid(member.Xid)[^1];
-                        entities[id] = await MaterializeAsync(member, "/entities/" + PointerToken(id), 1, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    return Metadata(item.Xid, new JsonObject
-                    {
-                        ["kind"] = "collection",
-                        ["xid"] = item.Xid,
-                        ["complete"] = true,
-                        ["entities"] = entities
-                    }, cancellationToken);
+                    return await CollectionResultAsync(item, members, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -254,6 +263,51 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         finally
         {
             Volatile.Write(ref _reading, 0);
+        }
+    }
+
+    private async ValueTask<FederationReadResult> CollectionResultAsync(TreeObject collection,
+        List<TreeObject>? validatedMembers, CancellationToken token)
+    {
+        var buffer = new BoundedJsonBufferWriter(_budget.Limits.MaxResultBytes);
+        using var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { MaxDepth = 256 });
+        try
+        {
+            writer.WriteStartObject();
+            writer.WriteString("kind", "collection");
+            writer.WriteString("xid", collection.Xid);
+            writer.WriteBoolean("complete", true);
+            writer.WriteStartObject("entities");
+            writer.Flush();
+            _budget.CheckResultBytes(writer.BytesCommitted + 2);
+            for (var index = 0; index < collection.Children.Count; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                var child = collection.Children[index];
+                var id = FederationSyntax.Xid(child.Xid)[^1];
+                writer.WritePropertyName(id);
+                writer.Flush();
+                _budget.CheckResultBytes(writer.BytesCommitted + 4); // Empty member object and both closing braces.
+                var member = validatedMembers is null
+                    ? await LoadAsync(child, token).ConfigureAwait(false) : validatedMembers[index];
+                var entity = await MaterializeAsync(member, "/entities/" + PointerToken(id), 1, token).ConfigureAwait(false);
+                entity.WriteTo(writer);
+                writer.Flush();
+                _budget.CheckResultBytes(writer.BytesCommitted + 2);
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.Flush();
+            CheckContext();
+            return Metadata(collection.Xid, RegistryJson.Parse(buffer.WrittenSpan, ResultLimits()), token);
+        }
+        catch (RegistryException exception)
+        {
+            throw FederationJson.FromCore(exception);
+        }
+        finally
+        {
+            writer.Reset();
         }
     }
 
@@ -348,6 +402,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             var meta = await GetMetaAsync(item, cancellationToken).ConfigureAwait(false);
             if (meta.Entity.TryGetProperty("xref", out var alias))
             {
+                var source = item;
                 try
                 {
                     item = await LocateAsync(alias.GetString()!, cancellationToken).ConfigureAwait(false);
@@ -362,6 +417,8 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
                 {
                     return default;
                 }
+                await ValidateApiAliasAsync(source, item, cancellationToken).ConfigureAwait(false);
+                await ValidateAliasConstraintsAsync(source, item, cancellationToken).ConfigureAwait(false);
             }
 
             item = await LocateAsync(item.Xid + "/versions/" +
@@ -385,6 +442,9 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
                 throw new FederationException(FederationErrorCode.NotFound, "A second alias hop has no retrievable Document.");
             }
 
+            var referenced = await LocateAsync(reference.GetString()!, cancellationToken).ConfigureAwait(false);
+            await ValidateApiAliasAsync(resource, referenced, cancellationToken).ConfigureAwait(false);
+            await ValidateAliasConstraintsAsync(resource, referenced, cancellationToken).ConfigureAwait(false);
             var next = reference.GetString()! + (parts.Length == 6 ? "/versions/" + Uri.EscapeDataString(parts[5]) : "");
             return await ReadDocumentAsync(next, true, cancellationToken).ConfigureAwait(false);
         }
@@ -405,6 +465,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         }
 
         var document = DocumentTreeFormat.LocalDocument(descriptor, version.Xid);
+        _budget.CheckResultBytes(document.Size);
         var bytes = await LoadDocumentAsync(document, cancellationToken).ConfigureAwait(false);
         string? Field(string name) => descriptor.TryGetProperty(name, out var value) ? value.GetString() : null;
         var contentType = version.Entity.TryGetProperty("contenttype", out var content) ? content.GetString() : null;
@@ -468,16 +529,45 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
     private async ValueTask<TreeObject> LoadAsync(TreeReference reference, CancellationToken cancellationToken)
     {
-        Register(reference);
-        if (_objects.TryGetValue(reference.Href, out var cached))
+        cancellationToken.ThrowIfCancellationRequested();
+        JsonElement data;
+        var inlineDepth = 0;
+        if (reference is TreeInlineReference inline)
         {
             CheckContext();
-            return cached;
+            _budget.CheckDepth(inline.Depth);
+            if (_inlineObjects.TryGetValue(inline, out var cached))
+            {
+                return cached;
+            }
+            if (FederationJson.String(inline.Content, "format") != "xregistry-document-tree" ||
+                FederationJson.String(inline.Content, "formatversion") != "1")
+            {
+                throw FederationJson.Invalid("An inline object must use its containing object's format and version.");
+            }
+            data = inline.Content;
+            inlineDepth = inline.Depth;
+        }
+        else if (reference is TreeFileReference file)
+        {
+            Register(file);
+            if (_objects.TryGetValue(file.Href, out var cached))
+            {
+                CheckContext();
+                return cached;
+            }
+            var bytes = await ReadBytesAsync(_reader, _selectedContext, file.Href, _budget, false, cancellationToken,
+                file.Size).ConfigureAwait(false);
+            Verify(file, bytes);
+            data = FederationJson.Parse(bytes, _budget, cancellationToken);
+            ChargeInlineObjects(data, _budget, cancellationToken);
+        }
+        else
+        {
+            throw FederationJson.Invalid("Unknown mapping reference form.");
         }
 
-        var bytes = await ReadBytesAsync(_reader, _selectedContext, reference.Href, _budget, false, cancellationToken).ConfigureAwait(false);
-        Verify(reference, bytes);
-        var result = DocumentTreeFormat.Parse(FederationJson.Parse(bytes, _budget, cancellationToken), _model);
+        var result = DocumentTreeFormat.Parse(data, _model, _budget, cancellationToken, inlineDepth);
         if (result.Kind != reference.Kind ||
             !FederationSyntax.SameXid(result.Xid, reference.Xid, reference.Kind == "collection"))
         {
@@ -497,11 +587,18 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             groupMetadata = _modelValidation.Metadata(group);
         }
         _modelValidation.Validate(result, groupMetadata, cancellationToken);
-        _objects.Add(reference.Href, result);
+        if (reference is TreeInlineReference inlineReference)
+        {
+            _inlineObjects.Add(inlineReference, result);
+        }
+        else if (reference is TreeFileReference fileReference)
+        {
+            _objects.Add(fileReference.Href, result);
+        }
         return result;
     }
 
-    private async ValueTask<byte[]> LoadDocumentAsync(TreeReference reference, CancellationToken cancellationToken)
+    private async ValueTask<byte[]> LoadDocumentAsync(TreeFileReference reference, CancellationToken cancellationToken)
     {
         Register(reference);
         if (_documents.TryGetValue(reference.Href, out var cached))
@@ -510,13 +607,14 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             return cached;
         }
 
-        var bytes = await ReadBytesAsync(_reader, _selectedContext, reference.Href, _budget, false, cancellationToken).ConfigureAwait(false);
+        var bytes = await ReadBytesAsync(_reader, _selectedContext, reference.Href, _budget, false, cancellationToken,
+            reference.Size).ConfigureAwait(false);
         Verify(reference, bytes);
         _documents.Add(reference.Href, bytes);
         return bytes;
     }
 
-    private void Register(TreeReference reference)
+    private void Register(TreeFileReference reference)
     {
         _budget.CheckObjectBytes(reference.Size);
         if (_allocations.TryGetValue(reference.Href, out var prior))
@@ -536,7 +634,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
     private static async ValueTask<byte[]> ReadBytesAsync(
         IDocumentTreeReader reader, NativeRegistryContext context, string path, FederationReadBudget budget,
-        bool root, CancellationToken cancellationToken)
+        bool root, CancellationToken cancellationToken, long? expectedSize = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (reader.Context != context)
@@ -544,11 +642,16 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The selected source context changed.");
         }
 
+        if (expectedSize is { } declaredSize) { budget.CheckRemainingBytes(declaredSize); }
         budget.ChargeRequest();
         budget.ChargeObject();
+        var maximumBytes = expectedSize ?? budget.Limits.MaxObjectBytes;
         var bytes = new ArrayBufferWriter<byte>();
-        using (var stream = await reader.OpenReadAsync(path, cancellationToken).ConfigureAwait(false))
+        var stream = await reader.OpenReadAsync(path, cancellationToken).ConfigureAwait(false);
+        Exception? readFailure = null;
+        try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (stream is null)
             {
                 throw new FederationException(root ? FederationErrorCode.NotFound : FederationErrorCode.InvalidPackage,
@@ -557,8 +660,10 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
             while (true)
             {
-                var next = Math.Min(8192, budget.Limits.MaxObjectBytes - bytes.WrittenCount + 1);
+                var remaining = Math.Min(maximumBytes - bytes.WrittenCount, budget.RemainingBytes);
+                var next = (int)Math.Clamp(remaining, 1, 8192);
                 var count = await stream.ReadAsync(bytes.GetMemory(next)[..next], cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (count == 0)
                 {
                     break;
@@ -566,10 +671,29 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
                 budget.CheckObjectBytes((long)bytes.WrittenCount + count);
                 budget.ChargeBytes(count);
+                if (expectedSize is { } size && (long)bytes.WrittenCount + count > size)
+                {
+                    throw new FederationException(FederationErrorCode.IntegrityError,
+                        "A mapping object exceeds its declared size.");
+                }
                 bytes.Advance(count);
             }
         }
+        catch (Exception failure)
+        {
+            readFailure = failure;
+            throw;
+        }
+        finally
+        {
+            try { stream?.Dispose(); }
+            catch (Exception closeFailure) when (readFailure is not null)
+            {
+                readFailure.Data["DirectoryMapping.StreamDisposeFailure"] = closeFailure;
+            }
+        }
 
+        cancellationToken.ThrowIfCancellationRequested();
         if (reader.Context != context)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The selected source changed during a read.");
@@ -578,7 +702,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         return bytes.WrittenSpan.ToArray();
     }
 
-    private static void Verify(TreeReference reference, byte[] bytes)
+    private static void Verify(TreeFileReference reference, byte[] bytes)
     {
         if (bytes.LongLength != reference.Size ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), reference.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -587,25 +711,64 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         }
     }
 
+    private static void ChargeInlineObjects(JsonElement data, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        Visit(data, 0);
+
+        void Visit(JsonElement value, int depth)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (value.ValueKind != JsonValueKind.Object) { return; }
+            foreach (var name in new[] { "collections", "entries" })
+            {
+                if (value.TryGetProperty(name, out var references) && references.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var reference in references.EnumerateArray()) { Reference(reference, depth); }
+                }
+            }
+            if (value.TryGetProperty("meta", out var meta)) { Reference(meta, depth); }
+        }
+
+        void Reference(JsonElement reference, int depth)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (reference.ValueKind != JsonValueKind.Object ||
+                !reference.TryGetProperty("inline", out var inline) || inline.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+            budget.CheckDepth(depth + 1);
+            budget.ChargeObject();
+            budget.ChargeWork();
+            Visit(inline, depth + 1);
+        }
+    }
+
     private FederationReadResult Metadata(string xid, JsonObject value, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var owned = RegistryJson.Create(writer => value.WriteTo(writer), new RegistryJsonLimits
-            {
-                MaxBytes = _budget.Limits.MaxResultBytes,
-                MaxDepth = _budget.Limits.MaxJsonDepth,
-                MaxNodes = (int)Math.Max(1, Math.Min(int.MaxValue, _budget.Limits.MaxWork - _budget.Work)),
-            });
-            FederationJson.CountWork(owned.RootElement, _budget, cancellationToken);
-            return FederationReadResult.FromMetadata(xid, Context, owned.RootElement);
+            return Metadata(xid, RegistryJson.Create(writer => value.WriteTo(writer), ResultLimits()), cancellationToken);
         }
         catch (RegistryException exception)
         {
             throw FederationJson.FromCore(exception);
         }
     }
+
+    private FederationReadResult Metadata(string xid, RegistryJson owned, CancellationToken token)
+    {
+        FederationJson.CountWork(owned.RootElement, _budget, token);
+        return FederationReadResult.FromMetadata(xid, Context, owned.RootElement);
+    }
+
+    private RegistryJsonLimits ResultLimits() => new()
+    {
+        MaxBytes = _budget.Limits.MaxResultBytes,
+        MaxDepth = _budget.Limits.MaxJsonDepth,
+        MaxNodes = (int)Math.Max(1, Math.Min(int.MaxValue, _budget.Limits.MaxWork - _budget.Work)),
+    };
 
     private void CheckContext()
     {
@@ -624,8 +787,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         }
     }
 
-    private static JsonNode Copy(JsonElement value) => JsonNode.Parse(value.GetRawText())!;
-    private static bool EqualJson(JsonElement left, JsonElement right) => JsonNode.DeepEquals(Copy(left), Copy(right));
+    private static JsonNode Copy(JsonElement value) => FederationJson.Materialize(value)!;
     private static string PointerToken(string value) => Uri.EscapeDataString(value.Replace("~", "~0", StringComparison.Ordinal)
         .Replace("/", "~1", StringComparison.Ordinal));
 
@@ -647,9 +809,12 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
         _disposed = true;
         _objects.Clear();
+        _inlineObjects.Clear();
         _documents.Clear();
         _versionStates.Clear();
         _matchingAttributes.Clear();
+        _validatedApiAliases.Clear();
+        _validatedAliasConstraints.Clear();
         _modelValidation.Clear();
         _allocations.Clear();
         return ValueTask.CompletedTask;

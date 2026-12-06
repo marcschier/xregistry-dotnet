@@ -139,7 +139,7 @@ public class RegistryContentDecodingTests
                     await WriteBodyAsync(context, enabled ?
                         Convert.FromBase64String("GzIAAMTOlvqt06Vqoo1mKPZ7cMiB0+1a84AwmMgJBUE7vw9fYbfTB6KI3ZoIJEfVZekY9gE=") :
                         Encoding.UTF8.GetBytes("""{"registries":["https://registry.example/custom/"]}"""),
-                        enabled ? "br" : null);
+                        enabled ? "br" : null, contentType: "application/json; charset=utf-8");
                 }
                 else if (path == "/registry/items")
                 {
@@ -1248,9 +1248,10 @@ public class RegistryContentDecodingTests
             await WriteBodyAsync(context, encoded, coding, chunked, fragmentSize)));
 
     private static async Task WriteBodyAsync(
-        HttpContext context, byte[] encoded, string? coding, bool chunked = false, int fragmentSize = 0)
+        HttpContext context, byte[] encoded, string? coding, bool chunked = false, int fragmentSize = 0,
+        string contentType = "application/octet-stream")
     {
-        context.Response.ContentType = "application/octet-stream";
+        context.Response.ContentType = contentType;
         if (coding is not null)
         {
             context.Response.Headers.ContentEncoding = coding;

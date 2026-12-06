@@ -7,8 +7,10 @@ namespace XRegistry.Models;
 
 public static partial class RegistryDomainRules
 {
-    private const string MessageModelUri = "https://xregistry.io/xreg/domains/message/specs/model.json";
-    private const string EndpointModelUri = "https://xregistry.io/xreg/domains/endpoint/specs/model.json";
+    /// <summary>The model-compatible-with identity of the Message specification.</summary>
+    public const string MessageModelUri = "https://xregistry.io/xreg/domains/message/specs/model.json";
+    /// <summary>The model-compatible-with identity of the Endpoint specification.</summary>
+    public const string EndpointModelUri = "https://xregistry.io/xreg/domains/endpoint/specs/model.json";
 
     /// <summary>Identifies explicitly opted-in Message resources inside Message or Endpoint Groups.</summary>
     public static bool HasMessageGroupContract(RegistryGroupDefinition group, RegistryResourceDefinition resource)
@@ -52,7 +54,7 @@ public static partial class RegistryDomainRules
         }
     }
 
-    private static string CanonicalProtocol(string protocol) => protocol.ToUpperInvariant() switch
+    private static string CanonicalProtocol(string protocol) => AsciiCase.ToUpper(protocol) switch
     {
         "AMQP" => "AMQP/1.0",
         "MQTT" => "MQTT/5.0",

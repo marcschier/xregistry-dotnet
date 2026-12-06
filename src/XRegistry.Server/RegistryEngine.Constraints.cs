@@ -53,6 +53,19 @@ public sealed partial class RegistryEngine
                 }
             }
 
+            if (definition.Singular == "apigroup" &&
+                !ServerJson.Equal(group.Original["format"], group.Attributes["format"]))
+            {
+                foreach (var resource in definition.Resources.Values)
+                {
+                    Work();
+                    if (RegistryMetadataValidator.IsApiResource(definition, resource))
+                    {
+                        affectedTypes.Add(resource.Plural);
+                    }
+                }
+            }
+
             foreach (var type in affectedTypes)
             {
                 foreach (var resource in Children(group.Key + "/" + type))
@@ -90,56 +103,13 @@ public sealed partial class RegistryEngine
                 return definition;
             }
 
-            var source = ServerJson.Object(_model.EffectiveModel);
-            var groupNode = source["groups"]![path.GroupType!]!.AsObject();
-            var merged = groupNode["constraints"] as JsonObject ?? new JsonObject();
-            if (merged.Parent is null)
-            {
-                groupNode["constraints"] = merged;
-            }
-
-            foreach (var constraint in constraints)
-            {
-                Work();
-                var requested = (JsonObject)Map(constraint.Value, key + "/constraints").DeepClone();
-                if (requested["enum"] is JsonArray { Count: 0 })
-                {
-                    requested.Remove("enum");
-                }
-                if (requested["equals"] is JsonValue emptyEquals && emptyEquals.TryGetValue<string>(out var equalsPath) &&
-                    equalsPath.Length == 0)
-                {
-                    requested.Remove("equals");
-                }
-                var original = merged[constraint.Key] as JsonObject ?? new JsonObject();
-                if (requested["enum"] is JsonArray requestedEnum && original["enum"] is JsonArray originalEnum &&
-                    originalEnum.Count != 0 && (requestedEnum.Count == 0 ||
-                        requestedEnum.Any(value => !originalEnum.Any(originalValue => ServerJson.Equal(value, originalValue)))))
-                {
-                    throw ServerErrors.With("invalid_attribute", key, "Group instance constraints cannot widen a model enumeration.", ("name", "constraints"));
-                }
-
-                if (requested["equals"] is { } equals && original["equals"] is { } modelEquals && !ServerJson.Equal(equals, modelEquals))
-                {
-                    throw ServerErrors.With("invalid_attribute", key, "A Group instance cannot replace an existing model equals constraint.", ("name", "constraints"));
-                }
-
-                foreach (var part in requested.Where(static property => property.Value is not null))
-                {
-                    original[part.Key] = part.Value!.DeepClone();
-                }
-
-                if (original.Parent is null)
-                {
-                    merged[constraint.Key] = original;
-                }
-            }
-
+            foreach (var _ in constraints) { Work(); }
             try
             {
-                var compiled = RegistryModel.Compile(ServerJson.Own(source, _engine._options.ModelCompilation.JsonLimits),
-                    _engine._options.ModelCompilation with { Resolver = null, SourceUri = null });
-                definition = compiled.Groups[path.GroupType!];
+                var limits = _engine._options.ModelCompilation.JsonLimits;
+                var input = ServerJson.Own(constraints, limits);
+                definition = RegistryMetadataValidator.ApplyGroupInstanceConstraints(
+                    definition, input.RootElement, limits, cancellationToken: _ct);
             }
             catch (RegistryException exception)
             {

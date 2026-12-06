@@ -7,8 +7,20 @@
     <PackageId>XRegistry.Federation</PackageId>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.Bindings.Oci" />
+    <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa" />
+    <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa.Server" />
+    <InternalsVisibleTo Include="XRegistry.AspNetCore" />
+    <InternalsVisibleTo Include="XRegistry.AspNetCore.Tests" />
+    <InternalsVisibleTo Include="XRegistry.Federation.Tests" />
+    <InternalsVisibleTo Include="XRegistry.Federation.LegacyOracle.Tests" />
+    <InternalsVisibleTo Include="XRegistry.JsonLd.VectorProbe" />
+    <InternalsVisibleTo Include="XRegistry.OpcUa.Tests" />
+    <PackageReference Include="SharpZipLib" />
     <ProjectReference Include="..\XRegistry\XRegistry.csproj" />
     <ProjectReference Include="..\XRegistry.Client\XRegistry.Client.csproj" />
     <ProjectReference Include="..\XRegistry.Models\XRegistry.Models.csproj" />
+    <ProjectReference Include="..\XRegistry.Publication\XRegistry.Publication.csproj" />
+    <ProjectReference Include="..\XRegistry.Server\XRegistry.Server.csproj" />
   </ItemGroup>
 </Project>

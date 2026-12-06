@@ -34,13 +34,16 @@ internal static class SchemaJson
     internal static void Boolean(JsonElement value, string path)
         => ValidationContext.Require(value.ValueKind is JsonValueKind.True or JsonValueKind.False, path, "schema.boolean", "A boolean is required.");
 
-    internal static HashSet<string> Strings(JsonElement value, string path, bool nonempty = false)
+    internal static HashSet<string> Strings(JsonElement value, string path, bool nonempty = false,
+        ValidationContext? context = null)
     {
         Array(value, path);
         var strings = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in value.EnumerateArray())
         {
-            ValidationContext.Require(strings.Add(String(item, path)), path, "schema.duplicate", "Array entries must be unique.");
+            var text = String(item, path);
+            context?.Work(1L + text.Length, path);
+            ValidationContext.Require(strings.Add(text), path, "schema.duplicate", "Array entries must be unique.");
         }
 
         ValidationContext.Require(!nonempty || strings.Count > 0, path, "schema.empty", "At least one entry is required.");
@@ -166,20 +169,9 @@ internal static class SchemaJson
             return (current, targetPath);
         }
 
-        var segments = pointer[1..].Split('/');
-        foreach (var segment in segments)
-        {
-            context?.Work(segment.Length + 1, path);
-            for (var i = 0; i < segment.Length; i++)
-            {
-                if (segment[i] == '~')
-                {
-                    ValidationContext.Require(++i < segment.Length && segment[i] is '0' or '1',
-                        path, "reference.pointer", "Invalid JSON Pointer escape.");
-                }
-            }
-        }
-        foreach (var segment in segments)
+        context?.Work(pointer.Length, path);
+        ValidationContext.Require(HasValidPointerEscapes(pointer), path, "reference.pointer", "Invalid JSON Pointer escape.");
+        foreach (var segment in pointer[1..].Split('/'))
         {
             var name = segment.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
             if (current.ValueKind == JsonValueKind.Object)
@@ -204,5 +196,17 @@ internal static class SchemaJson
         }
 
         return (current, targetPath);
+    }
+
+    internal static bool HasValidPointerEscapes(ReadOnlySpan<char> pointer)
+    {
+        for (var index = 0; index < pointer.Length; index++)
+        {
+            if (pointer[index] == '~' && (++index == pointer.Length || pointer[index] is not ('0' or '1')))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 }

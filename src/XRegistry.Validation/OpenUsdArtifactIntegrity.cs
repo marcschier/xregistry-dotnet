@@ -18,8 +18,6 @@ public enum OpenUsdDigestRole
 /// <summary>Validates OpenUSD integrity declarations independently of artifact acquisition.</summary>
 public static class OpenUsdArtifactIntegrity
 {
-    private static readonly SearchValues<char> HexCharacters = SearchValues.Create("0123456789abcdef");
-
     /// <summary>Checks digest metadata for its explicitly selected producer or consumer role.</summary>
     /// <remarks>
     /// Null represents an absent field; empty strings are invalid. Digests use lowercase hexadecimal
@@ -36,19 +34,17 @@ public static class OpenUsdArtifactIntegrity
             throw new ArgumentOutOfRangeException(nameof(role), "Unknown OpenUSD digest role.");
         }
 
-        var (algorithm, length) = digestAlgorithm switch
+        var (algorithm, length) = OpenUsdDigestSyntax.Describe(digestAlgorithm);
+        if (length == 0)
         {
-            null or "Sha256" => (HashAlgorithmName.SHA256, 64),
-            "Sha384" => (HashAlgorithmName.SHA384, 96),
-            "Sha512" => (HashAlgorithmName.SHA512, 128),
-            _ => throw new ArgumentException("digestalg must be exactly Sha256, Sha384 or Sha512.", nameof(digestAlgorithm)),
-        };
+            throw new ArgumentException("digestalg must be exactly Sha256, Sha384 or Sha512.", nameof(digestAlgorithm));
+        }
         if (digest is not null && digestAlgorithm is null && role == OpenUsdDigestRole.Producer)
         {
             throw new ArgumentException("Publishing an OpenUSD digest requires an explicit digestalg.", nameof(digestAlgorithm));
         }
 
-        if (digest is not null && (digest.Length != length || digest.AsSpan().ContainsAnyExcept(HexCharacters)))
+        if (digest is not null && !OpenUsdDigestSyntax.IsCanonical(digest, length))
         {
             throw new ArgumentException("An OpenUSD digest must have the algorithm's exact lowercase hexadecimal length.", nameof(digest));
         }

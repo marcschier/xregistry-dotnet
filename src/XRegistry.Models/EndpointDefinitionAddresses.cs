@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using static XRegistry.Models.EndpointTemplateExpansion;
@@ -49,7 +47,9 @@ internal static partial class EndpointDefinitionSemantics
                 ValidateKafkaAddress(endpoint, itemPath, evaluation, authored);
                 continue;
             }
-            var known = protocol is "HTTP" or "AMQP/1.0" or "MQTT/3.1.1" or "MQTT/5.0" or "NATS";
+            var known = HttpProtocolSemantics.IsHttp(protocol) ||
+                protocol is "AMQP/1.0" or "MQTT/3.1.1" or "MQTT/5.0" or "NATS" ||
+                MediaEndpointSemantics.IsDraftMediaProtocol(protocol);
             var text = Text(endpoint, "uri", itemPath, required: known && !authored);
             if (text is null || authored)
             {
@@ -59,10 +59,18 @@ internal static partial class EndpointDefinitionSemantics
             var address = ParseNetworkAddress(text, uriPath, evaluation.CancellationToken);
             var allowed = protocol switch
             {
-                "HTTP" => address.Scheme is "http" or "https",
+                _ when HttpProtocolSemantics.IsHttp(protocol) => address.Scheme is "http" or "https",
                 "AMQP/1.0" => address.Scheme is "amqp" or "amqps",
                 "MQTT/3.1.1" or "MQTT/5.0" => address.Scheme is "mqtt" or "mqtts" or "tcp" or "ssl" or "wss",
                 "NATS" => address.Scheme is "nats" or "tls" or "ws",
+                "SRT" => address.Scheme == "srt",
+                "WebRTC" => MediaEndpointSemantics.RequiresHttpsSignaling(options)
+                    ? address.Scheme == "https"
+                    : address.Scheme is not ("file" or "data" or "javascript"),
+                "RTSP/1.0" or "RTSP/2.0" => address.Scheme is "rtsp" or "rtsps",
+                "RTP/2" or "MPEGTS-UDP" => address.Scheme == "udp",
+                "RTMP/1.0" => address.Scheme is "rtmp" or "rtmps",
+                "HLS" or "DASH" => address.Scheme is "http" or "https",
                 _ => address.Scheme is not ("file" or "data" or "javascript")
             };
             if (!allowed)
@@ -72,6 +80,10 @@ internal static partial class EndpointDefinitionSemantics
             if (protocol == "NATS" && address.Port is null)
             {
                 throw AddressError(uriPath, "NATS endpoint addresses must include an explicit port.");
+            }
+            if ((protocol is "SRT" or "RTP/2" or "MPEGTS-UDP" or "RTMP/1.0") && address.Port is null)
+            {
+                throw AddressError(uriPath, "This media Endpoint address requires an explicit port.");
             }
             if (protocol is "MQTT/3.1.1" or "MQTT/5.0" && address.Path.Length != 0)
             {
@@ -128,21 +140,9 @@ internal static partial class EndpointDefinitionSemantics
                 continue;
             }
             var text = server.GetString()!;
-            var separator = text.IndexOf("://", StringComparison.Ordinal);
-            if (separator >= 0)
+            if (text.Contains("://", StringComparison.Ordinal))
             {
-                var listener = text[..separator];
-                if (listener.Length == 0 || !char.IsAsciiLetter(listener[0]) ||
-                    listener.Any(static character => !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-')))
-                {
-                    throw AddressError(itemPath, "The Kafka listener prefix is malformed.");
-                }
-                if (listener.ToUpperInvariant() is not ("SSL" or "PLAINTEXT" or "SASL_SSL" or "SASL_PLAINTEXT"))
-                {
-                    evaluation.Defer("kafka_listener_security", itemPath,
-                        "An extension listener name needs an explicit listener-to-security-protocol mapping.");
-                }
-                text = text[(separator + 3)..];
+                throw AddressError(itemPath, "Kafka client bootstrap addresses must use host:port without a scheme.");
             }
             var address = ParseNetworkAddress("tcp://" + text, itemPath, evaluation.CancellationToken);
             if (address.Port is null || address.Path.Length != 0 || address.Query.Length != 0 || text.Contains(','))
@@ -152,11 +152,41 @@ internal static partial class EndpointDefinitionSemantics
         }
     }
 
+    internal static string BuildRtmpTcUrl(string value, int addressIndex, string application, CancellationToken cancellationToken)
+    {
+        var result = new StringBuilder(GetMediaListenerAuthority(value, addressIndex, "RTMP"));
+        foreach (var segment in application.Split('/'))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Append('/').Append(segment switch
+            {
+                "." => "%2E",
+                ".." => "%2E%2E",
+                _ => Uri.EscapeDataString(segment)
+            });
+        }
+
+        return result.ToString();
+    }
+
+    internal static string GetMediaListenerAuthority(string value, int addressIndex, string protocol)
+    {
+        var authorityStart = value.IndexOf("://", StringComparison.Ordinal) + 3;
+        var suffix = value.AsSpan(authorityStart).IndexOfAny('/', '?');
+        var authorityEnd = suffix < 0 ? value.Length : authorityStart + suffix;
+        if (authorityEnd != value.Length && !value.AsSpan(authorityEnd).SequenceEqual("/"))
+        {
+            var field = "/protocoloptions/endpoints/" + addressIndex.ToString(CultureInfo.InvariantCulture) + "/uri";
+            throw AddressError(field, $"The {protocol} entry URI must contain only the listener authority to build a route.");
+        }
+        return value[..authorityEnd];
+    }
+
     private static AddressParts ParseNetworkAddress(string value, string path, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var schemeEnd = value.IndexOf("://", StringComparison.Ordinal);
-        if (schemeEnd <= 0 || !IsReferenceUri(value, out var absolute) || !absolute ||
+        if (schemeEnd <= 0 || !UriSyntax.IsReference(value, out var absolute) || !absolute ||
             !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Host.Length == 0)
         {
             throw AddressError(path, "The address must be a well-formed, absolute network URI.");
@@ -197,96 +227,6 @@ internal static partial class EndpointDefinitionSemantics
         return new AddressParts(uri.Scheme, uriPath, uriQuery, port);
     }
 
-    private static bool IsReferenceUri(string value, out bool absolute)
-    {
-        absolute = false;
-        var fragment = value.IndexOf('#', StringComparison.Ordinal);
-        if (fragment >= 0 && !UriPart(value.AsSpan(fragment + 1), slash: true, question: true))
-        {
-            return false;
-        }
-        var body = fragment < 0 ? value.AsSpan() : value.AsSpan(0, fragment);
-        var query = body.IndexOf('?');
-        if (query >= 0 && !UriPart(body[(query + 1)..], slash: true, question: true))
-        {
-            return false;
-        }
-        var hierarchy = query < 0 ? body : body[..query];
-        var colon = hierarchy.IndexOf(':');
-        var slash = hierarchy.IndexOf('/');
-        if (colon >= 0 && (slash < 0 || colon < slash))
-        {
-            if (!Uri.CheckSchemeName(hierarchy[..colon].ToString()))
-            {
-                return false;
-            }
-            absolute = true;
-            hierarchy = hierarchy[(colon + 1)..];
-        }
-        if (hierarchy.StartsWith("//", StringComparison.Ordinal))
-        {
-            var end = hierarchy[2..].IndexOf('/');
-            end = end < 0 ? hierarchy.Length : end + 2;
-            if (!ReferenceAuthority(hierarchy[2..end]))
-            {
-                return false;
-            }
-            hierarchy = hierarchy[end..];
-        }
-        return UriPart(hierarchy, slash: true);
-    }
-
-    private static bool ReferenceAuthority(ReadOnlySpan<char> value)
-    {
-        var at = value.LastIndexOf('@');
-        if (at >= 0)
-        {
-            if (!UriPart(value[..at], allowAt: false))
-            {
-                return false;
-            }
-            value = value[(at + 1)..];
-        }
-        if (value.StartsWith("[", StringComparison.Ordinal))
-        {
-            var end = value.IndexOf(']');
-            if (end < 0 || !IPAddress.TryParse(value[1..end], out var address) || address.AddressFamily != AddressFamily.InterNetworkV6)
-            {
-                return false;
-            }
-            return end + 1 == value.Length || value[end + 1] == ':' &&
-                !value[(end + 2)..].ContainsAnyExcept("0123456789".AsSpan());
-        }
-        var colon = value.IndexOf(':');
-        return colon < 0 ? UriPart(value, allowAt: false, allowColon: false) :
-            UriPart(value[..colon], allowAt: false, allowColon: false) &&
-            !value[(colon + 1)..].ContainsAnyExcept("0123456789".AsSpan());
-    }
-
-    private static bool UriPart(ReadOnlySpan<char> value, bool slash = false, bool question = false,
-        bool allowAt = true, bool allowColon = true)
-    {
-        for (var index = 0; index < value.Length; index++)
-        {
-            var character = value[index];
-            if (character == '%')
-            {
-                if (index + 2 >= value.Length || !char.IsAsciiHexDigit(value[index + 1]) || !char.IsAsciiHexDigit(value[index + 2]))
-                {
-                    return false;
-                }
-                index += 2;
-            }
-            else if (!(char.IsAsciiLetterOrDigit(character) || "-._~!$&'()*+,;=".Contains(character, StringComparison.Ordinal) ||
-                slash && character == '/' || question && character == '?' || allowAt && character == '@' ||
-                allowColon && character == ':'))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
     private static string DecodeUriText(string text, string path, CancellationToken cancellationToken)
     {
         var bytes = new byte[text.Length];
@@ -318,7 +258,7 @@ internal static partial class EndpointDefinitionSemantics
 
     internal static bool ValidateReference(string value, string path)
     {
-        if (value.Length == 0 || !IsReferenceUri(value, out var absolute))
+        if (value.Length == 0 || !UriSyntax.IsReference(value, out var absolute))
         {
             throw Invalid(path, "The value must be a valid URI reference.");
         }

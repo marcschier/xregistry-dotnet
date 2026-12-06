@@ -94,19 +94,21 @@ public static partial class MessageDefinitionMaterializer
             }
         }
 
-        internal void CompleteSources(JsonElement value, string path, MessageDefinition inheritedSource)
+        // Builds the returned map from the final metadata, so a recorded path that completion removed is not returned.
+        internal void CompleteSources(JsonElement value, string path, MessageDefinition inheritedSource,
+            Dictionary<string, MessageDefinition> completed)
         {
             Work();
             if (!PropertySources.TryGetValue(path, out var source))
             {
                 source = inheritedSource;
-                PropertySources.Add(path, source);
             }
+            completed[path] = source;
             if (value.ValueKind == JsonValueKind.Object)
             {
                 foreach (var property in value.EnumerateObject())
                 {
-                    CompleteSources(property.Value, At(path, property.Name), source);
+                    CompleteSources(property.Value, At(path, property.Name), source, completed);
                 }
             }
             else if (value.ValueKind == JsonValueKind.Array)
@@ -114,7 +116,7 @@ public static partial class MessageDefinitionMaterializer
                 var index = 0;
                 foreach (var item in value.EnumerateArray())
                 {
-                    CompleteSources(item, At(path, index.ToString(CultureInfo.InvariantCulture)), source);
+                    CompleteSources(item, At(path, index.ToString(CultureInfo.InvariantCulture)), source, completed);
                     index++;
                 }
             }

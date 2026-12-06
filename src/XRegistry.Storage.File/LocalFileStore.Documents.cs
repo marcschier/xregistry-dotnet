@@ -23,13 +23,16 @@ public sealed partial class LocalFileStore
         }
 
         var path = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".stage");
-        var completed = false;
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        FileStream? destination = null;
+        IncrementalHash? hash = null;
+        DocumentReference? document = null;
+        Exception? failure = null;
         try
         {
-            using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+            destination = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long length = 0;
             while (true)
             {
@@ -48,18 +51,67 @@ public sealed partial class LocalFileStore
             cancellationToken.ThrowIfCancellationRequested();
             await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
             destination.Flush(flushToDisk: true);
-            var document = new DocumentReference(Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), length);
-            completed = true;
-            return mutation with { Document = document, StagingPath = path };
+            document = new DocumentReference(Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), length);
         }
-        finally
+        catch (Exception error)
         {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
-            if (!completed && IOFile.Exists(path))
+            failure = error;
+        }
+
+        if (hash is not null)
+        {
+            try
             {
-                IOFile.Delete(path);
+                hash.Dispose();
+            }
+            catch (Exception error)
+            {
+                RecordCleanupFailure(ref failure, error, "Storage.HashDisposeFailure");
             }
         }
+        if (destination is not null)
+        {
+            try
+            {
+                destination.Dispose();
+            }
+            catch (Exception error)
+            {
+                RecordCleanupFailure(ref failure, error, "Storage.StagingStreamDisposeFailure");
+            }
+        }
+        try
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+        catch (Exception error)
+        {
+            RecordCleanupFailure(ref failure, error, "Storage.BufferReturnFailure");
+        }
+        if (failure is not null || document is null)
+        {
+            try
+            {
+                if (IOFile.Exists(path))
+                {
+                    IOFile.Delete(path);
+                }
+            }
+            catch (Exception error)
+            {
+                RecordCleanupFailure(ref failure, error, "Storage.StagingFileCleanupFailure");
+            }
+        }
+        if (failure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+        }
+
+        return mutation with
+        {
+            Document = document ?? throw new InvalidOperationException("The staged Document has no digest."),
+            StagingPath = path
+        };
     }
 
     private void PublishDocuments(

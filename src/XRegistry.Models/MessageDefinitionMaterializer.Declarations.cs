@@ -8,8 +8,22 @@ namespace XRegistry.Models;
 
 public static partial class MessageDefinitionMaterializer
 {
+    // The protocols whose options hold property declarations, as in RegistryDomainRules.PropertyDeclarations.
+    private static readonly string[] DeclarationProtocols = ["AMQP/1.0", "HTTP", "NATS", "KAFKA", "MQTT/5.0"];
+
     private static readonly string[] AmqpDeclarationSections =
         ["properties", "application-properties", "message-annotations", "delivery-annotations", "footer"];
+
+    private static readonly string[] HeaderDeclarationSections = ["headers"];
+
+    private static readonly string[] UserPropertyDeclarationSections = ["user_properties"];
+
+    private static string[] DeclarationSections(string protocol) => protocol switch
+    {
+        "AMQP/1.0" => AmqpDeclarationSections,
+        "MQTT/5.0" => UserPropertyDeclarationSections,
+        _ => HeaderDeclarationSections
+    };
 
     private sealed partial class Operation
     {
@@ -25,11 +39,12 @@ public static partial class MessageDefinitionMaterializer
                 projection["envelope"] = "CloudEvents/1.0";
                 projection["envelopemetadata"] = JsonNode.Parse(envelope.GetRawText());
             }
-            if (EffectiveSelector(root, attributes, "protocol", "AMQP/1.0") &&
+            var selected = DeclarationProtocols.FirstOrDefault(name => EffectiveSelector(root, attributes, "protocol", name));
+            if (selected is not null &&
                 root.TryGetProperty("protocoloptions", out var protocolOptions) && protocolOptions.ValueKind == JsonValueKind.Object)
             {
                 var protocol = new JsonObject();
-                foreach (var name in AmqpDeclarationSections)
+                foreach (var name in DeclarationSections(selected))
                 {
                     if (protocolOptions.TryGetProperty(name, out var section))
                     {
@@ -39,7 +54,7 @@ public static partial class MessageDefinitionMaterializer
                 }
                 if (protocol.Count != 0)
                 {
-                    projection["protocol"] = "AMQP/1.0";
+                    projection["protocol"] = selected;
                     projection["protocoloptions"] = protocol;
                 }
             }
@@ -56,14 +71,15 @@ public static partial class MessageDefinitionMaterializer
                 Count(envelope);
                 normalized["envelopemetadata"] = JsonNode.Parse(envelope.GetRawText());
             }
-            if (!Selected(declarations, "protocol", "AMQP/1.0") ||
+            var selected = DeclarationProtocols.FirstOrDefault(name => Selected(declarations, "protocol", name));
+            if (selected is null ||
                 !declarations.TryGetProperty("protocoloptions", out var protocolOptions) ||
                 protocolOptions.ValueKind != JsonValueKind.Object ||
                 normalized["protocoloptions"] is not JsonObject protocol)
             {
                 return;
             }
-            foreach (var name in AmqpDeclarationSections)
+            foreach (var name in DeclarationSections(selected))
             {
                 if (protocolOptions.TryGetProperty(name, out var section))
                 {

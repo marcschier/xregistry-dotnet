@@ -39,7 +39,7 @@ public sealed class OpenUsdGroupResolution
     /// Symbolic Groups probe the candidate and sole fallback, including after candidate absence.
     /// A legal Core Asset Container name has only its verbatim location. Group names are not asset
     /// identifiers: leading ./ is not removed. Parsing retains Core UTF-8, duplicate-key, depth and
-    /// node limits, with at most two parses under the cumulative metadata byte budget.
+    /// node limits, with at most two parses under the cumulative metadata byte and node budgets.
     /// </remarks>
     public static async ValueTask<OpenUsdGroupResolution> ResolveAsync(string name, OpenUsdGroupKind kind,
         Func<string, int, CancellationToken, ValueTask<ReadOnlyMemory<byte>?>> readAuthorizedMetadata,
@@ -60,6 +60,7 @@ public sealed class OpenUsdGroupResolution
         var id = candidate;
         var idAttribute = kind == OpenUsdGroupKind.AssetContainer ? "usdassetgroupid" : "usdschemaplugingroupid";
         var remaining = limits.MaxMetadataBytes;
+        var remainingNodes = limits.MaxMetadataNodes;
         for (var probe = 0; probe < (verbatim ? 1 : 2); probe++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -71,6 +72,10 @@ public sealed class OpenUsdGroupResolution
             {
                 throw new InvalidDataException("The OpenUSD Group lookup exhausted its metadata byte limit.");
             }
+            if (remainingNodes == 0)
+            {
+                throw new InvalidDataException("The OpenUSD Group lookup exhausted its metadata node limit.");
+            }
             var bytes = await readAuthorizedMetadata(id, remaining, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (bytes is not null)
@@ -80,7 +85,7 @@ public sealed class OpenUsdGroupResolution
                     throw new InvalidDataException("The OpenUSD Group lookup exceeds its cumulative metadata byte limit.");
                 }
                 remaining -= bytes.Value.Length;
-                var metadata = RegistryJson.Parse(bytes.Value.Span, new RegistryJsonLimits { MaxBytes = bytes.Value.Length });
+                var metadata = OpenUsdResolutionLimits.ParseMetadata(bytes.Value.Span, ref remainingNodes);
                 var root = metadata.RootElement;
                 if (root.ValueKind != System.Text.Json.JsonValueKind.Object ||
                     !root.TryGetProperty(idAttribute, out var returnedId) || returnedId.ValueKind != System.Text.Json.JsonValueKind.String ||
@@ -90,6 +95,7 @@ public sealed class OpenUsdGroupResolution
                 {
                     throw new InvalidDataException("OpenUSD Group resolution requires the exact addressed ID and a nonempty authoritative name.");
                 }
+                cancellationToken.ThrowIfCancellationRequested();
                 if (actual == name) { return new(name, id, kind, metadata); }
             }
             if (verbatim) { break; }

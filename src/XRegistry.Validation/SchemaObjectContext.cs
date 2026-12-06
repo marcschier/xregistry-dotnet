@@ -13,7 +13,12 @@ internal sealed class SchemaObjectContext
     internal SchemaObjectContext(DocumentValidationOptions options, CancellationToken cancellationToken)
     {
         _options = options;
-        Validation = new(options with { ResolveReference = ResolveAsync }, cancellationToken);
+        Validation = new(options with
+        {
+            ResolveReference = ResolveAsync,
+            ProtobufSourceTree = options.ProtobufSourceTree is { } tree
+                ? tree with { ResolveImport = ResolveProtobufImportAsync } : null
+        }, cancellationToken);
     }
 
     internal ValidationContext Validation { get; }
@@ -26,19 +31,38 @@ internal sealed class SchemaObjectContext
         return _root;
     }
 
-    private async ValueTask<ReadOnlyMemory<byte>?> ResolveAsync(string reference, CancellationToken cancellationToken)
+    private ValueTask<ReadOnlyMemory<byte>?> ResolveAsync(string reference, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (reference.Equals(_rootReference, StringComparison.Ordinal) ||
-            reference.Equals(_options.DocumentUri?.AbsoluteUri, StringComparison.Ordinal))
+        if (reference.Equals(_rootReference, StringComparison.Ordinal))
         {
-            return _root;
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(_root);
         }
+        if (_options.DocumentUri is { } documentUri)
+        {
+            Validation.Work(1L + 3L * documentUri.OriginalString.Length, "$/selector");
+            if (reference.Equals(DocumentUriReference.SerializeDocumentPreservingAuthoredHost(documentUri),
+                StringComparison.Ordinal))
+            {
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(_root);
+            }
+        }
+        return AcquireAsync(reference, _options.ResolveReference, cancellationToken);
+    }
+
+    private ValueTask<ReadOnlyMemory<byte>?> ResolveProtobufImportAsync(string reference,
+        CancellationToken cancellationToken) =>
+        AcquireAsync(reference, _options.ProtobufSourceTree!.ResolveImport, cancellationToken);
+
+    private async ValueTask<ReadOnlyMemory<byte>?> AcquireAsync(string reference, DocumentReferenceResolver? resolver,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         if (References.TryGetValue(reference, out var previous))
         {
             return previous;
         }
-        var supplied = _options.ResolveReference is { } resolver
+        var supplied = resolver is not null
             ? await resolver(reference, cancellationToken).ConfigureAwait(false) : null;
         cancellationToken.ThrowIfCancellationRequested();
         if (supplied is null)

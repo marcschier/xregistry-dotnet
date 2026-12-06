@@ -33,7 +33,7 @@ public sealed class MessageMaterializationResult
     public RegistryJson Metadata { get; }
     /// <summary>The effective envelope/protocol/payload views, not a transport implementation.</summary>
     public MessageDefinitionConstraints Constraints { get; }
-    /// <summary>Source context for each materialized JSON pointer; relative URI values keep their declaring source's base.</summary>
+    /// <summary>Source context for each JSON pointer in Metadata; relative URI values keep their declaring source's base, and model defaults use the authored definition.</summary>
     public IReadOnlyDictionary<string, MessageDefinition> PropertySources { get; }
     /// <summary>Explicit schema or external-identity obligations that this metadata-only materializer does not acquire.</summary>
     public IReadOnlyList<RegistryValidationObligation> Obligations { get; }

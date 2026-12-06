@@ -23,7 +23,10 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
     private FileDocumentTreeReader(Uri uri, string path, SafeFileHandle root,
         List<SafeFileHandle> ancestors, long maxFileBytes)
     {
-        Context = new NativeRegistryContext("file", uri.AbsoluteUri);
+        Context = new NativeRegistryContext("file", uri.AbsoluteUri)
+        {
+            FileOrigin = new(null, false)
+        };
         _rootPath = path;
         _canonicalRootPath = OperatingSystem.IsWindows() ? CanonicalWindowsName(root) : null;
         _root = root;
@@ -314,7 +317,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
     [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int Statx(SafeFileHandle descriptor, string path, int flags, uint mask, out StatxInfo information);
 
-    private sealed class StableReadStream(FileStream stream, long length, DateTime modified) : Stream
+    internal sealed class StableReadStream(FileStream stream, long length, DateTime modified) : Stream
     {
         private bool _disposed;
         public override bool CanRead => stream.CanRead;
@@ -322,16 +325,49 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
         public override bool CanWrite => false;
         public override long Length => length;
         public override long Position { get => stream.Position; set => stream.Position = value; }
-        public override int Read(byte[] buffer, int offset, int count) => stream.Read(buffer, offset, count);
-        public override int Read(Span<byte> buffer) => stream.Read(buffer);
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
-            stream.ReadAsync(buffer, cancellationToken);
-        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
-            stream.ReadAsync(buffer, offset, count, cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ArgumentNullException.ThrowIfNull(buffer);
+            return Read(buffer.AsSpan(offset, count));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            try { return VerifyRead(stream.Read(buffer), buffer.Length); }
+            catch (IOException exception) { throw IncompleteRead(exception); }
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                return VerifyRead(await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false), buffer.Length);
+            }
+            catch (IOException exception) { throw IncompleteRead(exception); }
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(buffer);
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
         public override long Seek(long offset, SeekOrigin origin) => stream.Seek(offset, origin);
         public override void Flush() => stream.Flush();
         public override void SetLength(long value) => throw new NotSupportedException("File source reads are read-only.");
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException("File source reads are read-only.");
+
+        private int VerifyRead(int read, int requested)
+        {
+            if (read == 0 && requested != 0 && stream.Position < length)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The opened File source ended before its captured length.");
+            }
+            return read;
+        }
+
+        private static FederationException IncompleteRead(IOException exception) =>
+            new(FederationErrorCode.InconsistentSnapshot, "The opened File source read could not be completed.",
+                innerException: exception);
 
         protected override void Dispose(bool disposing)
         {

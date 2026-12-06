@@ -117,6 +117,7 @@ internal sealed class EmbeddingHost : IAsyncDisposable
                 var frozen = new RegistryEngine(configured, readOnly, authorization);
                 app.MapXRegistry(host._engine, new RegistryHttpOptions { MountPath = "/registry", AuthenticationChallenge = "Bearer" });
                 app.MapXRegistry(frozen, new RegistryHttpOptions { MountPath = "/frozen", AuthenticationChallenge = "Bearer" });
+                app.MapXRegistryHostDiscovery([configured.PublicRoot]);
             }
         }
         finally

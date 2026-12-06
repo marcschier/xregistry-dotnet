@@ -18,6 +18,7 @@ import time
 
 DOCUMENT_HEX = bytes(range(256)).hex().upper()
 DOCUMENT_SHA256 = "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"
+NATIVE_REQUIRED = "The storage qualification probe must execute as Native AOT on the selected native architecture."
 
 
 def read_line(process: subprocess.Popen[str], timeout: float = 20) -> str:
@@ -109,6 +110,11 @@ def run_case(probe: Path, root: Path, mode: str, index: int) -> dict:
         return {"case": f"{mode}-{index}", **result}
 
 
+def binary_digest(binary: Path) -> str:
+    with binary.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
@@ -124,18 +130,25 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text('{"schemaVersion":1,"status":"running","passed":0}\n', encoding="utf-8")
-    if args.managed_control is not None:
+    probe_hash = binary_digest(probe)
+    control_path = args.managed_control.resolve(strict=True) if args.managed_control is not None else None
+    control_hash = None
+    if control_path is not None:
+        control_hash = binary_digest(control_path)
         with tempfile.TemporaryDirectory(prefix="xregistry-jit-control-", dir=root) as temporary:
             control = subprocess.run(
-                ["dotnet", str(args.managed_control.resolve(strict=True)), "prepare", temporary],
+                ["dotnet", str(control_path), "prepare", temporary],
                 capture_output=True, text=True, timeout=30, check=False,
             )
-            if control.returncode != 2 or not control.stderr.strip() or list(Path(temporary).iterdir()):
+            if (control.returncode != 2 or control.stderr.strip() != NATIVE_REQUIRED
+                    or control.stdout.strip() or any(Path(temporary).iterdir())):
                 raise RuntimeError("The managed control did not reject JIT execution before touching storage.")
     results = [run_case(probe, root, "prepare", 0), run_case(probe, root, "commit", 0)]
     results.extend(run_case(probe, root, "race", index) for index in range(args.races))
-    with probe.open("rb") as binary:
-        probe_hash = hashlib.file_digest(binary, "sha256").hexdigest()
+    if binary_digest(probe) != probe_hash:
+        raise RuntimeError("The native storage probe changed during verification.")
+    if control_path is not None and binary_digest(control_path) != control_hash:
+        raise RuntimeError("The managed storage control changed during verification.")
     report = {
         "schemaVersion": 1,
         "status": "passed",
@@ -143,10 +156,12 @@ def main() -> int:
         "probeSha256": probe_hash,
         "passed": len(results),
         "failed": 0,
-        "jitNegativeControl": args.managed_control is not None,
+        "jitNegativeControl": control_path is not None,
         "cases": results,
         "scope": "Native process termination and restart; not physical power-loss certification.",
     }
+    if control_hash is not None:
+        report["managedControlSha256"] = control_hash
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Verified {len(results)} native storage crash/restart cases.")
     return 0

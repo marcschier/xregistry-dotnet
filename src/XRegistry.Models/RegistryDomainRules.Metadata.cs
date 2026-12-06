@@ -8,13 +8,28 @@ namespace XRegistry.Models;
 
 public static partial class RegistryDomainRules
 {
+    /// <summary>The model-compatible-with identity of the Web of Things Registry draft.</summary>
+    public const string WotModelUri = "https://xregistry.io/xreg/domains/wot/specs/model.json";
+
+    internal static bool HasWotTd11Context(JsonElement document)
+    {
+        const string required = "https://www.w3.org/2022/wot/td/v1.1";
+        if (document.ValueKind != JsonValueKind.Object || !document.TryGetProperty("@context", out var context))
+        {
+            return false;
+        }
+        return context.ValueKind == JsonValueKind.String ? context.ValueEquals(required) :
+            context.ValueKind == JsonValueKind.Array &&
+            context.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String && item.ValueEquals(required));
+    }
+
     /// <summary>Checks the common selectors of completed Message Group metadata.</summary>
     public static void ValidateMessageGroupMetadata(JsonElement group, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         RequireMetadataObject(group);
         ValidateSelector(group, "envelope", true);
-        ValidateSelector(group, "protocol", false);
+        ValidateMessageProtocolSelector(group);
     }
 
     /// <summary>Checks common Endpoint rules and authored option shapes/templates without consumer protocol checks or acquisition.</summary>
@@ -30,6 +45,19 @@ public static partial class RegistryDomainRules
         }
     }
 
+    /// <summary>Checks an Endpoint explicitly used for media, including protocol-specific direction and input rules.</summary>
+    public static void ValidateMediaEndpointMetadata(JsonElement endpoint, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            EndpointDefinition.ValidateMediaAuthored(RegistryJson.FromElement(endpoint), cancellationToken: cancellationToken);
+        }
+        catch (RegistryException exception) when (exception.Diagnostic.Code != "invalid_attribute")
+        {
+            throw new RegistryException(exception.Diagnostic with { Code = "invalid_attribute" }, exception);
+        }
+    }
+
     internal static void ValidateEndpointCommonMetadata(JsonElement endpoint, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -37,6 +65,7 @@ public static partial class RegistryDomainRules
         ValidateSelector(endpoint, "envelope", false);
         ValidateSelector(endpoint, "protocol", false);
         _ = OptionalText(endpoint, "channel", "/channel");
+        ValidateEndpointDeprecation(endpoint, cancellationToken);
         if (SelectorIs(endpoint, "envelope", "CloudEvents/1.0") &&
             TryObject(endpoint, "envelopeoptions", out var envelopeOptions) &&
             envelopeOptions.TryGetProperty("mode", out var mode) && mode.ValueKind == JsonValueKind.String &&
@@ -71,12 +100,65 @@ public static partial class RegistryDomainRules
         }
     }
 
+    private static void ValidateEndpointDeprecation(JsonElement endpoint, CancellationToken cancellationToken)
+    {
+        if (!Present(endpoint, "deprecated"))
+        {
+            return;
+        }
+        var deprecated = endpoint.GetProperty("deprecated");
+        if (deprecated.ValueKind != JsonValueKind.Object)
+        {
+            throw Invalid("Endpoint deprecation metadata must be an object.", "/deprecated");
+        }
+        foreach (var member in deprecated.EnumerateObject())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (member.Value.ValueKind == JsonValueKind.Null)
+            {
+                continue;
+            }
+            if (member.Name is "effective" or "removal")
+            {
+                Scalar("timestamp", member.Value, At("/deprecated", member.Name), cancellationToken);
+            }
+            else if (member.Name is "alternative" or "docs" or "documentation")
+            {
+                Scalar("uri", member.Value, At("/deprecated", member.Name), cancellationToken);
+            }
+        }
+
+        if (deprecated.TryGetProperty("effective", out var effective) && effective.ValueKind == JsonValueKind.String &&
+            deprecated.TryGetProperty("removal", out var removal) && removal.ValueKind == JsonValueKind.String)
+        {
+            RegistryMetadataValidator.ValidateSystemDeprecationRange(
+                effective.GetString()!, removal.GetString()!, cancellationToken: cancellationToken);
+        }
+    }
+
     private static void ValidateMessageStrings(JsonElement message, CancellationToken cancellationToken)
     {
         ValidateSelector(message, "envelope", true);
-        ValidateSelector(message, "protocol", false);
+        ValidateMessageProtocolSelector(message);
         ValidateSelector(message, "dataschemaformat", true);
-        _ = OptionalText(message, "dataschemauri", "/dataschemauri", nonempty: false);
+        if (SelectorIs(message, "envelope", "CloudEvents/1.0") && Present(message, "envelopeoptions"))
+        {
+            var options = message.GetProperty("envelopeoptions");
+            if (options.ValueKind != JsonValueKind.Object)
+            {
+                throw Invalid("CloudEvents envelope options must be an object.", "/envelopeoptions");
+            }
+            var mode = OptionalText(options, "mode", "/envelopeoptions/mode");
+            if (mode is not null and not ("binary" or "structured"))
+            {
+                throw Invalid("CloudEvents mode must be binary or structured.", "/envelopeoptions/mode");
+            }
+            _ = OptionalText(options, "format", "/envelopeoptions/format", nonempty: false);
+        }
+        if (OptionalText(message, "dataschemauri", "/dataschemauri", nonempty: false) is not null)
+        {
+            Scalar("uri", message.GetProperty("dataschemauri"), "/dataschemauri", cancellationToken);
+        }
         foreach (var (declaration, path) in MessageDeclarations(message))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -155,6 +237,15 @@ public static partial class RegistryDomainRules
         }
     }
 
+    private static void ValidateMessageProtocolSelector(JsonElement metadata)
+    {
+        ValidateSelector(metadata, "protocol", false);
+        if (SelectorIs(metadata, "protocol", "MQTT"))
+        {
+            throw Invalid("The MQTT Message protocol selector requires a version.", "/protocol");
+        }
+    }
+
     private static void ValidateSelector(JsonElement metadata, string name, bool versionRequired)
     {
         var value = OptionalText(metadata, name, "/" + name);
@@ -182,9 +273,14 @@ public static partial class RegistryDomainRules
         return value.GetString();
     }
 
-    private static bool SelectorIs(JsonElement metadata, string name, string expected) =>
-        metadata.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
-        string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
+    private static bool SelectorIs(JsonElement metadata, string name, string expected)
+    {
+        if (!metadata.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+        return string.Equals(value.GetString(), expected, StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool TryObject(JsonElement metadata, string name, out JsonElement value) =>
         metadata.TryGetProperty(name, out value) && value.ValueKind == JsonValueKind.Object;

@@ -2,14 +2,58 @@
 // SPDX-License-Identifier: MIT
 
 using System.Net;
+using System.Text;
 
 namespace XRegistry;
 
 internal static class UriSyntax
 {
-    internal static bool IsReference(string text, out bool absolute)
+    internal static bool IsReference(string text, out bool absolute) =>
+        IsReference(text, out absolute, out _);
+
+    internal static bool IsInternationalizedReference(string text, out bool absolute)
+    {
+        if (IsReference(text, out absolute)) { return true; }
+        absolute = false;
+        var firstNonAscii = 0;
+        while (firstNonAscii < text.Length && char.IsAscii(text[firstNonAscii])) { firstNonAscii++; }
+        if (firstNonAscii == text.Length) { return false; }
+
+        var fragment = text.IndexOf('#');
+        var query = text.IndexOf('?');
+        var hierarchyEnd = text.AsSpan().IndexOfAny('/', '?', '#');
+        var colon = text.IndexOf(':');
+        if (colon >= 0 && (hierarchyEnd < 0 || colon < hierarchyEnd) && firstNonAscii < colon) { return false; }
+
+        // Keep ASCII delimiters in place and apply the URI grammar after checking the RFC 3987 character ranges.
+        var syntax = new StringBuilder(text.Length).Append(text, 0, firstNonAscii);
+        for (var index = firstNonAscii; index < text.Length;)
+        {
+            if (!Rune.TryGetRuneAt(text, index, out var rune)) { return false; }
+            if (rune.IsAscii)
+            {
+                syntax.Append((char)rune.Value);
+            }
+            else
+            {
+                var code = rune.Value;
+                var ucs = code is >= 0xA0 and <= 0xD7FF or >= 0xF900 and <= 0xFDCF or >= 0xFDF0 and <= 0xFFEF ||
+                    code is >= 0x10000 and <= 0xDFFFD && (code & 0xFFFF) <= 0xFFFD ||
+                    code is >= 0xE1000 and <= 0xEFFFD;
+                var privateQuery = query >= 0 && index > query && (fragment < 0 || index < fragment) &&
+                    (code is >= 0xE000 and <= 0xF8FF or >= 0xF0000 and <= 0xFFFFD or >= 0x100000 and <= 0x10FFFD);
+                if (!ucs && !privateQuery) { return false; }
+                syntax.Append("%FF");
+            }
+            index += rune.Utf16SequenceLength;
+        }
+        return IsReference(syntax.ToString(), out absolute);
+    }
+
+    internal static bool IsReference(string text, out bool absolute, out bool hasNonEmptyUserInfo)
     {
         absolute = false;
+        hasNonEmptyUserInfo = false;
         var fragment = text.IndexOf('#');
         if (fragment >= 0 && !Part(text.AsSpan(fragment + 1), slash: true, question: true))
         {
@@ -43,7 +87,7 @@ internal static class UriSyntax
         {
             var end = hierarchy.IndexOf('/', 2);
             var authority = end < 0 ? hierarchy[2..] : hierarchy[2..end];
-            if (!Authority(authority))
+            if (!Authority(authority, out hasNonEmptyUserInfo))
             {
                 return false;
             }
@@ -60,9 +104,7 @@ internal static class UriSyntax
         {
             if (text[index] != '{')
             {
-                if (text[index] == '}' || char.IsControl(text[index]) || char.IsWhiteSpace(text[index]) ||
-                    text[index] is '"' or '\\' or '<' or '>' or '`' ||
-                    text[index] == '%' && !Percent(text, ref index))
+                if (!TemplateLiteral(text, ref index))
                 {
                     return false;
                 }
@@ -77,7 +119,7 @@ internal static class UriSyntax
             }
 
             var expression = text[(index + 1)..end];
-            if (expression.Length > 0 && "+#./;?&".Contains(expression[0], StringComparison.Ordinal))
+            if (expression.Length > 0 && "+#./;?&=,!@|".Contains(expression[0], StringComparison.Ordinal))
             {
                 expression = expression[1..];
             }
@@ -129,9 +171,55 @@ internal static class UriSyntax
         return true;
     }
 
-    private static bool Authority(string text)
+    private static bool TemplateLiteral(string text, ref int index)
+    {
+        var character = text[index];
+        if (character == '%')
+        {
+            return Percent(text, ref index);
+        }
+
+        var codePoint = (int)character;
+        if (char.IsHighSurrogate(character))
+        {
+            if (index + 1 >= text.Length || !char.IsLowSurrogate(text[index + 1]))
+            {
+                return false;
+            }
+
+            codePoint = char.ConvertToUtf32(character, text[++index]);
+        }
+        else if (char.IsLowSurrogate(character))
+        {
+            return false;
+        }
+
+        return IsTemplateLiteralCodePoint(codePoint);
+    }
+
+    internal static bool IsTemplateLiteralCodePoint(int codePoint)
+    {
+        if (codePoint <= 0x7F)
+        {
+            return codePoint is 0x21 or >= 0x23 and <= 0x24 or 0x26 or
+                >= 0x28 and <= 0x3B or 0x3D or >= 0x3F and <= 0x5B or
+                0x5D or 0x5F or >= 0x61 and <= 0x7A or 0x7E;
+        }
+
+        if (codePoint <= 0xFFFF)
+        {
+            return codePoint is >= 0xA0 and <= 0xD7FF or
+                >= 0xE000 and <= 0xFDCF or >= 0xFDF0 and <= 0xFFEF;
+        }
+
+        return codePoint <= 0x10FFFD && (codePoint & 0xFFFF) <= 0xFFFD &&
+            (codePoint < 0xE0000 || codePoint >= 0xE1000);
+    }
+
+    private static bool Authority(string text, out bool hasNonEmptyUserInfo)
     {
         var at = text.LastIndexOf('@');
+        hasNonEmptyUserInfo = at > 0;
         if (at >= 0 && !Part(text.AsSpan(0, at), allowAt: false))
         {
             return false;
@@ -146,8 +234,7 @@ internal static class UriSyntax
                 return false;
             }
 
-            var ip = host[1..end];
-            if (!IPAddress.TryParse(ip, out var address) || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6)
+            if (!IpLiteral(host.AsSpan(1, end - 1)))
             {
                 return false;
             }
@@ -160,7 +247,101 @@ internal static class UriSyntax
             Part(host.AsSpan(0, colon), allowAt: false, allowColon: false) && Port(host.AsSpan(colon + 1));
     }
 
+    private static bool IpLiteral(ReadOnlySpan<char> text)
+    {
+        if (text.IsEmpty)
+        {
+            return false;
+        }
+
+        if (text[0] is 'v' or 'V')
+        {
+            var dot = text.IndexOf('.');
+            if (dot < 2 || dot == text.Length - 1)
+            {
+                return false;
+            }
+
+            foreach (var character in text[1..dot])
+            {
+                if (!char.IsAsciiHexDigit(character))
+                {
+                    return false;
+                }
+            }
+
+            foreach (var character in text[(dot + 1)..])
+            {
+                if (!char.IsAsciiLetterOrDigit(character) &&
+                    !"-._~!$&'()*+,;=:".Contains(character, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // RFC 3986 IP literals do not include IPv6 zone identifiers.
+        foreach (var character in text)
+        {
+            if (!char.IsAsciiHexDigit(character) && character is not (':' or '.'))
+            {
+                return false;
+            }
+        }
+
+        var firstDot = text.IndexOf('.');
+        if (firstDot >= 0)
+        {
+            var lastColon = text.LastIndexOf(':');
+            if (lastColon < 0 || firstDot < lastColon || !Ipv4Address(text[(lastColon + 1)..]))
+            {
+                return false;
+            }
+        }
+
+        return IPAddress.TryParse(text, out var address) &&
+            address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+    }
+
+    private static bool Ipv4Address(ReadOnlySpan<char> text)
+    {
+        var count = 0;
+        while (true)
+        {
+            var dot = text.IndexOf('.');
+            var octet = dot < 0 ? text : text[..dot];
+            if (octet.Length is < 1 or > 3 || octet.Length > 1 && octet[0] == '0')
+            {
+                return false;
+            }
+
+            var value = 0;
+            foreach (var character in octet)
+            {
+                if (!char.IsAsciiDigit(character))
+                {
+                    return false;
+                }
+                value = value * 10 + character - '0';
+            }
+
+            if (value > 255 || ++count > 4)
+            {
+                return false;
+            }
+            if (dot < 0)
+            {
+                return count == 4;
+            }
+            text = text[(dot + 1)..];
+        }
+    }
+
     private static bool Port(ReadOnlySpan<char> text) => !text.ContainsAnyExcept("0123456789".AsSpan());
+
+    internal static bool IsPath(ReadOnlySpan<char> text) => Part(text, slash: true);
 
     private static bool Part(ReadOnlySpan<char> text, bool slash = false, bool question = false,
         bool allowAt = true, bool allowColon = true)

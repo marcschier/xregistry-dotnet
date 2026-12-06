@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using XRegistry;
+using XRegistry.Client;
 using XRegistry.Http;
 using XRegistry.Models;
 using XRegistry.Server;
@@ -103,10 +104,64 @@ internal static class Program
                     reference, new() { DocumentReference = reference }).ConfigureAwait(false);
                 Require(missingSelector.Status == SchemaObjectSelectionStatus.Invalid && missingSelector.Selection is null,
                     "a single Protobuf message does not waive the required concrete selector");
+                var description = """
+                    {"openapi":"3.0.4","paths":{"/sample":{"get":{"operationId":"Read","responses":{"200":{
+                    "description":"OK","content":{"application/json":{"schema":{"$ref":"schema.json"}}}
+                    }}}}}}
+                    """u8.ToArray();
+                var operation = ApiOperationReference.Parse("/apigroups/g/apis/a#operations/Read");
+                var uri = new Uri("https://registry.example/apis/description.json");
+                foreach (var foreign in new[] { false, true })
+                {
+                    var calls = 0;
+                    var resolved = await ApiOperationDocumentResolver.ResolveWithLegacySchemasAsync("OpenAPI/3.0",
+                        "application/json", description, operation, uri, (referenceUri, _) =>
+                        {
+                            Require(referenceUri == "https://registry.example/apis/schema.json", "authorized schema retrieval URI");
+                            calls++;
+                            return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(foreign
+                                ? """{"$defs":{"sample":{"type":"string"}}}"""u8.ToArray()
+                                : """{"type":"string","nullable":true}"""u8.ToArray(), "application/json"));
+                        }).ConfigureAwait(false);
+                    Require(calls == 1 && (foreign
+                        ? resolved.Status == ApiOperationResolutionStatus.Invalid &&
+                            resolved.Diagnostic is { Code: "document.schema_keyword", Path: "$/$defs" }
+                        : resolved.Status == ApiOperationResolutionStatus.Selected &&
+                            resolved.Operation.GetProperty("operationId").ValueEquals("Read")),
+                        "packaged opt-in legacy Schema Object admission and exact dialect rejection");
+                }
+                var modernDescription = """
+                    {"openapi":"3.1.1","paths":{"/sample":{"get":{"operationId":"Read","responses":{"200":{
+                    "description":"OK","content":{"application/json":{"schema":{"$ref":"schema.json#value"}}}
+                    }}}}}}
+                    """u8.ToArray();
+                foreach (var declaredTarget in new[] { true, false })
+                {
+                    var calls = 0;
+                    var resolved = await ApiOperationDocumentResolver.ResolveWithOpenApi31SchemasAsync(
+                        "application/json", modernDescription, operation, uri, (referenceUri, token) =>
+                        {
+                            token.ThrowIfCancellationRequested();
+                            Require(referenceUri == "https://registry.example/apis/schema.json",
+                                "only the authorized modern schema retrieval URI reaches the resolver");
+                            calls++;
+                            return ValueTask.FromResult<ApiOperationDependencyDocument?>(new(declaredTarget
+                                ? """{"$defs":{"target":{"$anchor":"value","type":"string"}}}"""u8.ToArray()
+                                : """{"examples":[{"$anchor":"value","type":"string"}]}"""u8.ToArray(),
+                                "application/schema+json"));
+                        }).ConfigureAwait(false);
+                    Require(calls == 1 && (declaredTarget
+                        ? resolved.Status == ApiOperationResolutionStatus.Selected &&
+                            resolved.Operation.GetProperty("operationId").ValueEquals("Read")
+                        : resolved.Status == ApiOperationResolutionStatus.Invalid &&
+                            resolved.Diagnostic is { Code: "document.schema_reference" }),
+                        "packaged opt-in OpenAPI 3.1 admission checks declared anchors without interpreting examples");
+                }
                 var messageModel = BuiltInRegistryModels.Compile(RegistryModelKind.Message);
                 var messageRoot = new Uri("https://registry.example/registry/");
                 var baseMessage = new MessageDefinition(RegistryJson.Parse("""
                     {"description":"base","envelope":"CloudEvents/1.0",
+                     "dataschemaformat":"JsonSchema/draft-07","dataschemauri":"event.json#/definitions/Event",
                      "envelopemetadata":{"type":{"value":"example.created"}}}
                     """), new Uri(messageRoot, "messagegroups/shared/messages/base"), messageRoot, messageModel);
                 var derivedMessage = new MessageDefinition(RegistryJson.Parse("""
@@ -128,6 +183,32 @@ internal static class Program
                     materialized.Metadata.RootElement.GetProperty("protocoloptions").GetProperty("method").GetString() == "POST" &&
                     materialized.PropertySources["/envelopemetadata/type/value"].Location == baseMessage.Location,
                     "packaged Message inheritance keeps exact overrides and source-relative property provenance");
+                var authoredSchema = materialized.Constraints.DataSchemaUri;
+                var declaringMessage = materialized.PropertySources["/dataschemauri"];
+                Require(authoredSchema == "event.json#/definitions/Event" && declaringMessage.Location == baseMessage.Location,
+                    "the inherited schema reference keeps the declaring Message and exact relative text");
+                var schemaUri = new Uri(declaringMessage.Location, authoredSchema!);
+                const string acquiredSchema = "https://registry.example/registry/messagegroups/shared/messages/event.json";
+                Require(schemaUri.AbsoluteUri == acquiredSchema + "#/definitions/Event",
+                    "the consumer resolves the schema relative to the declaring Message, not the derived Message");
+                var schema = """
+                    {"definitions":{"Event":{"type":"object","properties":{"id":{"type":"string"}}}}}
+                    """u8.ToArray();
+                var schemaOptions = new SchemaObjectSelectionOptions { DocumentReference = acquiredSchema };
+                var payloadSchema = await SchemaObjectSelector.SelectAsync(materialized.Constraints.DataSchemaFormat!,
+                    schema, schemaUri.AbsoluteUri, schemaOptions).ConfigureAwait(false);
+                Require(payloadSchema is { Status: SchemaObjectSelectionStatus.Selected, Selection.JsonPointer: "/definitions/Event" },
+                    "the packaged consumer selects the concrete schema declared by the inherited reference");
+                var missingSchema = await SchemaObjectSelector.SelectAsync(materialized.Constraints.DataSchemaFormat!,
+                    schema, acquiredSchema + "#/definitions/Missing", schemaOptions).ConfigureAwait(false);
+                Require(missingSchema.Status == SchemaObjectSelectionStatus.NotFound && missingSchema.Selection is null,
+                    "acquiring the correct schema Document does not make an absent declaration selectable");
+                var wrongDocument = await SchemaObjectSelector.SelectAsync(materialized.Constraints.DataSchemaFormat!,
+                    schema, schemaUri.AbsoluteUri, new() { DocumentReference = "https://registry.example/unrelated/event.json" })
+                    .ConfigureAwait(false);
+                Require(wrongDocument.Status == SchemaObjectSelectionStatus.Invalid &&
+                    wrongDocument.Diagnostics[0].Code == "selection.document_reference_mismatch",
+                    "identical schema bytes do not replace the authorized Document identity");
                 var incomplete = await MessageDefinitionMaterializer.MaterializeAsync(derivedMessage, static (_, token) =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -222,6 +303,12 @@ internal static class Program
                 }).ConfigureAwait(false);
                 await report.CaseAsync("arbitrary-metadata-and-caller-identity", async () =>
                 {
+                    var hostDiscovery = await anonymous.DiscoverAsync(RegistryDiscoveryLocation.Host).ConfigureAwait(false);
+                    var registryDiscovery = await reader.DiscoverAsync().ConfigureAwait(false);
+                    Require(hostDiscovery.Registries.Single().OriginalString == "https://embedding.example/registry" &&
+                        registryDiscovery.Registries.Single().OriginalString == "https://embedding.example/registry" &&
+                        host.Requests.Contains("GET /.well-known/xregistry") && host.Requests.Contains("GET /registry/.xregistry"),
+                        "packaged discovery uses distinct root and mount routes without following advertisements");
                     using var response = await writer.SendAsync(HttpMethod.Put, GroupPath,
                         Encoding.UTF8.GetBytes("""{"location":"Assembly A","settings":{"enabled":true,"owner":"application-owned"}}"""),
                         "application/json").ConfigureAwait(false);
@@ -387,7 +474,7 @@ internal static class Program
                 retainedMetadata?.Dispose();
             }
             await EmbeddingRuntimeCases.RunAsync(report, arguments["--fixtures"], arguments["--work"], model).ConfigureAwait(false);
-            Require(report.Cases.Count == 25 && JitInfo.GetCompiledMethodCount() == 0, "exact native case count");
+            Require(report.Cases.Count == 29 && JitInfo.GetCompiledMethodCount() == 0, "exact native case count");
             report.Outcome = "passed";
             return 0;
         }

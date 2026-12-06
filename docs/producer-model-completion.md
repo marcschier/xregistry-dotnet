@@ -15,13 +15,23 @@ Version and Resource projections use `RegistryMetadataValidator` with the
 **consumer-visible Group metadata**. Ordinary Group metadata is first-source-wins,
 independently of which source owns a Resource. This preserves Group scalar
 `enum`, `equals`, and default semantics without reading a lower-priority Group
-as a substitute. Source metadata and Documents are never mutated.
+as a substitute. The producer merges the visible Group's instance `constraints`
+with its Group-type rules and retains an explicitly authorized Group read as a
+dependency. Source metadata and Documents are never mutated.
 
-When Group constraints or static `matchversions` attributes apply, the producer
-prepares the selected Resource's complete Version set before returning its
-projection. Its default Version, membership count, and Version identities must
-agree. Every Version comes from that one Resource owner; another source cannot
-supply a missing or more convenient Version.
+When an applicable `equals` constraint refers to a Group collection count, the
+producer derives that count from complete visible membership, even if the
+source supplied a count. Source-owned federation combines the authorized
+collections. Producer-owned federation uses only the first source. A denied or
+incomplete collection rejects the read before Document bytes are acquired.
+In producer-owned views, other omitted optional Registry and Group collection
+counts remain omitted without opening those collections.
+
+When Group constraints, static `matchversions` attributes or the API Resource
+contract apply, the producer prepares the selected Resource's complete Version
+set before returning its projection. Its default Version, membership count, and
+Version identities must agree. Every Version comes from that one Resource
+owner; another source cannot supply a missing or more convenient Version.
 
 Static scalar paths are taken from the compiled model, including nested modeled
 objects. Numeric comparisons use exact `RegistryNumber` values, not floating
@@ -35,6 +45,11 @@ Group using Core's **constraint-only** validator. Referring-Group defaults are
 not injected into target data. All target Versions, including nondefault Versions,
 must satisfy those constraints. Dangling aliases and Doc-view aliases retain
 their existing unresolved representation.
+
+For an `api` Resource in an `apigroup`, each target Version must declare a
+valid format, satisfy the referring Group's optional format and use the same
+complete format under case-insensitive comparison. An `api` Resource in another
+Group remains subject to its model-declared rules.
 
 Incomplete sets, inaccessible required metadata, constraint violations, changed
 counts, and exhausted budgets fail explicitly. A prepared Version or alias unit
@@ -63,7 +78,9 @@ Native Doc metadata is not evidence of a successful validation. For API output:
 
 Doc output omits all four protocol validation flags/reasons. Identically named
 properties inside opaque domain values are untouched. Explicit Document reads
-and inlining retain the existing exact-byte behavior.
+and inlining retain the existing exact-byte behavior. A Document read completes
+the selected Version and applicable Group or alias checks before requesting its
+bytes from the source.
 
 ## Explicit URI-target policy
 
@@ -126,11 +143,23 @@ throughout the view. They are rechecked on reuse, around target policies, and
 before ordinary or query completion, including earlier sources that contributed
 membership or absence decisions. A failed source-capture initialization cannot
 be reused as an admitted source.
-The complete `NativeRegistryContext`, including optional `CatalogOrigin`, is
-retained in `ProducerRegistryResult.Origins`. Catalog context/revision,
-description-Version identity, and the exact selected advertisement remain
+The complete `NativeRegistryContext`, including optional `CatalogOrigin` and
+`FileOrigin`, is retained in `ProducerRegistryResult.Origins`. Catalog
+context and revision, description-Version identity, the selected advertisement,
+and the File layout, original root commitment and filesystem guarantee remain
 separate from the described Registry's context and content Version identity.
 They are never injected into Core metadata or opaque domain values.
+
+For a document response, `DocumentSelection` identifies the immediate source
+and its exact selected Version. An alias can expose a different Version XID in
+the view. The selected source locator does not establish the document's
+original Registry identity. An external descriptor retains its selection but
+does not mean its bytes were acquired. An unresolved alias's empty response
+has no selected source Version. A Resource document read must select the
+Version named by the source Meta's retained `defaultversionid`. If the source
+returns a different Version, the producer reports `InconsistentSnapshot`
+without retrying another source.
+
 Complete native captures can discharge model checks without re-opening their
 Version collection or consulting later sources. Ordinary captured API behavior
 keeps its existing explicit collection reads.

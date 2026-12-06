@@ -6,4 +6,20 @@
     <IsPackable>true</IsPackable>
     <PackageId>XRegistry</PackageId>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.Bindings.Oci" />
+    <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa" />
+    <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa.Server" />
+    <InternalsVisibleTo Include="XRegistry.Client" />
+    <InternalsVisibleTo Include="XRegistry.Federation" />
+    <InternalsVisibleTo Include="XRegistry.Models" />
+    <InternalsVisibleTo Include="XRegistry.Publication" />
+    <InternalsVisibleTo Include="XRegistry.Server" />
+    <InternalsVisibleTo Include="XRegistry.Validation" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Remove="buildTransitive\**\*" />
+    <None Include="buildTransitive\XRegistry.targets" Pack="true" PackagePath="buildTransitive\" />
+    <None Include="buildTransitive\XRegistry.System.Text.Json.net8.xml" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
 </Project>

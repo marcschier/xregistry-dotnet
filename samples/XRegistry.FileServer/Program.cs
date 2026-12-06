@@ -36,7 +36,7 @@ static async Task<int> RunAsync(string[] args)
               [--AllowAnonymousReads true]
 
             Models:
-              --Model all|core|endpoint|message|schema|cloudevents|registry|openusd
+              --Model all|core|endpoint|message|schema|cloudevents|registry|openusd|media|descriptor
               --ModelFile MODEL.json instead of --Model (external includes are not implicitly fetched)
               --InitialMetadata METADATA.json supplies required custom Registry attributes.
               Persisted models take precedence after initialization.
@@ -71,6 +71,10 @@ static async Task<int> RunAsync(string[] args)
             writer.WriteBoolean("nativeAot", !RuntimeFeature.IsDynamicCodeSupported && !RuntimeFeature.IsDynamicCodeCompiled && methods == 0);
             writer.WriteNumber("jitCompiledMethods", methods);
             writer.WriteString("architecture", RuntimeInformation.ProcessArchitecture.ToString());
+            writer.WriteString("os", OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsLinux() ? "linux" : "other");
+            writer.WriteString("processArchitecture", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant());
+            writer.WriteString("osArchitecture", RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant());
+            writer.WriteNumber("runtimeMajor", Environment.Version.Major);
             writer.WriteEndObject();
             return 0;
         }
@@ -236,6 +240,8 @@ static async ValueTask<RegistryModel> ModelAsync(IConfiguration configuration, C
         "cloudevents" => RegistryModelKind.CloudEvents,
         "registry" => RegistryModelKind.Registry,
         "openusd" => RegistryModelKind.OpenUsd,
+        "media" => RegistryModelKind.Media,
+        "descriptor" => RegistryModelKind.Descriptor,
         _ => throw new ArgumentException("Unknown built-in model selection.")
     });
 }

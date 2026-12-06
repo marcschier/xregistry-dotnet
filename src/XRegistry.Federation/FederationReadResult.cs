@@ -13,11 +13,24 @@ public sealed class FederationDocument
     /// <summary>Copies exact bytes without text conversion. Media type and document base remain separate.</summary>
     public FederationDocument(ReadOnlySpan<byte> bytes, string? contentType = null, string? documentBase = null,
         string? documentOrigin = null)
+        : this(bytes.ToArray(), contentType, documentBase, documentOrigin)
     {
-        this.bytes = bytes.ToArray();
+    }
+
+    private FederationDocument(byte[] ownedBytes, string? contentType, string? documentBase, string? documentOrigin)
+    {
+        bytes = ownedBytes;
         ContentType = contentType;
         Base = documentBase;
         Origin = documentOrigin;
+    }
+
+    private FederationDocument(FederationDocument source, string documentBase)
+    {
+        bytes = source.bytes;
+        ContentType = source.ContentType;
+        Base = documentBase;
+        Origin = source.Origin;
     }
 
     /// <summary>The exact byte count, including zero for present empty content.</summary>
@@ -30,6 +43,14 @@ public sealed class FederationDocument
     public string? Origin { get; }
     /// <summary>Opens a new caller-owned non-writable stream that does not expose the backing array.</summary>
     public Stream OpenRead() => new MemoryStream(bytes, 0, bytes.Length, false, false);
+
+    internal FederationDocument WithBase(string documentBase) => Base is null ? new(this, documentBase) : this;
+    // The caller must not retain writable access to the transferred buffer.
+    internal static FederationDocument TakeOwnership(byte[] bytes, string? contentType, string? documentOrigin = null,
+        string? documentBase = null) =>
+        new(bytes, contentType, documentBase, documentOrigin);
+    internal ReadOnlySpan<byte> ExactBytes => bytes;
+    internal byte[] CopyBytes() => (byte[])bytes.Clone();
 }
 
 /// <summary>A detached read result. Origin context never becomes a Core entity attribute.</summary>

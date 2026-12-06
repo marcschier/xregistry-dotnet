@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Claims;
+using System.Text;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Models;
 using XRegistry.Server;
 
 namespace XRegistry.Storage.File.Tests;
@@ -268,6 +270,367 @@ public class RegistryPersistenceTests
         var unchanged = await restored.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/teams")), context);
         await Assert.That(unchanged.Metadata!.RootElement.EnumerateObject().Single().Name).IsEqualTo("a");
     }
+
+    [Test]
+    public async Task RestoredBackupSkipsResponseIdsIssuedAfterTheBackupWhenGivenAnIndependentWatermark()
+    {
+        using var source = new TestDirectory();
+        using var backup = new TestDirectory();
+        string highest;
+        using (var store = LocalFileStore.Initialize(source.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = Engine(persistence, "{}");
+            await Assert.That(await engine.ReserveResponseInteractionIdAsync()).IsEqualTo("r1");
+            await store.CreateBackupAsync(backup.Path);
+            await Assert.That(await engine.ReserveResponseInteractionIdAsync()).IsEqualTo("r2");
+            highest = await engine.ReserveResponseInteractionIdAsync();
+        }
+        using (var restored = LocalFileStore.Open(backup.Path))
+        using (var persistence = new LocalRegistryPersistence(restored))
+        {
+            var engine = Engine(persistence, "{}");
+            await engine.AdvanceResponseInteractionWatermarkAsync(highest);
+            var generation = restored.ReadGeneration();
+            await engine.AdvanceResponseInteractionWatermarkAsync("r2");
+            await Assert.That(restored.ReadGeneration()).IsEqualTo(generation);
+            await Assert.That(await engine.ReserveResponseInteractionIdAsync()).IsEqualTo("r4");
+        }
+        using var reopened = LocalFileStore.Open(backup.Path);
+        using var reopenedPersistence = new LocalRegistryPersistence(reopened);
+        await Assert.That(await Engine(reopenedPersistence, "{}").ReserveResponseInteractionIdAsync()).IsEqualTo("r5");
+        using var snapshot = await reopenedPersistence.ReadSnapshotAsync();
+        await Assert.That(snapshot.GetChildren("$events").Any()).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DeprecationTransitionsSurviveFileStoreRestart(bool resource)
+    {
+        using var directory = new TestDirectory();
+        const string model =
+            """{"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note","hasdocument":false}}}}}""";
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "fixture")], "fixture")));
+        var subject = resource ? "/teams/g/notes/n" : "/teams/g";
+        var path = resource ? subject + "/meta" : subject;
+        var type = $"io.xregistry.{(resource ? "resource" : "group")}.deprecated";
+        string? setCorrelation;
+        string? removedCorrelation;
+        var eventIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var store = LocalFileStore.Initialize(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = Engine(persistence, model);
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(subject))
+            {
+                Metadata = RegistryJson.Parse("{}")
+            }, context);
+            var set = await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(path))
+            {
+                Metadata = RegistryJson.Parse("""{"deprecated":{"reason":"retired"}}""")
+            }, context);
+            var removed = await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(path))
+            {
+                Metadata = RegistryJson.Parse("""{"deprecated":null}""")
+            }, context);
+            setCorrelation = set.CorrelationId;
+            removedCorrelation = removed.CorrelationId;
+            foreach (var batch in (await engine.ReadEventBatchesAsync(context))
+                .Where(item => item.CorrelationId == setCorrelation || item.CorrelationId == removedCorrelation))
+            {
+                eventIds.Add(batch.CorrelationId, batch.Events.RootElement.EnumerateArray()
+                    .Single(item => item.GetProperty("type").GetString() == type)
+                    .GetProperty("id").GetString()!);
+            }
+        }
+
+        using var reopened = LocalFileStore.Open(directory.Path);
+        using var adapter = new LocalRegistryPersistence(reopened);
+        var restored = Engine(adapter, model);
+        var batches = await restored.ReadEventBatchesAsync(context);
+        await Assert.That(eventIds.Count).IsEqualTo(2);
+        foreach (var (correlation, expected) in new[]
+        {
+            (setCorrelation, RegistryDeprecationTransition.SetOrChanged),
+            (removedCorrelation, RegistryDeprecationTransition.Removed)
+        })
+        {
+            var batch = batches.Single(item => item.CorrelationId == correlation);
+            var cloudEvent = batch.Events.RootElement.EnumerateArray()
+                .Single(item => item.GetProperty("type").GetString() == type);
+            await Assert.That(cloudEvent.GetProperty("id").GetString()).IsEqualTo(eventIds[batch.CorrelationId]);
+            var payload = cloudEvent.GetProperty("data");
+            await Assert.That(payload.GetProperty("action").GetString()).IsEqualTo(type);
+            await Assert.That(payload.GetProperty("txid").GetString()).IsEqualTo(batch.CorrelationId);
+            await Assert.That(payload.TryGetProperty("changed", out _)).IsFalse();
+            await Assert.That(payload.TryGetProperty("epoch", out _)).IsFalse();
+            await Assert.That(batch.DeprecationTransitions[cloudEvent.GetProperty("id").GetString()!])
+                .IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    [Arguments("/thingmodelgroups/g/thingmodels/pump/versions/184467440737095516160")]
+    [Arguments("/thingmodelgroups/g/thingmodels/pump")]
+    [Arguments("/thingmodelgroups/g")]
+    public async Task IncrementalWatermarkBytesAndFixedLineSurviveDeletionAndSeparateAdapterRestarts(string deletedPath)
+    {
+        using var directory = new TestDirectory();
+        const string resource = "/thingmodelgroups/g/thingmodels/pump";
+        const string document = """{ "id": "urn:example:pump", "version": { "model": "184467440737095516160" } }""";
+        var source = WotRegistryProfiles.Compile(WotVersionProfile.Incremental).Source.RootElement.GetRawText();
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "fixture")], "fixture")));
+        string? correlation;
+        using (var store = LocalFileStore.Initialize(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = Engine(persistence, source);
+            using var content = new MemoryStream(Encoding.UTF8.GetBytes(document));
+            var created = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(resource))
+            {
+                Document = content,
+                ContentType = "application/json",
+                Metadata = RegistryJson.Parse("""{"compatibilityline":"urn:example:line:a"}""")
+            }, context);
+            await Assert.That(created.Path.VersionId!.Value).IsEqualTo("184467440737095516160");
+            correlation = created.CorrelationId;
+        }
+        using (var store = LocalFileStore.Open(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = Engine(persistence, "{}");
+            var read = await engine.ExecuteAsync(new(RegistryAction.Read,
+                RegistryPath.Parse(resource + "/versions/184467440737095516160")), context);
+            using var reader = new StreamReader(read.Document!.OpenRead());
+            await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(document);
+            await Assert.That(read.Metadata!.RootElement.GetProperty("compatibilityline").GetString())
+                .IsEqualTo("urn:example:line:a");
+            using var snapshot = await persistence.ReadSnapshotAsync();
+            await Assert.That(snapshot.Find("$wotalloc" + resource)!.Metadata.RootElement.GetProperty("highwater").GetString())
+                .IsEqualTo("184467440737095516160");
+            await Assert.That(snapshot.Find("$events/" + correlation) is not null).IsTrue();
+            await Assert.That(snapshot.Find("$correlations/" + correlation) is not null).IsTrue();
+            await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(deletedPath)), context);
+        }
+        using (var store = LocalFileStore.Open(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = Engine(persistence, "{}");
+            using var content = new MemoryStream("""{"id":"urn:example:pump"}"""u8.ToArray());
+            var next = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(resource))
+            {
+                Document = content,
+                ContentType = "application/json",
+                Metadata = RegistryJson.Parse("""{"compatibilityline":"urn:example:line:b"}""")
+            }, context);
+            await Assert.That(next.Path.VersionId!.Value).IsEqualTo("184467440737095516161");
+        }
+        using var reopened = LocalFileStore.Open(directory.Path);
+        using var adapter = new LocalRegistryPersistence(reopened);
+        using var durable = await adapter.ReadSnapshotAsync();
+        await Assert.That(durable.Generation).IsEqualTo(3L);
+        await Assert.That(durable.Find("$wotalloc" + resource)!.Metadata.RootElement.GetProperty("highwater").GetString())
+            .IsEqualTo("184467440737095516161");
+        await Assert.That(durable.Find(resource + "/versions/184467440737095516160")).IsNull();
+        await Assert.That(durable.Find(resource + "/versions/184467440737095516161")!.HasDocument).IsTrue();
+    }
+
+    [Test]
+    public async Task PublishedDescriptorIdentityCannotBeReassignedAfterDurableReopen()
+    {
+        using var directory = new TestDirectory();
+        const string resource = "/descriptorgroups/assets/descriptors/pump";
+        const string version = resource + "/versions/1";
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "fixture")], "fixture")));
+        using (var store = LocalFileStore.Initialize(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = DescriptorEngine(persistence);
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version))
+            {
+                Metadata = RegistryJson.Parse("""{"entityid":"urn:assets:pump","entries":{}}""")
+            }, context);
+            await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(resource)), context);
+        }
+
+        using var reopened = LocalFileStore.Open(directory.Path);
+        using var adapter = new LocalRegistryPersistence(reopened);
+        var restarted = DescriptorEngine(adapter);
+        var error = await Assert.That(async () => await restarted.ExecuteAsync(
+            new(RegistryAction.Replace, RegistryPath.Parse(resource + "/versions/2"))
+            {
+                Metadata = RegistryJson.Parse("""{"entityid":"urn:assets:other","entries":{}}""")
+            }, context)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        using var snapshot = await adapter.ReadSnapshotAsync();
+        await Assert.That(snapshot.Generation).IsEqualTo(2L);
+        await Assert.That(snapshot.Find(resource)).IsNull();
+        await Assert.That(snapshot.Find(version)).IsNull();
+    }
+
+    [Test]
+    public async Task DescriptorAliasAndItsTargetRetainTheirPublicationIdentityAfterFileStoreReopen()
+    {
+        using var directory = new TestDirectory();
+        const string target = "/descriptorgroups/assets/descriptors/pump";
+        const string alias = "/descriptorgroups/assets/descriptors/alias";
+        const string reference = """{"meta":{"xref":"/descriptorgroups/assets/descriptors/pump"}}""";
+        const string initial = """{"entityid":"urn:assets:pump","entries":{}}""";
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "fixture")], "fixture")));
+        using (var store = LocalFileStore.Initialize(directory.Path))
+        using (var persistence = new LocalRegistryPersistence(store))
+        {
+            var engine = DescriptorEngine(persistence);
+            await Execute(engine, RegistryAction.Replace, target + "/versions/1", initial);
+            await Execute(engine, RegistryAction.Replace, alias, reference);
+            await Execute(engine, RegistryAction.Delete, alias);
+            await Execute(engine, RegistryAction.Delete, target);
+        }
+
+        using var reopened = LocalFileStore.Open(directory.Path);
+        using var adapter = new LocalRegistryPersistence(reopened);
+        var restarted = DescriptorEngine(adapter);
+        using (var before = await adapter.ReadSnapshotAsync())
+        {
+            await Reject(alias, """{"meta":{"xref":"/descriptorgroups/assets/descriptors/other"}}""");
+            await Reject(alias + "/versions/1", initial);
+            await Reject(target + "/versions/2", """{"entityid":"urn:assets:other","entries":{}}""");
+            using var after = await adapter.ReadSnapshotAsync();
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+            await Assert.That(after.Find(alias)).IsNull();
+            await Assert.That(after.Find(target)).IsNull();
+        }
+
+        await Execute(restarted, RegistryAction.Replace, target + "/versions/2", initial);
+        await Execute(restarted, RegistryAction.Replace, alias, reference);
+        var restored = (await Execute(restarted, RegistryAction.Read, alias)).Metadata!.RootElement;
+        await Assert.That(restored.GetProperty("entityid").GetString()).IsEqualTo("urn:assets:pump");
+        await Assert.That(restored.GetProperty("versionid").GetString()).IsEqualTo("2");
+
+        async Task Reject(string path, string body)
+        {
+            var error = await Assert.That(async () => await Execute(restarted, RegistryAction.Replace, path, body))
+                .Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        }
+
+        ValueTask<RegistryResult> Execute(RegistryEngine engine, RegistryAction action, string path, string? body = null) =>
+            engine.ExecuteAsync(new(action, RegistryPath.Parse(path))
+            { Metadata = body is null ? null : RegistryJson.Parse(body) }, context);
+    }
+
+    [Test]
+    public async Task CompetingOpenUsdClaimsPreserveOneDurableOwnerAndAllowFallbackAfterReopen()
+    {
+        using var directory = new TestDirectory();
+        using var store = LocalFileStore.Initialize(directory.Path);
+        using var persistence = new LocalRegistryPersistence(store);
+        using var otherPersistence = new LocalRegistryPersistence(store);
+        var first = OpenUsdEngine(persistence);
+        var second = OpenUsdEngine(otherPersistence);
+        const string collection = "/usdassetgroups/g/usdassets";
+        const string candidate = collection + "/a.b$details";
+        var caller = new ClaimsPrincipal(new ClaimsIdentity("fixture"));
+        var context = new RegistryOperationContext(caller);
+        await first.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/usdassetgroups/g"))
+        {
+            Metadata = RegistryJson.Parse("""
+                {"name":"g","rootlayer":"scene.usda","usdassets":{"scene.usda":{
+                  "name":"scene.usda","assetidentifier":"scene.usda","assetkind":"RootLayer",
+                  "format":"OpenUSD/1.0","usdassetbase64":""}}}
+                """)
+        }, context);
+        long generation;
+        using (var before = await persistence.ReadSnapshotAsync())
+        {
+            generation = before.Generation;
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var concurrent = new RegistryOperationContext(caller)
+        {
+            PrepareResponseAsync = async (_, token) =>
+            {
+                ready.SetResult();
+                await resume.Task.WaitAsync(token);
+            }
+        };
+        const string winner = "a/b";
+        const string loser = "a.b";
+        var stale = second.ExecuteAsync(Write(candidate, loser, "Ag=="), concurrent, timeout.Token).AsTask();
+        await ready.Task.WaitAsync(timeout.Token);
+        try
+        {
+            await first.ExecuteAsync(Write(candidate, winner, "AQ=="), context, timeout.Token);
+        }
+        finally
+        {
+            resume.SetResult();
+        }
+        await Assert.That(async () => await stale).Throws<RegistryConcurrencyException>();
+
+        otherPersistence.Dispose();
+        persistence.Dispose();
+        store.Dispose();
+        using var reopened = LocalFileStore.Open(directory.Path);
+        using var adapter = new LocalRegistryPersistence(reopened);
+        using (var after = await adapter.ReadSnapshotAsync())
+        {
+            await Assert.That(after.Generation).IsEqualTo(generation + 1);
+        }
+        var restarted = OpenUsdEngine(adapter);
+        var retained = (await restarted.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(candidate)), context)).Metadata!;
+        await Assert.That(retained.RootElement.GetProperty("assetidentifier").GetString()).IsEqualTo(winner);
+        var fallback = OpenUsdIdentifiers.AssignSymbolicId(loser, new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["scene.usda"] = "scene.usda",
+            ["a.b"] = retained.RootElement.GetProperty("assetidentifier").GetString()!
+        }, 256, 2);
+        await restarted.ExecuteAsync(Write($"{collection}/{fallback}$details", loser, "Ag=="), context);
+        await AssertDocumentAsync(collection + "/a.b/versions/1", "AQ==");
+        await AssertDocumentAsync($"{collection}/{fallback}/versions/1", "Ag==");
+        using var final = await adapter.ReadSnapshotAsync();
+        await Assert.That(final.Generation).IsEqualTo(generation + 2);
+
+        async Task AssertDocumentAsync(string path, string expected)
+        {
+            var result = await restarted.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(path)), context);
+            using var stream = result.Document!.OpenRead();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            await Assert.That(Convert.ToBase64String(bytes.ToArray())).IsEqualTo(expected);
+        }
+
+        static RegistryOperation Write(string path, string identifier, string base64) =>
+            new(RegistryAction.Replace, RegistryPath.Parse(path))
+            {
+                Metadata = RegistryJson.Parse($$"""
+                    {"name":"{{identifier}}","assetidentifier":"{{identifier}}","assetkind":"Texture",
+                     "format":"Opaque/1.0","contenttype":"application/octet-stream","usdassetbase64":"{{base64}}"}
+                    """)
+            };
+    }
+
+    private static RegistryEngine OpenUsdEngine(IRegistryPersistence persistence) => new(new()
+    {
+        RegistryId = "durable-openusd",
+        PublicRoot = new Uri("https://registry.example/root"),
+        Model = BuiltInRegistryModels.Compile(RegistryModelKind.OpenUsd)
+    }, persistence, new Permit());
+
+    private static RegistryEngine DescriptorEngine(IRegistryPersistence persistence) => new(new()
+    {
+        RegistryId = "durable-descriptor",
+        PublicRoot = new Uri("https://registry.example/root"),
+        Model = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor),
+        ProtectPublishedDescriptors = true
+    }, persistence, new Permit());
 
     private static RegistryEngine Engine(IRegistryPersistence persistence, string model) => new(new()
     {

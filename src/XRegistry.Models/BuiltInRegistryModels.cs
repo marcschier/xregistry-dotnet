@@ -11,9 +11,21 @@ public static class BuiltInRegistryModels
 {
     /// <summary>Compiles a trusted built-in server preset, explicitly opting Registry descriptions into catalog publication rules.</summary>
     /// <remarks>Other model kinds retain <see cref="Compile"/> semantics. Packaged source bytes are never changed.</remarks>
-    public static RegistryModel CompileForServer(RegistryModelKind kind) => kind == RegistryModelKind.Registry
-        ? CompileSource(RegistryJson.Parse(CatalogServerSource().ToJsonString()), SourceUri(kind))
-        : Compile(kind);
+    public static RegistryModel CompileForServer(RegistryModelKind kind) => kind switch
+    {
+        RegistryModelKind.Registry => CompileSource(RegistryJson.Parse(CatalogServerSource().ToJsonString()), SourceUri(kind)),
+        RegistryModelKind.Descriptor => CompileDescriptorForServer(),
+        _ => Compile(kind)
+    };
+
+    private static RegistryModel CompileDescriptorForServer()
+    {
+        using var packaged = LoadSource(RegistryModelKind.Descriptor);
+        var source = JsonNode.Parse(packaged.RootElement.GetRawText())!.AsObject();
+        source["groups"]!["descriptorgroups"]!["resources"]!["descriptors"]!["modelcompatiblewith"] =
+            RegistryDomainRules.DescriptorModelUri;
+        return CompileSource(RegistryJson.Parse(source.ToJsonString()), SourceUri(RegistryModelKind.Descriptor));
+    }
 
     /// <summary>Compiles the composite server preset with catalog publication rules, preserving packaged includes and Resource imports.</summary>
     public static RegistryModel CompileAllForServer()
@@ -23,7 +35,7 @@ public static class BuiltInRegistryModels
         return CompileSource(RegistryJson.Parse(source.ToJsonString()), new Uri("https://xregistry.invalid/spec/all-models.json"));
     }
 
-    /// <summary>Compiles one composite Registry containing every scoped built-in Group model, without network acquisition.</summary>
+    /// <summary>Compiles the general-purpose Group models without network acquisition; the opt-in Media Endpoint model is excluded.</summary>
     public static RegistryModel CompileAll() =>
         CompileSource(AllSource(), new Uri("https://xregistry.invalid/spec/all-models.json"));
 
@@ -50,13 +62,21 @@ public static class BuiltInRegistryModels
             RegistryModelKind.CloudEvents => "cloudevents",
             RegistryModelKind.Registry => "registry",
             RegistryModelKind.OpenUsd => "openusd",
+            RegistryModelKind.Api => "api",
+            RegistryModelKind.Publication => "publication",
+            RegistryModelKind.Wot => "wot",
+            RegistryModelKind.Media => "media-endpoints",
+            RegistryModelKind.Descriptor => "descriptor",
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown built-in model.")
         };
 
-        return typeof(BuiltInRegistryModels).Assembly.GetManifestResourceStream(
+        return OpenPackagedSource(name);
+    }
+
+    private static Stream OpenPackagedSource(string name) =>
+        typeof(BuiltInRegistryModels).Assembly.GetManifestResourceStream(
             $"XRegistry.Models.BuiltIn.{name}.json")
             ?? throw new InvalidOperationException($"The built-in model resource '{name}' is missing.");
-    }
 
     /// <summary>Parses an independently owned original model source without resolving includes.</summary>
     /// <param name="kind">The included model to load.</param>
@@ -84,7 +104,10 @@ public static class BuiltInRegistryModels
          "groups":{"$includes":[
           "https://xregistry.invalid/spec/cloudevents/model.json#/groups",
           "https://xregistry.invalid/spec/workingdrafts/models/registry/model.json#/groups",
-          "https://xregistry.invalid/spec/workingdrafts/models/openusd/model.json#/groups"
+          "https://xregistry.invalid/spec/workingdrafts/models/openusd/model.json#/groups",
+          "https://xregistry.invalid/spec/workingdrafts/models/api/model.json#/groups",
+          "https://xregistry.invalid/spec/workingdrafts/models/publication/model.json#/groups",
+          "https://xregistry.invalid/spec/workingdrafts/models/wot/model.json#/groups"
         ]}}
         """);
 
@@ -107,6 +130,11 @@ public static class BuiltInRegistryModels
             RegistryModelKind.CloudEvents => "cloudevents",
             RegistryModelKind.Registry => "workingdrafts/models/registry",
             RegistryModelKind.OpenUsd => "workingdrafts/models/openusd",
+            RegistryModelKind.Api => "workingdrafts/models/api",
+            RegistryModelKind.Publication => "workingdrafts/models/publication",
+            RegistryModelKind.Wot => "workingdrafts/models/wot",
+            RegistryModelKind.Media => "workingdrafts/models/media-endpoints",
+            RegistryModelKind.Descriptor => "workingdrafts/models/descriptor",
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
         return new Uri("https://xregistry.invalid/spec/" + path + "/model.json");
@@ -116,6 +144,27 @@ public static class BuiltInRegistryModels
     {
         public RegistryJson Resolve(Uri documentUri)
         {
+            var mediaDependency = documentUri.AbsoluteUri switch
+            {
+                "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/protocol-options.json" =>
+                    "media-endpoints-options",
+                "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/sources/endpoint-model.source.json" =>
+                    "media-endpoints-endpoint-source",
+                // Both Media includes select the same corrected Message model.
+                "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/sources/message-model.source.json" or
+                "https://xregistry.invalid/spec/workingdrafts/models/media-endpoints/message/model.json" =>
+                    "media-endpoints-message-source",
+                _ => null
+            };
+            if (mediaDependency is not null)
+            {
+                var sourceName = mediaDependency == "media-endpoints-message-source"
+                    ? "message"
+                    : mediaDependency;
+                using var stream = OpenPackagedSource(sourceName);
+                using var source = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 128 });
+                return RegistryJson.FromElement(source.RootElement);
+            }
             foreach (var kind in Enum.GetValues<RegistryModelKind>())
             {
                 if (documentUri == SourceUri(kind))

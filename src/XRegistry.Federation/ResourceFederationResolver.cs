@@ -203,14 +203,15 @@ public sealed class ResourceFederationResolver
             }
         }
 
-        if (request.Selector is null)
+        if (request.Selector is not { } selector)
         {
             CheckCaptures(captures);
             return new(request.Target, null, visible.OrderBy(static entry => entry.Key, StringComparer.Ordinal)
                 .Select(static entry => entry.Value.Result));
         }
 
-        var matches = new List<(IFederationReadSource Source, FederationReadResult Result)>();
+        FederationReadResult? match = null;
+        var ambiguous = false;
         foreach (var member in visible.Values)
         {
             var metadata = member.Result.Metadata;
@@ -256,17 +257,21 @@ public sealed class ResourceFederationResolver
                 var versionEntity = Entity(selected.Metadata);
                 if (versionEntity.TryGetProperty("labels", out var value)) { labels = value; }
             }
-            if (request.Selector.Matches(labels)) { matches.Add(member); }
+            if (selector.Matches(labels, _budget, cancellationToken))
+            {
+                ambiguous |= match is not null;
+                match = member.Result;
+            }
         }
 
         CheckCaptures(captures);
-        if (matches.Count != 1)
+        if (match is null || ambiguous)
         {
-            throw new FederationException(matches.Count == 0 ? FederationErrorCode.NotFound : FederationErrorCode.Ambiguous,
+            throw new FederationException(ambiguous ? FederationErrorCode.Ambiguous : FederationErrorCode.NotFound,
                 "The complete shadowed view did not contain exactly one literal-label match.");
         }
 
-        return new(request.Target, matches[0].Result);
+        return new(request.Target, match);
     }
 
     private void Compatible(IFederationReadSource source, string target, Dictionary<IFederationReadSource, SourceCapture> captures)

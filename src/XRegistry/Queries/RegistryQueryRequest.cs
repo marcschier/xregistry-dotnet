@@ -12,22 +12,32 @@ public sealed record RegistryQueryRequest
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(publicRoot);
         if (!publicRoot.IsAbsoluteUri || publicRoot.Scheme is not ("http" or "https") ||
-            publicRoot.UserInfo.Length != 0 || publicRoot.Query.Length != 0 || publicRoot.Fragment.Length != 0 ||
-            publicRoot.AbsoluteUri.Length > 8192)
+            publicRoot.UserInfo.Length != 0 || publicRoot.Query.Length != 0 || publicRoot.Fragment.Length != 0)
+        {
+            throw new ArgumentException("A bounded trusted HTTP root without credentials, query or fragment is required.", nameof(publicRoot));
+        }
+        if (DocumentUriReference.HasIpv6Scope(publicRoot))
+        {
+            throw new ArgumentException("Scoped IPv6 Registry roots are not supported for query navigation.", nameof(publicRoot));
+        }
+        if (!DocumentUriReference.TrySerializeRegistryIdentity(publicRoot, 8192, out var rootIdentity))
         {
             throw new ArgumentException("A bounded trusted HTTP root without credentials, query or fragment is required.", nameof(publicRoot));
         }
 
         Path = path;
         PublicRoot = publicRoot;
+        PublicRootIdentity = rootIdentity.TrimEnd('/');
     }
 
     /// <summary>Gets the entity or direct collection target; $details does not change logical query facts.</summary>
     public RegistryPath Path { get; }
     /// <summary>Gets the trusted root used only for generated navigation facts and collection links.</summary>
     public Uri PublicRoot { get; }
+    internal string PublicRootIdentity { get; }
     /// <summary>Gets ordered filter parameter values: commas AND expressions; separate values OR branches.</summary>
     public IReadOnlyList<string> Filters { get; init; } = [];
+    internal IReadOnlyList<IReadOnlyList<string>> FilterGroups { get; init; } = [];
     /// <summary>Gets the one scalar sort path with optional =asc or =desc, without URI encoding.</summary>
     public string? Sort { get; init; }
     /// <summary>Gets whether a collection without an explicit sort uses ID ascending, as required for paging.</summary>

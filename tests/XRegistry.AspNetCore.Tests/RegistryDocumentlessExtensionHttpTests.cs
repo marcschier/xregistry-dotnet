@@ -60,6 +60,96 @@ public class RegistryDocumentlessExtensionHttpTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task DocumentlessDetailsSuffixPreservesWritesAndCanonicalUrls(bool createWithDetails)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse(ModelSource));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model, httpOptions: new() { MountPath = "/registry" });
+        const string resource = "/registry/gs/g/rs/x";
+        const string version = resource + "/versions/1";
+
+        using var created = await host.Client.PutAsync(resource + (createWithDetails ? "$details" : ""),
+            Json("""{"r":"first"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(created.Headers.Location!.AbsoluteUri)
+            .IsEqualTo("https://public.example" + resource);
+        await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri)
+            .IsEqualTo("https://public.example" + version);
+        var createdBody = RegistryJson.Parse(await created.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(createdBody.GetProperty("self").GetString()).IsEqualTo("https://public.example" + resource);
+        await Assert.That(createdBody.GetProperty("metaurl").GetString()).IsEqualTo("https://public.example" + resource + "/meta");
+        await Assert.That(createdBody.GetProperty("versionsurl").GetString()).IsEqualTo("https://public.example" + resource + "/versions");
+        await Assert.That(createdBody.GetProperty("r").GetString()).IsEqualTo("first");
+
+        using var updated = await host.Client.PatchAsync(resource + (createWithDetails ? "" : "$details"),
+            Json("""{"r":"second"}"""));
+        await Assert.That(updated.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var updatedBody = RegistryJson.Parse(await updated.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(updatedBody.GetProperty("self").GetString()).IsEqualTo("https://public.example" + resource);
+        await Assert.That(updatedBody.GetProperty("r").GetString()).IsEqualTo("second");
+
+        using var versionUpdated = await host.Client.PatchAsync(version + (createWithDetails ? "$details" : ""),
+            Json("""{"r":"third"}"""));
+        await Assert.That(versionUpdated.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var versionBody = RegistryJson.Parse(await versionUpdated.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(versionBody.GetProperty("self").GetString()).IsEqualTo("https://public.example" + version);
+        await Assert.That(versionBody.GetProperty("r").GetString()).IsEqualTo("third");
+
+        foreach (var path in new[] { resource, version })
+        {
+            var ordinary = (await GetMetadataAsync(host.Client, path)).RootElement;
+            var details = (await GetMetadataAsync(host.Client, path + "$details")).RootElement;
+            await Assert.That(details.GetRawText()).IsEqualTo(ordinary.GetRawText());
+            await Assert.That(details.GetProperty("self").GetString()).IsEqualTo("https://public.example" + path);
+        }
+
+        var meta = (await GetMetadataAsync(host.Client, resource + "/meta")).RootElement;
+        await Assert.That(meta.GetProperty("defaultversionurl").GetString()).IsEqualTo("https://public.example" + version);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DocumentlessDetailsSuffixPreservesPostAndDelete(bool useDetails)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse(ModelSource));
+        await using var host = await HttpTests.TestHost.StartAsync(model: model, httpOptions: new() { MountPath = "/registry" });
+        const string resource = "/registry/gs/g/rs/x";
+        const string version = resource + "/versions/v2";
+        var suffix = useDetails ? "$details" : "";
+
+        using var created = await host.Client.PutAsync(resource, Json("""{"r":"first"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var posted = await host.Client.PostAsync(resource + suffix, Json("""{"versionid":"v2","r":"second"}"""));
+        await Assert.That(posted.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(posted.Headers.Location).IsNull();
+        await Assert.That(posted.Content.Headers.ContentLocation!.AbsoluteUri)
+            .IsEqualTo("https://public.example" + version);
+        var postedBody = RegistryJson.Parse(await posted.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(postedBody.GetProperty("self").GetString()).IsEqualTo("https://public.example" + version);
+        await Assert.That(postedBody.GetProperty("r").GetString()).IsEqualTo("second");
+
+        using var deletedVersion = await host.Client.DeleteAsync(version + suffix);
+        await Assert.That(deletedVersion.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+        foreach (var path in new[] { version, version + "$details" })
+        {
+            using var missing = await host.Client.GetAsync(path);
+            await Assert.That(missing.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        }
+
+        await Assert.That((await GetMetadataAsync(host.Client, resource)).RootElement.GetProperty("r").GetString())
+            .IsEqualTo("first");
+        using var deletedResource = await host.Client.DeleteAsync(resource + suffix);
+        await Assert.That(deletedResource.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+        foreach (var path in new[] { resource, resource + "$details" })
+        {
+            using var missing = await host.Client.GetAsync(path);
+            await Assert.That(missing.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task HttpCoreAdmittedAnyDocumentFormNamesRemainStructuredMetadata(bool wildcard)
     {
         var model = ModelWithAttributes(wildcard ? """{"*":{"type":"any"}}""" : """
@@ -149,6 +239,29 @@ public class RegistryDocumentlessExtensionHttpTests
             .IsEqualTo("hasdocument_violation");
         await Assert.That((await GetMetadataAsync(host.Client, "/registry")).RootElement.GetProperty("gscount").GetInt32())
             .IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined()
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(model: ModelWithAttributes("{}"),
+            httpOptions: new() { MountPath = "/registry" });
+        const string resource = "/registry/gs/g/rs/x";
+        const string version = resource + "/versions/1";
+        using var created = await host.Client.PutAsync(resource, Json("""{"name":"documentless resource"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        var direct = (await GetMetadataAsync(host.Client, version + "$details?inline=*")).RootElement;
+        var parent = (await GetMetadataAsync(host.Client, resource + "$details?inline=*")).RootElement;
+        var embedded = parent.GetProperty("versions").GetProperty("1");
+        foreach (var metadata in new[] { direct, embedded })
+        {
+            await Assert.That(metadata.GetProperty("xid").GetString()).IsEqualTo("/gs/g/rs/x/versions/1");
+            foreach (var member in new[] { "r", "rurl", "rbase64" })
+            {
+                await Assert.That(metadata.TryGetProperty(member, out _)).IsFalse();
+            }
+        }
     }
 
     [Test]

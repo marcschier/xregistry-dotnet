@@ -168,6 +168,114 @@ public class FileDocumentTreeReaderTests
     }
 
     [Test]
+    [Arguments("array")]
+    [Arguments("span")]
+    [Arguments("async-array")]
+    [Arguments("async-memory")]
+    public async Task ObservedPrematureEndIsInconsistentSnapshot(string overload)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-short-read-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "value.bin");
+            byte[] original = [1, 2, 3];
+            System.IO.File.WriteAllBytes(file, original);
+            using var handle = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, bufferSize: 1);
+            var modified = System.IO.File.GetLastWriteTimeUtc(handle.SafeFileHandle);
+            using var stream = new FileDocumentTreeReader.StableReadStream(handle, handle.Length, modified);
+            try
+            {
+                System.IO.File.WriteAllBytes(file, [1]);
+                await Assert.That(await ReadWithOverloadAsync(stream, new byte[3], overload)).IsEqualTo(1);
+                var exception = await Assert.That(async () =>
+                    await ReadWithOverloadAsync(stream, new byte[3], overload)).Throws<FederationException>()
+                    ?? throw new InvalidOperationException("Expected an inconsistent snapshot.");
+                await Assert.That(exception.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            }
+            finally
+            {
+                System.IO.File.WriteAllBytes(file, original);
+                System.IO.File.SetLastWriteTimeUtc(file, modified);
+            }
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    [Arguments("array")]
+    [Arguments("span")]
+    [Arguments("async-array")]
+    [Arguments("async-memory")]
+    public async Task InterruptedLogicalReadIsInconsistentSnapshot(string overload)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-interrupted-read-");
+        try
+        {
+            var file = Path.Combine(root.FullName, "value.bin");
+            System.IO.File.WriteAllBytes(file, [1, 2, 3]);
+            using var input = new InterruptedFileStream(file);
+            using var stream = new FileDocumentTreeReader.StableReadStream(input, input.Length,
+                System.IO.File.GetLastWriteTimeUtc(input.SafeFileHandle));
+            await Assert.That(await ReadWithOverloadAsync(stream, new byte[3], overload)).IsEqualTo(1);
+            var failure = await Assert.That(async () =>
+                await ReadWithOverloadAsync(stream, new byte[3], overload)).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+            await Assert.That(ReferenceEquals(failure.InnerException, input.Failure)).IsTrue();
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private sealed class InterruptedFileStream(string path) : FileStream(path, FileMode.Open, FileAccess.Read)
+    {
+        internal IOException Failure { get; } = new("The file read was interrupted.");
+
+        public override int Read(Span<byte> buffer) =>
+            Position == 0 ? base.Read(buffer[..1]) : throw Failure;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Position == 0 ? base.ReadAsync(buffer[..1], cancellationToken) : ValueTask.FromException<int>(Failure);
+    }
+
+    [Test]
+    [Arguments("array")]
+    [Arguments("span")]
+    [Arguments("async-array")]
+    [Arguments("async-memory")]
+    public async Task CapturedLengthAndEmptyReadReturnNormalEndOfFile(string overload)
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-end-of-file-");
+        try
+        {
+            System.IO.File.WriteAllBytes(Path.Combine(root.FullName, "value.bin"), [1, 2, 3]);
+            using var reader = FileDocumentTreeReader.Open(new Uri(root.FullName + Path.DirectorySeparatorChar));
+            using var stream = await reader.OpenReadAsync("value.bin")
+                ?? throw new InvalidOperationException("Expected an opened file.");
+            await Assert.That(await ReadWithOverloadAsync(stream, [], overload)).IsEqualTo(0);
+            await Assert.That(await ReadWithOverloadAsync(stream, new byte[3], overload)).IsEqualTo(3);
+            await Assert.That(await ReadWithOverloadAsync(stream, new byte[1], overload)).IsEqualTo(0);
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private static Task<int> ReadWithOverloadAsync(Stream stream, byte[] buffer, string overload) => overload switch
+    {
+        "array" => Task.FromResult(stream.Read(buffer, 0, buffer.Length)),
+        "span" => Task.FromResult(stream.Read(buffer.AsSpan())),
+        "async-array" => stream.ReadAsync(buffer, 0, buffer.Length),
+        "async-memory" => stream.ReadAsync(buffer.AsMemory()).AsTask(),
+        _ => throw new ArgumentOutOfRangeException(nameof(overload))
+    };
+
+    [Test]
     [Arguments("../")]
     [Arguments("%2e%2e/")]
     [Arguments("./")]

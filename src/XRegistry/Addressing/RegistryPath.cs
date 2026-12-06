@@ -93,6 +93,11 @@ public sealed record RegistryPath
 
         var details = escapedPath.EndsWith("$details", StringComparison.Ordinal);
         var path = details ? escapedPath[..^8] : escapedPath;
+        if (details && path == "/")
+        {
+            throw Diagnostics.Error("bad_details", "", "The details suffix is only valid for Resources and Versions.");
+        }
+
         var rawSegments = path[1..].Split('/');
         if (rawSegments.Length > 6 || rawSegments.Any(static segment => segment.Length == 0))
         {

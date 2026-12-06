@@ -10,6 +10,19 @@ namespace XRegistry.Models.Tests;
 public class CatalogServerModelPresetTests
 {
     [Test]
+    public async Task PackagedCatalogDiscriminatorMatchesSelectedRegistryDraft()
+    {
+        using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Registry);
+        var attributes = source.RootElement.GetProperty("groups").GetProperty("categories").GetProperty("resources")
+            .GetProperty("registries").GetProperty("attributes").GetProperty("federationprofiles")
+            .GetProperty("item").GetProperty("attributes");
+        await Assert.That(attributes.GetProperty("binding").GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(attributes.GetProperty("binding").GetProperty("required").GetBoolean()).IsTrue();
+        await Assert.That(attributes.GetProperty("binding").GetProperty("strict").GetBoolean()).IsFalse();
+        await Assert.That(attributes.TryGetProperty("name", out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ServerPresetsAnnotateOnlyTheExplicitCatalogResource(bool all)
@@ -42,10 +55,13 @@ public class CatalogServerModelPresetTests
         await Assert.That(source.GetProperty("$include").GetString()).IsEqualTo("https://xregistry.invalid/spec/core/model.json");
         var groups = source.GetProperty("groups");
         var includes = groups.GetProperty("$includes");
-        await Assert.That(includes.GetArrayLength()).IsEqualTo(3);
+        await Assert.That(includes.GetArrayLength()).IsEqualTo(6);
         await Assert.That(includes[0].GetString()).IsEqualTo("https://xregistry.invalid/spec/cloudevents/model.json#/groups");
         await Assert.That(includes[1].GetString()).IsEqualTo("https://xregistry.invalid/spec/workingdrafts/models/registry/model.json#/groups");
         await Assert.That(includes[2].GetString()).IsEqualTo("https://xregistry.invalid/spec/workingdrafts/models/openusd/model.json#/groups");
+        await Assert.That(includes[3].GetString()).IsEqualTo("https://xregistry.invalid/spec/workingdrafts/models/api/model.json#/groups");
+        await Assert.That(includes[4].GetString()).IsEqualTo("https://xregistry.invalid/spec/workingdrafts/models/publication/model.json#/groups");
+        await Assert.That(includes[5].GetString()).IsEqualTo("https://xregistry.invalid/spec/workingdrafts/models/wot/model.json#/groups");
         await Assert.That(groups.TryGetProperty("messagegroups", out _)).IsFalse();
         await Assert.That(groups.TryGetProperty("usdassetgroups", out _)).IsFalse();
         await Assert.That(groups.GetProperty("categories").GetProperty("resources").GetProperty("registries")
@@ -63,11 +79,11 @@ public class CatalogServerModelPresetTests
     {
         using var before = BuiltInRegistryModels.OpenSource(RegistryModelKind.Registry);
         await Assert.That(Convert.ToHexString(SHA256.HashData(before)).ToLowerInvariant())
-            .IsEqualTo("afec5aeb7c2a3d435bdbdf7244f3e97bdb5ddb5c4679b6c418a6f7c643c22210");
+            .IsEqualTo("47bafa8618545f0f5bfb80f234117fed66f3008dddd11102c3cc406f46052b74");
         _ = all ? BuiltInRegistryModels.CompileAllForServer() : BuiltInRegistryModels.CompileForServer(RegistryModelKind.Registry);
         using var after = BuiltInRegistryModels.OpenSource(RegistryModelKind.Registry);
         await Assert.That(Convert.ToHexString(SHA256.HashData(after)).ToLowerInvariant())
-            .IsEqualTo("afec5aeb7c2a3d435bdbdf7244f3e97bdb5ddb5c4679b6c418a6f7c643c22210");
+            .IsEqualTo("47bafa8618545f0f5bfb80f234117fed66f3008dddd11102c3cc406f46052b74");
         using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Registry);
         await Assert.That(source.RootElement.GetProperty("groups").GetProperty("categories").GetProperty("resources")
             .GetProperty("registries").TryGetProperty("modelcompatiblewith", out _)).IsFalse();
@@ -90,6 +106,9 @@ public class CatalogServerModelPresetTests
     [Arguments(RegistryModelKind.Schema)]
     [Arguments(RegistryModelKind.CloudEvents)]
     [Arguments(RegistryModelKind.OpenUsd)]
+    [Arguments(RegistryModelKind.Api)]
+    [Arguments(RegistryModelKind.Publication)]
+    [Arguments(RegistryModelKind.Wot)]
     public async Task OtherServerPresetChoicesRetainOrdinaryCompilation(RegistryModelKind kind)
     {
         var ordinary = BuiltInRegistryModels.Compile(kind);
@@ -101,7 +120,6 @@ public class CatalogServerModelPresetTests
 
     [Test]
     [Arguments(-1)]
-    [Arguments(7)]
     [Arguments(int.MaxValue)]
     public async Task UnknownServerPresetKindsDoNotFallBackToAValidModel(int kind)
     {

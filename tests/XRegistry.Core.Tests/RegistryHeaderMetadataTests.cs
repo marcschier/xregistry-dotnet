@@ -14,12 +14,175 @@ public class RegistryHeaderMetadataTests
     private static readonly RegistryResourceDefinition s_resource = Resource("""
         {"rank":{"type":"integer"},"amount":{"type":"decimal"},"enabled":{"type":"boolean"},
          "scores":{"type":"map","item":{"type":"uinteger"}},"anyvalue":{"type":"any"},
+         "packet":{"type":"binary"},"blobdata":{"type":"binary"},"packets":{"type":"map","item":{"type":"binary"}},
          "anymap":{"type":"map","item":{"type":"any"}},
          "nested":{"type":"object","attributes":{"value":{"type":"string"}}},
          "items":{"type":"array","item":{"type":"string"}},
          "complexmap":{"type":"map","item":{"type":"object","attributes":{"value":{"type":"string"}}}},
          "readonlyvalue":{"type":"string","readonly":true}}
         """);
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task BinaryAttributesAndMapMembersRoundTripThroughDocumentHeaders(RegistryHeaderMetadataDirection direction)
+    {
+        var metadata = RegistryJson.Parse("""{"packet":"+/8=","packets":{"empty":"","other":"AA=="}}""");
+        var encoded = RegistryHeaderMetadata.Encode(metadata, s_resource, direction);
+        var decoded = RegistryHeaderMetadata.Decode(
+            Fields(encoded.Select(static field => (field.Key, field.Value)).ToArray()), s_resource, direction);
+        await Assert.That(decoded.RootElement.GetProperty("packet").GetString()).IsEqualTo("+/8=");
+        await Assert.That(decoded.RootElement.GetProperty("packets").GetProperty("empty").GetString()).IsEqualTo("");
+        await Assert.That(decoded.RootElement.GetProperty("packets").GetProperty("other").GetString()).IsEqualTo("AA==");
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput, false)]
+    [Arguments(RegistryHeaderMetadataDirection.Response, false)]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput, true)]
+    [Arguments(RegistryHeaderMetadataDirection.Response, true)]
+    public async Task BinaryHeaderNameAndBase64MustFitThe4096ByteScalarLimit(RegistryHeaderMetadataDirection direction, bool map)
+    {
+        var field = map ? "xRegistry-packets.abc%3Ade" : "xRegistry-blobdata";
+        var attributeLength = field.Length - "xRegistry-".Length;
+        var rawLength = (4096 - attributeLength) / 4 * 3;
+        var allowed = Convert.ToBase64String(new byte[rawLength]);
+        var excessive = Convert.ToBase64String(new byte[rawLength + 1]);
+        string Metadata(string text) => map ? $$$"""{"packets":{"abc:de":"{{{text}}}"}}""" : $$"""{"blobdata":"{{text}}"}""";
+
+        await Assert.That(attributeLength + allowed.Length).IsEqualTo(4096);
+        var encoded = RegistryHeaderMetadata.Encode(RegistryJson.Parse(Metadata(allowed)), s_resource, direction);
+        await Assert.That(encoded[field]).IsEqualTo(allowed);
+        var decoded = RegistryHeaderMetadata.Decode(Fields((field, allowed)), s_resource, direction);
+        var binary = map ? decoded.RootElement.GetProperty("packets").GetProperty("abc:de") :
+            decoded.RootElement.GetProperty("blobdata");
+        await Assert.That(binary.GetString()).IsEqualTo(allowed);
+
+        var readFailure = Reject(() => RegistryHeaderMetadata.Decode(Fields((field, excessive)), s_resource, direction));
+        var writeFailure = Reject(() => RegistryHeaderMetadata.Encode(RegistryJson.Parse(Metadata(excessive)), s_resource, direction));
+        await Assert.That(readFailure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(writeFailure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(readFailure)["name"]).IsEqualTo(field);
+        await Assert.That(Arguments(writeFailure)["name"]).IsEqualTo(field);
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task TopLevelTextHeadersCountDecodedUtf8AndTheAttributeName(RegistryHeaderMetadataDirection direction)
+    {
+        const string field = "xRegistry-description";
+        var exact = new string('\u00e9', 2041) + "abc";
+        var oversized = exact + "d";
+        RegistryJson Metadata(string value) => RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("description", value);
+            writer.WriteEndObject();
+        });
+
+        var encoded = RegistryHeaderMetadata.Encode(Metadata(exact), s_resource, direction);
+        var decoded = RegistryHeaderMetadata.Decode(Fields((field, encoded[field])), s_resource, direction);
+        await Assert.That(decoded.RootElement.GetProperty("description").GetString()).IsEqualTo(exact);
+
+        var writeFailure = Reject(() => RegistryHeaderMetadata.Encode(Metadata(oversized), s_resource, direction));
+        await Assert.That(writeFailure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(writeFailure)["name"]).IsEqualTo(field);
+        if (direction == RegistryHeaderMetadataDirection.Response)
+        {
+            var readFailure = Reject(() => RegistryHeaderMetadata.Decode(
+                Fields((field, RegistryHeaderEncoding.Encode(oversized))), s_resource, direction));
+            await Assert.That(readFailure.Diagnostic.Code).IsEqualTo("header_error");
+            await Assert.That(Arguments(readFailure)["name"]).IsEqualTo(field);
+        }
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task NumericHeaderNameAndTokenShareTheInclusiveScalarLimit(RegistryHeaderMetadataDirection direction)
+    {
+        const string attribute = "amount";
+        const string field = "xRegistry-amount";
+        var exact = "0." + new string('1', 4096 - attribute.Length - 2);
+        var oversized = exact + "1";
+        var options = new RegistryHeaderMetadataOptions
+        {
+            MaxHeaderBytes = 8192,
+            Json = new RegistryJsonLimits { MaxNumberCharacters = 8192 }
+        };
+        RegistryJson Metadata(string token) => RegistryJson.Parse($"{{\"{attribute}\":{token}}}", options.Json);
+
+        var encoded = RegistryHeaderMetadata.Encode(Metadata(exact), s_resource, direction, options);
+        await Assert.That(encoded[field]).IsEqualTo(exact);
+        var decoded = RegistryHeaderMetadata.Decode(Fields((field, encoded[field])), s_resource, direction, options);
+        await Assert.That(decoded.RootElement.GetProperty(attribute).GetRawText()).IsEqualTo(exact);
+        var encodeFailure = Reject(() => RegistryHeaderMetadata.Encode(Metadata(oversized), s_resource, direction, options));
+        await Assert.That(Arguments(encodeFailure)["name"]).IsEqualTo(field);
+        if (direction == RegistryHeaderMetadataDirection.Response)
+        {
+            var decodeFailure = Reject(() =>
+                RegistryHeaderMetadata.Decode(Fields((field, oversized)), s_resource, direction, options));
+            await Assert.That(Arguments(decodeFailure)["name"]).IsEqualTo(field);
+        }
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task ContentTypeUsesItsLogicalAttributeNameForTheScalarByteLimit(RegistryHeaderMetadataDirection direction)
+    {
+        const string prefix = "text/plain; profile=\"";
+        const string field = "Content-Type";
+        const string attribute = "contenttype";
+        var exact = prefix + new string('x', 4096 - attribute.Length - prefix.Length - 1) + "\"";
+        var oversized = exact.Insert(exact.Length - 1, "x");
+        RegistryJson Metadata(string value) => RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString(attribute, value);
+            writer.WriteEndObject();
+        });
+
+        var encoded = RegistryHeaderMetadata.Encode(Metadata(exact), s_resource, direction);
+        await Assert.That(encoded[field]).IsEqualTo(exact);
+        var decoded = RegistryHeaderMetadata.Decode(Fields((field, exact)), s_resource, direction);
+        await Assert.That(decoded.RootElement.GetProperty(attribute).GetString()).IsEqualTo(exact);
+        var writeError = Reject(() => RegistryHeaderMetadata.Encode(Metadata(oversized), s_resource, direction));
+        await Assert.That(writeError.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(writeError)["name"]).IsEqualTo(field);
+        if (direction == RegistryHeaderMetadataDirection.Response)
+        {
+            var readError = Reject(() => RegistryHeaderMetadata.Decode(Fields((field, oversized)), s_resource, direction));
+            await Assert.That(readError.Diagnostic.Code).IsEqualTo("header_error");
+            await Assert.That(Arguments(readError)["name"]).IsEqualTo(field);
+        }
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput, "xRegistry-packet")]
+    [Arguments(RegistryHeaderMetadataDirection.Response, "xRegistry-packets.sample")]
+    public async Task DocumentHeadersRejectNonCanonicalBinary(RegistryHeaderMetadataDirection direction, string name)
+    {
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(Fields((name, "AB==")), s_resource, direction));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(failure)["name"]).IsEqualTo(name);
+    }
+
+    [Test]
+    public async Task BinaryHeaderNullPreservesDirectionSpecificMeaning()
+    {
+        var deletion = RegistryHeaderMetadata.Encode(RegistryJson.Parse("""{"packet":null}"""),
+            s_resource, RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(deletion["xRegistry-packet"]).IsEqualTo("null");
+        var request = RegistryHeaderMetadata.Decode(Fields(("xRegistry-packet", "null")),
+            s_resource, RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(request.GetPresence("packet")).IsEqualTo(JsonPresence.Null);
+        var response = Read(("xRegistry-packet", "null"));
+        await Assert.That(response.RootElement.GetProperty("packet").GetString()).IsEqualTo("null");
+        var invalid = Reject(() => Write("""{"packet":"null"}"""));
+        await Assert.That(invalid.Diagnostic.Code).IsEqualTo("header_error");
+    }
 
     [Test]
     public async Task ClientEncodingMatchesLiteralUtf8ControlPercentAndExactNumberHeaders()
@@ -58,6 +221,7 @@ public class RegistryHeaderMetadataTests
             ("xRegistry-readonlyvalue", "locked"),
             ("xRegistry-versionscount", "2"),
             ("xRegistry-xregcorrelationid", "opaque-correlation"),
+            ("xRegistry-txid", "transaction"),
             ("xRegistry-count", "2"),
             ("xRegistry-commit-outcome", "unknown"),
             ("Content-Type", "application/example; profile=\"a%20b\""));
@@ -73,22 +237,46 @@ public class RegistryHeaderMetadataTests
         await Assert.That(metadata.RootElement.GetProperty("readonlyvalue").GetString()).IsEqualTo("locked");
         await Assert.That(metadata.RootElement.GetProperty("versionscount").GetInt32()).IsEqualTo(2);
         await Assert.That(metadata.GetPresence("xregcorrelationid")).IsEqualTo(JsonPresence.Absent);
+        await Assert.That(metadata.GetPresence("txid")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("count")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("commit-outcome")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.RootElement.GetProperty("contenttype").GetString()).IsEqualTo("application/example; profile=\"a%20b\"");
     }
 
     [Test]
-    [Arguments("\"a\\\"b\\\\c%20d\"", "a\"b\\c d")]
+    [Arguments("pre\" a,%22b%22 \"post", "pre a,\"b\" post")]
+    [Arguments("\"a\"suffix", "asuffix")]
     [Arguments("Euro%20%e2%82%ac%20%f0%9f%98%80", "Euro \u20ac \U0001f600")]
     [Arguments("%2520", "%20")]
     [Arguments("%0D%0A%00%09", "\r\n\0\t")]
     [Arguments("%41", "A")]
-    public async Task RawValuesUseLegacyUnquotingAndExactlyOnePercentDecode(string wire, string expected)
+    public async Task RawValuesUseGroupedDecodingAndExactlyOnePercentDecode(string wire, string expected)
     {
         var metadata = Read(("xRegistry-name", wire), ("xRegistry-anyvalue", wire));
         await Assert.That(metadata.RootElement.GetProperty("name").GetString()).IsEqualTo(expected);
         await Assert.That(metadata.RootElement.GetProperty("anyvalue").GetString()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task ScalarHeadersPreserveEscapedCommasAndRejectLists(RegistryHeaderMetadataDirection direction)
+    {
+        var input = RegistryJson.Parse("""{"name":"one,two","labels":{"a":"three,four"}}""");
+        var encoded = RegistryHeaderMetadata.Encode(input, s_resource, direction);
+        await Assert.That(encoded["xRegistry-name"]).IsEqualTo("one%2Ctwo");
+        await Assert.That(encoded["xRegistry-labels.a"]).IsEqualTo("three%2Cfour");
+
+        var decoded = RegistryHeaderMetadata.Decode(
+            Fields(("xRegistry-name", "one%2Ctwo"), ("xRegistry-labels.a", "\"three,four\"")),
+            s_resource, direction);
+        await Assert.That(decoded.RootElement.GetProperty("name").GetString()).IsEqualTo("one,two");
+        await Assert.That(decoded.RootElement.GetProperty("labels").GetProperty("a").GetString()).IsEqualTo("three,four");
+
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(
+            Fields(("xRegistry-name", "one,two")), s_resource, direction));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(failure)["name"]).IsEqualTo("xRegistry-name");
     }
 
     [Test]
@@ -169,7 +357,7 @@ public class RegistryHeaderMetadataTests
     [Test]
     [Arguments("""{"labels":{"":"value"}}""", "xRegistry-labels.")]
     [Arguments("""{"labels":{"a":"first","A":"second"}}""", "xRegistry-labels.A")]
-    [Arguments("""{"labels":{"a:b":"value"}}""", "xRegistry-labels.a:b")]
+    [Arguments("""{"labels":{"a%2Eb":"value"}}""", "xRegistry-labels.a%2Eb")]
     [Arguments("""{"labels":{"a b":"value"}}""", "xRegistry-labels.a b")]
     [Arguments("""{"labels":{"a\r\nb":"value"}}""", "xRegistry-labels.a\r\nb")]
     [Arguments("""{"labels":{"\u20ac":"value"}}""", "xRegistry-labels.\u20ac")]
@@ -197,13 +385,139 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
-    public async Task DotsAndPercentSignsInMapNamesAreNotDecodedOrSplitAgain()
+    [Arguments("org:team", "org%3Ateam")]
+    [Arguments("a.b", "a.b")]
+    [Arguments("0-:_", "0-%3A_")]
+    public async Task MapKeyCodecEncodesAndDecodesValidFieldNameParts(string key, string encoded)
     {
-        var metadata = Read(("xRegistry-labels.a.b.c", "one"), ("xRegistry-labels.a%2Eb", "two"));
+        await Assert.That(RegistryHeaderMetadata.EncodeMapKey(key)).IsEqualTo(encoded);
+        await Assert.That(RegistryHeaderMetadata.DecodeMapKey(encoded)).IsEqualTo(key);
+        await Assert.That(RegistryHeaderMetadata.DecodeMapKey(encoded.ToUpperInvariant())).IsEqualTo(key);
+    }
+
+    [Test]
+    public async Task MapKeyCodecBoundsNamesAndRejectsInvalidInput()
+    {
+        var maximumKey = new string('a', 63);
+        var fullyEscaped = string.Concat(Enumerable.Repeat("%61", 63));
+        await Assert.That(RegistryHeaderMetadata.EncodeMapKey(maximumKey)).IsEqualTo(maximumKey);
+        await Assert.That(RegistryHeaderMetadata.DecodeMapKey(fullyEscaped)).IsEqualTo(maximumKey);
+        await Assert.That(() => RegistryHeaderMetadata.EncodeMapKey(new string('a', 64))).Throws<FormatException>();
+        await Assert.That(() => RegistryHeaderMetadata.DecodeMapKey(fullyEscaped + "%61")).Throws<FormatException>();
+        foreach (var invalid in new[] { "", "Upper", ":first", "a%2Eb", "a b" })
+        {
+            await Assert.That(() => RegistryHeaderMetadata.EncodeMapKey(invalid)).Throws<FormatException>();
+        }
+        foreach (var invalid in new[] { "", "a:b", "%41", "%3Afirst", "a%252Eb", "a%FF", "a%0" })
+        {
+            await Assert.That(() => RegistryHeaderMetadata.DecodeMapKey(invalid)).Throws<FormatException>();
+        }
+        await Assert.That(() => RegistryHeaderMetadata.EncodeMapKey(null!)).Throws<ArgumentNullException>();
+        await Assert.That(() => RegistryHeaderMetadata.DecodeMapKey(null!)).Throws<ArgumentNullException>();
+    }
+
+    [Test]
+    public async Task MapHeaderNamesDecodeEscapesOnceAndPreserveDots()
+    {
+        var metadata = Read(
+            ("xRegistry-labels.a.b.c", "one"),
+            ("XREGISTRY-LABELS.ORG%3aTEAM", "two"),
+            ("xRegistry-labels.x%2Ey", "three"));
         var labels = metadata.RootElement.GetProperty("labels");
-        await Assert.That(labels.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(labels.EnumerateObject().Count()).IsEqualTo(3);
         await Assert.That(labels.GetProperty("a.b.c").GetString()).IsEqualTo("one");
-        await Assert.That(labels.GetProperty("a%2Eb").GetString()).IsEqualTo("two");
+        await Assert.That(labels.GetProperty("org:team").GetString()).IsEqualTo("two");
+        await Assert.That(labels.GetProperty("x.y").GetString()).IsEqualTo("three");
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task MapHeaderNamesEncodeColonAndRoundTripValidatedKeys(RegistryHeaderMetadataDirection direction)
+    {
+        var headers = Write("""
+            {"labels":{"org:team":"a% b","org.team":"other","a:b.c":"third"}}
+            """, direction);
+        await Assert.That(headers.Count).IsEqualTo(3);
+        await Assert.That(headers["xRegistry-labels.org%3Ateam"]).IsEqualTo("a%25%20b");
+        await Assert.That(headers["xRegistry-labels.org.team"]).IsEqualTo("other");
+        await Assert.That(headers["xRegistry-labels.a%3Ab.c"]).IsEqualTo("third");
+
+        var decoded = RegistryHeaderMetadata.Decode(
+            Fields(headers.Select(static header => (header.Key, header.Value)).ToArray()), s_resource, direction);
+        var labels = decoded.RootElement.GetProperty("labels");
+        await Assert.That(labels.EnumerateObject().Count()).IsEqualTo(3);
+        await Assert.That(labels.GetProperty("org:team").GetString()).IsEqualTo("a% b");
+        await Assert.That(labels.GetProperty("org.team").GetString()).IsEqualTo("other");
+        await Assert.That(labels.GetProperty("a:b.c").GetString()).IsEqualTo("third");
+    }
+
+    [Test]
+    [Arguments("xRegistry-labels.a.b", "xRegistry-labels.a%2Eb")]
+    [Arguments("xRegistry-labels.a%3Ab", "XREGISTRY-LABELS.%61%3ab")]
+    public async Task MapHeaderNamesRejectAliasesAfterDecoding(string first, string second)
+    {
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(
+            Fields((first, "one"), (second, "two")), s_resource, RegistryHeaderMetadataDirection.ClientInput, path: Path));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(failure)["name"]).IsEqualTo(second);
+    }
+
+    [Test]
+    [Arguments("xRegistry-labels.a%")]
+    [Arguments("xRegistry-labels.a%0")]
+    [Arguments("xRegistry-labels.a%GG")]
+    [Arguments("xRegistry-labels.a%FF")]
+    [Arguments("xRegistry-labels.a%252Eb")]
+    [Arguments("xRegistry-labels.%41")]
+    [Arguments("xRegistry-labels.%3Astart")]
+    [Arguments("xRegistry-labels.a%2Fb")]
+    [Arguments("xRegistry-labels.a%00")]
+    [Arguments("xRegistry-labels.a+b")]
+    [Arguments("xRegistry-labels.a%2Bb")]
+    [Arguments("xRegistry-labels.a%253Ab")]
+    public async Task InvalidEncodedMapHeaderNamesProduceHeaderErrors(string name)
+    {
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(
+            Fields((name, "value")), s_resource, RegistryHeaderMetadataDirection.ClientInput, path: Path));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo(Path);
+        await Assert.That(Arguments(failure)["name"]).IsEqualTo(name);
+    }
+
+    [Test]
+    public async Task MapHeaderNamesEnforceKeyLengthAndEncodedByteBudget()
+    {
+        var key = new string('a', 61) + ":z";
+        var input = RegistryJson.Parse("{\"labels\":{\"" + key + "\":\"value\"}}");
+        var headers = RegistryHeaderMetadata.Encode(input, s_resource, RegistryHeaderMetadataDirection.ClientInput);
+        var wireName = "xRegistry-labels." + new string('a', 61) + "%3Az";
+        await Assert.That(headers[wireName]).IsEqualTo("value");
+        var decoded = RegistryHeaderMetadata.Decode(
+            Fields((wireName, "value")), s_resource, RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(decoded.RootElement.GetProperty("labels").GetProperty(key).GetString()).IsEqualTo("value");
+
+        var tooLong = new string('a', 62) + ":z";
+        var invalid = RegistryJson.Parse("{\"labels\":{\"" + tooLong + "\":\"value\"}}");
+        await Assert.That(Reject(() => RegistryHeaderMetadata.Encode(invalid, s_resource,
+            RegistryHeaderMetadataDirection.ClientInput)).Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Reject(() => RegistryHeaderMetadata.Decode(
+            Fields(("xRegistry-labels." + new string('a', 62) + "%3Az", "value")), s_resource,
+            RegistryHeaderMetadataDirection.ClientInput)).Diagnostic.Code).IsEqualTo("header_error");
+
+        var budget = new RegistryHeaderMetadataOptions { MaxHeaderBytes = 27, MaxHeaderCount = 1 };
+        var small = RegistryJson.Parse("""{"labels":{"a:b":"v"}}""");
+        var exact = RegistryHeaderMetadata.Encode(small, s_resource, RegistryHeaderMetadataDirection.ClientInput, budget);
+        await Assert.That(exact["xRegistry-labels.a%3Ab"]).IsEqualTo("v");
+        await Assert.That(RegistryHeaderMetadata.Decode(Fields(("xRegistry-labels.a%3Ab", "v")),
+            s_resource, RegistryHeaderMetadataDirection.ClientInput, budget).RootElement
+            .GetProperty("labels").GetProperty("a:b").GetString()).IsEqualTo("v");
+        await Assert.That(Reject(() => RegistryHeaderMetadata.Encode(small, s_resource,
+            RegistryHeaderMetadataDirection.ClientInput, budget with { MaxHeaderBytes = 26 })).Diagnostic.Code)
+            .IsEqualTo("request_headers_too_large");
+        await Assert.That(Reject(() => RegistryHeaderMetadata.Decode(Fields(("xRegistry-labels.a%3Ab", "v")),
+            s_resource, RegistryHeaderMetadataDirection.ClientInput, budget with { MaxHeaderBytes = 26 })).Diagnostic.Code)
+            .IsEqualTo("request_headers_too_large");
     }
 
     [Test]
@@ -214,8 +528,8 @@ public class RegistryHeaderMetadataTests
     [Arguments("%F4%90%80%80")]
     [Arguments("%E2%82")]
     [Arguments("\"unterminated")]
-    [Arguments("\"a\"suffix")]
     [Arguments("raw\"quote")]
+    [Arguments("\"a\"suffix,other")]
     [Arguments("raw\r\n folded")]
     [Arguments("\u20ac")]
     public async Task InvalidWireValuesRetainExistingHeaderDiagnostics(string wire)
@@ -290,10 +604,10 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
-    public async Task LegacyQuotingIsRemovedBeforeTypedNumberAndBooleanConversion()
+    public async Task GroupedValuesAreRemovedBeforeTypedNumberAndBooleanConversion()
     {
-        var metadata = Read(("xRegistry-epoch", "\"184467440737095516160001\""),
-            ("xRegistry-enabled", "\"true\""), ("xRegistry-rank", "%34%32"));
+        var metadata = Read(("xRegistry-epoch", "184467440737095516\"160001\""),
+            ("xRegistry-enabled", "t\"ru\"e"), ("xRegistry-rank", "%34\"2\""));
         await Assert.That(metadata.RootElement.GetProperty("epoch").GetRawText()).IsEqualTo("184467440737095516160001");
         await Assert.That(metadata.RootElement.GetProperty("enabled").GetBoolean()).IsTrue();
         await Assert.That(metadata.RootElement.GetProperty("rank").GetInt32()).IsEqualTo(42);
@@ -375,10 +689,30 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task NativeContentTypeRetainsHorizontalTabsInBothDirections(RegistryHeaderMetadataDirection direction)
+    {
+        const string contentType = "application/example;\tprofile=\"a\tb\"";
+        var metadata = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("contenttype", contentType);
+            writer.WriteEndObject();
+        });
+        var encoded = RegistryHeaderMetadata.Encode(metadata, s_resource, direction);
+        await Assert.That(encoded["Content-Type"]).IsEqualTo(contentType);
+        var decoded = RegistryHeaderMetadata.Decode(Fields(("Content-Type", contentType)), s_resource, direction);
+        await Assert.That(decoded.RootElement.GetProperty("contenttype").GetString()).IsEqualTo(contentType);
+    }
+
+    [Test]
     [Arguments("")]
     [Arguments("not a media type")]
     [Arguments("text/plain\r\nHost: other")]
     [Arguments("text/plain; title=\"\u20ac\"")]
+    [Arguments("text/plain; title=\"a\u0001b\"")]
+    [Arguments("text/plain; title=\"a\u007fb\"")]
     public async Task InvalidContentTypeRetainsTheExistingDiagnostic(string value)
     {
         var failure = Reject(() => Read(("Content-Type", value)));
@@ -423,6 +757,20 @@ public class RegistryHeaderMetadataTests
         await Assert.That(Reject(() => RegistryHeaderMetadata.Decode(
             Fields(("xRegistry-name", "%E2%82%ACa"), ("xRegistry-labels.k", "")),
             s_resource, RegistryHeaderMetadataDirection.Response, limits)).Diagnostic.Code).IsEqualTo("too_large");
+    }
+
+    [Test]
+    public async Task OversizedEncodedResponseValueReportsTheHeaderByteLimit()
+    {
+        var limits = new RegistryHeaderMetadataOptions { MaxHeaderBytes = 8 };
+        var response = Reject(() => Write("""{"name":"\u20ac"}""",
+            RegistryHeaderMetadataDirection.Response, limits));
+        await Assert.That(response.Diagnostic.Code).IsEqualTo("too_large");
+
+        var request = Reject(() => Write("""{"name":"\u20ac"}""",
+            RegistryHeaderMetadataDirection.ClientInput, limits));
+        await Assert.That(request.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(request.Data["xregistry.cause"]).IsEqualTo("FormatException");
     }
 
     [Test]
@@ -499,10 +847,28 @@ public class RegistryHeaderMetadataTests
     [Test]
     public async Task ResponseProjectionNeverSerializesComplexAnyMapMembersAsScalarHeaders()
     {
-        var headers = Write("""{"anymap":{"a":{},"b":"scalar"},"anyvalue":{},"items":[],"name":"kept"}""",
+        var headers = Write("""
+            {"anymap":{"a":{},"b":"scalar"},"anyvalue":{},"items":[],
+             "nested":{"value":"hidden"},"complexmap":{"a":{"value":"hidden"}},"name":"kept"}
+            """,
             RegistryHeaderMetadataDirection.Response);
         await Assert.That(headers.Count).IsEqualTo(1);
         await Assert.That(headers["xRegistry-name"]).IsEqualTo("kept");
+    }
+
+    [Test]
+    public async Task ResponseProjectionCanRejectUnrepresentableScalarItemMaps()
+    {
+        var options = new RegistryHeaderMetadataOptions { RejectUnrepresentableResponseMaps = true };
+        var failure = Reject(() => Write("""{"anymap":{"a":{},"b":"scalar"},"name":"kept"}""",
+            RegistryHeaderMetadataDirection.Response, options));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(failure)["name"]).IsEqualTo("xRegistry-anymap");
+
+        var headers = Write("""{"anymap":{"a":"scalar","b":true}}""",
+            RegistryHeaderMetadataDirection.Response, options);
+        await Assert.That(headers["xRegistry-anymap.a"]).IsEqualTo("scalar");
+        await Assert.That(headers["xRegistry-anymap.b"]).IsEqualTo("true");
     }
 
     [Test]
@@ -510,7 +876,8 @@ public class RegistryHeaderMetadataTests
     {
         var resource = Resource("""{"*":{"type":"map","item":{"type":"string"}}}""");
         var metadata = RegistryHeaderMetadata.Decode(Fields(
-            ("xRegistry-xregcorrelationid", "opaque"), ("xRegistry-count", "2"), ("xRegistry-commit-outcome", "unknown"),
+            ("xRegistry-xregcorrelationid", "opaque"), ("xRegistry-txid", "transaction"),
+            ("xRegistry-count", "2"), ("xRegistry-commit-outcome", "unknown"),
             ("xRegistry-extension.a", "kept")), resource, RegistryHeaderMetadataDirection.Response);
         await Assert.That(metadata.RootElement.EnumerateObject().Count()).IsEqualTo(1);
         await Assert.That(metadata.RootElement.GetProperty("extension").GetProperty("a").GetString()).IsEqualTo("kept");
@@ -570,6 +937,145 @@ public class RegistryHeaderMetadataTests
         await Assert.That(headers["xRegistry-readings.a.b"]).IsEqualTo("184467440737095516160001");
         await Assert.That(headers["xRegistry-readings.zero"]).IsEqualTo("0");
         await Assert.That(headers["xRegistry-kind"]).IsEqualTo("counter");
+    }
+
+    [Test]
+    public async Task ConditionalMapEncodingChargesCallerAndEnforcesItsExactWorkBudget()
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","ifvalues":{"on":{"siblingattributes":{
+              "reading":{"type":"map","item":{"type":"string"}}}}}},"*":{"type":"map","item":{"type":"string"}}}
+            """);
+        var active = RegistryJson.Parse("""{"kind":"on","reading":{"a":"x","b":"yz"}}""");
+        var inactive = RegistryJson.Parse("""{"kind":"no","reading":{"a":"x","b":"yz"}}""");
+        long activeWork = 0;
+        var activeHeaders = RegistryHeaderMetadata.Encode(active, resource, RegistryHeaderMetadataDirection.Response,
+            new() { ChargeWork = count => activeWork += count });
+        long inactiveWork = 0;
+        var inactiveHeaders = RegistryHeaderMetadata.Encode(inactive, resource, RegistryHeaderMetadataDirection.Response,
+            new() { ChargeWork = count => inactiveWork += count });
+        await Assert.That(activeHeaders["xRegistry-reading.a"]).IsEqualTo("x");
+        await Assert.That(inactiveHeaders["xRegistry-reading.b"]).IsEqualTo("yz");
+        await Assert.That(activeWork).IsGreaterThan(inactiveWork);
+
+        long exactWork = 0;
+        var exact = RegistryHeaderMetadata.Encode(active, resource, RegistryHeaderMetadataDirection.Response, new()
+        {
+            ChargeWork = count =>
+            {
+                if (count > activeWork - exactWork) { throw new InvalidOperationException("The work budget was exceeded."); }
+                exactWork += count;
+            }
+        });
+        await Assert.That(exact["xRegistry-reading.b"]).IsEqualTo("yz");
+        await Assert.That(exactWork).IsEqualTo(activeWork);
+
+        long limitedWork = 0;
+        IReadOnlyDictionary<string, string>? partial = null;
+        await Assert.That(() =>
+        {
+            partial = RegistryHeaderMetadata.Encode(active, resource, RegistryHeaderMetadataDirection.Response, new()
+            {
+                ChargeWork = count =>
+                {
+                    if (count > activeWork - 1 - limitedWork) { throw new InvalidOperationException("The work budget was exceeded."); }
+                    limitedWork += count;
+                }
+            });
+        }).Throws<InvalidOperationException>();
+        await Assert.That(partial is null).IsTrue();
+        await Assert.That(limitedWork).IsLessThan(activeWork);
+        await Assert.That(() => RegistryHeaderMetadata.Encode(active, resource, RegistryHeaderMetadataDirection.Response,
+            new() { ChargeWork = _ => throw new OperationCanceledException() })).Throws<OperationCanceledException>();
+    }
+
+    [Test]
+    [Arguments(RegistryHeaderMetadataDirection.ClientInput)]
+    [Arguments(RegistryHeaderMetadataDirection.Response)]
+    public async Task HeaderDecodingChargesCallerAndPropagatesWorkExhaustion(RegistryHeaderMetadataDirection direction)
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","ifvalues":{"on":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """);
+        var fields = Fields(("xRegistry-kind", "on"), ("xRegistry-reading", "42"));
+        long work = 0;
+        var decoded = RegistryHeaderMetadata.Decode(fields, resource, direction,
+            new() { ChargeWork = count => work += count });
+        await Assert.That(decoded.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+        await Assert.That(work).IsGreaterThan(0L);
+
+        long consumed = 0;
+        RegistryJson? partial = null;
+        await Assert.That(() =>
+        {
+            partial = RegistryHeaderMetadata.Decode(fields, resource, direction, new()
+            {
+                ChargeWork = count =>
+                {
+                    if (count > work - 1 - consumed) { throw new InvalidOperationException("The work budget was exceeded."); }
+                    consumed += count;
+                }
+            });
+        }).Throws<InvalidOperationException>();
+        await Assert.That(partial is null).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ConditionalWorkCallbackRegistryExceptionsPropagateUnchanged(bool decoding)
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","ifvalues":{"on":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """);
+        var expected = new RegistryException(new("invalid_attribute", "/caller", "The caller's work budget was exceeded."));
+        var calls = 0;
+        var failure = Reject(() =>
+        {
+            var options = new RegistryHeaderMetadataOptions
+            {
+                ChargeWork = _ =>
+                {
+                    if (++calls == (decoding ? 4 : 2)) { throw expected; }
+                }
+            };
+            if (decoding)
+            {
+                RegistryHeaderMetadata.Decode(Fields(("xRegistry-kind", "on"), ("xRegistry-reading", "42")),
+                    resource, RegistryHeaderMetadataDirection.Response, options);
+            }
+            else
+            {
+                RegistryHeaderMetadata.Encode(RegistryJson.Parse("""{"kind":"on","reading":42}"""),
+                    resource, RegistryHeaderMetadataDirection.Response, options);
+            }
+        });
+
+        await Assert.That(ReferenceEquals(failure, expected)).IsTrue();
+    }
+
+    [Test]
+    public async Task ValueEncodingWorkCallbackFormatExceptionsPropagateUnchanged()
+    {
+        var expected = new FormatException("The caller's work budget was exceeded.");
+        FormatException? failure = null;
+        var calls = 0;
+        try
+        {
+            Write("""{"name":"value"}""", RegistryHeaderMetadataDirection.Response, new()
+            {
+                ChargeWork = _ =>
+                {
+                    if (++calls == 3) { throw expected; }
+                }
+            });
+        }
+        catch (FormatException exception)
+        {
+            failure = exception;
+        }
+
+        await Assert.That(ReferenceEquals(failure, expected)).IsTrue();
     }
 
     [Test]
@@ -761,6 +1267,120 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RetainedReadonlyDiscriminatorSelectsClientHeaderTypeWithoutBeingSubmitted(bool includeIgnoredHeader)
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","readonly":true,"ifvalues":{"counter":{"siblingattributes":{"reading":{"type":"integer"}}}}},
+             "*":{"type":"string"}}
+            """);
+        var fields = includeIgnoredHeader
+            ? Fields(("xRegistry-kind", "%invalid"), ("xRegistry-reading", "42"))
+            : Fields(("xRegistry-reading", "42"));
+        var metadata = RegistryHeaderMetadata.Decode(fields, resource, RegistryHeaderMetadataDirection.ClientInput,
+            new() { RetainedMetadata = RegistryJson.Parse("""{"kind":"counter"}""").RootElement });
+
+        await Assert.That(metadata.GetPresence("kind")).IsEqualTo(JsonPresence.Absent);
+        await Assert.That(metadata.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+    }
+
+    [Test]
+    [Arguments("null")]
+    [Arguments("[]")]
+    [Arguments("42")]
+    [Arguments("\"counter\"")]
+    public async Task RetainedHeaderMetadataMustBeAnObject(string retained)
+    {
+        var options = new RegistryHeaderMetadataOptions { RetainedMetadata = RegistryJson.Parse(retained).RootElement };
+        await Assert.That(() => RegistryHeaderMetadata.Decode(Fields(), s_resource,
+            RegistryHeaderMetadataDirection.ClientInput, options)).Throws<ArgumentException>();
+    }
+
+    [Test]
+    public async Task RetainedHeaderMetadataUsesTheJsonByteLimitAndChargesWork()
+    {
+        const string retained = """{"kind":"counter","padding":"abcde"}""";
+        var resource = Resource("""
+            {"kind":{"type":"string","ifvalues":{"counter":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """);
+        var value = RegistryJson.Parse(retained).RootElement;
+        var bytes = System.Text.Encoding.UTF8.GetByteCount(retained);
+        var charges = new List<long>();
+        var options = new RegistryHeaderMetadataOptions
+        {
+            RetainedMetadata = value,
+            Json = new() { MaxBytes = bytes },
+            ChargeWork = charges.Add
+        };
+        var metadata = RegistryHeaderMetadata.Decode(Fields(("xRegistry-reading", "42")), resource,
+            RegistryHeaderMetadataDirection.ClientInput, options);
+        await Assert.That(metadata.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+        await Assert.That(charges[0]).IsEqualTo((long)retained.Length);
+
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(Fields(("xRegistry-reading", "42")), resource,
+            RegistryHeaderMetadataDirection.ClientInput, options with { Json = new() { MaxBytes = bytes - 1 } }));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("byte_limit");
+    }
+
+    [Test]
+    [Arguments("nodes", "node_limit")]
+    [Arguments("depth", "depth_limit")]
+    [Arguments("number", "number_limit")]
+    public async Task RetainedHeaderMetadataUsesOtherJsonLimits(string limit, string expected)
+    {
+        var limits = limit switch
+        {
+            "nodes" => new RegistryJsonLimits { MaxNodes = 4 },
+            "depth" => new RegistryJsonLimits { MaxDepth = 2 },
+            "number" => new RegistryJsonLimits { MaxNumberCharacters = 3 },
+            _ => throw new ArgumentOutOfRangeException(nameof(limit))
+        };
+        var options = new RegistryHeaderMetadataOptions
+        {
+            RetainedMetadata = RegistryJson.Parse("""{"kind":"counter","a":{"b":[1234]}}""").RootElement,
+            Json = limits
+        };
+
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(Fields(), s_resource,
+            RegistryHeaderMetadataDirection.ClientInput, options));
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task RetainedHeaderMetadataWorkLimitStopsBeforeReadingHeaders()
+    {
+        var enumerated = false;
+        var fields = Fields(("xRegistry-name", "example")).Select(field =>
+        {
+            enumerated = true;
+            return field;
+        });
+        var options = new RegistryHeaderMetadataOptions
+        {
+            RetainedMetadata = RegistryJson.Parse("""{"kind":"counter"}""").RootElement,
+            ChargeWork = _ => throw new InvalidOperationException("work budget exhausted")
+        };
+
+        await Assert.That(() => RegistryHeaderMetadata.Decode(fields, s_resource,
+            RegistryHeaderMetadataDirection.ClientInput, options)).Throws<InvalidOperationException>();
+        await Assert.That(enumerated).IsFalse();
+    }
+
+    [Test]
+    public async Task RetainedHeaderMetadataDoesNotSelectResponseDiscriminators()
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","ifvalues":{"counter":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """);
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(Fields(("xRegistry-reading", "42")), resource,
+            RegistryHeaderMetadataDirection.Response,
+            new() { RetainedMetadata = RegistryJson.Parse("""{"kind":"counter"}""").RootElement }));
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+    }
+
+    [Test]
     public async Task ConditionalPartialHeadersDoNotInventDiscriminatorDefaults()
     {
         var resource = Resource("""
@@ -775,6 +1395,148 @@ public class RegistryHeaderMetadataTests
         var explicitValue = RegistryHeaderMetadata.Decode(Fields(("xRegistry-reading", "42"), ("xRegistry-kind", "counter")),
             resource, RegistryHeaderMetadataDirection.ClientInput);
         await Assert.That(explicitValue.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NewTargetHeaderDecodingUsesWritableModelDefault(bool explicitNull)
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","required":true,"default":"counter","ifvalues":{
+              "counter":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """);
+        var fields = explicitNull
+            ? Fields(("xRegistry-kind", "null"), ("xRegistry-reading", "42"))
+            : Fields(("xRegistry-reading", "42"));
+
+        var result = RegistryHeaderMetadata.Decode(fields, resource, RegistryHeaderMetadataDirection.ClientInput,
+            new() { NewTarget = true });
+
+        await Assert.That(result.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+        await Assert.That(result.GetPresence("kind")).IsEqualTo(explicitNull ? JsonPresence.Null : JsonPresence.Absent);
+    }
+
+    [Test]
+    [Arguments(false, "files.kind")]
+    [Arguments(true, "files.kind")]
+    [Arguments(false, "files['kind']")]
+    [Arguments(true, "['files']['kind']")]
+    public async Task GroupDefaultSelectsNewAndResetHeaderTypes(bool newTarget, string constraint)
+    {
+        var group = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","constraints":{"KEY":{"default":"counter"}},
+              "resources":{"files":{"singular":"file","attributes":{
+                "kind":{"type":"string","required":true,"default":"text","ifvalues":{
+                  "text":{"siblingattributes":{"reading":{"type":"string"}}},
+                  "counter":{"siblingattributes":{"reading":{"type":"integer"}}}
+                }}
+              }}}}}}
+            """.Replace("KEY", constraint, StringComparison.Ordinal))).Groups["teams"];
+        var resource = group.Resources["files"];
+        var options = new RegistryHeaderMetadataOptions
+        {
+            Group = group,
+            NewTarget = newTarget,
+            RetainedMetadata = newTarget ? default : RegistryJson.Parse("""{"kind":"text"}""").RootElement
+        };
+        var fields = newTarget
+            ? Fields(("xRegistry-reading", "42"))
+            : Fields(("xRegistry-kind", "null"), ("xRegistry-reading", "42"));
+
+        var result = RegistryHeaderMetadata.Decode(fields, resource, RegistryHeaderMetadataDirection.ClientInput, options);
+
+        await Assert.That(result.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+        await Assert.That(result.GetPresence("kind")).IsEqualTo(newTarget ? JsonPresence.Absent : JsonPresence.Null);
+        if (!newTarget)
+        {
+            await Assert.That(options.RetainedMetadata.GetProperty("kind").GetString()).IsEqualTo("text");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NewTargetDoesNotGuessReadonlyDiscriminatorDefaults(bool system)
+    {
+        var resource = Resource(system ? """
+            {"isdefault":{"type":"boolean","ifvalues":{
+              "false":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """ : """
+            {"kind":{"type":"string","readonly":true,"required":true,"default":"counter","ifvalues":{
+              "counter":{"siblingattributes":{"reading":{"type":"integer"}}}}}}
+            """);
+        var failure = Reject(() => RegistryHeaderMetadata.Decode(Fields(("xRegistry-reading", "42")), resource,
+            RegistryHeaderMetadataDirection.ClientInput, new() { NewTarget = true }));
+
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(Arguments(failure)["name"]).IsEqualTo("xRegistry-reading");
+    }
+
+    [Test]
+    public async Task ServerDeterminedWritableDiscriminatorSelectsHeaderType()
+    {
+        var resource = Resource("""
+            {"kind":{"type":"string","ifvalues":{
+              "counter":{"siblingattributes":{"reading":{"type":"integer"}}},
+              "text":{"siblingattributes":{"reading":{"type":"string"}}}}}}
+            """);
+
+        var result = RegistryHeaderMetadata.Decode(
+            Fields(("xRegistry-kind", "text"), ("xRegistry-reading", "42")), resource,
+            RegistryHeaderMetadataDirection.ClientInput, new()
+            {
+                NewTarget = true,
+                ServerMetadata = RegistryJson.Parse("""{"kind":"counter"}""").RootElement
+            });
+
+        await Assert.That(result.RootElement.GetProperty("kind").GetString()).IsEqualTo("text");
+        await Assert.That(result.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ServerAssignedVersionIdSelectsHeaderTypeWithoutReplacingTheGuard(bool submitDifferentId)
+    {
+        var resource = Resource("""
+            {"versionid":{"type":"string","ifvalues":{
+              "1":{"siblingattributes":{"reading":{"type":"integer"}}},
+              "2":{"siblingattributes":{"reading":{"type":"string"}}}}}}
+            """);
+        var fields = submitDifferentId
+            ? Fields(("xRegistry-versionid", "2"), ("xRegistry-reading", "42"))
+            : Fields(("xRegistry-reading", "42"));
+        var options = new RegistryHeaderMetadataOptions
+        {
+            NewTarget = true,
+            ServerMetadata = RegistryJson.Parse("""{"versionid":"1","epoch":0}""").RootElement
+        };
+
+        var result = RegistryHeaderMetadata.Decode(fields, resource, RegistryHeaderMetadataDirection.ClientInput, options);
+
+        await Assert.That(result.RootElement.GetProperty("reading").GetInt32()).IsEqualTo(42);
+        await Assert.That(result.GetPresence("versionid")).IsEqualTo(submitDifferentId ? JsonPresence.Value : JsonPresence.Absent);
+        if (submitDifferentId)
+        {
+            await Assert.That(result.RootElement.GetProperty("versionid").GetString()).IsEqualTo("2");
+        }
+    }
+
+    [Test]
+    public async Task HeaderDecodingRejectsInconsistentTargetContext()
+    {
+        var otherGroup = RegistryModel.Compile(RegistryJson.Parse(
+            """{"groups":{"teams":{"singular":"team","resources":{"files":{"singular":"file"}}}}}""")).Groups["teams"];
+
+        await Assert.That(() => RegistryHeaderMetadata.Decode(Fields(), s_resource,
+            RegistryHeaderMetadataDirection.ClientInput, new() { Group = otherGroup })).Throws<ArgumentException>();
+        await Assert.That(() => RegistryHeaderMetadata.Decode(Fields(), s_resource,
+            RegistryHeaderMetadataDirection.ClientInput,
+            new() { NewTarget = true, RetainedMetadata = RegistryJson.Parse("{}").RootElement })).Throws<ArgumentException>();
+        await Assert.That(() => RegistryHeaderMetadata.Decode(Fields(), s_resource,
+            RegistryHeaderMetadataDirection.ClientInput,
+            new() { ServerMetadata = RegistryJson.Parse("[]").RootElement })).Throws<ArgumentException>();
     }
 
     [Test]

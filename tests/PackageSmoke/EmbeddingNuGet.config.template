@@ -5,14 +5,14 @@
   <packageSources>
     <clear />
     <add key="embedding-development" value="@@FEED@@" />
-    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+    <add key="dependencies" value="@@DEPENDENCY_FEED@@" />
   </packageSources>
   <packageSourceMapping>
     <clear />
     <packageSource key="embedding-development">
       <package pattern="XRegistry*" />
     </packageSource>
-    <packageSource key="nuget.org">
+    <packageSource key="dependencies">
       <package pattern="*" />
     </packageSource>
   </packageSourceMapping>

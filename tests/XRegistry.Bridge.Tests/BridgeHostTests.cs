@@ -51,7 +51,7 @@ public class BridgeHostTests
         using var page = await client.GetAsync("/registry/documents/main/assets?filter=assetid%3Ditem&limit=1");
         await Assert.That(page.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(page)).TryGetProperty("item", out _)).IsTrue();
-        await Assert.That(XRegistry.Client.RegistryHttpLink.Parse(page.Headers.GetValues("Link")).Any(link => link.HasRelation("last"))).IsTrue();
+        await Assert.That(XRegistry.Client.RegistryHttpLink.Parse(page.Headers.GetValues("Link")).Any(link => link.HasRelation("self"))).IsTrue();
         using var invalidCredential = new HttpRequestMessage(HttpMethod.Get, "/registry");
         invalidCredential.Headers.Authorization = new("Bearer", "not-valid-in-explicit-demo");
         using var rejected = await client.SendAsync(invalidCredential);
@@ -89,6 +89,25 @@ public class BridgeHostTests
     }
 
     [Test]
+    [Arguments(1024, 4096)]
+    [Arguments(4096, 1024)]
+    public async Task ConfigurationSeparatesResponseAndMaterializationBudgets(int bodyBytes, int captureBytes)
+    {
+        using var temporary = new TemporaryBridgeConfiguration();
+        var value = TemporaryBridgeConfiguration.Document();
+        value["limits"]!["maxBodyBytes"] = bodyBytes;
+        value["paging"] = new JsonObject { ["maxCaptureBytes"] = captureBytes };
+        temporary.Write(value);
+        var config = await BridgeConfiguration.LoadAsync(temporary.Path);
+        await Assert.That(config.Options.MaxRequestBytes).IsEqualTo(bodyBytes);
+        await Assert.That(config.Options.MaxResponseBytes).IsEqualTo(bodyBytes);
+        await Assert.That(config.Options.ReadLimits.MaxObjectBytes).IsEqualTo(bodyBytes);
+        await Assert.That(config.Options.ReadLimits.MaxResultBytes).IsEqualTo(Math.Max(bodyBytes, captureBytes));
+        await Assert.That(config.Options.ReadLimits.MaxTotalBytes).IsEqualTo(16L * 1024 * 1024);
+        await Assert.That(config.Options.PagingLimits.MaxCaptureBytes).IsEqualTo(captureBytes);
+    }
+
+    [Test]
     [NotInParallel]
     public async Task ReadDeadlineAndByteBudgetsFailBeforeSuccessAndDisposeTheOwnedSession()
     {
@@ -120,6 +139,30 @@ public class BridgeHostTests
         await Assert.That(tooLarge.StatusCode).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
         await Assert.That((await BridgeFixture.Json(tooLarge)).GetProperty("code").GetString()).IsEqualTo("too_large");
         await Assert.That(large.Opens).IsEqualTo(large.Closes);
+    }
+
+    [Test]
+    public async Task OversizedInlineDocumentResponseCanBeReadByIndividualCollection()
+    {
+        var source = new ControlledSource("large", "v1", ["shared", "other"]);
+        var payload = new byte[700];
+        source.Override = (request, _) => request.Operation == FederationOperation.Document
+            ? ValueTask.FromResult(FederationReadResult.FromDocument(request.Target, source.Context,
+                new FederationDocument(payload, "application/octet-stream")))
+            : source.ReadDefault(request);
+        await using var app = await BridgeFixture.StartAsync([source.Registration()],
+            BridgeFixture.Options with { MaxResponseBytes = 1536 });
+        using var client = BridgeFixture.Client(app);
+
+        using var tooLarge = await client.GetAsync("/registry?doc&inline=dirs.files.versions.file");
+        await Assert.That(tooLarge.StatusCode).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
+        await Assert.That((await BridgeFixture.Json(tooLarge)).GetProperty("code").GetString()).IsEqualTo("too_large");
+
+        using var individualCollection = await client.GetAsync("/registry/dirs/g/files/shared/versions?doc&inline=file");
+        await Assert.That(individualCollection.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await BridgeFixture.Json(individualCollection)).GetProperty("v1").GetProperty("filebase64").GetString())
+            .IsEqualTo(Convert.ToBase64String(payload));
+        await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
     [Test]

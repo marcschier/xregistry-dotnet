@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using XRegistry.Client;
 using XRegistry.Http;
@@ -14,7 +15,7 @@ internal static class BridgeWriteThrough
     private static readonly HashSet<string> s_flags = new(StringComparer.Ordinal)
     {
         "binary", "collections", "doc", "epoch", "filter", "ignore", "inline",
-        "setdefaultversionid", "specversion", "limit", "offset"
+        "setdefaultversionid", "sort", "specversion", "limit", "offset"
     };
     private static readonly HashSet<string> s_requestHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -25,6 +26,10 @@ internal static class BridgeWriteThrough
         "Content-Type", "Content-Length", "Content-Language", "Content-Disposition", "Content-Location",
         "Location", "Link", "ETag", "Last-Modified", "Cache-Control", "Expires", "Vary",
         "Retry-After", "Allow", "WWW-Authenticate", "Accept-Ranges", "Content-Range"
+    };
+    private static readonly HashSet<string> s_singleLinkParameters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "rel", "media", "title", "title*", "type", "offset", "limit", "count"
     };
 
     internal static void Validate(BridgeWriteMount mount)
@@ -87,6 +92,12 @@ internal static class BridgeWriteThrough
         {
             throw new BridgeHttpException(403, "forbidden_mount", "The caller is not authorized for this configured mount.");
         }
+        MediaTypeHeaderValue? contentType = null;
+        if (mutation && http.Request.Headers.TryGetValue("Content-Type", out var media) &&
+            (media.Count != 1 || !RegistryHeaderMetadata.TryParseConcreteMediaType(media[0], out contentType)))
+        {
+            throw HeaderError("Content-Type", "the request must specify one valid media type");
+        }
         var body = mutation
             ? await BridgeApplication.ReadBoundedAsync(http.Request.Body, options.MaxRequestBytes, token).ConfigureAwait(false)
             : [];
@@ -124,14 +135,14 @@ internal static class BridgeWriteThrough
             {
                 if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value.ToArray()))
                 {
-                    throw new BridgeHttpException(400, "invalid_header", "A deliberate protocol header could not be forwarded.");
+                    throw HeaderError(header.Key, "the request header cannot be forwarded");
                 }
             }
         }
         if (mutation && (body.Length != 0 || document || http.Request.ContentLength is not null || http.Request.Headers.TransferEncoding.Count != 0))
         {
             request.Content = new SingleDispatchContent(body);
-            if (http.Request.ContentType is { } contentType) { request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType); }
+            if (contentType is not null) { request.Content.Headers.ContentType = contentType; }
         }
         if (mount.AuthorizationProvider is { } credentials)
         {
@@ -151,17 +162,22 @@ internal static class BridgeWriteThrough
             {
                 throw new BridgeHttpException(502, "unsupported_encoding", "The upstream ignored the identity-only response profile.");
             }
-            if (method != "HEAD" && response.Content.Headers.ContentLength > options.MaxResponseBytes)
+            var checkContentLength = method != "HEAD" && response.StatusCode != HttpStatusCode.NotModified;
+            if (checkContentLength && response.Content.Headers.ContentLength > options.MaxResponseBytes)
             {
                 throw new BridgeHttpException(502, "upstream_too_large", "The upstream representation exceeds its byte budget.");
             }
-            using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            var bytes = await BridgeApplication.ReadBoundedAsync(stream, options.MaxResponseBytes, token).ConfigureAwait(false);
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var header in response.Headers.NonValidated.Concat(response.Content.Headers.NonValidated))
             {
                 if (s_responseHeaders.Contains(header.Key) || header.Key.StartsWith("xRegistry-", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (document && method != "OPTIONS" &&
+                        (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotModified) &&
+                        header.Key.StartsWith("xRegistry-", StringComparison.OrdinalIgnoreCase) && header.Value.Count != 1)
+                    {
+                        throw new BridgeHttpException(502, "invalid_document_header", "An upstream metadata header has multiple field values.");
+                    }
                     if (!headers.TryAdd(header.Key, string.Join(", ", header.Value)))
                     {
                         throw new BridgeHttpException(502, "duplicate_header", "Upstream protocol headers are ambiguous.");
@@ -171,18 +187,44 @@ internal static class BridgeWriteThrough
             BridgeApplication.ValidateResponseHeaders(headers, options.MaxHeaderBytes);
             ValidateNavigation(headers, policy, mount.UpstreamRoot, uri);
             BridgeApplication.ValidateResponseHeaders(headers, options.MaxHeaderBytes);
-            if (method != "HEAD" && response.Content.Headers.ContentLength is { } length && bytes.LongLength != length)
-            {
-                throw new BridgeHttpException(502, "incomplete_response", "The upstream response body is incomplete.");
-            }
             if (response.StatusCode == HttpStatusCode.Created && !headers.ContainsKey("Location"))
             {
                 throw new BridgeHttpException(502, "incomplete_response", "A created response requires its authoritative Location.");
             }
-            if (response.IsSuccessStatusCode && response.StatusCode != HttpStatusCode.NoContent && method is not ("HEAD" or "OPTIONS"))
+            var validateRepresentation = method != "OPTIONS" &&
+                (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotModified);
+            if (validateRepresentation && document)
             {
-                if (document) { ValidateDocumentHeaders(headers, resource!, path, options.MaxHeaderBytes); }
-                else { ValidateMetadataBody(bytes, mount.Model, path, options.MaxResponseBytes, policy, mount.UpstreamRoot, uri, token); }
+                ValidateDocumentHeaders(headers, resource!, path, options.MaxHeaderBytes);
+            }
+
+            using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            byte[] bytes;
+            try
+            {
+                bytes = await BridgeApplication.ReadBoundedAsync(stream, options.MaxResponseBytes, token).ConfigureAwait(false);
+            }
+            catch (BridgeHttpException exception) when (exception.Code == "too_large")
+            {
+                throw new BridgeHttpException(502, "upstream_too_large",
+                    "The upstream representation exceeds its byte budget.", exception);
+            }
+            if (checkContentLength && response.Content.Headers.ContentLength is { } length && bytes.LongLength != length)
+            {
+                throw new BridgeHttpException(502, "incomplete_response", "The upstream response body is incomplete.");
+            }
+            if (validateRepresentation && !document && response.IsSuccessStatusCode &&
+                response.StatusCode != HttpStatusCode.NoContent && method != "HEAD")
+            {
+                try
+                {
+                    ValidateMetadataBody(bytes, mount.Model, path, options.MaxResponseBytes, policy, mount.UpstreamRoot, uri, token);
+                }
+                catch (RegistryException exception)
+                {
+                    throw new BridgeHttpException(502, "invalid_representation",
+                        "The upstream metadata representation does not satisfy the mounted Registry model.", exception);
+                }
             }
             if (response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.NotModified && bytes.Length != 0)
             {
@@ -229,6 +271,9 @@ internal static class BridgeWriteThrough
     private static void ValidateMetadataHeaders(IHeaderDictionary headers, RegistryResourceDefinition? resource,
         bool document, int maximum)
     {
+        var members = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var topLevel = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, HeaderShape>? conditional = null;
         foreach (var header in headers.Where(header => header.Key.StartsWith("xRegistry-", StringComparison.OrdinalIgnoreCase)))
         {
             if (!document || resource is null)
@@ -242,20 +287,102 @@ internal static class BridgeWriteThrough
             {
                 throw new BridgeHttpException(400, "extra_xregistry_header", "This attribute is not an xRegistry request header.");
             }
-            if ((!resource.Attributes.TryGetValue(name, out var definition) &&
-                !resource.ResourceAttributes.TryGetValue(name, out definition) && !resource.Attributes.TryGetValue("*", out definition)) ||
-                header.Value.Count != 1 || !header.Key.All(BridgeApplication.IsToken))
+            if (header.Value.Count != 1 || !header.Key.All(BridgeApplication.IsToken))
             {
-                throw new BridgeHttpException(400, "invalid_header", "The metadata header is unknown or ambiguous.");
+                throw HeaderError(header.Key, "the metadata header is ambiguous");
             }
-            try { _ = RegistryHeaderEncoding.Decode(header.Value[0] ?? "", maximum); }
-            catch (FormatException) { throw new BridgeHttpException(400, "invalid_header", "The metadata header has invalid encoding."); }
-            if (dot >= 0 && (suffix.Length == dot + 1 || definition.Type != RegistryValueType.Map ||
-                definition.Item is not { Type: not (RegistryValueType.Object or RegistryValueType.Array or RegistryValueType.Map or RegistryValueType.Binary) }))
+
+            HeaderShape candidates;
+            if (resource.Attributes.TryGetValue(name, out var definition) ||
+                resource.ResourceAttributes.TryGetValue(name, out definition))
             {
-                throw new BridgeHttpException(400, "invalid_header", "A member header requires a scalar-valued modeled map.");
+                candidates = Shape(definition);
+            }
+            else
+            {
+                conditional ??= ConditionalDefinitions(resource);
+                candidates = conditional.GetValueOrDefault(name) | conditional.GetValueOrDefault("*");
+                if (resource.Attributes.TryGetValue("*", out var wildcard)) { candidates |= Shape(wildcard); }
+                if (resource.ResourceAttributes.TryGetValue("*", out wildcard)) { candidates |= Shape(wildcard); }
+                if (candidates == HeaderShape.None)
+                {
+                    throw HeaderError(header.Key, "the metadata header is unknown");
+                }
+            }
+
+            string value;
+            try { value = RegistryHeaderEncoding.Decode(header.Value[0] ?? "", maximum); }
+            catch (FormatException) { throw HeaderError(header.Key, "the metadata header has invalid encoding"); }
+            if (dot >= 0)
+            {
+                if (suffix.Length == dot + 1 || (candidates & HeaderShape.ScalarMap) == 0)
+                {
+                    throw HeaderError(header.Key, "a member header requires a scalar-valued modeled map");
+                }
+
+                string key;
+                try { key = RegistryHeaderMetadata.DecodeMapKey(suffix[(dot + 1)..]); }
+                catch (FormatException) { throw HeaderError(header.Key, "the map member header name is invalid"); }
+                if (!members.TryGetValue(name, out var keys))
+                {
+                    keys = new HashSet<string>(StringComparer.Ordinal);
+                    members.Add(name, keys);
+                }
+                if (topLevel.Contains(name) || !keys.Add(key))
+                {
+                    throw HeaderError(header.Key, "map member headers are duplicated or mixed with a map deletion");
+                }
+            }
+            else
+            {
+                if (members.ContainsKey(name) ||
+                    (candidates & HeaderShape.NonMap) == 0 && value != "null")
+                {
+                    throw HeaderError(header.Key, "a map header must request deletion without member headers");
+                }
+
+                topLevel.Add(name);
             }
         }
+    }
+
+    private static BridgeHttpException HeaderError(string header, string detail) =>
+        new(400, "header_error", detail) { HeaderName = header };
+
+    [Flags]
+    private enum HeaderShape
+    {
+        None = 0,
+        Map = 1,
+        ScalarMap = 2,
+        NonMap = 4
+    }
+
+    private static HeaderShape Shape(RegistryAttributeDefinition definition)
+    {
+        if (definition.Type != RegistryValueType.Map) { return HeaderShape.NonMap; }
+        return definition.Item is { Type: not (RegistryValueType.Object or RegistryValueType.Array or RegistryValueType.Map or RegistryValueType.Binary) }
+            ? HeaderShape.Map | HeaderShape.ScalarMap : HeaderShape.Map;
+    }
+
+    private static Dictionary<string, HeaderShape> ConditionalDefinitions(RegistryResourceDefinition resource)
+    {
+        var found = new Dictionary<string, HeaderShape>(StringComparer.Ordinal);
+        var pending = new Stack<RegistryAttributeDefinition>(resource.Attributes.Values.Concat(resource.ResourceAttributes.Values));
+        var seen = new HashSet<RegistryAttributeDefinition>(ReferenceEqualityComparer.Instance);
+        while (pending.TryPop(out var definition))
+        {
+            if (!seen.Add(definition))
+            {
+                continue;
+            }
+            foreach (var sibling in definition.IfValues.Values.SelectMany(static branch => branch.Values))
+            {
+                found[sibling.Name] = found.GetValueOrDefault(sibling.Name) | Shape(sibling);
+                pending.Push(sibling);
+            }
+        }
+        return found;
     }
 
     private static void CheckUri(RegistryHttpConnectionPolicy policy, Uri root, Uri value)
@@ -294,9 +421,22 @@ internal static class BridgeWriteThrough
                 {
                     CheckUri(policy, root, target);
                 }
-                prepared.Add("<" + target.OriginalString + ">" + string.Concat(link.Parameters.Select(parameter =>
-                    ";" + parameter.Key + "=\"" + parameter.Value.Replace("\\", "\\\\", StringComparison.Ordinal)
-                        .Replace("\"", "\\\"", StringComparison.Ordinal) + "\"")));
+                var serialized = new StringBuilder("<").Append(target.OriginalString).Append('>');
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var parameter in link.ParameterEntries)
+                {
+                    if (s_singleLinkParameters.Contains(parameter.Key) && !seen.Add(parameter.Key))
+                    {
+                        continue;
+                    }
+                    serialized.Append(';').Append(parameter.Key);
+                    if (parameter.Value is { } value)
+                    {
+                        serialized.Append("=\"").Append(value.Replace("\\", "\\\\", StringComparison.Ordinal)
+                            .Replace("\"", "\\\"", StringComparison.Ordinal)).Append('"');
+                    }
+                }
+                prepared.Add(serialized.ToString());
             }
             headers["Link"] = string.Join(", ", prepared);
         }
@@ -304,7 +444,8 @@ internal static class BridgeWriteThrough
 
     private static Uri ResolveReference(Uri context, string reference)
     {
-        if (!Uri.TryCreate(new Uri(context.OriginalString), reference, out var resolved) || resolved.UserInfo.Length != 0 ||
+        if (reference.Any(character => character is <= ' ' or > '~') ||
+            !Uri.TryCreate(new Uri(context.OriginalString), reference, out var resolved) || resolved.UserInfo.Length != 0 ||
             reference.Contains('\\', StringComparison.Ordinal) || resolved.Fragment.Length != 0)
         {
             throw new BridgeHttpException(502, "invalid_link", "An upstream URI reference is malformed.");
@@ -318,6 +459,7 @@ internal static class BridgeWriteThrough
     private static void ValidateDocumentHeaders(Dictionary<string, string> headers, RegistryResourceDefinition resource,
         RegistryPath path, int maximum)
     {
+        var members = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var header in headers.Where(header => header.Key.StartsWith("xRegistry-", StringComparison.OrdinalIgnoreCase)))
         {
             var name = header.Key[10..];
@@ -326,7 +468,26 @@ internal static class BridgeWriteThrough
             {
                 throw new BridgeHttpException(502, "invalid_document_header", "The upstream serialized Document bytes into a forbidden header.");
             }
-            var value = RegistryHeaderEncoding.Decode(header.Value, maximum);
+            var dot = name.IndexOf('.');
+            if (dot >= 0)
+            {
+                string key;
+                try { key = RegistryHeaderMetadata.DecodeMapKey(name[(dot + 1)..]); }
+                catch (FormatException) { throw new BridgeHttpException(502, "invalid_document_header", "An upstream map member header name is invalid."); }
+                var attribute = name[..dot];
+                if (!members.TryGetValue(attribute, out var keys))
+                {
+                    keys = new HashSet<string>(StringComparer.Ordinal);
+                    members.Add(attribute, keys);
+                }
+                if (!keys.Add(key))
+                {
+                    throw new BridgeHttpException(502, "invalid_document_header", "Upstream map member header names are ambiguous.");
+                }
+            }
+            string value;
+            try { value = RegistryHeaderEncoding.Decode(header.Value, maximum); }
+            catch (FormatException) { throw new BridgeHttpException(502, "invalid_document_header", "An upstream metadata header has invalid encoding."); }
             if ((name.Equals(resource.Singular + "id", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("versionid", StringComparison.OrdinalIgnoreCase)) && !RegistryId.IsValid(value))
             {

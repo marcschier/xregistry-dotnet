@@ -47,13 +47,13 @@ capability. The harness records this exact failure as a known limitation and
 may return success for the CI behavior lane, but the evidence remains
 `qualified: false`; it is not a successful conformance run.
 
-This direction is independent of the existing .NET-client-to-upstream and
-managed-Git jobs. Those jobs were preserved unchanged.
+This direction is independent of the .NET-client-to-upstream and managed-Git
+jobs. The forward peer has its own pin in `interop/forward-peer-lock.json`.
 
 ## Exact independent oracle
 
-`interop\upstream-lock.json` remains the authoritative upstream source/image
-pin. The reverse lane builds the CLI from public source instead of requiring
+`interop\upstream-lock.json` retains the upstream source/image pin for the
+reverse lane. The lane builds the CLI from public source instead of requiring
 Docker:
 
 | Item | Pin/evidence |

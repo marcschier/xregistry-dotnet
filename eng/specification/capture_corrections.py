@@ -16,6 +16,16 @@ import sys
 import manage
 
 
+def read_manifest(root: Path) -> bytes | None:
+    manifest = manage.contained(root, manage.CORRECTIONS.as_posix())
+    return manage.read_json_bytes(manifest) if manifest.exists() else None
+
+
+def require_unchanged_manifest(root: Path, before: bytes | None) -> None:
+    if read_manifest(root) != before:
+        raise manage.SpecificationError("Correction manifest changed during capture; retry with the current history.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, required=True)
@@ -35,8 +45,8 @@ def main() -> int:
         lock = manage.verify_corpus(manage.ROOT)
         original = manage.source_records(lock)
         manifest = manage.contained(manage.ROOT, manage.CORRECTIONS.as_posix())
-        before = manifest.read_bytes() if manifest.exists() else None
-        document = manage.read_json(manifest) if before is not None else {
+        before = read_manifest(manage.ROOT)
+        document = manage.parse_json_bytes(before) if before is not None else {
             "schemaVersion": 2,
             "baselineManifestSha256": lock["baselineManifestSha256"],
             "entries": [],
@@ -79,7 +89,7 @@ def main() -> int:
             destination = manage.CORRECTED_SOURCES / args.case / Path(path)
             predecessor = existing.get(path)
             if predecessor and predecessor["case"] == args.case:
-                if manage.contained(manage.ROOT, predecessor["file"]).read_bytes() != data:
+                if manage.verify_source(manage.ROOT, predecessor["file"], predecessor) != data:
                     raise manage.SpecificationError(
                         f"Correction {args.case} already captured different bytes for {path}; use a new case."
                     )
@@ -102,6 +112,7 @@ def main() -> int:
             })
             pending[destination.as_posix()] = data
         if not pending:
+            require_unchanged_manifest(manage.ROOT, before)
             print(f"All requested sources already match {args.case}; manifest and evidence are unchanged.")
             return 0
         document = {
@@ -113,30 +124,27 @@ def main() -> int:
         if len(output) > manage.MAX_JSON_BYTES:
             raise manage.SpecificationError("Correction manifest byte limit exceeded.")
         manage.validate_corrections(manage.ROOT, original, document, pending=pending)
-        if (manifest.read_bytes() if manifest.exists() else None) != before:
-            raise manage.SpecificationError("Correction manifest changed during capture; retry with the current history.")
-        created: list[Path] = []
+        require_unchanged_manifest(manage.ROOT, before)
+        created: list[str] = []
         try:
             for relative, data in pending.items():
                 destination = manage.contained(manage.ROOT, relative)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with destination.open("xb") as stream:
-                    created.append(destination)
+                    created.append(relative)
                     stream.write(data)
                     stream.flush()
                     os.fsync(stream.fileno())
             manage.validate_corrections(manage.ROOT, original, document)
-            if (manifest.read_bytes() if manifest.exists() else None) != before:
-                raise manage.SpecificationError("Correction manifest changed during capture; retry with the current history.")
+            require_unchanged_manifest(manage.ROOT, before)
             manage.write_output(manifest, output)
-        except (OSError, manage.SpecificationError) as error:
-            for destination in reversed(created):
-                try:
-                    destination.unlink()
-                except OSError as cleanup_error:
-                    raise manage.SpecificationError(
-                        f"{error}; also unable to remove new capture artifact {destination}: {cleanup_error}"
-                    ) from cleanup_error
+        except (OSError, ValueError) as error:
+            if created:
+                raise manage.SpecificationError(
+                    f"{error}; paths created during this attempt were not removed: {', '.join(created)}. "
+                    "Inspect the current correction manifest and those paths before recovery; "
+                    "unlisted files block subsequent verification."
+                ) from error
             raise
         print(f"Captured {len(pending)} corrected sources as {args.case}; original corpus and prior corrections are unchanged.")
         return 0

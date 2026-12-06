@@ -13,7 +13,16 @@ A `MessageDefinition` contains owned `RegistryJson` metadata and the
 caller-established `Location`. Optional `RegistryRoot`, `Model`, and `Path`
 describe its actual Registry/type context. These values are independent of
 untrusted `self`, `xid`, authorization or compatibility claims in metadata.
-`Path` disambiguates models containing multiple distinct Message Resource types.
+
+A Message Resource type is a Resource type whose `modelcompatiblewith` is
+`https://xregistry.io/xreg/domains/message/specs/model.json`. The materializer
+resolves one such type for a definition from its `Model`, or from the built-in
+Message model when `Model` is absent. A `Path` must identify a Resource or
+Version of a Message Resource type. Any other path, including a `$details` path
+or a Version path with the ID `null` or `request`, fails with
+`invalid_attribute`. Without `Path`, the model must declare exactly one Message
+Resource type, and a type that other Groups import counts once. A model with no
+such type, or with more than one, fails with `message_context_required`.
 
 The `MessageDefinitionSource` callback is the only acquisition seam. It must
 authorize the metadata read before accessing a source. It receives the authored
@@ -76,8 +85,9 @@ and waiting for the materializer to reject it afterward. Redirects, credentials,
 transport trust, cancellation inside synchronous callback code and any I/O
 deadline remain caller responsibilities.
 
-Local `/...` references require both an explicit Registry root and effective
-model. They must identify Message Resources or Versions, including shared
+Local `/...` references require the referring definition's own `RegistryRoot`
+and `Model`. The built-in Message model is not a fallback for local references.
+They must identify Message Resources or Versions, including shared
 imported Message types. Group, Meta, collection, `$details`, network-path and
 server-generated pseudo-Version targets are rejected before acquisition.
 Other relative forms are not guessed. Absolute locations use the BCL URI
@@ -98,51 +108,118 @@ Patch deletion. Unknown/schema objects receive only this structural treatment.
 Their contents do not become source references, templates, property declarations
 or schema-language composition instructions.
 
-The result preserves the original definition and returns the actual traversed
-`Definitions`, the requested `References`, and a JSON-pointer-indexed
-`PropertySources` map. An inherited relative schema/specification URI retains
-its declaring definition's Registry and base-URI context; it is not rebound to
-the derived Registry. URI normalization is used to detect repeated requests and
-actual-source aliases, not to rewrite retained metadata values. Fragments remain
-part of definition identity.
+The result preserves the original definition and returns the traversed
+`Definitions`, the requested `References` and the `PropertySources` map. An
+inherited relative schema or specification URI keeps the Registry and base-URI
+context of the definition that declares it, which its `PropertySources` entry
+names. It is not rebound to the derived Registry. URI normalization detects
+repeated requests and aliases of the actual source, but it does not rewrite
+retained metadata values. A fragment remains part of definition identity.
 
-For a complete chain, the selected Message model validates supplied Core
-attributes and the composed domain metadata. Definition-only inputs need not
-fabricate absent server-generated entity attributes; supplied Core fields do
-not use readonly-input discarding to bypass validation. A custom model must
-explicitly declare its extensions. The materializer reuses
-`RegistryDomainRules.CompleteMessageMetadata` for domain typed-property
-rules and defaults after inheritance, not before an overlay.
+`PropertySources` has one entry for each JSON pointer in the returned
+`Metadata`, including the root pointer `""`. Each entry names the definition
+that supplied the value. A merged object takes the most derived definition
+that contains it, and any other value takes the definition that set it last.
+Values that the domain rules add, such as the `type` and `required` defaults
+and the `specversion` and `time` values, take the source of their declaration.
+Values that model completion adds take the authored definition. Inferred
+`specversion`, `id`, `type`, `source` and `time` declarations take the source
+of `envelope`. An inferred CloudEvents `dataschema` value takes the source of
+`dataschemauri`, and an inferred `datacontenttype` value takes the source of
+`dataschemaformat`. A pointer that completion removed has no entry.
 
-Property declarations are completed from raw owned JSON before they cross the
-generic model-completion step, and their domain-completed maps are retained
-after that step. Thus a modeled `any` value inside a declaration Object cannot
-silently turn `value: null` into an absent constraint. An absent `value` stays
-absent; inherited and overriding literal-null constraints keep their source
-provenance. Declaration `type`/`required` defaults come from the domain helper,
-whether a caller's model uses nested Objects or opaque declaration maps.
-This early pass is limited to declaration data: normal top-level model defaults
-and full cross-aspect validation retain their completion order.
+For a complete chain, the authored definition's Message type validates the
+composed metadata once, after every overlay. No base is validated against a
+model on its own. Reading a definition checks only its location, its object
+shape, the configured limits, and, when it carries `Model` or `Path`, its
+Message Resource type. A base's `RegistryRoot` and `Model` resolve its own
+local `basemessage` reference. System-defined attributes such as `xid` and
+`epoch` are validated only when present, so definition-only input does not
+need to supply them. Supplied readonly Core attributes are still validated. An
+attribute that the model does not declare fails with `unknown_attribute`, so a
+custom model must declare its extensions.
+`RegistryDomainRules.CompleteMessageMetadata` then applies the domain rules
+and defaults to the inherited result, not to an individual overlay.
+
+Outside property declarations, an absent or null value takes its model default
+at every object level, when the model defines one. A required attribute that
+is still absent or null fails with `invalid_attribute`. An optional nested null
+is omitted. An optional top-level null without a default stays in the result
+as an overlay value. A null item in a modeled array or map fails with
+`invalid_attribute`, even when the item type is `any`. A value of type `any` is
+copied unchanged, including any null inside it. An incomplete chain skips
+completion and returns the merged overlays without defaults, inference or
+validation.
+
+Model completion validates property declarations but cannot change them.
+Before validation, the materializer uses the domain rules to complete the
+declaration containers that the effective selectors choose. An `envelope` of
+`CloudEvents/1.0` selects the `envelopemetadata` object. A `protocol` selects
+containers inside the `protocoloptions` object. `AMQP/1.0` selects the
+`properties`, `application-properties`, `message-annotations`,
+`delivery-annotations` and `footer` objects. `KAFKA` selects the `headers`
+object, `HTTP` and `NATS` select the `headers` array, and `MQTT/5.0` selects
+the `user_properties` array. An absent or null selector takes its model
+default, and the comparison ignores case. Other values, such as `MQTT`,
+`MQTT/3.1.1` and `HTTP/1.1`, select no declarations. A selected container
+with another JSON shape, including null, fails with `invalid_attribute`.
+
+The completed containers replace the model-completed ones before and after
+validation. A caller's model therefore applies no defaults inside a
+declaration, and an absent `value` stays absent. The domain rules supply the
+`type` and `required` defaults instead. A literal null `value` survives only
+where the domain rules accept it, such as an `any` CloudEvents extension
+attribute or an `any` KAFKA header, and it keeps its source. Any other literal
+null `value` fails with `invalid_attribute` at its own `/value` pointer.
+Declaration errors from the domain rules surface before caller-model errors.
+The full cross-aspect checks run after model completion.
 
 Composed definitions must satisfy schema-format dependencies, schema locator
 exclusions, selected protocol rules, literal property types and same-plane
 content-type agreement. Changing a selector does not silently erase inherited
 options. Contradictory composed declarations fail rather than being repaired
-by dropping constraints.
+by dropping constraints. W15 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Message define this merge and an explicit result for an incomplete base
+chain. The recorded design decision would reset selector-specific options when
+a selector changes. The implementation keeps inherited options until Message
+defines that reset.
 
 `Constraints` exposes envelope, protocol and payload views. An explicit protocol
 has precedence over the envelope's implicit bindings. Envelope-only definitions
 do not invent a concrete protocol. Structured CloudEvents distinguish the outer
 representation's content type from the nested payload type.
 
-CloudEvents materialization makes its implicit required declarations and time
-sentinel explicit and infers a schema constraint from a declared `dataschemauri`.
-The documented JSONSchema-to-`application/json` inference is supported.
-`PayloadContentTypeResolver` permits a caller's pure mapping for other schema
-formats. An unknown mapping produces an explicit
-`message_payload_content_type` obligation. Inline schema data does not provide
-an independently established URI, so the materializer records a
-`message_schema_uri` obligation instead of manufacturing one.
+When `envelope` matches `CloudEvents/1.0` without regard to case, the
+materializer adds an empty declaration for each missing `specversion`, `id`,
+`type`, `source` and `time` attribute, and the domain rules complete each one.
+The `specversion`, `id`, `type` and `source` declarations become required. A
+`specversion` without a `value` gets `1.0`, and a `time` without a `value` gets
+the `0000-01-01T00:00:00Z` sentinel. Declaring `required: false` for
+`specversion`, `id`, `type` or `source` fails with `invalid_attribute`. The
+Message specification states this `required` rule only for `id`, `type` and
+`source`. The implementation also applies it to `specversion`, which
+CloudEvents requires in every event. W50 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+adding `specversion` to the attributes that Message makes implicitly required.
+
+Inference never replaces an authored `value`. When it infers a value, it adds
+the declaration if that is missing. A string `dataschemauri` becomes the
+`value` of the CloudEvents `dataschema` declaration unchanged. When
+`dataschemauri` is present, an authored `value` in that declaration must equal
+it exactly, or materialization fails with `invalid_attribute`. A value that
+contains `{` is a URI template and is not compared. An inline schema in the
+top-level `dataschema` attribute has no independently established URI, so the
+materializer records a `message_schema_uri` obligation instead of inventing
+one. If the `datacontenttype` declaration has no `value` and `dataschemaformat`
+is a string, the materializer calls `PayloadContentTypeResolver` first. If the
+resolver is unset or returns null, a format that starts with `JSONSchema/`,
+ignoring case, maps to `application/json`. Any other format records a
+`message_payload_content_type` obligation. Inferred values are validated like
+authored values. W16 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
+that Message permit only deterministic inference and otherwise require an
+explicit value or report an unresolved outcome.
 
 `IsComplete` describes base-chain availability, not proof of schema identity,
 schema validity, transport support, endpoint reachability or discharged

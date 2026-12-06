@@ -39,6 +39,31 @@ public class CatalogBindingPublicationTests
     }
 
     [Test]
+    [Arguments("urn:example:ua", "/federationprofiles/0/endpoint")]
+    [Arguments("opc.tcp://ua.example:4840/?mode=fast", "/federationprofiles/0/endpoint")]
+    [Arguments("opc.tcp://user:password@ua.example:4840/", "/federationprofiles/0/endpoint")]
+    public async Task OpcUaEndpointSyntaxIsValidatedAtPublication(string invalidEndpoint, string errorPath)
+    {
+        const string parameters = """{"registryroot":"i=85"}""";
+        await RejectAndAccept(Description("opcua", invalidEndpoint, parameters),
+            Description("opcua", "opc.tcp://ua.example:4840/", parameters), errorPath);
+    }
+
+    [Test]
+    [Arguments("{}", "/federationprofiles/0/parameters/registryroot")]
+    [Arguments("""{"registryroot":[]}""", "/federationprofiles/0/parameters/registryroot")]
+    [Arguments("""{"registryroot":"ns=2;s=Registry"}""", "/federationprofiles/0/parameters/registryroot")]
+    [Arguments("""{"registryroot":"s="}""", "/federationprofiles/0/parameters/registryroot")]
+    [Arguments("""{"registryroot":"b="}""", "/federationprofiles/0/parameters/registryroot")]
+    [Arguments("""{"registryroot":"g=00000000-0000-0000-0000-000000000000"}""", "/federationprofiles/0/parameters/registryroot")]
+    public async Task OpcUaRegistryRootIsValidatedAndUnknownParametersRemainOpaque(string invalidParameters, string errorPath)
+    {
+        var validParameters = """{"registryroot":"nsu=urn%3Axregistry;s=Registry;ns=2;name=value","future":{"opaque":true}}""";
+        await RejectAndAccept(Description("opcua", "opc.tcp://ua.example:4840/", invalidParameters),
+            Description("opcua", "opc.tcp://ua.example:4840/", validParameters), errorPath);
+    }
+
+    [Test]
     [Arguments("git", null, """{"revision":"refs/heads/main"}""", "revision")]
     [Arguments("git", "{}", """{"revision":"refs/heads/main"}""", "revision")]
     [Arguments("git", """{"revision":""}""", """{"revision":"refs/heads/main"}""", "revision")]
@@ -89,14 +114,13 @@ public class CatalogBindingPublicationTests
     [Arguments("GIT", "https://git.example/repo?opaque=1")]
     [Arguments("OCI", "oci://artifacts.example/opaque:tag")]
     [Arguments("HTTP", "urn:example:unknown")]
-    [Arguments("opcua", "opc.tcp://ua.example:4840/")]
-    public async Task FutureBindingsAndOpcUaRemainOpaqueCatalogData(string name, string endpoint)
+    public async Task FutureBindingsRemainOpaqueCatalogData(string name, string endpoint)
     {
         var engine = Create(CatalogModelSource());
         var created = await Send(engine, RegistryAction.Replace, Entry,
             Description(name, endpoint, """{"revision":false,"registryroot":[],"reference":{"opaque":true}}"""));
         var advertisement = created.Metadata!.RootElement.GetProperty("federationprofiles")[0];
-        await Assert.That(advertisement.GetProperty("name").GetString()).IsEqualTo(name);
+        await Assert.That(advertisement.GetProperty("binding").GetString()).IsEqualTo(name);
         await Assert.That(advertisement.GetProperty("endpoint").GetString()).IsEqualTo(endpoint);
         await Assert.That(advertisement.GetProperty("parameters").GetRawText())
             .IsEqualTo("""{"revision":false,"registryroot":[],"reference":{"opaque":true}}""");
@@ -134,7 +158,7 @@ public class CatalogBindingPublicationTests
 
     private static string Description(string name, string endpoint, string? parameters)
     {
-        var advertisement = new JsonObject { ["name"] = name, ["endpoint"] = endpoint, ["priority"] = 9 };
+        var advertisement = new JsonObject { ["binding"] = name, ["endpoint"] = endpoint, ["priority"] = 9 };
         if (parameters is not null)
         {
             advertisement["parameters"] = JsonNode.Parse(parameters);
@@ -142,7 +166,7 @@ public class CatalogBindingPublicationTests
         return new JsonObject
         {
             ["federationprofiles"] = new JsonArray(advertisement,
-                new JsonObject { ["name"] = "http", ["endpoint"] = "https://preferred.example/root" })
+                new JsonObject { ["binding"] = "http", ["endpoint"] = "https://preferred.example/root" })
         }.ToJsonString();
     }
 }

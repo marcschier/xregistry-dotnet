@@ -11,6 +11,27 @@ namespace XRegistry.Federation.Tests;
 public class CatalogDeclarationValidationTests
 {
     [Test]
+    public async Task BindingDiscriminatorRetainsExactAdvertisementAndExtensionSpelling()
+    {
+        const string advertisement = """{"binding":"FutureBinding","endpoint":"urn:example:registry","parameters":{"future":true}}""";
+        var description = Parse($$"""{"federationprofiles":[{{advertisement}}]}""");
+        var selected = description.Select(new(["FutureBinding"]));
+        await Assert.That(selected.Name).IsEqualTo("FutureBinding");
+        await Assert.That(description.Data.GetProperty("federationprofiles")[0].GetRawText()).IsEqualTo(advertisement);
+        await Check.Error(() => description.Select(new(["futurebinding"])), FederationErrorCode.UnsupportedBinding);
+    }
+
+    [Test]
+    [Arguments("""{"name":"http","endpoint":"https://registry.example/root"}""")]
+    [Arguments("""{"binding":"http","name":"http","endpoint":"https://registry.example/root"}""")]
+    [Arguments("""{"endpoint":"https://registry.example/root"}""")]
+    public async Task LegacyNameIsNotAnAliasForTheRequiredBindingDiscriminator(string advertisement)
+    {
+        await Check.Error(() => Parse($$"""{"federationprofiles":[{{advertisement}}]}"""),
+            FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
     [Arguments("http", "https://registry.example/root", """{"future":true}""")]
     [Arguments("git", "https://git.example/repo", """{"revision":"refs/heads/main","future":true}""")]
     [Arguments("oci", "oci://host/team/repo", """{"reference":"stable","future":true}""")]
@@ -29,6 +50,34 @@ public class CatalogDeclarationValidationTests
     }
 
     [Test]
+    [Arguments("mqtts://broker.example", "{}", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"future":true}""", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/+"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/#"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtt://broker.example", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example/", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example:0", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/\u0000"}""", FederationErrorCode.InvalidPackage)]
+    public async Task SelectedMqttAdvertisementRejectsInvalidDeclarationsWithoutFallingBack(
+        string endpoint, string parameters, FederationErrorCode error)
+    {
+        var description = Description("mqtt", endpoint, parameters);
+        await Check.Error(() => description.Select(new(["mqtt", "http"])), error);
+        await Assert.That(description.Select(new(["http"])).OriginalIndex).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("mqtts://broker.example")]
+    [Arguments("mqtts://[2001:db8::1]:8883")]
+    [Arguments("mqtts://broker.example:65535")]
+    public async Task SelectedMqttAdvertisementRetainsTheExactTopic(string endpoint)
+    {
+        var selected = Description("mqtt", endpoint, """{"requesttopic":"Factory/%2F/\u00E9"}""").Select(new(["mqtt"]));
+        await Assert.That(selected.Parameters.GetProperty("requesttopic").GetString()).IsEqualTo("Factory/%2F/\u00E9");
+        await Assert.That(selected.Endpoint).IsEqualTo(endpoint);
+    }
+
+    [Test]
     [Arguments("oci://host/team/../repo")]
     [Arguments("oci://host/team/%72epo")]
     [Arguments("urn:x")]
@@ -43,8 +92,11 @@ public class CatalogDeclarationValidationTests
 
     [Test]
     [Arguments("""{"registrytypes":["schema"]}""")]
-    [Arguments("""{"federationprofiles":[{"name":"future","endpoint":"/relative"}]}""")]
-    [Arguments("""{"federationprofiles":[{"name":"future","endpoint":"https://user@registry.example/root"}]}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"/relative"}]}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"https://user@registry.example/root"}]}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"https://@registry.example/root"}]}""")]
+    [Arguments("""{"xregurl":"https://@registry.example/root"}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"mqtt","endpoint":"mqtts://broker.example:65536","parameters":{"requesttopic":"factory/read"}}]}""")]
     public async Task MalformedCommonDataFailsBeforeSelectionPolicy(string json)
     {
         var policyCalls = 0;
@@ -87,8 +139,8 @@ public class CatalogDeclarationValidationTests
         Parse(new JsonObject
         {
             ["federationprofiles"] = new JsonArray(
-                new JsonObject { ["name"] = name, ["endpoint"] = endpoint, ["parameters"] = JsonNode.Parse(parameters) },
-                new JsonObject { ["name"] = "http", ["endpoint"] = "https://fallback.example/root", ["priority"] = 9 })
+                new JsonObject { ["binding"] = name, ["endpoint"] = endpoint, ["parameters"] = JsonNode.Parse(parameters) },
+                new JsonObject { ["binding"] = "http", ["endpoint"] = "https://fallback.example/root", ["priority"] = 9 })
         }.ToJsonString());
 
     private static CatalogDescription Parse(string json) => CatalogDescription.Parse(Encoding.UTF8.GetBytes(json));

@@ -10,7 +10,8 @@ public static partial class MessageDefinitionMaterializer
 {
     private sealed partial class Operation
     {
-        private RegistryJson InferEnvelope(RegistryJson metadata, List<RegistryValidationObligation> obligations)
+        private RegistryJson InferEnvelope(RegistryJson metadata, List<RegistryValidationObligation> obligations,
+            MessageDefinition definition)
         {
             var root = metadata.RootElement;
             if (!root.TryGetProperty("envelope", out var selector) || selector.ValueKind != JsonValueKind.String ||
@@ -20,7 +21,7 @@ public static partial class MessageDefinitionMaterializer
             }
             var result = JsonNode.Parse(root.GetRawText())!.AsObject();
             var envelope = result["envelopemetadata"]!.AsObject();
-            var envelopeSource = PropertySources["/envelope"];
+            var envelopeSource = PropertySource("/envelope", definition);
             foreach (var name in new[] { "specversion", "id", "type", "source", "time" })
             {
                 Work();
@@ -34,7 +35,7 @@ public static partial class MessageDefinitionMaterializer
             {
                 if (root.TryGetProperty("dataschemauri", out var schemaUri) && schemaUri.ValueKind == JsonValueKind.String)
                 {
-                    SetInferred(envelope, "dataschema", schemaUri.GetString()!, PropertySources["/dataschemauri"]);
+                    SetInferred(envelope, "dataschema", schemaUri.GetString()!, PropertySource("/dataschemauri", definition));
                 }
                 else if (root.TryGetProperty("dataschema", out var schema) && schema.ValueKind != JsonValueKind.Null)
                 {
@@ -60,7 +61,7 @@ public static partial class MessageDefinitionMaterializer
                 }
                 else
                 {
-                    SetInferred(envelope, "datacontenttype", inferred, PropertySources["/dataschemaformat"]);
+                    SetInferred(envelope, "datacontenttype", inferred, PropertySource("/dataschemaformat", definition));
                 }
             }
             var inferredMetadata = RegistryJson.Create(writer => result.WriteTo(writer), options.JsonLimits);
@@ -70,6 +71,9 @@ public static partial class MessageDefinitionMaterializer
 
         private static bool HasValue(JsonObject envelope, string name) =>
             envelope[name] is JsonObject declaration && declaration.ContainsKey("value");
+
+        private MessageDefinition PropertySource(string path, MessageDefinition definition) =>
+            PropertySources.TryGetValue(path, out var source) ? source : definition;
 
         private void SetInferred(JsonObject envelope, string name, string value, MessageDefinition source)
         {

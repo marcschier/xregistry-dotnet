@@ -1,7 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace XRegistry.Queries;
@@ -243,31 +243,33 @@ public static partial class RegistryQuery
             var bytes = entity.Document ??
                 throw Diagnostics.Error("query_source_incomplete", "", "Document facts require exact bytes or an explicit modeled Document URL.");
             budget.Spend();
+            var contentType = QueryJson.Text(output, "contenttype");
             var format = binary ? RegistryDocumentFormat.Binary :
-                definition.ResolveDocumentFormat(QueryJson.Text(output, "contenttype") ?? "application/octet-stream");
+                definition.ResolveInlineDocumentFormat(contentType);
             if (bytes.Length != 0 && format == RegistryDocumentFormat.Json)
             {
                 try
                 {
                     var json = RegistryJson.Parse(bytes.Span, budget.Limits.Json with { MaxBytes = budget.Limits.MaxDocumentBytes });
-                    output[definition.Singular] = JsonNode.Parse(json.RootElement.GetRawText(), documentOptions: new() { MaxDepth = 256 });
-                    return;
+                    if (json.RootElement.ValueKind != JsonValueKind.Null || bytes.Span.SequenceEqual("null"u8))
+                    {
+                        output[definition.Singular] = JsonNode.Parse(json.RootElement.GetRawText(), documentOptions: new() { MaxDepth = 256 });
+                        return;
+                    }
                 }
-                catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_json" or "invalid_utf8" or "duplicate_member")
+                catch (RegistryException exception) when (exception.Diagnostic.Code is
+                    "invalid_json" or "invalid_utf8" or "invalid_unicode" or "duplicate_member")
                 {
                     // Core inline rules require exact binary fallback, not a lossy or guessed JSON value.
                 }
             }
             else if (bytes.Length != 0 && format == RegistryDocumentFormat.String)
             {
-                try
+                if (RegistryDocumentTextEncoding.TryResolve(contentType, out var encoding, out _) &&
+                    encoding.TryDecode(bytes.Span, out var text))
                 {
-                    output[definition.Singular] = new UTF8Encoding(false, true).GetString(bytes.Span);
+                    output[definition.Singular] = text;
                     return;
-                }
-                catch (DecoderFallbackException)
-                {
-                    // Invalid UTF-8 remains exact bytes.
                 }
             }
 

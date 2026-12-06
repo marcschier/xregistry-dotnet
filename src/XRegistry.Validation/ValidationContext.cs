@@ -15,8 +15,18 @@ internal sealed class ValidationContext(DocumentValidationOptions options, Cance
 
     internal DocumentValidationOptions Options { get; } = options;
     internal CancellationToken CancellationToken { get; } = cancellationToken;
+    internal bool HasContextDependentReferences { get; private set; }
+
+    internal void MarkContextDependentReference() => HasContextDependentReferences = true;
 
     internal void Bytes(int count, string path)
+    {
+        CheckBytes(count, path);
+        _bytes += count;
+        Work(count, path);
+    }
+
+    internal void CheckBytes(int count, string path)
     {
         CancellationToken.ThrowIfCancellationRequested();
         if (count > Options.MaxDocumentBytes)
@@ -24,13 +34,10 @@ internal sealed class ValidationContext(DocumentValidationOptions options, Cance
             Fail(DocumentValidationStatus.Indeterminate, path, "limit.bytes", "The per-document byte limit was exceeded.");
         }
 
-        _bytes += count;
-        if (_bytes > Options.MaxTotalBytes)
+        if (count > Options.MaxTotalBytes - _bytes)
         {
             Fail(DocumentValidationStatus.Indeterminate, path, "limit.total_bytes", "The total document byte limit was exceeded.");
         }
-
-        Work(count, path);
     }
 
     internal void Work(long count = 1, string path = "$")
@@ -58,35 +65,54 @@ internal sealed class ValidationContext(DocumentValidationOptions options, Cance
         }
     }
 
-    internal async ValueTask<ReadOnlyMemory<byte>> ResolveAsync(string reference, string path)
-    {
-        Work(1, path);
-        if (++_references > Options.MaxReferences)
-        {
-            Fail(DocumentValidationStatus.Indeterminate, path, "limit.references", "The external reference limit was exceeded.");
-        }
+    internal ValueTask<ReadOnlyMemory<byte>> ResolveAsync(string reference, string path) =>
+        ResolveAsync(reference, path, Options.ResolveReference);
 
-        var resolver = Options.ResolveReference;
+    internal async ValueTask<ReadOnlyMemory<byte>> ResolveAsync(string reference, string path, DocumentReferenceResolver? resolver)
+    {
+        ReserveReference(path);
         ReadOnlyMemory<byte>? bytes = resolver is null
             ? null
-            : await resolver(reference, CancellationToken).ConfigureAwait(false);
+            : await resolver(reference, CancellationToken).AsTask().WaitAsync(CancellationToken).ConfigureAwait(false);
         CancellationToken.ThrowIfCancellationRequested();
         if (bytes is null)
         {
-            Fail(DocumentValidationStatus.Indeterminate, path, "reference.unresolved", $"No explicitly supplied schema resolves '{reference}'.");
+            Fail(DocumentValidationStatus.Indeterminate, path, "reference.unresolved",
+                "No explicitly supplied schema resolves the reference.");
         }
 
         return bytes.Value;
     }
 
+    internal void ReserveReference(string path)
+    {
+        MarkContextDependentReference();
+        Work(1, path);
+        if (++_references > Options.MaxReferences)
+        {
+            Fail(DocumentValidationStatus.Indeterminate, path, "limit.references", "The external reference limit was exceeded.");
+        }
+    }
+
     internal JsonDocument ReadJson(ReadOnlyMemory<byte> bytes, string path = "$")
     {
         Bytes(bytes.Length, path);
+        return ParseJson(bytes, path);
+    }
+
+    internal JsonDocument ReadTransformedJson(ReadOnlyMemory<byte> bytes, string path = "$", int? maxBytes = null)
+    {
+        Work(bytes.Length, path);
+        return ParseJson(bytes, path, maxBytes);
+    }
+
+    private JsonDocument ParseJson(ReadOnlyMemory<byte> bytes, string path, int? maxBytes = null)
+    {
         try
         {
             var document = RegistryJson.ParseDocument(bytes.Span, new RegistryJsonLimits
             {
-                MaxBytes = Options.MaxDocumentBytes,
+                MaxBytes = maxBytes ?? Options.MaxDocumentBytes,
                 MaxDepth = Options.MaxDepth,
                 MaxNodes = Options.MaxNodes
             });

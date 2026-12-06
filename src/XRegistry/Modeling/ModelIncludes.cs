@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -9,35 +10,63 @@ namespace XRegistry;
 
 internal sealed class ModelIncludes
 {
+    private static readonly SearchValues<char> s_invalidNativePathCharacters = SearchValues.Create(":?\"<>|*");
     private readonly RegistryJson _source;
     private readonly RegistryModelCompilationOptions _options;
-    private readonly Uri _sourceUri;
-    private readonly Dictionary<Uri, RegistryJson> _documents = [];
-    private readonly HashSet<string> _active = new(StringComparer.Ordinal);
+    private readonly CancellationToken _cancellationToken;
+    private readonly Uri? _sourceUri;
+    private readonly Dictionary<DocumentKey, RegistryJson> _documents = [];
+    private readonly HashSet<(DocumentKey Document, string Fragment)> _active = [];
     private int _nodes;
     private bool _changed;
 
-    internal ModelIncludes(RegistryJson source, RegistryModelCompilationOptions options)
+    internal ModelIncludes(RegistryJson source, RegistryModelCompilationOptions options, CancellationToken cancellationToken)
     {
         _source = source;
         _options = options;
-        _sourceUri = options.SourceUri ?? new Uri("https://xregistry.invalid/__modelsource");
-        _documents[_sourceUri] = source;
+        _cancellationToken = cancellationToken;
+        _sourceUri = options.SourceUri;
+        if (_sourceUri is not null)
+        {
+            _documents[DocumentIdentity(_sourceUri)] = source;
+        }
     }
 
     internal RegistryJson Expand()
     {
-        _active.Add(_sourceUri.AbsoluteUri + "#");
+        _active.Add((DocumentIdentity(_sourceUri), ""));
         var result = ExpandValue(_source.RootElement, _sourceUri, "", 0);
         return _changed ? result.ToJson(_options.JsonLimits) : _source;
     }
 
-    private JsonTree ExpandValue(JsonElement node, Uri origin, string path, int depth)
+    internal readonly record struct DocumentKey(Uri? Document, string? UserInfo, string? ScopedHost, string? AuthoredNumericUri);
+
+    // Uri equality can ignore user information and IPv6 zones or normalize a numeric registered name.
+    internal static DocumentKey DocumentIdentity(Uri? uri) =>
+        new(uri, uri?.GetComponents(UriComponents.UserInfo | UriComponents.KeepDelimiter, UriFormat.UriEscaped),
+            uri is { HostNameType: UriHostNameType.IPv6 } ? uri.IdnHost : null,
+            uri is not null && DocumentUriReference.ReinterpretsIpv4Host(uri.OriginalString, uri)
+                ? DocumentUriReference.SerializeDocumentPreservingAuthoredHost(uri) : null);
+
+    internal static bool ReinterpretsIncludeAuthority(string document, Uri? origin, Uri resolved)
     {
+        if (resolved.HostNameType != UriHostNameType.IPv4) { return false; }
+        var overridesAuthority = document.StartsWith("//", StringComparison.Ordinal) ||
+            UriSyntax.IsReference(document, out var absolute) && absolute;
+        return overridesAuthority || origin is null
+            ? DocumentUriReference.ReinterpretsIpv4Host(document, resolved)
+            : DocumentUriReference.ReinterpretsIpv4Host(origin.OriginalString, origin);
+    }
+
+    private JsonTree ExpandValue(JsonElement node, Uri? origin, string path, int depth)
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
         if (++_nodes > _options.MaxExpandedNodes)
         {
             throw Diagnostics.Error("model_expansion_limit", path, "The model exceeds its expansion work budget.");
         }
+        _options.ChargeWork?.Invoke(1);
+        _cancellationToken.ThrowIfCancellationRequested();
 
         if (depth > _options.JsonLimits.MaxDepth)
         {
@@ -81,6 +110,7 @@ internal sealed class ModelIncludes
             }
 
             var references = single ? [include] : includes.EnumerateArray().ToArray();
+            var targets = new (Uri? Uri, string Fragment, string Path)[references.Length];
             for (var index = 0; index < references.Length; index++)
             {
                 var at = single ? path + "/$include" :
@@ -90,7 +120,12 @@ internal sealed class ModelIncludes
                     throw Diagnostics.Error("model_error", at, "An include reference must be a string.");
                 }
 
-                var expanded = ExpandReference(references[index].GetString()!, origin, at, path, depth);
+                var (uri, fragment) = ReadReference(references[index].GetString()!, origin, at);
+                targets[index] = (uri, fragment, at);
+            }
+            foreach (var target in targets)
+            {
+                var expanded = ExpandReference(target.Uri, target.Fragment, target.Path, path, depth);
                 foreach (var property in expanded.Members!)
                 {
                     members.TryAdd(property.Key, property.Value);
@@ -101,36 +136,63 @@ internal sealed class ModelIncludes
         return new JsonTree(members);
     }
 
-    private JsonTree ExpandReference(string reference, Uri origin, string diagnosticPath, string destinationPath, int depth)
+    private (Uri? Uri, string Fragment) ReadReference(string reference, Uri? origin, string diagnosticPath)
     {
+        _cancellationToken.ThrowIfCancellationRequested();
+        _options.ChargeWork?.Invoke(1L + 3L * reference.Length);
+        _cancellationToken.ThrowIfCancellationRequested();
         var hash = reference.IndexOf('#');
         var documentPart = hash < 0 ? reference : reference[..hash];
-        var fragment = hash < 0 ? "" : DecodeFragment(reference[(hash + 1)..], diagnosticPath);
-        if (fragment.Length > 0 && fragment[0] != '/')
-        {
-            throw Diagnostics.Error("invalid_json_pointer", diagnosticPath, "An include fragment must be an RFC6901 pointer, beginning with '/'.");
-        }
+        var fragment = hash < 0 ? "" : DecodePointer(reference[(hash + 1)..], diagnosticPath);
 
         var uri = origin;
-        if (documentPart.Length > 0)
+        if (documentPart.Length > 0 && origin?.IsFile == true && !UriSyntax.IsReference(documentPart, out _))
         {
-            if (!Uri.TryCreate(documentPart, UriKind.Absolute, out var absolute))
+            uri = ReadNativeFile(documentPart, origin);
+            if (uri is null || hash >= 0 && !UriSyntax.IsReference(reference[hash..], out _))
             {
-                if (_options.SourceUri is null && origin == _sourceUri)
+                throw Diagnostics.Error("model_error", diagnosticPath, "The include is not a supported native file path with an optional URI fragment.");
+            }
+        }
+        else if (documentPart.Length > 0)
+        {
+            // Resolve rooted references against their document before platform file-path heuristics apply.
+            if ((documentPart[0] == '/' && origin is not null) ||
+                !Uri.TryCreate(documentPart, UriKind.Absolute, out var absolute))
+            {
+                if (origin is null)
                 {
                     throw Diagnostics.Error("model_base_uri_required", diagnosticPath, "Relative document includes require an explicit source URI.");
                 }
 
-                if (!Uri.TryCreate(origin, documentPart, out absolute))
+                if (!DocumentUriReference.TryResolve(origin, documentPart, out absolute) || absolute is null)
                 {
                     throw Diagnostics.Error("model_error", diagnosticPath, "The include document reference cannot be resolved.");
                 }
             }
 
+            if (ReinterpretsIncludeAuthority(documentPart, origin, absolute))
+            {
+                throw Diagnostics.Error("model_resolution_failed", diagnosticPath,
+                    "The include document URI cannot be represented without changing its host.");
+            }
+            if ((!absolute.IsFile || origin is { IsFile: false }) &&
+                !Uri.IsWellFormedUriString(documentPart.StartsWith("//", StringComparison.Ordinal)
+                    ? absolute.Scheme + ":" + documentPart : documentPart, UriKind.RelativeOrAbsolute))
+            {
+                throw Diagnostics.Error("model_error", diagnosticPath, "An include URL must be a well-formed URI reference.");
+            }
             uri = absolute;
         }
 
-        var key = uri.AbsoluteUri + "#" + fragment;
+        return (uri, fragment);
+    }
+
+    private JsonTree ExpandReference(Uri? uri, string fragment, string diagnosticPath, string destinationPath, int depth)
+    {
+        _cancellationToken.ThrowIfCancellationRequested();
+        var documentIdentity = DocumentIdentity(uri);
+        var key = (documentIdentity, fragment);
         if (_active.Contains(key))
         {
             throw Diagnostics.Error("model_include_cycle", diagnosticPath, "The model contains a circular include chain.");
@@ -141,21 +203,30 @@ internal sealed class ModelIncludes
             throw Diagnostics.Error("model_expansion_limit", diagnosticPath, "The include chain exceeds its depth budget.");
         }
 
-        if (!_documents.TryGetValue(uri, out var document))
+        RegistryJson document;
+        if (uri is null)
+        {
+            document = _source;
+        }
+        else if (_documents.TryGetValue(documentIdentity, out var cached))
+        {
+            document = cached;
+        }
+        else
         {
             if (_options.Resolver is null)
             {
                 throw Diagnostics.Error("model_resolution_required", diagnosticPath, "An explicit resolver is required for this model document.");
             }
 
-            if (_documents.Count - 1 >= _options.MaxIncludeDocuments)
+            if (_documents.Count - (_sourceUri is null ? 0 : 1) >= _options.MaxIncludeDocuments)
             {
                 throw Diagnostics.Error("model_expansion_limit", diagnosticPath, "The model exceeds its external document budget.");
             }
 
             document = _options.Resolver.Resolve(uri) ??
                 throw Diagnostics.Error("model_resolution_failed", diagnosticPath, "The model resolver returned no document.");
-            _documents[uri] = document;
+            _documents[documentIdentity] = document;
         }
 
         var selected = Select(document.RootElement, fragment, diagnosticPath);
@@ -175,6 +246,53 @@ internal sealed class ModelIncludes
         }
     }
 
+    internal static Uri? ReadNativeFile(string document, Uri origin)
+    {
+        var path = document.AsSpan();
+        var driveQualified = IsDriveQualified(path);
+        if (path.IsEmpty || (driveQualified ? path[2..] : path).ContainsAny(s_invalidNativePathCharacters) ||
+            document.Any(char.IsControl))
+        {
+            return null;
+        }
+        if (driveQualified)
+        {
+            return Uri.TryCreate(document, UriKind.Absolute, out var absolute) && absolute.IsFile ? absolute : null;
+        }
+        var originPath = origin.AbsolutePath.AsSpan();
+        var windowsOrigin = origin.IsUnc || IsDriveQualified(originPath.TrimStart('/'));
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return windowsOrigin ? ReadUncFile(document) : null;
+        }
+        if (path[0] == '\\' || path.StartsWith("//", StringComparison.Ordinal) ||
+            (windowsOrigin ? path[0] == '/' : path.Contains('\\')) || !path.ContainsAny(' ', '\\'))
+        {
+            return null;
+        }
+        return DocumentUriReference.TryResolve(origin, document, out var relative) && relative.IsFile &&
+            string.Equals(relative.IdnHost, origin.IdnHost, StringComparison.OrdinalIgnoreCase) ? relative : null;
+
+        static bool IsDriveQualified(ReadOnlySpan<char> value) =>
+            value.Length >= 3 && char.IsAsciiLetter(value[0]) && value[1] == ':' && value[2] is '\\' or '/';
+
+        static Uri? ReadUncFile(string value)
+        {
+            var tail = value.AsSpan(2);
+            var separator = tail.IndexOfAny('\\', '/');
+            if (separator <= 0 || tail[..separator].SequenceEqual(".") || tail[..separator].SequenceEqual("..")) { return null; }
+            var remainder = tail[(separator + 1)..];
+            var shareEnd = remainder.IndexOfAny('\\', '/');
+            var share = shareEnd < 0 ? remainder : remainder[..shareEnd];
+            if (share.IsEmpty || share.SequenceEqual(".") || share.SequenceEqual("..")) { return null; }
+
+            var authority = "//" + tail[..separator].ToString();
+            return UriSyntax.IsReference(authority, out _, out var hasUserInfo) && !hasUserInfo &&
+                Uri.TryCreate(value, UriKind.Absolute, out var file) && file.IsUnc &&
+                !DocumentUriReference.ReinterpretsIpv4Host(authority, file) ? file : null;
+        }
+    }
+
     internal static JsonElement Select(JsonElement node, string fragment, string path)
     {
         if (fragment.Length == 0)
@@ -189,12 +307,7 @@ internal sealed class ModelIncludes
             {
                 if (raw[i] == '~')
                 {
-                    if (++i >= raw.Length || raw[i] is not ('0' or '1'))
-                    {
-                        throw Diagnostics.Error("invalid_json_pointer", path, "An include pointer contains an invalid tilde escape.");
-                    }
-
-                    builder.Append(raw[i] == '0' ? '~' : '/');
+                    builder.Append(raw[++i] == '0' ? '~' : '/');
                 }
                 else
                 {
@@ -223,7 +336,24 @@ internal sealed class ModelIncludes
         return node;
     }
 
-    internal static string DecodeFragment(string text, string path)
+    internal static string DecodePointer(string text, string path)
+    {
+        var pointer = DecodeFragment(text, path);
+        if (pointer.Length != 0 && pointer[0] != '/')
+        {
+            throw Diagnostics.Error("invalid_json_pointer", path, "An include fragment must be an RFC6901 pointer, beginning with '/'.");
+        }
+        for (var index = 0; index < pointer.Length; index++)
+        {
+            if (pointer[index] == '~' && (++index >= pointer.Length || pointer[index] is not ('0' or '1')))
+            {
+                throw Diagnostics.Error("invalid_json_pointer", path, "An include pointer contains an invalid tilde escape.");
+            }
+        }
+        return pointer;
+    }
+
+    private static string DecodeFragment(string text, string path)
     {
         var input = Encoding.UTF8.GetBytes(text);
         var bytes = new byte[input.Length];

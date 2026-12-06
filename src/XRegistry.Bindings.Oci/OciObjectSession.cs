@@ -114,11 +114,13 @@ internal sealed class OciObjectSession(IOciObjectReader reader, FederationReadBu
                 : await reader.OpenBlobAsync(reference, cancellationToken).ConfigureAwait(false);
             if (response is null)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 throw new FederationException(root ? FederationErrorCode.NotFound : FederationErrorCode.InvalidPackage,
                     root ? "The selected OCI root is absent." : "A required OCI descendant is absent.");
             }
             await using (response.ConfigureAwait(false))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (response.ContentLength is { } length)
                 {
                     Budget.CheckObjectBytes(length);
@@ -185,6 +187,7 @@ internal sealed class OciObjectSession(IOciObjectReader reader, FederationReadBu
             var bound = Math.Min(Math.Min(limit, budget.Limits.MaxObjectBytes), expectedSize ?? long.MaxValue);
             var count = (int)Math.Min(8192L, bound - output.WrittenCount + 1);
             var read = await stream.ReadAsync(output.GetMemory(count)[..count], cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             if (read == 0) { break; }
             budget.ChargeBytes(read);
             budget.CheckObjectBytes((long)output.WrittenCount + read);

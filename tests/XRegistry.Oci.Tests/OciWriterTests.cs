@@ -36,6 +36,24 @@ public class OciWriterTests
     }
 
     [Test]
+    [Arguments("https://[v1.a:~]/documents/api.json")]
+    [Arguments("https://documents.example:65536/api.json")]
+    public async Task WriterPreservesExternalDocumentUrlsWithoutRuntimeUriRepresentation(string uri)
+    {
+        var tree = MemoryLayout.Load();
+        const string version = OciDocumentTests.Sample + "/versions/v2";
+        GraphFixture.LinkedExternalDocumentUrl(tree, version, uri);
+        var capture = GraphFixture.Capture(tree, "linked");
+        var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
+        await using var snapshot = await OciSnapshot.OpenAsync(package.CreateReader(), package.RootDigest);
+        var result = await ((IFederationReadSource)snapshot).ReadAsync(new(FederationOperation.Document, version));
+
+        await Assert.That(result.Document).IsNull();
+        await Assert.That(result.ExternalDocument.GetProperty("uri").GetString()).IsEqualTo(uri);
+        await Assert.That(package.Validation.Documents).IsEqualTo(3);
+    }
+
+    [Test]
     public async Task EquivalentInputsProduceIdenticalRootsAndInputOwnershipPreventsTornCaptures()
     {
         var capture = GraphFixture.Capture(MemoryLayout.Load());

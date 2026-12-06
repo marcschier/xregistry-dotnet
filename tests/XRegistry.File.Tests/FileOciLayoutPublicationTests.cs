@@ -405,11 +405,15 @@ public class FileOciLayoutPublicationTests
             await Assert.That(result.Context.Revision).IsEqualTo(package.RootDigest);
             await Assert.That(result.Context.Source).IsEqualTo(FileIntegrationFixture.Uri(root.FullName).AbsoluteUri);
             await Assert.That(result.Context.RequestedRevision).IsEqualTo("release");
+            await Assert.That(result.Context.FileOrigin!.Layout).IsEqualTo("oci-layout");
+            await Assert.That(result.Context.FileOrigin.RootSha256).IsEqualTo(package.RootDigest["sha256:".Length..]);
+            await Assert.That(result.Context.FileOrigin.HasImmutableFileSystemSnapshot).IsFalse();
             await Assert.That(stages.IndexOf(FileOciLayoutPublicationStage.ObjectsDurable) <
                 stages.IndexOf(FileOciLayoutPublicationStage.ReferenceReplaced)).IsTrue();
             await Assert.That(stages[^1]).IsEqualTo(FileOciLayoutPublicationStage.ReferenceDurable);
             using var tree = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
             await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "release");
+            await Assert.That(snapshot.Context).IsEqualTo(result.Context);
             var closure = await snapshot.ValidateAsync();
             await Assert.That(closure.Objects).IsEqualTo(package.Validation.Objects);
             await Assert.That(closure.Documents).IsEqualTo(4);

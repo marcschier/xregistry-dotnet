@@ -10,12 +10,19 @@ public sealed record HttpFederationObservation
     public required Uri RequestUri { get; init; }
     /// <summary>Gets the original HTTP status.</summary>
     public required int StatusCode { get; init; }
+    /// <summary>Gets the opaque transaction ID from the response header, if valid. This is untrusted response data.</summary>
+    public string? TransactionId { get; init; }
+    /// <summary>Gets whether the response supplied a malformed or repeated transaction ID header.</summary>
+    public bool HasInvalidTransactionId { get; init; }
     /// <summary>Gets the observation time, not an entity timestamp.</summary>
     public required DateTimeOffset RetrievedAt { get; init; }
     /// <summary>Gets the unchanged opaque ETag, including its weak marker if present.</summary>
     public string? ETag { get; init; }
     /// <summary>Gets the HTTP last-modification date when present.</summary>
     public DateTimeOffset? LastModified { get; init; }
+    /// <summary>Gets the response's HTTP expiry, if supplied. An invalid date is treated as already expired.
+    /// This does not establish a capture lifetime or immutable Registry revision.</summary>
+    public DateTimeOffset? ExpiresAt { get; init; }
     /// <summary>Gets the cache policy; this reader does not enable shared caching.</summary>
     public string? CacheControl { get; init; }
     /// <summary>Gets fields that distinguish cached representations.</summary>

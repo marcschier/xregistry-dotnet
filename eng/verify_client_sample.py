@@ -13,6 +13,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from run_native_suites import digest, native_host, verify_managed_proof, verify_process
+from specification.native_receipt import RIDS, require_native_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests" / "Conformance" / "Sources" / "workingdrafts" / "federation" / "samples" / "oci"
@@ -93,23 +95,31 @@ def main() -> int:
     parser.add_argument("--client", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--managed-control", type=Path)
+    parser.add_argument("--rid", choices=sorted(RIDS), help="Expected native host RID; defaults to this host.")
     args = parser.parse_args()
+    host = native_host()
+    rid = args.rid or host
+    if rid != host:
+        parser.error("The requested RID does not match the native host.")
     client = args.client.resolve(strict=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text('{"status":"running","passed":0}\n', encoding="utf-8")
+    client_sha256 = digest(client)
+    control_path = args.managed_control.resolve(strict=True) if args.managed_control is not None else None
+    control_sha256 = digest(control_path) if control_path is not None else None
     checks = []
-    runtime = json.loads(run(client, "runtime-info"))
-    if runtime.get("nativeAot") is not True or type(runtime.get("jitCompiledMethods")) is not int or runtime["jitCompiledMethods"] != 0:
-        raise RuntimeError("The client sample must actually execute as Native AOT.")
+    runtime = require_native_proof(json.loads(run(client, "runtime-info")))
+    verify_process(runtime, rid, "net10.0")
     checks.append("actual-native-runtime")
-    if args.managed_control is not None:
+    control_runtime = None
+    if control_path is not None:
         control = subprocess.run(
-            ["dotnet", str(args.managed_control.resolve(strict=True)), "runtime-info"],
+            ["dotnet", str(control_path), "runtime-info"],
             capture_output=True, timeout=60, check=True,
         )
         control_runtime = json.loads(control.stdout)
-        if control_runtime.get("nativeAot") is not False or control_runtime.get("jitCompiledMethods", 0) <= 0:
-            raise RuntimeError("The managed negative control masqueraded as Native AOT.")
+        verify_managed_proof(control_runtime)
+        verify_process(control_runtime, rid, "net10.0")
         checks.append("jit-negative-control")
     model = json.loads(run(client, "model", "cloudevents"))
     if set(model["groups"]) != {"endpoints", "messagegroups", "schemagroups"}:
@@ -161,11 +171,13 @@ def main() -> int:
         run(client, "verify-oci-capture", str(capture), expected_exit=1)
         checks.append("capture-document-containment")
 
-    with client.open("rb") as binary:
-        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    if digest(client) != client_sha256 or (control_path is not None and digest(control_path) != control_sha256):
+        raise RuntimeError("The native client or its managed control changed during verification.")
     args.report.write_text(json.dumps({
-        "schemaVersion": 1, "status": "passed", "clientSha256": digest,
-        "runtime": runtime, "passed": len(checks), "failed": 0, "checks": checks,
+        "schemaVersion": 1, "status": "passed", "clientSha256": client_sha256,
+        "managedControlSha256": control_sha256,
+        "rid": rid, "runtime": runtime, "managedControlRuntime": control_runtime,
+        "passed": len(checks), "failed": 0, "checks": checks,
         "scope": "Native sample local fixtures and producer preparation, not live remote publication.",
     }, indent=2) + "\n", encoding="utf-8")
     print(f"Verified {len(checks)} native client-sample checks.")

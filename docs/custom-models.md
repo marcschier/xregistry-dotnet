@@ -55,6 +55,51 @@ authentication, URI authorization, and returned JSON.
 Resource imports and includes are structural composition mechanisms; they do
 not authorize a network request or import existing Registry data.
 
+## Control default Version selection
+
+A Resource's `metaattributes` can restrict `defaultversionsticky` to
+`"enum": [false]` with `"default": false` to keep automatic newest-Version
+selection. Using `true` for both aspects makes new Resources sticky; publishing
+later Versions does not change their selected default. Client values outside
+the declared enum are rejected without changing stored Versions or Meta.
+
+The Server uses the compiled model default during Resource creation and Meta
+completion. A Resource with `"maxversions": 1` still rejects sticky `true`,
+because only one Version can remain.
+
+## Limit retained Versions
+
+The Server accepts `manual`, `createdat`, `modifiedat`, and `semver` without
+case sensitivity; uppercase or mixed-case names select the same algorithm.
+
+The default `versionmode` is `manual`. In that mode, newest selection considers
+only leaves and oldest selection considers only roots; a nonleaf does not become
+the default merely because it has a newer `createdat` timestamp. Timestamp ties
+use case-insensitive Version IDs: highest for newest, lowest for oldest.
+
+`singleversionroot` defaults to `false`. A Resource using `createdat`,
+`modifiedat`, or `semver` must set it explicitly to `true`; omission or `false`
+makes the model invalid. `manual` mode can omit it and retain multiple roots.
+
+When a batch creates manual Versions without `ancestorid`, the Server processes
+their IDs in case-insensitive ascending order. Each new Version points to the
+current newest leaf; the first Version points to itself if none exists. Newest
+selection is repeated after each creation, so a backdated Version does not
+necessarily become the next Version's ancestor. Explicit ancestors remain
+authoritative, and deleting an ancestor makes each direct child a self-root.
+
+For a `maxversions` above one, the Server prunes the oldest root according to
+the Resource's `versionmode`. If that Version is the current default, the
+Server recalculates eligible roots as if the default had been removed. That
+selection step does not change the default's stored metadata or its children's
+ancestry; only deleting the chosen Version triggers ancestry repair. The
+Server repeats selection and deletion until the retained count meets the limit.
+
+Changing `maxversions` to `1` is rejected with `setdefaultversionsticky_false`
+if any existing Resource of that type has a sticky default. The rejected model
+update leaves the model and all Resources unchanged. Clear those sticky defaults
+before retrying; the accepted update retains each Resource's newest Version.
+
 ## Run the FileServer with the model
 
 From the repository root:

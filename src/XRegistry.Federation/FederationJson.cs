@@ -1,17 +1,71 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics.CodeAnalysis;
+using System.Net.Http.Headers;
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using XRegistry.Http;
 
 namespace XRegistry.Federation;
 
 internal static class FederationJson
 {
+    internal static bool TryParseConcreteMediaType(string? value, [NotNullWhen(true)] out MediaTypeHeaderValue? parsed) =>
+        RegistryHeaderMetadata.TryParseConcreteMediaType(value, out parsed);
+
+    internal static bool SameDocumentMediaType(string expected, string? actual, FederationReadBudget budget)
+    {
+        if (actual is null) { return false; }
+        var exact = string.Equals(expected, actual, StringComparison.Ordinal);
+        budget.ChargeWork(expected.Length + (exact ? 0L : actual.Length));
+        if (!TryParseConcreteMediaType(expected, out var left)) { return false; }
+        if (exact) { return true; }
+        if (!TryParseConcreteMediaType(actual, out var right) ||
+            !string.Equals(left.MediaType, right.MediaType, StringComparison.OrdinalIgnoreCase) ||
+            left.Parameters.Count != right.Parameters.Count)
+        {
+            return false;
+        }
+        var parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var parameter in left.Parameters)
+        {
+            if (parameter.Value is not { } value || !parameters.TryAdd(parameter.Name, Unquote(value))) { return false; }
+        }
+        foreach (var parameter in right.Parameters)
+        {
+            if (parameter.Value is not { } value || !parameters.Remove(parameter.Name, out var expectedValue) ||
+                !string.Equals(expectedValue, Unquote(value), parameter.Name.Equals("charset", StringComparison.OrdinalIgnoreCase)
+                    ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    internal static string Unquote(string value)
+    {
+        if (value.Length < 2 || value[0] != '"') { return value; }
+        var content = value.AsSpan(1, value.Length - 2);
+        if (!content.Contains('\\')) { return content.ToString(); }
+        var decoded = new System.Text.StringBuilder(content.Length);
+        for (var index = 0; index < content.Length; index++)
+        {
+            if (content[index] == '\\') { index++; }
+            decoded.Append(content[index]);
+        }
+        return decoded.ToString();
+    }
+
     internal static FederationException Invalid(string message) =>
         new(FederationErrorCode.InvalidPackage, message);
 
     internal static JsonElement Parse(ReadOnlyMemory<byte> bytes, FederationReadBudget? budget = null,
+        CancellationToken cancellationToken = default) => ParseSpan(bytes.Span, budget, cancellationToken);
+
+    internal static JsonElement ParseSpan(ReadOnlySpan<byte> bytes, FederationReadBudget? budget = null,
         CancellationToken cancellationToken = default)
     {
         budget ??= new();
@@ -19,7 +73,7 @@ internal static class FederationJson
         budget.CheckObjectBytes(bytes.Length);
         try
         {
-            var json = RegistryJson.Parse(bytes.Span, new RegistryJsonLimits
+            var json = RegistryJson.Parse(bytes, new RegistryJsonLimits
             {
                 MaxBytes = budget.Limits.MaxObjectBytes,
                 MaxDepth = budget.Limits.MaxJsonDepth,
@@ -52,6 +106,43 @@ internal static class FederationJson
                 ? FederationErrorCode.LimitExceeded : FederationErrorCode.InvalidPackage,
             exception.Message, exception.Diagnostic.Code, exception);
 
+    internal static bool EqualBounded(JsonElement left, JsonElement right,
+        FederationReadBudget budget, CancellationToken cancellationToken, int? maxBytes = null) =>
+        JsonNode.DeepEquals(BoundedNode(left, budget, cancellationToken, maxBytes),
+            BoundedNode(right, budget, cancellationToken, maxBytes));
+
+    internal static JsonObject BoundedObject(JsonElement value, FederationReadBudget budget, CancellationToken cancellationToken) =>
+        BoundedNode(value, budget, cancellationToken) as JsonObject ?? throw Invalid("Expected a JSON object.");
+
+    private static JsonNode? BoundedNode(JsonElement value, FederationReadBudget budget,
+        CancellationToken cancellationToken, int? maxBytes = null)
+    {
+        CountWork(value, budget, cancellationToken);
+        try
+        {
+            RegistryJson.ValidateElement(value, new RegistryJsonLimits
+            {
+                MaxBytes = maxBytes ?? budget.Limits.MaxObjectBytes,
+                MaxDepth = budget.Limits.MaxJsonDepth,
+                MaxNodes = (int)Math.Min(int.MaxValue, budget.Limits.MaxWork)
+            });
+        }
+        catch (RegistryException exception)
+        {
+            throw FromCore(exception);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return Materialize(value.Clone());
+    }
+
+    internal static JsonNode? Materialize(JsonElement owned) => owned.ValueKind switch
+    {
+        JsonValueKind.Null => null,
+        JsonValueKind.Object => JsonObject.Create(owned),
+        JsonValueKind.Array => JsonArray.Create(owned),
+        _ => JsonValue.Create(owned)
+    };
+
     internal static void CountWork(JsonElement value, FederationReadBudget budget, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -69,6 +160,27 @@ internal static class FederationJson
             {
                 CountWork(item, budget, cancellationToken);
             }
+        }
+    }
+
+    internal static int CountPointerDepth(string pointer, CancellationToken cancellationToken)
+    {
+        var depth = 0;
+        foreach (var character in pointer)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (character == '/') { depth++; }
+        }
+        return depth;
+    }
+
+    internal static void ChargeDomainField(JsonElement metadata, string name, FederationReadBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (metadata.ValueKind == JsonValueKind.Object && metadata.TryGetProperty(name, out var value))
+        {
+            budget.ChargeWork(1L + value.GetRawText().Length);
         }
     }
 
@@ -122,13 +234,81 @@ internal static class FederationJson
 
     internal static void UriReference(string value)
     {
-        if (!Uri.IsWellFormedUriString(value, UriKind.RelativeOrAbsolute))
+        // Absolute parsing can interpret rooted URI-references as implicit file URIs.
+        if (value.StartsWith("//", StringComparison.Ordinal))
+        {
+            if (UriSyntax.IsReference(value, out _, out var hasNonEmptyUserInfo))
+            {
+                DenyDocumentCredentials(hasNonEmptyUserInfo);
+            }
+            else
+            {
+                _ = AbsoluteUri("https:" + value);
+            }
+            return;
+        }
+        if (value.StartsWith('/'))
+        {
+            if (!Uri.IsWellFormedUriString("https://wot.invalid" + value, UriKind.Absolute))
+            {
+                throw Invalid("Invalid URI reference.");
+            }
+            return;
+        }
+
+        var absolute = Uri.TryCreate(value, UriKind.Absolute, out _);
+        var candidate = absolute ? value : "https://wot.invalid/" + value;
+        if (!Uri.IsWellFormedUriString(candidate, UriKind.Absolute))
         {
             throw Invalid("Invalid URI reference.");
         }
-        if (Uri.TryCreate(value, UriKind.Absolute, out _))
+        if (absolute)
         {
             AbsoluteUri(value);
+        }
+    }
+
+    internal static bool DocumentUrlReference(string value, FederationReadBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + value.Length);
+        if (!UriSyntax.IsReference(value, out var absolute, out var hasNonEmptyUserInfo))
+        {
+            throw Invalid("Invalid URI reference.");
+        }
+        DenyDocumentCredentials(hasNonEmptyUserInfo);
+        cancellationToken.ThrowIfCancellationRequested();
+        return absolute;
+    }
+
+    internal static void DocumentAbsoluteReference(string value, FederationReadBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        budget.ChargeWork(1L + value.Length);
+        if (UriSyntax.IsReference(value, out var absolute, out var hasNonEmptyUserInfo))
+        {
+            if (!absolute)
+            {
+                throw Invalid("Expected an absolute URI.");
+            }
+            DenyDocumentCredentials(hasNonEmptyUserInfo);
+        }
+        else
+        {
+            budget.ChargeWork(1L + value.Length);
+            _ = AbsoluteUri(value);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private static void DenyDocumentCredentials(bool hasNonEmptyUserInfo)
+    {
+        if (hasNonEmptyUserInfo)
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied,
+                "Embedded credentials are prohibited.");
         }
     }
 
@@ -159,4 +339,7 @@ internal static class FederationJson
         }
         return uri;
     }
+
+    internal static Uri WithoutFragment(Uri uri) =>
+        uri.Fragment.Length == 0 ? uri : AbsoluteUri(DocumentUriReference.SerializeDocument(uri));
 }

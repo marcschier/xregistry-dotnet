@@ -320,18 +320,22 @@ internal sealed record QueryPlan(IReadOnlyList<IReadOnlyList<QueryExpression>> F
         var shape = QueryEntityShape.For(path, model);
         var branches = new List<IReadOnlyList<QueryExpression>>();
         var count = 0;
-        var exclude = request.Filters.Contains("excludeall", StringComparer.Ordinal);
-        if (exclude && (request.Filters.Count != 1 || request.Filters[0] != "excludeall"))
+        var exclude = request.FilterGroups.Count == 0
+            ? request.Filters.Contains("excludeall", StringComparer.Ordinal)
+            : request.FilterGroups.Count == 1 && request.FilterGroups[0] is ["excludeall"];
+        if (exclude && request.FilterGroups.Count == 0 && (request.Filters.Count != 1 || request.Filters[0] != "excludeall"))
         {
             throw Diagnostics.Error("bad_filter", path.EscapedPath, "excludeall must be the only filter expression.");
         }
 
         if (!exclude)
         {
-            foreach (var branch in request.Filters)
+            IEnumerable<IReadOnlyList<string>> groups = request.FilterGroups.Count != 0 ? request.FilterGroups :
+                request.Filters.Select(QueryPath.SplitAnd);
+            foreach (var branch in groups)
             {
                 var conjunction = new List<QueryExpression>();
-                foreach (var expression in QueryPath.SplitAnd(branch))
+                foreach (var expression in branch)
                 {
                     if (expression == "excludeall")
                     {

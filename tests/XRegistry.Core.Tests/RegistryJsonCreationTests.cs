@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -51,6 +52,42 @@ public class RegistryJsonCreationTests
                 writer => writer.WriteRawValue(json, skipInputValidation: true), new() { MaxBytes = limit }));
             await Assert.That(error.Code).IsEqualTo("byte_limit");
         }
+    }
+
+    [Test]
+    [Arguments('a', 1)]
+    [Arguments('\u00e9', 6)]
+    public async Task LargeTokensStillFitAtTheirExactEncodedBoundary(char character, int encodedWidth)
+    {
+        var text = new string(character, 8192);
+        var encodedBytes = 2 + text.Length * encodedWidth;
+        var exact = RegistryJson.Create(writer => writer.WriteStringValue(text), new() { MaxBytes = encodedBytes });
+        await Assert.That(exact.RootElement.GetString()).IsEqualTo(text);
+        var failure = TestErrors.Capture(() =>
+            RegistryJson.Create(writer => writer.WriteStringValue(text), new() { MaxBytes = encodedBytes - 1 }));
+        await Assert.That(failure.Code).IsEqualTo("byte_limit");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OversizedAsciiTokensDoNotAllocateSerializerScratchProportionalToTheInput(bool raw)
+    {
+        const int limit = 128;
+        var text = "\"" + new string('a', 256 * 1024) + "\"";
+        var utf8 = raw ? Encoding.UTF8.GetBytes(text) : [];
+        var limits = new RegistryJsonLimits { MaxBytes = limit };
+        Action<Utf8JsonWriter> write = raw
+            ? writer => writer.WriteRawValue(utf8, skipInputValidation: true)
+            : writer => writer.WriteStringValue(text.AsSpan(1, text.Length - 2));
+        _ = TestErrors.Capture(() => RegistryJson.Create(writer => writer.WriteRawValue(new string('1', 256)), limits));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var error = TestErrors.Capture(() => RegistryJson.Create(write, limits));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        await Assert.That(error.Code).IsEqualTo("byte_limit");
+        await Assert.That(allocated).IsLessThan(64 * 1024L);
     }
 
     [Test]

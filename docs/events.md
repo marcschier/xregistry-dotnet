@@ -11,7 +11,8 @@ events.Record(
     RegistryEventEntity.Group,
     RegistryEventAction.Updated,
     "/dirs/d1",
-    ["epoch", "modifiedat", "name"]);
+    ["epoch", "modifiedat", "name"],
+    epoch: 1);
 
 var batch = events.Seal();
 // Persist the prepared events with the authoritative mutation before delivery.
@@ -25,23 +26,33 @@ The host supplies the Registry root, processing timestamp and interaction ID.
 It must guarantee that interaction IDs are **case-insensitively unique for the
 Registry's lifetime**, including after restarts. The accumulator cannot prove
 that property without authoritative storage. Its event IDs are stable
-`correlation:ordinal` values within that context. The same correlation ID must
-appear in the response's `xRegistry-xregcorrelationid` header when events use it;
+standard Base64 encodings of the UTF-8 bytes of `correlation:ordinal`. The
+corresponding OPC UA `EventId` contains those bytes, so converting it back to a
+CloudEvent preserves the event ID. Treat event IDs as opaque. The same
+transaction ID appears in the mutation response's `xRegistry-txid` header
+when events use it. If persistence reports a committed cleanup failure or an
+unknown commit outcome after response preparation, the error header and body
+carry that same ID. An ID does not establish whether the mutation committed.
 `CorrelationHeaderValue` provides the shared HTTP codec's safe encoding.
 
 All events use the same UTC interaction time, normally the timestamp assigned
 to changed entities. Structured events use CloudEvents `specversion: "1.0"`
-and `io.xregistry.<entity>.<action>` types. No runtime serializer discovery is
-needed.
+and `io.xregistry.<entity>.<action>` types. The `data` object always carries
+`action`, `registry`, `xid`, `time`, and `txid`, including for deletions.
+The payload timestamp uses the Registry's timestamp spelling. The CloudEvents
+context carries the same instant and uses `xregtxid` for the transaction ID.
+Hosts that send binary-mode CloudEvents can use `GetPayload()` for the JSON
+body and map the CloudEvents context to their transport separately. No runtime
+serializer discovery is needed.
 
 ## Combination and validation
 
 For each subject, deleted outranks created, which outranks updated. Deprecation
 is a separate event, deduplicated by subject/type. Known changed names merge
-without duplicates. If any merged observation omits its changed-name knowledge,
-the resulting updated/deprecation event omits the list rather than claiming an
-incomplete subset. Created/deleted and model/modelsource events cannot receive
-changed lists, even an empty list.
+without duplicates. If any merged update observation omits its changed-name
+knowledge, the resulting updated event omits the list rather than reporting an
+incomplete subset. Created, deleted, deprecated, model and modelsource events
+cannot receive changed lists, even an empty list.
 
 Subjects are checked against their entity types and canonicalized without
 folding case-sensitive IDs. Resource Meta changes are Resource events whose
@@ -65,6 +76,17 @@ records all required parent/membership/model/deprecation observations.
 Creating an accumulator does not generate those effects automatically.
 It also owns per-entity authorization and whether exposing changed names is
 appropriate for the event recipient.
+
+For OPC UA events, the route resolver supplies the complete changed-name set
+only when every subscriber to the notifier may see every name. Otherwise, it
+returns `null` to omit `Changed`. The sink rejects a partial set.
+Before resolving routes, the sink rejects multiple lifecycle events for the
+same canonical subject and duplicate pairs of event type and subject. A
+deprecation event may accompany a lifecycle event, but the host must still
+supply the complete event set for the committed interaction.
+The configured RegistryType `EventSourceUrl` must match every event's `source`
+exactly, including any trailing slash. The sink copies that value to
+`SourceUrl` rather than rewriting the event's identity.
 
 Prepared events must be committed with their mutation, normally through a
 durable outbox, before a delivery sink observes them. Delivery retries and

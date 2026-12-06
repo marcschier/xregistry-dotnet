@@ -18,6 +18,22 @@ directory durability barriers, and commits metadata/blob references and the
 new generation atomically. An uncertain commit faults the instance; it is not
 an automatic retry opportunity.
 
+`StorageFailure.CommitCleanupFailed` means the commit and required checkpoint
+completed, but a subsequent cleanup failed. The caller must not retry the
+mutation. If staged-candidate cleanup fails, the candidate and its budget remain
+tracked until cleanup succeeds. Later store operations attempt that cleanup
+again. When an earlier operation failed, cleanup failures are retained on its
+exception under `Storage.CandidateCleanupFailure`,
+`Storage.TransactionDisposeFailure` or `Storage.OperationDisposeFailure`.
+
+During preparation, an input or cancellation error remains primary when
+releasing staging resources or the operation also fails. The cleanup error is
+attached under the corresponding `Storage.*Failure` key. If operation cleanup
+prevents a prepared candidate from being returned, the candidate is disposed,
+and any disposal error is attached as `Storage.CandidateDisposeFailure`.
+Unreferenced staging files left by a failed preparation can be collected once
+they are no longer in use.
+
 Snapshots own their metadata and pin Document references. Open Document streams
 hold independent leases, including across snapshot/store disposal. Explicit
 bounded orphan collection preserves committed, prepared and leased content and
@@ -47,6 +63,17 @@ The adapter distinguishes preserving, removing and replacing content.
 reference instead of opening one stream per mutation or restaging unchanged
 bytes. Metadata-only `StorageMutation.Put` means no Document. Every candidate
 rechecks its storage generation.
+
+The adapter reports confirmed commit cleanup failures as
+`RegistryCommittedCleanupException` and invalidates its cached generation.
+If releasing that cache also fails, the failure is retained under
+`Registry.CacheDisposeFailure`. A file-placement failure before the database
+commit remains the original failure and is not reported as an unknown outcome.
+For a generation conflict, the adapter retains the `StorageException` as the
+cause. If storage cleanup also failed, the conflict's
+`Registry.PersistenceCleanupFailure` entry refers to that exception and its
+`Storage.*Failure` details. The conflict remains uncommitted and must not be
+retried automatically.
 
 Engine model envelopes, outbox batches and permanent correlation reservations
 remain opaque records; the adapter never filters or rewrites them. Real

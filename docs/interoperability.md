@@ -1,8 +1,9 @@
 # Interoperability evidence
 
-The peer is pinned in `interop/upstream-lock.json`, including its exact image
-digest, source commit and expected executable versions. `eng/qualify-upstream.ps1`
-starts a new loopback-only fixture with fresh database storage, checks API
+The forward peer is pinned in `interop/forward-peer-lock.json`, including its
+public `ghcr.io/xregistry/xrserver` image digest, source commit and expected
+executable versions. `eng/qualify-upstream.ps1` starts a new loopback-only
+fixture with `--backend=memory`, without a MySQL service, checks API
 readiness and identity, installs a deterministic model, verifies exact binary
 bytes and Version metadata, and invokes the independent `xr` checker.
 
@@ -38,7 +39,7 @@ recorded as a peer applicability limitation rather than an established spec
 violation. The probe executes the request and asserts the exact pinned outcome;
 it does not silently skip it or award HEAD conformance. See
 `interop/peer-features.json`. Independently test the intended .NET host's HEAD
-behavior; a changed peer outcome needs review. The current `10d3ce1f2280`
+behavior; a changed peer outcome needs review. The current `30fa45f4005a`
 upgrade candidate must pass the same probe without rewriting these outcomes.
 
 The peer does not provide an interchangeable oracle for every pagination,

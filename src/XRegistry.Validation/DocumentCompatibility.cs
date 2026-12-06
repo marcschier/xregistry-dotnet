@@ -55,8 +55,8 @@ public interface IDocumentCompatibilityValidator
         CancellationToken cancellationToken = default);
 }
 
-/// <summary>Avro reader/writer resolution plus validated exact-schema identity for other supported formats.</summary>
-/// <remarks>Non-identical schemas outside the Avro policy remain explicitly unsupported.</remarks>
+/// <summary>Avro reader/writer resolution plus validated self-contained document identity for other formats.</summary>
+/// <remarks>Non-identical documents and context-dependent references do not establish compatibility.</remarks>
 public sealed class BuiltInDocumentCompatibilityValidator : IDocumentCompatibilityValidator
 {
     /// <inheritdoc />
@@ -118,12 +118,16 @@ public sealed class BuiltInDocumentCompatibilityValidator : IDocumentCompatibili
                 return new(DocumentCompatibilityStatus.Compatible);
             }
 
-            var validator = new BuiltInDocumentValidator();
-            var valid = await validator.ValidateAsync(format, candidate, options, cancellationToken).ConfigureAwait(false);
+            var valid = await BuiltInDocumentValidator.ValidateWithContextAsync(format, candidate, context).ConfigureAwait(false);
             if (valid.Status != DocumentValidationStatus.Valid)
             {
                 return new(valid.Status == DocumentValidationStatus.Unsupported ?
                     DocumentCompatibilityStatus.Unsupported : DocumentCompatibilityStatus.Indeterminate, valid.Diagnostics);
+            }
+
+            for (var index = 0; index < count; index++)
+            {
+                context.Bytes(ancestors[index].Length, "$");
             }
 
             for (var index = 0; index < count; index++)
@@ -134,6 +138,12 @@ public sealed class BuiltInDocumentCompatibilityValidator : IDocumentCompatibili
                     return Failure(DocumentCompatibilityStatus.Unsupported, "compatibility.policy",
                         "This format has only a validated exact-schema identity policy; changes need a separately qualified policy.");
                 }
+            }
+
+            if (count > 0 && context.HasContextDependentReferences)
+            {
+                return Failure(DocumentCompatibilityStatus.Indeterminate, "compatibility.dependencies",
+                    "Document identity cannot establish compatibility when references depend on external content or document location.");
             }
 
             return new(DocumentCompatibilityStatus.Compatible);
@@ -174,6 +184,12 @@ internal static class AvroResolution
             if (reader.Kind == "union")
             {
                 return reader.Branches.Any(branch => Visit(writer, branch, context, active, depth + 1));
+            }
+
+            if (writer.DecimalPrecision is { } writerPrecision && reader.DecimalPrecision is { } readerPrecision &&
+                (writerPrecision != readerPrecision || writer.DecimalScale != reader.DecimalScale))
+            {
+                return false;
             }
 
             if (writer.Kind != reader.Kind)

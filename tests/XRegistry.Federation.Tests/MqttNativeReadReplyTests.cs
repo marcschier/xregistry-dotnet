@@ -1,0 +1,269 @@
+// Copyright (c) 2026 xregistry-dotnet contributors.
+// SPDX-License-Identifier: MIT
+
+using System.Text;
+using System.Text.Json;
+using TUnit.Assertions;
+using TUnit.Core;
+
+namespace XRegistry.Federation.Tests;
+
+public sealed class MqttNativeReadReplyTests
+{
+    [Test]
+    [Arguments("TEXT/PLAIN; token=Ab; CHARSET=\"Utf-8\"", true)]
+    [Arguments("text/plain; charset=UTF-8; token=ab", false)]
+    [Arguments("application/json", false)]
+    public async Task NativeDocumentReplyRequiresConsistentMediaTypes(string metadataType, bool valid)
+    {
+        var payload = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("result");
+            writer.WriteStartObject("value");
+            writer.WriteStartObject("document");
+            writer.WriteString("base64", "");
+            writer.WriteString("contenttype", "text/plain; charset=utf-8; token=Ab");
+            writer.WriteEndObject();
+            writer.WriteStartObject("metadata");
+            writer.WriteString("contenttype", metadataType);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        });
+        var bytes = Encoding.UTF8.GetBytes(payload.RootElement.GetRawText());
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs/g/rs/r/versions/v1","view":"document"}"""u8, new());
+        if (valid)
+        {
+            var result = MqttNativeReadReply.Parse(bytes, request, new());
+            await Assert.That(result.Document!.ContentType).IsEqualTo("text/plain; charset=utf-8; token=Ab");
+        }
+        else
+        {
+            var failure = await Assert.That(() => MqttNativeReadReply.Parse(bytes, request, new()))
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    private const string Target = "/gs/g/rs/r/versions/v1";
+    private const string Wrapper = """{"result":{"value":{"document":{"base64":"AP8="},"metadata":{"versionid":"v1"}}}}""";
+
+    [Test]
+    [Arguments("\"text/plain; profile=one\"", true)]
+    [Arguments("\"text/plain; profile=one; PROFILE=two\"", false)]
+    [Arguments("null", false)]
+    public async Task NativeDocumentReplyUsesValidCoreMediaTypeWhenTheWrapperOmitsIt(string mediaType, bool valid)
+    {
+        var json = $$$"""
+            {"result":{"value":{"document":{"base64":"AP8="},"metadata":{"contenttype":{{{mediaType}}} } } } }
+            """;
+        if (valid)
+        {
+            var document = Read(DocumentRequest(), json).Document!;
+            await Assert.That(document.ContentType).IsEqualTo("text/plain; profile=one");
+            await Assert.That(Convert.ToHexString(document.CopyBytes())).IsEqualTo("00FF");
+        }
+        else
+        {
+            var error = await Assert.That(() => Read(DocumentRequest(), json)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+            await Assert.That(error.Message).Contains("metadata contains an invalid media type");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NativeDocumentReplyAcceptsExactBytesWithoutInferringAModel(bool modelKnown)
+    {
+        var request = DocumentRequest();
+        var reply = Read(request, Wrapper, modelKnown ? request.ResolveAddress(Model(hasDocument: true)) : null);
+        await Assert.That(Convert.ToHexString(reply.Document!.CopyBytes())).IsEqualTo("00FF");
+        await Assert.That(reply.Result.GetProperty("value").GetProperty("metadata").GetProperty("versionid").GetString())
+            .IsEqualTo("v1");
+    }
+
+    [Test]
+    [Arguments("""{"versionid":"v1","xid":"/gs/g/rs/r/versions/%761"}""", true)]
+    [Arguments("""{"versionid":"V1"}""", false)]
+    [Arguments("""{"xid":"/gs/g/rs/other/versions/v1"}""", false)]
+    [Arguments("""{"xid":"/gs/g/rs/r/versions/v1$details"}""", false)]
+    [Arguments("""{"xid":null}""", false)]
+    public async Task NativeExactDocumentRejectsContradictoryVersionMetadata(string metadata, bool valid)
+    {
+        var json = $$$$"""
+            {"result":{"value":{"document":{"base64":"AP8="},"metadata":{{{{metadata}}}}
+            }}}
+            """;
+        if (valid)
+        {
+            await Assert.That(Convert.ToHexString(Read(DocumentRequest(), json).Document!.CopyBytes())).IsEqualTo("00FF");
+        }
+        else
+        {
+            var error = await Assert.That(() => Read(DocumentRequest(), json)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+            await Assert.That(error.Message).Contains("Version");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NativeExactVersionRejectsContradictoryDirectMetadata(bool documentView)
+    {
+        var request = documentView ? DocumentRequest() :
+            MqttNativeRequest.Parse("""{"operation":"read","target":"/gs/g/rs/r/versions/v1"}"""u8, new());
+        var valid = Read(request, """{"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/%761"}}}""");
+        await Assert.That(valid.Result.GetProperty("value").GetProperty("versionid").GetString()).IsEqualTo("v1");
+
+        var error = await Assert.That(() =>
+            Read(request, """{"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v2"}}}"""))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+        await Assert.That(error.Message).Contains("different Version");
+    }
+
+    [Test]
+    public async Task NativeDocumentUrlIsNotFetchedAndDoesNotProduceBytes()
+    {
+        var reply = Read(DocumentRequest(), """
+            {"result":{"value":{"document":{"url":"https://external.example.test/%7edata"},"metadata":{"name":"external"}}}}
+            """);
+        await Assert.That(reply.Document).IsNull();
+        await Assert.That(reply.Result.GetProperty("value").GetProperty("document").GetProperty("url").GetString())
+            .IsEqualTo("https://external.example.test/%7edata");
+    }
+
+    [Test]
+    [Arguments("/gs/g/rs/r", "/source/g/rs/r/versions/v2", true)]
+    [Arguments("/gs/g/rs/r", "/source/g/rs/r", false)]
+    [Arguments(Target, "/source/g/rs/r/versions/v1", true)]
+    [Arguments(Target, "/source/g/rs/r/versions/v2", false)]
+    public async Task NativeByteReplyOriginIdentifiesTheSelectedVersion(string target, string origin, bool valid)
+    {
+        var request = MqttNativeRequest.Parse(
+            Encoding.UTF8.GetBytes($$"""{"operation":"read","target":"{{target}}","view":"document"}"""), new());
+        var json = $$$$"""
+            {"result":{"value":{"document":{"base64":""},"metadata":{}},"origin":{"source":"supplier","selectedxid":"{{{{origin}}}}","revision":null}}}
+            """;
+        if (valid)
+        {
+            await Assert.That(Read(request, json).Document).IsNotNull();
+        }
+        else
+        {
+            var error = await Assert.That(() => Read(request, json)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    [Test]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","url":"https://example.test/a"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"AP9="},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"invalid"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"text/*"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"text/plain; charset"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"text/plain; p=one; P=two"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"url":" https://external.example.test/data "},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"url":"https://external.example.test/%zz"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"url":"/relative/data"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","unknown":true},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":""},"metadata":{},"unknown":true}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":""},"metadata":{"rbase64":""}}}}""")]
+    [Arguments("""{"result":{"value":{"name":"no document"}}}""")]
+    [Arguments("""{"result":{"value":{},"location":"mqtts://broker.example.test/a/"}}""")]
+    public async Task InvalidNativeWrappersAndReadNavigationAreRejected(string json)
+    {
+        var request = DocumentRequest();
+        var error = await Assert.That(() => Read(request, json, request.ResolveAddress(Model(hasDocument: true))))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    public async Task KnownMetadataOnlyTypeRejectsTheDocumentWrapper()
+    {
+        var request = DocumentRequest();
+        var address = request.ResolveAddress(Model(hasDocument: false));
+        var direct = Read(request, """{"result":{"value":{"xid":"/gs/g/rs/r/versions/v1","document":{"note":1},"metadata":{}}}}""", address);
+        await Assert.That(direct.Document).IsNull();
+        await Assert.That(() => Read(request, Wrapper, address)).Throws<RegistryException>();
+    }
+
+    [Test]
+    [Arguments("""{"operation":"options","target":"/","surface":"model"}""", "replace")]
+    [Arguments("""{"operation":"options","target":"/gs/g/rs/r","view":"document"}""", "update")]
+    [Arguments("""{"operation":"options","target":"/gs/g/rs"}""", "replace")]
+    public async Task NativeOptionsRejectsOperationsForADifferentAddress(string json, string operation)
+    {
+        var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(json), new());
+        var result = $$$$"""{"result":{"value":{"operations":["read","options","{{{{operation}}}}"]}}}""";
+        var failure = await Assert.That(() => Read(request, result)).Throws<RegistryException>();
+        await Assert.That(failure!.Message).Contains("applicable to the exact address");
+    }
+
+    [Test]
+    [Arguments("""{"result":{"value":{"operations":["read","options"]}}}""", true)]
+    [Arguments("""{"result":{"value":{"operations":["options"]}}}""", false)]
+    [Arguments("""{"result":{"value":{"operations":["read","read","options"]}}}""", false)]
+    [Arguments("""{"result":{"value":{"operations":["read","options"],"allow":"GET"}}}""", false)]
+    public async Task NativeOptionsNamesDistinctOperationsWithoutHTTPHeaders(string json, bool valid)
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"options","target":"/gs/g/rs/r"}"""u8, new());
+        if (valid)
+        {
+            await Assert.That(Read(request, json).Result.GetProperty("value").GetProperty("operations").GetArrayLength())
+                .IsEqualTo(2);
+        }
+        else
+        {
+            await Assert.That(() => Read(request, json)).Throws<RegistryException>();
+        }
+    }
+
+    [Test]
+    [Arguments(false, true)]
+    [Arguments(false, false)]
+    [Arguments(true, true)]
+    [Arguments(true, false)]
+    public async Task NativeResourceReadChecksExposedIdentityInDirectAndWrappedMetadata(bool document, bool accepted)
+    {
+        var request = MqttNativeRequest.Parse(document
+            ? """{"operation":"read","target":"/gs/g/rs/r","view":"document"}"""u8
+            : """{"operation":"read","target":"/gs/g/rs/r"}"""u8, new());
+        var xid = accepted ? "/gs/g/rs/%72" : "/gs/other/rs/r";
+        var metadata = $$"""{"xid":"{{xid}}"}""";
+        var value = document
+            ? $$"""{"document":{"base64":""},"metadata":{{metadata}} }"""
+            : metadata;
+        var json = $$"""{"result":{"value":{{value}} } }""";
+
+        if (accepted)
+        {
+            var reply = Read(request, json);
+            await Assert.That(reply.Document?.Length).IsEqualTo(document ? 0L : null);
+        }
+        else
+        {
+            var error = await Assert.That(() => Read(request, json)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    private static MqttNativeReadReply Read(MqttNativeRequest request, string json, MqttNativeAddress? address = null) =>
+        MqttNativeReadReply.Parse(Encoding.UTF8.GetBytes(json), request, new(), address);
+
+    private static MqttNativeRequest DocumentRequest() =>
+        MqttNativeRequest.Parse(Encoding.UTF8.GetBytes($$"""{"operation":"read","target":"{{Target}}","view":"document"}"""), new());
+
+    private static RegistryModel Model(bool hasDocument)
+    {
+        var json = hasDocument
+            ? """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""
+            : """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}""";
+        return RegistryModel.Compile(RegistryJson.Parse(json));
+    }
+}

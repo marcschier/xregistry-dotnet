@@ -3,14 +3,16 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using XRegistry.Models;
 
 namespace XRegistry.Federation;
 
 public sealed partial class DirectoryMapping
 {
     private readonly Dictionary<string, VersionState> _versionStates = new(StringComparer.Ordinal);
-    private readonly Dictionary<RegistryResourceDefinition, IReadOnlyList<MatchingAttribute>> _matchingAttributes =
-        new(ReferenceEqualityComparer.Instance);
+    private readonly VersionMatchingConstraints _matchingAttributes = new();
+    private readonly HashSet<string> _validatedApiAliases = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _validatedAliasConstraints = new(StringComparer.Ordinal);
 
     private async ValueTask<VersionState> VersionStateAsync(
         TreeObject resource, TreeObject versions, CancellationToken cancellationToken)
@@ -18,7 +20,10 @@ public sealed partial class DirectoryMapping
         var key = resource.Xid;
         if (_versionStates.TryGetValue(key, out var cached)) { return cached; }
         var meta = await GetMetaAsync(resource, cancellationToken).ConfigureAwait(false);
-        var definition = DocumentTreeFormat.Resource(_model, FederationSyntax.Xid(resource.Xid));
+        var parts = FederationSyntax.Xid(resource.Xid);
+        var group = DocumentTreeFormat.Group(_model, parts);
+        var definition = DocumentTreeFormat.Resource(_model, parts);
+        var sticky = CapturedVersionOrdering.Sticky(meta.Entity, definition);
         var entries = new Dictionary<string, TreeReference>(StringComparer.Ordinal);
         foreach (var reference in versions.Children)
         {
@@ -35,7 +40,7 @@ public sealed partial class DirectoryMapping
         {
             throw FederationJson.Invalid("The complete Version index exceeds the captured model's retention limit.");
         }
-        var state = new VersionState(versions, meta, definition, entries);
+        var state = new VersionState(versions, meta, group, definition, entries, sticky);
         _versionStates.Add(key, state);
         return state;
     }
@@ -45,7 +50,9 @@ public sealed partial class DirectoryMapping
     {
         var state = await VersionStateAsync(resource, index, cancellationToken).ConfigureAwait(false);
         if (state.Complete) { return; }
-        if (state.Definition.SingleVersionRoot || MatchingAttributes(state.Definition, cancellationToken).Count != 0)
+        if (state.Definition.SingleVersionRoot ||
+            RegistryMetadataValidator.IsApiResource(state.Group, state.Definition) ||
+            _matchingAttributes.Get(state.Definition, _budget, cancellationToken).Count != 0)
         {
             var versions = await CollectionMembersAsync(index, cancellationToken).ConfigureAwait(false);
             await ValidateVersionSetAsync(state, versions, cancellationToken).ConfigureAwait(false);
@@ -54,6 +61,94 @@ public sealed partial class DirectoryMapping
         {
             await ValidateAncestryAsync(state, version, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private async ValueTask ValidateApiAliasAsync(TreeObject alias, TreeObject target, CancellationToken cancellationToken)
+    {
+        var parts = FederationSyntax.Xid(alias.Xid);
+        var group = DocumentTreeFormat.Group(_model, parts);
+        var resource = DocumentTreeFormat.Resource(_model, parts);
+        if (!RegistryMetadataValidator.IsApiResource(group, resource) || _validatedApiAliases.Contains(alias.Xid))
+        {
+            return;
+        }
+        var targetMeta = await GetMetaAsync(target, cancellationToken).ConfigureAwait(false);
+        if (targetMeta.Entity.TryGetProperty("xref", out _)) { return; }
+        var index = await LoadAsync(target.Children[0], cancellationToken).ConfigureAwait(false);
+        var versions = await CollectionMembersAsync(index, cancellationToken).ConfigureAwait(false);
+        var state = await VersionStateAsync(target, index, cancellationToken).ConfigureAwait(false);
+        await ValidateVersionSetAsync(state, versions, cancellationToken).ConfigureAwait(false);
+        var groupItem = await LocateAsync(DocumentTreeFormat.XidPath(parts[..2]), cancellationToken).ConfigureAwait(false);
+        var groupMetadata = _modelValidation.Metadata(groupItem);
+        var firstFormat = default(JsonElement);
+        var firstVersion = true;
+        foreach (var version in versions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _budget.ChargeWork();
+            var metadata = _modelValidation.Metadata(version);
+            try
+            {
+                FederationJson.ChargeDomainField(metadata, "format", _budget, cancellationToken);
+                FederationJson.ChargeDomainField(groupMetadata, "format", _budget, cancellationToken);
+                RegistryDomainRules.ValidateApiVersionMetadata(metadata, groupMetadata, cancellationToken);
+            }
+            catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
+            var format = metadata.GetProperty("format");
+            if (!firstVersion && !RegistryMetadataValidator.ApiVersionFormatsEqual(firstFormat, format))
+            {
+                throw FederationJson.Invalid("Captured API alias Versions do not use one case-insensitively equal format identifier.");
+            }
+            firstFormat = format;
+            firstVersion = false;
+        }
+        _validatedApiAliases.Add(alias.Xid);
+    }
+
+    private async ValueTask ValidateAliasConstraintsAsync(TreeObject alias, TreeObject target,
+        CancellationToken cancellationToken)
+    {
+        if (_validatedAliasConstraints.Contains(alias.Xid)) { return; }
+        var parts = FederationSyntax.Xid(alias.Xid);
+        var groupXid = DocumentTreeFormat.XidPath(parts[..2]);
+        var groupItem = await LocateAsync(groupXid, cancellationToken).ConfigureAwait(false);
+        var group = _modelValidation.Group(groupXid);
+        var resource = group.Resources[DocumentTreeFormat.Resource(_model, parts).Plural];
+        if (!group.Constraints.Values.Any(constraint => constraint.ResourceType == resource.Plural))
+        {
+            _validatedAliasConstraints.Add(alias.Xid);
+            return;
+        }
+        var targetMeta = await GetMetaAsync(target, cancellationToken).ConfigureAwait(false);
+        if (targetMeta.Entity.TryGetProperty("xref", out _)) { return; }
+        var index = await LoadAsync(target.Children[0], cancellationToken).ConfigureAwait(false);
+        await VersionStateAsync(target, index, cancellationToken).ConfigureAwait(false);
+        var versions = await CollectionMembersAsync(index, cancellationToken).ConfigureAwait(false);
+        var groupMetadata = _modelValidation.Metadata(groupItem);
+        var defaultId = FederationJson.String(targetMeta.Entity, "defaultversionid");
+        var limits = new RegistryJsonLimits
+        {
+            MaxBytes = _budget.Limits.MaxObjectBytes,
+            MaxDepth = _budget.Limits.MaxJsonDepth,
+            MaxNodes = (int)Math.Min(int.MaxValue, Math.Max(1, _budget.Limits.MaxWork - _budget.Work)),
+        };
+        foreach (var version in versions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _budget.ChargeWork();
+            var id = FederationJson.String(version.Entity, "versionid");
+            var projected = JsonObject.Create(_modelValidation.Metadata(version))!;
+            projected[resource.Singular + "id"] = parts[3];
+            projected["xid"] = alias.Xid + "/versions/" + Uri.EscapeDataString(id);
+            projected["isdefault"] = id == defaultId;
+            try
+            {
+                RegistryMetadataValidator.ValidateGroupConstraints(RegistryJson.Create(writer => projected.WriteTo(writer), limits),
+                    group, resource, groupMetadata, limits, _budget.ChargeWork, cancellationToken);
+            }
+            catch (RegistryException exception) { throw FederationJson.FromCore(exception); }
+        }
+        _validatedAliasConstraints.Add(alias.Xid);
     }
 
     private async ValueTask ValidateAncestryAsync(
@@ -89,31 +184,48 @@ public sealed partial class DirectoryMapping
         }
     }
 
-    private async ValueTask ValidateVersionSetAsync(VersionState state, List<TreeObject> versions,
+    private ValueTask ValidateVersionSetAsync(VersionState state, List<TreeObject> versions,
         CancellationToken cancellationToken)
     {
-        if (state.Complete) { return; }
+        if (state.Complete) { return ValueTask.CompletedTask; }
         if (versions.Count != state.Index.Children.Count)
         {
             throw FederationJson.Invalid("Version-state validation requires the complete index.");
         }
-        var roots = 0;
+        var ancestors = new Dictionary<string, string>(versions.Count, StringComparer.Ordinal);
+        var ordered = new List<CapturedVersionOrdering.Version>(versions.Count);
         foreach (var version in versions)
         {
-            await ValidateAncestryAsync(state, version, cancellationToken).ConfigureAwait(false);
-            if (FederationJson.String(version.Entity, "ancestorid") == FederationJson.String(version.Entity, "versionid"))
+            cancellationToken.ThrowIfCancellationRequested();
+            _budget.ChargeWork();
+            CheckDefault(state.Meta, version);
+            var id = FederationJson.String(version.Entity, "versionid");
+            var ancestor = FederationJson.String(version.Entity, "ancestorid");
+            ancestors.Add(id, ancestor);
+            ordered.Add(new(id, ancestor, version.Entity));
+        }
+        VersionAncestry.Validate(ancestors, state.Definition.SingleVersionRoot, _budget, cancellationToken);
+        CapturedVersionOrdering.Validate(ordered, state.Definition,
+            FederationJson.String(state.Meta.Entity, "defaultversionid"), state.Sticky, _budget, cancellationToken);
+        var matching = _matchingAttributes.Get(state.Definition, _budget, cancellationToken);
+        JsonObject[]? metadata = null;
+        if (RegistryMetadataValidator.IsApiResource(state.Group, state.Definition) && versions.Count > 1)
+        {
+            var firstFormat = _modelValidation.Metadata(versions[0]).GetProperty("format");
+            for (var index = 1; index < versions.Count; index++)
             {
-                roots++;
+                cancellationToken.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                var format = _modelValidation.Metadata(versions[index]).GetProperty("format");
+                if (!RegistryMetadataValidator.ApiVersionFormatsEqual(firstFormat, format))
+                {
+                    throw FederationJson.Invalid("Captured API Versions do not use one case-insensitively equal format identifier.");
+                }
             }
         }
-        if (state.Definition.SingleVersionRoot && roots != 1)
-        {
-            throw FederationJson.Invalid("The captured Resource requires exactly one Version ancestry root.");
-        }
-        var matching = MatchingAttributes(state.Definition, cancellationToken);
         if (matching.Count != 0 && versions.Count > 1)
         {
-            var metadata = versions.Select(version => JsonNode.Parse(_modelValidation.Metadata(version).GetRawText())!.AsObject()).ToArray();
+            metadata ??= versions.Select(version => JsonObject.Create(_modelValidation.Metadata(version))!).ToArray();
             foreach (var attribute in matching)
             {
                 var expected = At(metadata[0], attribute.Path);
@@ -121,7 +233,8 @@ public sealed partial class DirectoryMapping
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     _budget.ChargeWork();
-                    if (!SameScalar(expected, At(metadata[index], attribute.Path), attribute.Definition.Type))
+                    if (!RegistryMetadataValidator.MatchVersionsEqual(state.Definition, attribute.Path,
+                        attribute.Definition.Type, expected, At(metadata[index], attribute.Path)))
                     {
                         throw FederationJson.Invalid("Captured Versions violate a model matchversions constraint.");
                     }
@@ -129,30 +242,7 @@ public sealed partial class DirectoryMapping
             }
         }
         state.Complete = true;
-    }
-
-    private IReadOnlyList<MatchingAttribute> MatchingAttributes(
-        RegistryResourceDefinition resource, CancellationToken cancellationToken)
-    {
-        if (_matchingAttributes.TryGetValue(resource, out var cached)) { return cached; }
-        var result = new List<MatchingAttribute>();
-        Visit(resource.Attributes, []);
-        _matchingAttributes.Add(resource, result);
-        return result;
-
-        void Visit(IReadOnlyDictionary<string, RegistryAttributeDefinition> definitions, string[] prefix)
-        {
-            foreach (var definition in definitions.Values)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _budget.ChargeWork();
-                if (definition.MatchVersions) { result.Add(new(definition, [.. prefix, definition.Name])); }
-                if (definition.Type == RegistryValueType.Object)
-                {
-                    Visit(definition.Attributes, [.. prefix, definition.Name]);
-                }
-            }
-        }
+        return ValueTask.CompletedTask;
     }
 
     private JsonNode? At(JsonObject metadata, IReadOnlyList<string> path)
@@ -166,23 +256,6 @@ public sealed partial class DirectoryMapping
         return value;
     }
 
-    private static bool SameScalar(JsonNode? first, JsonNode? second, RegistryValueType type)
-    {
-        if (first is null || second is null) { return first is null && second is null; }
-        if (type is RegistryValueType.Integer or RegistryValueType.UInteger or RegistryValueType.Decimal)
-        {
-            return RegistryNumber.Parse(first.ToJsonString()).Equals(RegistryNumber.Parse(second.ToJsonString()));
-        }
-        if (type == RegistryValueType.Timestamp)
-        {
-            var left = first.GetValue<string>();
-            var right = second.GetValue<string>();
-            return left[..19] == right[..19] &&
-                left[19..^1].TrimEnd('0').TrimEnd('.') == right[19..^1].TrimEnd('0').TrimEnd('.');
-        }
-        return JsonNode.DeepEquals(first, second);
-    }
-
     private static void CheckDefault(TreeObject meta, TreeObject version)
     {
         if (DocumentTreeFormat.Boolean(version.Entity, "isdefault") !=
@@ -192,15 +265,16 @@ public sealed partial class DirectoryMapping
         }
     }
 
-    private sealed record MatchingAttribute(RegistryAttributeDefinition Definition, string[] Path);
-
-    private sealed class VersionState(TreeObject index, TreeObject meta, RegistryResourceDefinition definition,
-        IReadOnlyDictionary<string, TreeReference> entries)
+    private sealed class VersionState(TreeObject index, TreeObject meta, RegistryGroupDefinition group,
+        RegistryResourceDefinition definition,
+        IReadOnlyDictionary<string, TreeReference> entries, bool? sticky)
     {
         internal TreeObject Index { get; } = index;
         internal TreeObject Meta { get; } = meta;
+        internal RegistryGroupDefinition Group { get; } = group;
         internal RegistryResourceDefinition Definition { get; } = definition;
         internal IReadOnlyDictionary<string, TreeReference> Entries { get; } = entries;
+        internal bool? Sticky { get; } = sticky;
         internal Dictionary<string, int> Depths { get; } = new(StringComparer.Ordinal);
         internal bool Complete { get; set; }
     }

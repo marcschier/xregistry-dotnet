@@ -10,6 +10,52 @@ namespace XRegistry.Models.Tests;
 public class MessageMaterializationConstraintsTests
 {
     [Test]
+    [Arguments("HTTP")]
+    [Arguments("http")]
+    [Arguments("hTtP")]
+    public async Task HttpSelectorsDeriveRepresentationAndPayloadTypesFromTheFirstValuedContentTypeHeader(string protocol)
+    {
+        var metadata = RegistryJson.Parse($$$"""
+            {"protocol":"{{{protocol}}}","protocoloptions":{"headers":[
+             {"name":"Content-Type"},{"name":"content-type","value":"application/json"}]}}
+            """);
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(
+            new(metadata, new Uri("https://registry.example/message"),
+                model: BuiltInRegistryModels.Compile(RegistryModelKind.Message)));
+        await Assert.That(result.IsComplete).IsTrue();
+        await Assert.That(result.Constraints.Protocol).IsEqualTo(protocol);
+        await Assert.That(result.Constraints.BindingKind).IsEqualTo(MessageDefinitionBindingKind.ExplicitProtocol);
+        await Assert.That(result.Constraints.RepresentationContentType).IsEqualTo("application/json");
+        await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/json");
+        var headers = result.Constraints.ProtocolOptions.GetProperty("headers");
+        await Assert.That(headers.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(headers[0].TryGetProperty("value", out _)).IsFalse();
+        await Assert.That(headers[1].GetProperty("value").GetString()).IsEqualTo("application/json");
+    }
+
+    [Test]
+    [Arguments("HTTP/1.1")]
+    [Arguments("hTtP/2")]
+    [Arguments("HTTP/3")]
+    public async Task CustomVersionedSelectorsDoNotAcquireHttpRulesOrContentTypeInference(string protocol)
+    {
+        var metadata = RegistryJson.Parse($$$"""
+            {"protocol":"{{{protocol}}}","protocoloptions":{"method":"two words","status":"999",
+             "headers":[{"name":"Content-Type","value":"application/json"}]}}
+            """);
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(
+            new(metadata, new Uri("https://registry.example/message"), model: HttpSelectorRuntimeModel()));
+        await Assert.That(result.IsComplete).IsTrue();
+        await Assert.That(result.Constraints.Protocol).IsEqualTo(protocol);
+        await Assert.That(result.Constraints.RepresentationContentType).IsNull();
+        await Assert.That(result.Constraints.PayloadContentType).IsNull();
+        var options = result.Constraints.ProtocolOptions;
+        await Assert.That(options.GetProperty("method").GetString()).IsEqualTo("two words");
+        await Assert.That(options.GetProperty("status").GetString()).IsEqualTo("999");
+        await Assert.That(options.GetProperty("headers")[0].TryGetProperty("required", out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("""{"dataschemaformat":"JSONSchema/draft-07","dataschema":{}}""",
         """{"dataschemauri":"https://schema.example/new"}""", "/dataschemauri")]
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"method":"POST"}}""",
@@ -30,14 +76,16 @@ public class MessageMaterializationConstraintsTests
     }
 
     [Test]
-    public async Task PropertyDefaultsApplyAfterTheCompleteBaseOverlay()
+    [Arguments("{}", "0000-01-01T00:00:00Z")]
+    [Arguments("""{"value":"2030-01-02T03:04:05Z"}""", "2030-01-02T03:04:05Z")]
+    public async Task PropertyDefaultsApplyAfterTheCompleteBaseOverlay(string time, string expectedTime)
     {
         var result = await Compose("""
             {"envelope":"CloudEvents/1.0",
              "envelopemetadata":{"subject":{"type":"uri","required":true,"value":"urn:base"}},
              "protocol":"HTTP","protocoloptions":{"headers":[{"name":"X-Trace","value":"trace"}]}}
-            """, """
-            {"envelopemetadata":{"subject":{"value":"urn:child"},"extension":{"value":"kept"},"time":{}}}
+            """, $$$"""
+            {"envelopemetadata":{"subject":{"value":"urn:child"},"extension":{"value":"kept"},"time":{{{time}}}}}
             """);
         var envelope = result.Metadata.RootElement.GetProperty("envelopemetadata");
         await Assert.That(envelope.GetProperty("subject").GetProperty("type").GetString()).IsEqualTo("uri");
@@ -45,7 +93,7 @@ public class MessageMaterializationConstraintsTests
         await Assert.That(envelope.GetProperty("subject").GetProperty("value").GetString()).IsEqualTo("urn:child");
         await Assert.That(envelope.GetProperty("extension").GetProperty("type").GetString()).IsEqualTo("string");
         await Assert.That(envelope.GetProperty("extension").GetProperty("required").GetBoolean()).IsFalse();
-        await Assert.That(envelope.GetProperty("time").GetProperty("value").GetString()).IsEqualTo("0000-01-01T00:00:00Z");
+        await Assert.That(envelope.GetProperty("time").GetProperty("value").GetString()).IsEqualTo(expectedTime);
         await Assert.That(result.Metadata.RootElement.GetProperty("protocoloptions").GetProperty("headers")[0]
             .GetProperty("required").GetBoolean()).IsFalse();
     }
@@ -227,6 +275,20 @@ public class MessageMaterializationConstraintsTests
         var result = await MessageDefinitionMaterializer.MaterializeAsync(new(metadata, new Uri("https://registry.example/message")));
         await Assert.That(result.Constraints.RepresentationContentType).IsEqualTo("application/json");
         await Assert.That(result.Constraints.ProtocolOptions.GetProperty("headers").GetArrayLength()).IsEqualTo(2);
+    }
+
+    private static RegistryModel HttpSelectorRuntimeModel()
+    {
+        using var packaged = BuiltInRegistryModels.LoadSource(RegistryModelKind.Message);
+        var source = JsonNode.Parse(packaged.RootElement.GetRawText())!;
+        var branches = source["groups"]!["messagegroups"]!["resources"]!["messages"]!["attributes"]!
+            ["protocol"]!["ifvalues"]!.AsObject();
+        foreach (var protocol in new[] { "HTTP/1.1", "HTTP/2", "HTTP/3" })
+        {
+            // The custom model admits the same shapes without selecting the HTTP contract.
+            branches[protocol] = branches["HTTP"]!.DeepClone();
+        }
+        return RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()));
     }
 
     private static ValueTask<MessageMaterializationResult> Compose(string baseline, string overlay)

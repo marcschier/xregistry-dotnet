@@ -27,16 +27,29 @@ public static partial class RegistryDomainRules
         }
 
         var protocol = OptionalText(message, "protocol", "/protocol");
-        string[] fields = protocol?.ToUpperInvariant() switch
+        string[] textFields = HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
+            AsciiCase.ToUpper(protocol) switch
+            {
+                "MQTT/3.1.1" => ["topic_name"],
+                "MQTT/5.0" => ["topic_name", "response_topic", "content_type"],
+                "KAFKA" => ["topic", "key"],
+                "NATS" => ["subject", "reply-to"],
+                _ => []
+            };
+        foreach (var name in textFields)
         {
-            "HTTP" => ["headers", "query", "path", "method", "status"],
-            "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "header", "footer"],
-            "MQTT/3.1.1" => ["topic_name"],
-            "MQTT/5.0" => ["topic_name", "response_topic", "content_type", "user_properties"],
-            "KAFKA" => ["topic", "key", "headers"],
-            "NATS" => ["subject", "reply-to", "headers"],
-            _ => []
-        };
+            _ = OptionalText(options, name, At("/protocoloptions", name), nonempty: false);
+        }
+        string[] fields = HttpProtocolSemantics.IsHttp(protocol) ? ["headers", "path", "method", "status"] :
+            AsciiCase.ToUpper(protocol) switch
+            {
+                "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "header", "footer"],
+                "MQTT/3.1.1" => ["topic_name"],
+                "MQTT/5.0" => ["topic_name", "response_topic", "content_type", "user_properties"],
+                "KAFKA" => ["topic", "key", "headers"],
+                "NATS" => ["subject", "reply-to", "headers"],
+                _ => []
+            };
         foreach (var name in fields)
         {
             if (options.TryGetProperty(name, out var value))
@@ -47,14 +60,24 @@ public static partial class RegistryDomainRules
             }
         }
 
-        if (SelectorIs(message, "protocol", "AMQP/1.0") && TryObject(options, "header", out var headerValues))
+        if (SelectorIs(message, "protocol", "AMQP/1.0") && Present(options, "header"))
         {
+            var headerValues = options.GetProperty("header");
+            if (headerValues.ValueKind != JsonValueKind.Object)
+            {
+                throw Invalid("The AMQP header must be an object of native scalar fields.", "/protocoloptions/header");
+            }
+            foreach (var name in new[] { "durable", "first-acquirer" })
+            {
+                ProtocolBoolean(headerValues, name, "/protocoloptions/header");
+            }
             ProtocolInteger(headerValues, "priority", byte.MaxValue, "/protocoloptions/header");
             ProtocolInteger(headerValues, "ttl", uint.MaxValue, "/protocoloptions/header");
             ProtocolInteger(headerValues, "delivery-count", uint.MaxValue, "/protocoloptions/header");
         }
         if (SelectorIs(message, "protocol", "MQTT/3.1.1") || SelectorIs(message, "protocol", "MQTT/5.0"))
         {
+            ProtocolBoolean(options, "retain", "/protocoloptions");
             ProtocolInteger(options, "qos", 2, "/protocoloptions");
             ProtocolInteger(options, "payload_format_indicator", 1, "/protocoloptions");
             ProtocolInteger(options, "message_expiry_interval", uint.MaxValue, "/protocoloptions");
@@ -65,11 +88,51 @@ public static partial class RegistryDomainRules
         }
         if (SelectorIs(message, "protocol", "KAFKA"))
         {
+            if (options.TryGetProperty("partition", out var partition) &&
+                (partition.ValueKind != JsonValueKind.Number || !RegistryNumber.FromElement(partition).IsInteger))
+            {
+                throw Invalid("The Kafka partition declaration must be an integer.", "/protocoloptions/partition");
+            }
             ProtocolBinary(options, "key_base64");
         }
 
         if (SelectorIs(message, "protocol", "HTTP"))
         {
+            if (Present(options, "query"))
+            {
+                var query = options.GetProperty("query");
+                if (query.ValueKind != JsonValueKind.Array)
+                {
+                    throw Invalid("HTTP query declarations must be an array of name and value objects.", "/protocoloptions/query");
+                }
+                var index = 0;
+                foreach (var parameter in query.EnumerateArray())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var path = "/protocoloptions/query/" + index.ToString(CultureInfo.InvariantCulture);
+                    if (parameter.ValueKind != JsonValueKind.Object)
+                    {
+                        throw Invalid("An HTTP query declaration must be an object.", path);
+                    }
+                    if (!parameter.TryGetProperty("name", out var parameterName) ||
+                        parameterName.ValueKind != JsonValueKind.String || parameterName.GetString()!.Length == 0)
+                    {
+                        throw Invalid("An HTTP query declaration requires a nonempty name.", path + "/name");
+                    }
+                    _ = TemplateLiteral(parameterName.GetString()!, path + "/name", false);
+                    if (OptionalText(parameter, "value", path + "/value", nonempty: false) is { } parameterValue)
+                    {
+                        _ = TemplateLiteral(parameterValue, path + "/value", false);
+                    }
+                    _ = OptionalText(parameter, "description", path + "/description");
+                    if (parameter.TryGetProperty("required", out var requiredFlag) &&
+                        requiredFlag.ValueKind is not (JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null))
+                    {
+                        throw Invalid("The HTTP query declaration's required flag must be boolean.", path + "/required");
+                    }
+                    index++;
+                }
+            }
             if (OptionalText(options, "status", "/protocoloptions/status", nonempty: false) is { } status)
             {
                 if (Present(options, "method"))
@@ -108,6 +171,15 @@ public static partial class RegistryDomainRules
         else if (SelectorIs(message, "protocol", "KAFKA") && Present(options, "key") && Present(options, "key_base64"))
         {
             throw Invalid("Kafka key and key_base64 are mutually exclusive.", "/protocoloptions/key_base64");
+        }
+    }
+
+    private static void ProtocolBoolean(JsonElement options, string name, string path)
+    {
+        if (options.TryGetProperty(name, out var value) &&
+            value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw Invalid("The protocol field must be boolean.", At(path, name));
         }
     }
 

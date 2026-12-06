@@ -1,0 +1,2668 @@
+{
+  "schemaVersion": 1,
+  "successorsSha256": "09d78b28c0219c57991b0992083ac4ddd6bbccf8f0891f9466326c0c74407810",
+  "requirements": [
+    {
+      "id": "publication-d7084b27928ad960709a36af-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 89,
+        "lastLine": 91,
+        "section": "xRegistry Publications: Channels and Snapshots / Scope and Terminology",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT",
+        "OPTIONAL",
+        "REQUIRED",
+        "SHOULD",
+        "SHOULD NOT"
+      ],
+      "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHOULD\", \"SHOULD NOT\", \"MAY\", and \"OPTIONAL\" are interpreted as described in [RFC2119](https://www.rfc-editor.org/rfc/rfc2119).",
+      "review": {
+        "status": "informative",
+        "note": "Defines interpretation of normative keywords; it adds no Publication operation or independently testable behavior.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-b8f36f87526aefc11e0b1dac-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 133,
+        "lastLine": 136,
+        "section": "xRegistry Publications: Channels and Snapshots / Scope and Terminology",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "Channel names and snapshot IDs are not document Version IDs. Groups remain organizational containers. A Group that holds channel or snapshot Resources MUST NOT be used or interpreted as a channel, a snapshot or a compatibility declaration.",
+      "review": {
+        "status": "reviewed",
+        "note": "Groups remain organizational containers. Publication operations accept only channel Resource XIDs; the client rejects a Group before binding acquisition and the store validates channel paths before reading or mutating state. Snapshot identity comes from the manifest digest, and this implementation assigns no Group compatibility semantics.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OpenChannelRejectsANonChannelResourceBeforeOpeningABinding",
+          "PublishRejectsAGroupInsteadOfTreatingItAsAChannel",
+          "OpenChannelRejectsASnapshotResourceInsteadOfTreatingItAsAChannel",
+          "ChannelDetailsRequestPathsCannotReadOrChangeAPublication"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-d9d0f40a9fca585f05c811b1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 200,
+        "lastLine": 204,
+        "section": "xRegistry Publications: Channels and Snapshots / Model and Placement / Storage Boundary",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "Loading the model does not enforce publication immutability, conditional head updates, retention, digest identity or authorization. A publication adapter, such as a server module or storage layer in front of a Core store, MUST enforce those behaviors. A Core-only store MUST NOT advertise publication support merely because it loaded the model. Public APIs MAY be read-only.",
+      "review": {
+        "status": "reviewed",
+        "note": "The requirement assigns these guarantees to the publication adapter, not model loading or a Core-only store. This repository's channel store enforces conditional updates and exact object identity and exposes an in-process read binding over its retained objects. The binding does not authorize channel or Version reads, acquire other Registry contexts or expose a network API. The store has no authorization integration or publication-capability advertisement; durable retention depends on the supplied persistence implementation. The full adapter obligation remains pending.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "PublicationChannelStoreTests.StoreReadBindingRetainsPinnedDocumentsAfterChannelMovementAndDeletion",
+          "PublicationChannelStoreTests.StoreReadBindingReopensPinnedDocumentsFromDurablePersistence",
+          "PublicationChannelStoreTests.StoreReadBindingDoesNotServeReferencesFromAnotherRegistry",
+          "PublicationChannelLifecycleTests.StoreReadBindingKeepsItsSelectionWhenTheChannelChangesDuringOpen"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-c4c928435b965533da8bc1ec-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 215,
+        "lastLine": 224,
+        "section": "xRegistry Publications: Channels and Snapshots / Model and Placement / Resource Types",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "The [model](model.json) defines `channels`, `snapshots` and `objects`, with singular names `channel`, `snapshot` and `object`. It places them in an example organizational Group type, `publications`, whose singular name is `publication`. The sample channel `stable` belongs to the Group `team`, at `https://publisher.example.test/publications/team/channels/stable`. A deployment MAY import these Resource types into its existing organizational Group types using Core [`ximportresources`](../../core/model.md#reuse-of-resource-definitions). It MUST preserve the shared Resource definitions. Group IDs identify neither channels nor publication scopes.",
+      "review": {
+        "status": "reviewed",
+        "note": "The packaged Publication model defines the channel, snapshot and object Resources under the publications Group, and the model test checks core document/version properties. Deployment-specific ximportresources composition and preservation of shared Resource definitions remain unproven; Group IDs are not Publication scopes or channel identities.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-fc6438a9ed8c187ce15f32eb-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 267,
+        "lastLine": 272,
+        "section": "xRegistry Publications: Channels and Snapshots / Model and Placement / Resource Types",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "An object Resource in the example uses the explicit Version ID `content`; its document media type depends on the captured content. A publisher MAY reuse existing exact Versions instead of copying their bytes, provided the adapter ensures their immutability and retention. Changed captured bytes need another object identity; `registry-capture` is not an overwrite target for every release.",
+      "review": {
+        "status": "reviewed",
+        "note": "The example's `content` Version ID is not a global naming rule. The optional reuse behavior accepts an existing exact reference when its bytes match; the adapter rejects rebinding that reference to changed bytes, preserving immutable identity. After a concurrent publication, a retry verifies newly retained objects before reusing them.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PublishAllowsReusingAnExistingVersionWhenItsBytesMatch",
+          "AReferenceCannotBeReboundToDifferentBytes",
+          "RetryRevalidatesObjectsWrittenByAConcurrentChannel"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-60986f7400747de613dcf253-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 274,
+        "lastLine": 275,
+        "section": "xRegistry Publications: Channels and Snapshots / Model and Placement / Resource Types",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "A manifest MAY reference a manifest in another authorized Registry. Forks do not require copies of its document revisions.",
+      "review": {
+        "status": "reviewed",
+        "note": "The optional `parent` descriptor can retain an exact Version reference in another Registry. Offline replay uses only the current manifest's required objects and does not resolve or copy the parent; access policy applies only if a caller chooses to dereference it.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ManifestRetainsParentReferenceToAnotherRegistry",
+          "OfflineReplayDoesNotRequireOrReturnParentManifestBytes"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-8b7df779b1d31ec04a7c8af6-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 310,
+        "lastLine": 312,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "A byte descriptor MUST contain `reference`, `digest` as `sha256:` followed by 64 lowercase hexadecimal characters, and non-negative integer byte `size`. Its `reference` MUST contain `registry` and `version`:",
+      "review": {
+        "status": "reviewed",
+        "note": "The public descriptor parser requires every descriptor and reference member, enforces the exact SHA-256 prefix, lowercase hexadecimal alphabet and 64-digit length, and interprets size as an exact non-negative integer value. Decimal and exponential integer spellings and negative zero retain their authored bytes; fractional, negative and nonnumeric values reject. Caller numeric limits reach every nested descriptor without floating-point conversion. This structural contract does not establish graph completeness or binding authorization.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorsRejectMissingRequiredMembersInsteadOfSubstitutingDefaults",
+          "DescriptorDigestsRejectWrongLengthCaseAlphabetAndAlgorithm",
+          "DescriptorSizesUseExactUnsignedIntegerValuesWithoutRewritingManifestBytes",
+          "DescriptorSizesRejectNegativeFractionalAndNonNumericValues",
+          "ManifestDescriptorNumbersHonorCallerLimitsAtEveryDescriptorLocation",
+          "RejectsInvalidVersionXidsAndNonCanonicalDigests"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-3b24efb952d7a1d0a6d725d7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 314,
+        "lastLine": 318,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "- `registry` contains the selected `binding`, credential-free absolute `endpoint` and OPTIONAL `parameters`. Their meanings and validation follow Federation's [binding definitions](../federation/spec.md#discovery-and-binding-selection). This is one selected access context, not a catalog advertisement list. Priority and implicit HTTP access are not part of this reference.",
+      "review": {
+        "status": "reviewed",
+        "note": "The parser checks one explicit access context, string-valued parameters and a credential-free absolute endpoint, including explicit empty user information that URI normalization would otherwise discard. The reader applies the same endpoint guard before invoking the caller's binding resolver for programmatic channel access or returned heads. Parsing and acquisition share built-in parameter-name, immutable-selector and Models declaration checks for HTTP roots, Git repository/path syntax, OCI repository locators and File layouts. Valid pinned selectors and document-tree layout retain their exact context without invented references. OPC UA access requires a host-bearing endpoint without query/fragment, a non-empty registryroot, and absolute applicationuri/transportprofileuri values when present; the adapter validates supported transport and portable NodeId grammar. Separately named extension bindings retain opaque parameters, including constituent sources that are not acquired during materialized reads.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "ParsedPublicationEndpointsRejectPlatformPathsAndMalformedUriSpellings",
+          "ParsedPublicationEndpointsDoNotNormalizeEmptyUserInformationAway",
+          "ProgrammaticAccessRejectsInvalidEndpointsBeforeBindingAcquisition",
+          "SelectedBuiltInBindingsRejectUnknownParametersWithoutInvokingTheResolver",
+          "ExtensionBindingParametersRemainOpaqueToTheGenericPublicationReader",
+          "SelectedBindingParameterVocabularyIsSharedWithoutInterpretingExtensionNames",
+          "SelectedBindingSyntaxRejectsBeforeResolverInvocation",
+          "SelectedFileDocumentTreePreservesLayoutWithoutInventingAReference",
+          "ParsedSelectedBindingsRejectUnknownParametersEvenWithoutAcquisition",
+          "ParsedSelectedBindingsApplyTheSameEndpointAndValueRulesAsAcquisition",
+          "ParsedOpcUaReferencesValidateRequiredRootAndOptionalUriParameters",
+          "ParsedOpcUaReferenceRequiresRegistryRoot",
+          "SelectedOpcUaAccessRetainsItsPortableIdentityAndOptionalUris",
+          "RejectsCredentialedBindingsAndMissingRequiredExtensions",
+          "PinnedCaptureSelectorsReachOnlyTheExplicitlySelectedBindingUnchanged"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-b511a81302367902aa94b67a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 319,
+        "lastLine": 320,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "- `version` is an exact Version XID in that Registry. A consumer MUST NOT substitute a Resource's default Version or interpret a NodeId as the XID.",
+      "review": {
+        "status": "reviewed",
+        "note": "The reader passes each descriptor's exact Version XID to the selected binding; the binding contract exposes no default-Version or NodeId substitution path. Descriptor parsing also rejects URL-only references.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OpenChannelReadsOneCoherentMetaAndSelectsExactBindingsAndVersions",
+          "DescriptorsRejectUrlOnlyObjectsRatherThanInventingVersionReferences",
+          "ManifestRejectsDetailsRequestPathsAsVersionReferences",
+          "ClientRejectsDetailsPathsBeforeAcquiringOrReadingBindings"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-22fee909763ef67987db7e5f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 322,
+        "lastLine": 323,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "A consumer MUST reject a descriptor that lacks these fields, such as one that supplies only a URL.",
+      "review": {
+        "status": "reviewed",
+        "note": "Public descriptor parsing rejects each missing required descriptor, reference and Registry-access member with its exact diagnostic path. A URL-only object rejects explicitly instead of being converted into an implicit binding, default Version or acquired document.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorsRejectMissingRequiredMembersInsteadOfSubstitutingDefaults",
+          "DescriptorsRejectUrlOnlyObjectsRatherThanInventingVersionReferences"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-a189de5b114162d17f47f0b3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 325,
+        "lastLine": 329,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The referenced Version MUST serve the stored document bytes, not a fresh serialization of entity metadata. This applies to Registry JSON and JSON manifests as well as binary documents. Snapshot manifests, captured Registry JSON, captured domain bytes and extension documents MUST be stored as Version documents.",
+      "review": {
+        "status": "reviewed",
+        "note": "The reader consumes Version document streams and verifies their exact declared size and digest. The server persists supplied bytes as Version documents; offline replay returns the retained object bytes without serializing entity metadata.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OpenChannelReadsOneCoherentMetaAndSelectsExactBindingsAndVersions",
+          "OfflineReplayReturnsEveryReferencedObjectByteForByte"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-2ff0bd3897ab662d681642fa-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 333,
+        "lastLine": 334,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- Git references MUST select a complete commit object ID, not a branch or tag.",
+      "review": {
+        "status": "reviewed",
+        "note": "Publication byte-descriptor parsing requires a complete 40- or 64-digit ASCII hexadecimal Git object ID. Missing selectors, abbreviated IDs, refs, tags, revision expressions and nonhexadecimal values reject. The reader repeats the check before binding acquisition for programmatic channel heads and forwards accepted commit IDs without replacing their authored spelling. A channel Resource selection may use a Git ref; it is retained in the open record but is not used for replay. The Git binding rejects an annotated-tag object ID when it does not equal the acquired commit and replays commit-pinned artifacts from caller-acquired snapshots. End-to-end smart-HTTP Publication acquisition and retained-object storage remain unqualified.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PublicationReferencesRejectMutableOrMissingCaptureSelectors",
+          "PublicationGitPinsRejectIncompleteAndNonHexadecimalObjectIds",
+          "PublicationGitPinsRetainCompleteSha1AndSha256ObjectIds",
+          "ProgrammaticChannelHeadsRejectMutableCaptureSelectorsBeforeOpeningTheirBinding",
+          "PinnedCaptureSelectorsReachOnlyTheExplicitlySelectedBindingUnchanged",
+          "ChannelSelectionCanUseAMutableBindingReferenceWhileDescriptorsRemainPinned",
+          "AnnotatedTagObjectCannotStandInForACommitPin",
+          "OpenRecordReplaysCommitPinnedArtifactsAfterChannelRefMoves"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-1a1f6cd98f1026f99656ba55-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 335,
+        "lastLine": 336,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- OCI references, including File OCI layouts, MUST select a digest, not a tag.",
+      "review": {
+        "status": "reviewed",
+        "note": "Publication OCI and File OCI-layout byte descriptors require the binding's canonical lowercase SHA-256 reference digest. Tags, absent references and malformed digests reject during descriptor parsing and before a programmatic head opens its selected binding. A channel Resource selection may use a tag; replay uses the pinned descriptors rather than resolving the channel again. Accepted digests reach their selected binding unchanged. Document-tree and unknown extension bindings do not acquire an invented OCI selector.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PublicationReferencesRejectMutableOrMissingCaptureSelectors",
+          "PublicationOciPinsRequireTheBindingsCanonicalSha256Digest",
+          "PublicationPinRulesDoNotInventSelectorsForDocumentTreesOrUnknownBindings",
+          "ProgrammaticChannelHeadsRejectMutableCaptureSelectorsBeforeOpeningTheirBinding",
+          "PinnedCaptureSelectorsReachOnlyTheExplicitlySelectedBindingUnchanged",
+          "ChannelSelectionCanUseAMutableBindingReferenceWhileDescriptorsRemainPinned",
+          "OpenRecordReplaysDigestPinnedArtifactsAfterChannelTagMoves",
+          "OciLayoutOpenRecordReplaysDigestPinnedArtifactsAfterChannelTagMoves"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-88028650aea3ac5ca7e7cbd1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 367,
+        "lastLine": 371,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Byte Descriptors",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "An unsupported binding, unavailable Version, denied destination or failed integrity check MUST fail the read explicitly. A consumer MUST NOT retry through another binding, a live export or a newer channel head as automatic repair. Authorization and trust are supplied under caller policy, not by the descriptor.",
+      "review": {
+        "status": "reviewed",
+        "note": "The reader uses only the selected binding and exact Version. Unsupported syntax rejects before acquisition, resolver-denied access and unavailable Versions propagate, and size or digest failures reject without reopening channel metadata or selecting an alternative.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "SelectedBindingSyntaxRejectsBeforeResolverInvocation",
+          "OpenChannelDoesNotRetryAnUnavailableExactVersionThroughAnotherBinding",
+          "OpenChannelDoesNotRetryWhenCallerPolicyDeniesBindingAccess",
+          "OpenChannelRejectsShortLongAndDigestMismatchedDescriptorBodies"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-9281591475607524c2725ebc-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 386,
+        "lastLine": 386,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Manifest Format",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "| `parent` | OPTIONAL descriptor of the preparation predecessor. |",
+      "review": {
+        "status": "reviewed",
+        "note": "The parent descriptor is optional: manifests without it parse, while a present descriptor retains its exact Version reference. Snapshot opening and offline replay do not require resolving the predecessor.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ParsesManifestAndRetainsItsExactBytes",
+          "ManifestRetainsParentReferenceToAnotherRegistry",
+          "OfflineReplayDoesNotRequireOrReturnParentManifestBytes"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-904539399baf128cd6df38a1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 387,
+        "lastLine": 387,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Manifest Format",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "| `extensions` | OPTIONAL URI-keyed domain closure and provenance descriptors. |",
+      "review": {
+        "status": "reviewed",
+        "note": "The parser accepts manifests without `extensions` and exposes an empty collection; included descriptors remain available by URI without assigning extension vocabulary.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "NonAtomicCaptureClassesDoNotRequireAnInventedProvenanceExtension",
+          "CaptureClassesPreserveIncludedMandatoryExtensionsWithoutInventingTheirVocabulary"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-fe3104da0b552bac726ca94e-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 388,
+        "lastLine": 388,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Manifest Format",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "| `requiredExtensions` | OPTIONAL extension URIs needed for interpretation. |",
+      "review": {
+        "status": "reviewed",
+        "note": "The parser accepts omission as an empty list and retains included entries. Whether a domain profile requires an extension and its validation remains the responsibility of that profile; the generic reader rejects unsupported mandatory semantics.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "NonAtomicCaptureClassesDoNotRequireAnInventedProvenanceExtension",
+          "CaptureClassesPreserveIncludedMandatoryExtensionsWithoutInventingTheirVocabulary",
+          "OpenChannelRejectsUnsupportedRequiredExtensionsBeforeReadingRegistry"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-8094cf182d2b870ab408bb08-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 437,
+        "lastLine": 440,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Manifest Format",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "Consumers MUST verify the exact size and SHA-256 of every descriptor they use. Manifest identity covers exact UTF-8 bytes, not parsed JSON equality. Whitespace changes can produce another ID. Producers SHOULD use deterministic serialization. This format does not canonicalize arbitrary domain documents.",
+      "review": {
+        "status": "reviewed",
+        "note": "Readers verify exact byte count and SHA-256 and derive Snapshot identity from received UTF-8 bytes without JSON normalization. The library has no manifest serializer; deterministic producer serialization remains caller-owned and is not claimed.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "VerifiesExactSizeAndDigestOfReferencedBytes",
+          "ParsesManifestAndRetainsItsExactBytes",
+          "DescriptorSizesUseExactUnsignedIntegerValuesWithoutRewritingManifestBytes",
+          "OpenChannelRejectsShortLongAndDigestMismatchedDescriptorBodies"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-7f9c3bfdfe41cbe7d0aad7c0-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 442,
+        "lastLine": 443,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Manifest Format",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "A manifest MUST NOT include its own digest. Consumers MUST reject unknown formats or unknown mandatory extension semantics instead of ignoring them.",
+      "review": {
+        "status": "reviewed",
+        "note": "The manifest parser rejects a self-digest member and unknown format discriminators. Generic binding and offline package readers reject unsupported mandatory extension semantics before reading captured Registry or domain bytes. The channel store also rejects unsupported mandatory semantics before advancing a head. Optional extension syntax does not imply support for its semantics.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "RejectsSelfDigestRatherThanMakingManifestIdentityRecursive",
+          "RejectsWrongFormatAndUnknownProperties",
+          "OpenChannelRejectsUnsupportedRequiredExtensionsBeforeReadingRegistry",
+          "OpenRecordRejectsUnsupportedRequiredExtensionsWithoutResolvingSources",
+          "OfflineReplayRejectsUnknownMandatoryExtensionsBeforeReadingRegistryOrDomainObjects",
+          "EveryRequiredExtensionMustBeSupportedBeforeAnyDomainValidation",
+          "RequiredExtensionSemanticFailurePreventsOpeningWithoutRetry",
+          "OfflineReplayDoesNotAcceptARequiredExtensionWhoseSemanticsReject",
+          "UnsupportedRequiredExtensionCannotAdvanceAChannel"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-f92744d9fbd32c36710dd214-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 445,
+        "lastLine": 447,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Manifest Format",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "OPTIONAL"
+      ],
+      "text": "Every `requiredExtensions` entry MUST identify an included extension. Unlisted extensions are OPTIONAL to generic readers. A caller requesting a domain profile still requires that profile's extension and validation.",
+      "review": {
+        "status": "reviewed",
+        "note": "The parser requires each listed URI to have a descriptor. Online and local package readers share explicit exact-URI validators, verify required extension bytes before invoking them, and await semantic validation before accepting a snapshot. The channel store validates each mandatory extension against supplied candidate bytes before advancing the head, under shared read and byte limits; registered optional extensions are not implicitly interpreted. Profile-specific required-extension selection and concrete WoT closure validation remain pending, so this compound obligation is not yet implemented.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "UnsupportedRequiredExtensionCannotAdvanceAChannel",
+          "RequiredValidatorReadsPinnedCandidateBeforeTheHeadMoves",
+          "LinkedCandidateWithoutRequiredExtensionBytesIsNotPublished",
+          "ValidationReadAndByteLimitsCoverAllCandidateBindings",
+          "FailedOrCanceledValidationDoesNotChangeRetainedState",
+          "EveryRequiredValidatorMustBeRegisteredBeforeAnyValidatorRuns",
+          "RequiredExtensionPreflightStopsOnSnapshotCancellation"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-674e70f5ff115811a8523d96-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 451,
+        "lastLine": 456,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Registry JSON and Document Associations",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The Registry descriptor covers the model, available model source and captured metadata. Registry JSON MUST use Core [document view](../../core/spec.md#doc-flag). It MUST contain a complete internal graph and sufficient model material, including immutable model includes, as specified by Federation. Its enabled capabilities MUST describe the captured view rather than the source server's write capabilities.",
+      "review": {
+        "status": "reviewed",
+        "note": "The generic Publication parser retains the Registry descriptor without graph acceptance. CapturedRegistryReadSource reads a Core document-view graph under an immutable context and checks containment, supplied model agreement, included navigation, optional collection hints and read-only capability declarations without importing state into an engine. Each captured Version requires Boolean isdefault consistent with Meta and an ancestorid that reaches a self-referencing root without cycles, subject to the model's retention and single-root limits. Automatic Version modes require one ancestry chain ordered by timestamp or Semantic Version precedence. A present non-sticky default must identify the newest leaf; an omitted sticky value is not inferred. Static matchversions attributes and API formats are checked across captured Versions without inferring missing values from current defaults. Core document view removes validation-status values, so their equality is not established by this check. Ordinary Versions are checked against owning-Group default, enum and equals constraints; reverse-alias and equivalent-path rules remain unresolved. Alias Meta retains only source identity and xref, not target attributes. FromPublicationAsync connects an already verified snapshot, preflights association identities and cumulative sizes, and acquires only exact descriptor-verified documents without reopening the channel. When the model is omitted or the snapshot is offline-complete, it compiles retained modelsource, local includes and Resource imports without an external resolver. For offline-complete replay a supplied model must match the reconstructed source and effective model; the reconstruction provides Resource type identity. A linked snapshot can use a supplied model with caller-managed external provenance. A model read returns the interpreted model and any retained source without changing Registry bytes; model comparisons and read construction use the shared work budget. Cross-Group aliases require actual shared compiled Resource identity, not structural similarity. Missing source, external model-document includes on reconstruction paths, cycles and model disagreement reject before document reads. Tests cover exact byte ownership, graph/model disagreement, response-local pointers, finite limits and offline WoT acquisition. Immutable external include provenance, omitted sticky-value interpretation and the remaining Core metadata constraints are not verified; this compound requirement remains pending.",
+        "roles": [
+          "producer",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "CapturedReadsPreserveOriginalBytesMetadataAndResponseLocalNavigation",
+          "CapturedModelReadsReturnInterpretedModelAndAvailableSource",
+          "CapturedModelReadsHonorInclusiveWorkAndResultLimits",
+          "CapturedModelComparisonChargesBothSidesBeforeRejecting",
+          "CapturedGraphsRejectIncompleteContradictoryOrUnretrievableState",
+          "CapturedVersionDefaultFlagsAgreeWithResourceMeta",
+          "CapturedVersionDefaultFlagsRejectMissingContradictoryOrNonBooleanValues",
+          "CapturedDefaultSelectionRespectsStickyAndNewestLeaf",
+          "ManualDefaultSelectionUsesOnlyLeavesAndNormalizesTimestamps",
+          "ManualDefaultSelectionBreaksTimestampTiesWithoutCaseSensitivity",
+          "ManualNonStickyDefaultRequiresValidLeafTimestamps",
+          "CapturedStickyDefaultRejectsNonBooleanValues",
+          "CapturedDefaultDoesNotInferAnOmittedStickyFlag",
+          "SingleVersionLimitRejectsStickyDefault",
+          "CapturedTimestampVersionModesRequireOrderedValidTimestamps",
+          "TimestampModeRejectsReversedIdOrderWhenTimestampsAreEqual",
+          "CapturedSemverModeRequiresValidAscendingPrecedence",
+          "AutomaticVersionModeRejectsBranchingAncestry",
+          "CapturedVersionOrderingHonorsInclusiveWorkBudget",
+          "CapturedMatchVersionsChecksTypedValuesAndMissingAttributes",
+          "CapturedMatchVersionsRequiresStoredValuesAndRetainsHistoricalDefaults",
+          "CapturedMatchVersionsRequiresValuesForInstanceConstraintDefaults",
+          "CapturedMatchVersionsRecognizesQuotedInstanceConstraintPaths",
+          "CapturedNestedMatchVersionsPreservesOptionalParentSemantics",
+          "CapturedMatchVersionsDoesNotInferDocumentViewOmittedValidationStatus",
+          "CapturedApiVersionsUseCaseInsensitiveFormatConsistency",
+          "OfflinePublicationRejectsMismatchedVersionAttributesBeforeDocumentAcquisition",
+          "CapturedMatchVersionsHonorsInclusiveWorkBudget",
+          "CapturedVersionAncestryRejectsInvalidGraphs",
+          "CapturedVersionAncestryAllowsMultipleRootsOnlyWhenModelPermitsThem",
+          "CapturedVersionAncestryResolvesVersionIdsCaseSensitively",
+          "CapturedVersionSetEnforcesModelRetentionLimit",
+          "CapturedVersionAncestryUsesAnInclusiveDepthBudget",
+          "CapturedAliasMetaRejectsTargetAttributes",
+          "OfflinePublicationRejectsInvalidDefaultsBeforeDocumentAcquisition",
+          "CandidateGraphValidationRejectsInvalidDefaultsBeforePublication",
+          "CandidateGraphValidationRejectsAnUnassociatedOfflineVersion",
+          "OfflinePublicationRejectsInvalidVersionSetsBeforeDocumentAcquisition",
+          "OfflinePublicationRejectsInvalidVersionOrderingBeforeDocumentAcquisition",
+          "OfflinePublicationRejectsAliasTargetMetadataBeforeDocumentAcquisition",
+          "CapturedGraphAcceptsOmittedOptionalCollectionHintsAndPresentEmptyDocumentBytes",
+          "CapturedGraphFeedsModelDerivedWotIdentityAndVersionResolutionWithoutLiveReads",
+          "CapturedInputLimitsHaveInclusiveBoundaries",
+          "CapturedResultByteLimitIsIndependentOfTheInputObjectLimit",
+          "PublicationCaptureRetainsVerifiedAssociationsWithoutReopeningTheChannel",
+          "PublicationCaptureChecksGraphAndCumulativeLimitsBeforeAcquiringDocuments",
+          "PublicationCaptureReservationsHaveInclusiveCumulativeBoundaries",
+          "PublicationCapturePropagatesByteFailuresAndNeverSubstitutesDocuments",
+          "PublicationCaptureCompilesRetainedModelSourceAndLocalIncludesWithoutCallerModel",
+          "PublicationCapturePreservesActualResourceTypeSharingForCrossGroupAliases",
+          "AutomaticCapturedModelConstructionRejectsUnretainedOrContradictoryMaterial",
+          "AutomaticCapturedModelConstructionUsesAnInclusiveSharedWorkBudget",
+          "OfflinePublicationRejectsUnretainedModelMaterialEvenWithSuppliedModel",
+          "LinkedPublicationCanUseCallerCapturedExternalModel",
+          "OfflinePublicationReconstructsLocalModelAndResourceSharingWhenModelIsSupplied",
+          "OfflinePublicationRejectsSuppliedModelThatDisagreesWithRetainedModel",
+          "OfflinePublicationSuppliedModelReconstructionUsesTheSharedWorkBudget",
+          "ProducerPublicationCaptureTests.PreparedCandidateReconstructsThroughThePinnedInProcessStoreBinding"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-b3bd13c5ea8148a2b2b53421-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 468,
+        "lastLine": 472,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Registry JSON and Document Associations",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "When a view is served from another location, the origin fields preserve the document's source identity and `base` preserves the base for its relative references. View Version XIDs MUST be unique, including under Core's case-insensitive uniqueness rules. The association MUST NOT change the document's authored identifiers.",
+      "review": {
+        "status": "reviewed",
+        "note": "The parser preserves originRegistry, originVersion, base and viewVersion as supplied. It rejects duplicate view Version identities under Core's case-insensitive ID uniqueness rule, including percent-encoded equivalents. Equal Version IDs remain valid on different Resources. Exact document lookup compares decoded Group, Resource and Version IDs case-sensitively and does not open a binding for a wrong-case request. The reference-comparison correction is retained in the review-only pr571-b9fcc009 supplement. Producer capture retains exact document bytes, the immediate selected source and a caller-established original Registry, Version and base. It checks URI and XID shape and rejects a base that contradicts the source's retained base. Candidate manifest associations preserve those values and the original bytes across retained replay. The callback remains responsible for establishing the original identity; full Core graph acceptance and domain closure are not established. The compound requirement remains pending.",
+        "roles": [
+          "producer",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "ParsesManifestAndRetainsItsExactBytes",
+          "EnforcesCaseInsensitiveViewVersionUniqueness",
+          "AllowsDistinctVersionsAndEqualVersionIdsOnDifferentResources",
+          "ExactDocumentLookupRemainsVersionCaseSensitiveAfterUniquenessValidation",
+          "ExactDocumentLookupUsesDecodedGroupResourceAndVersionIds",
+          "CapturedDocumentsUseExactAssociationsAndTheRecordedDefaultWithoutRewriting",
+          "CapturedPointerTokensUseRfc6901AndUriFragmentEncoding",
+          "CapturedCollectionIdsUseCoreGrammarRatherThanArbitraryJsonPointerKeys",
+          "DocumentSelectionIdentifiesTheOwnerAmongPreviouslyConsultedSources",
+          "SelectedSourceVersionIsRetainedForConsumerAndProducerOwnership",
+          "AliasDocumentSelectionKeepsTheSourceTargetVersionSeparateFromTheViewVersion",
+          "ExternalDescriptorRetainsItsImmediateSourceWithoutInventingDocumentBytes",
+          "DocumentSelectionPreservesExactBytesAndAuthoredBaseIncludingEmptyDocuments",
+          "DocumentSelectionAndBytesRemainDetachedAfterSourceDisposal",
+          "CaptureRetainsExactDocumentsAndCallerEstablishedOriginsAcrossSources",
+          "CaptureRejectsMissingInvalidOrContradictoryOriginData",
+          "CallerEstablishedBaseIsRetainedWhenTheSourceDoesNotSupplyOne",
+          "PreparedCandidateRetainsExactBytesOriginsAndCanBeReopenedOffline",
+          "PreparedCandidateSurvivesPublicationChannelMovementAndOfflinePackageReplay",
+          "PreparedCandidateSurvivesDurableChannelReopenAndOfflinePackageReplay"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-903d205ace2c37ba3a6e84a6-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 474,
+        "lastLine": 483,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Registry JSON and Document Associations",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "An offline-complete manifest MUST supply every declared document in its scope, except aliases whose Core document operation resolves to another included Resource. Linked snapshots MAY reference exact Versions in another Registry, but MUST NOT claim bytes omitted from their offline package are offline available. An authored external link remains domain content. If its bytes are captured by this publication, the publisher stores them as a Version document too. Metadata-only types do not acquire documents by appearing in a manifest. Domain bytes MUST be captured through raw reads or byte-preserving Core [binary representation](../../core/spec.md#binary-flag), not JSON parsing and reserialization.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store requires each distinct descriptor for offline-complete publication, preserves exact bytes and does not fetch external links. CapturedRegistryReadSource separately rejects an offline-complete graph with an omitted document-bearing Version before requesting its associated domain bytes. It resolves included aliases, excludes metadata-only Versions and leaves omitted linked documents unavailable. Producer capture retains exact source bytes and caller-established origins for visible document Versions; candidate preparation checks their coverage and builds content-addressed associations. Replaying a candidate after channel movement and an orderly file-store reopen preserves the original graph and bytes. The store itself does not validate the captured graph or read source Documents. External model-include provenance, complete Core graph acceptance and domain closure remain pending.",
+        "roles": [
+          "producer",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "OfflineCompletePublicationRequiresAllReferencedBytesBeforeCommit",
+          "LinkedPublicationCannotBeReplayedAsAnOfflineBundle",
+          "OfflineReplayReturnsEveryReferencedObjectByteForByte",
+          "OfflinePublicationRejectsMissingVersionDocumentsBeforeAcquisition",
+          "OfflinePublicationRejectsInvalidDefaultsBeforeDocumentAcquisition",
+          "OfflinePublicationRejectsInvalidVersionSetsBeforeDocumentAcquisition",
+          "OfflinePublicationRetainsZeroBytesAndResolvesAnIncludedAlias",
+          "OfflinePublicationAcceptsMetadataOnlyVersionsAlongsideDocumentVersions",
+          "OfflinePublicationAcceptsAnEmptyCapturedGraph",
+          "OfflinePackageReconstructionChecksCapturedDocumentAssociations",
+          "LinkedPublicationDoesNotSubstituteAnOmittedVersionDocument",
+          "OfflinePublicationCompletenessUsesAnInclusiveWorkBudget",
+          "OfflinePublicationCancellationPreventsDocumentAcquisition",
+          "SelectedSourceVersionIsRetainedForConsumerAndProducerOwnership",
+          "AliasDocumentSelectionKeepsTheSourceTargetVersionSeparateFromTheViewVersion",
+          "ExternalDescriptorRetainsItsImmediateSourceWithoutInventingDocumentBytes",
+          "DocumentSelectionPreservesExactBytesAndAuthoredBaseIncludingEmptyDocuments",
+          "CaptureRetainsExactDocumentsAndCallerEstablishedOriginsAcrossSources",
+          "MissingBytesOrDeniedReadsAbortWithoutUsingAShadowedSource",
+          "PreparedCandidateRetainsExactBytesOriginsAndCanBeReopenedOffline",
+          "PreparedCandidateRetainsAnEmptyGraphWithoutDocumentObjects",
+          "PreparedCandidateSurvivesDurableChannelReopenAndOfflinePackageReplay",
+          "ProducerPublicationCaptureTests.PreparedCandidateReconstructsThroughThePinnedInProcessStoreBinding"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-48fb6fbb55fbe43172bcdabd-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 485,
+        "lastLine": 489,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Registry JSON and Document Associations",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "A change to the model, captured metadata, document selection or extensions changes the manifest's checked graph and therefore its ID. A parent records preparation history only; it establishes neither compatibility nor numeric order and defines no merge algorithm. Reading a snapshot MUST NOT require reading its parent.",
+      "review": {
+        "status": "reviewed",
+        "note": "Snapshot identity hashes exact manifest bytes. Parent is retained as a descriptor only; the channel store's required-content set excludes it and offline replay does not read or return parent bytes.",
+        "roles": [
+          "producer",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ManifestRetainsParentReferenceToAnotherRegistry",
+          "OfflineReplayDoesNotRequireOrReturnParentManifestBytes"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-077078e9d976416f3c8bd667-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 498,
+        "lastLine": 501,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Capture Classification",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- `source-snapshot` is permitted only when the source provides an immutable capture guarantee. For this claim, the producer MUST retain its source identity and capture evidence in a provenance extension under `requiredExtensions`.",
+      "review": {
+        "status": "reviewed",
+        "note": "The parser rejects source-snapshot capture when requiredExtensions is absent or empty, and every mandatory extension must have an included descriptor. The channel store requires a caller-trusted required provenance validator to accept the supplied evidence before advancing the head. Assembled and live-observation classifications do not acquire that requirement. The library provides no source-specific provenance validator; registering one does not itself prove the source's immutable capture guarantee. Source-specific producer provenance interpretation and verification remain pending.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "SourceSnapshotCaptureRejectsAbsentOrEmptyMandatoryProvenance",
+          "CaptureClassesPreserveIncludedMandatoryExtensionsWithoutInventingTheirVocabulary",
+          "NonAtomicCaptureClassesDoNotRequireAnInventedProvenanceExtension",
+          "SourceSnapshotWithoutMandatoryProvenanceCannotChangeAPublishedChannelOrPersistence",
+          "RejectsCredentialedBindingsAndMissingRequiredExtensions",
+          "SourceSnapshotRequiresARequiredAtomicCaptureValidator"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-1b6a71a2f3dde48cbbf37779-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 503,
+        "lastLine": 505,
+        "section": "xRegistry Publications: Channels and Snapshots / Manifest and Integrity / Capture Classification",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The classification does not weaken the output's immutability or internal completeness. A consumer requiring atomic source capture MUST reject `live-observation`.",
+      "review": {
+        "status": "reviewed",
+        "note": "The client and package readers can require atomic source capture. This policy rejects live-observation and assembled captures before reading the captured Registry and accepts source-snapshot only after a caller-trusted mandatory provenance validator succeeds. The library does not provide a source-specific provenance validator or establish that a caller's validator verifies its evidence. Complete captured-graph and immutability validation remain pending.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "CaptureClassesPreserveIncludedMandatoryExtensionsWithoutInventingTheirVocabulary",
+          "OpenChannelRejectsUnsupportedRequiredExtensionsBeforeReadingRegistry",
+          "OpenRecordRejectsUnsupportedRequiredExtensionsWithoutResolvingSources",
+          "OfflineReplayRejectsUnknownMandatoryExtensionsBeforeReadingRegistryOrDomainObjects",
+          "AtomicSourceCaptureRejectsUnprovenClassificationsBeforeRegistryRead",
+          "AtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator",
+          "AtomicSourceCaptureAwaitsAndPropagatesTrustedProvenanceValidation",
+          "AtomicSourceCaptureChecksEvidenceIntegrityBeforeValidation",
+          "AtomicSourceCaptureStillRequiresEveryMandatoryExtension",
+          "CancellationDuringAtomicCaptureValidationCannotAcceptSnapshot",
+          "AtomicSourceCaptureAcceptsALaterRequiredProvenanceExtension",
+          "OfflineAtomicSourceCaptureRejectsUnprovenClassificationsBeforeOtherObjects",
+          "OfflineAtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator",
+          "OfflineAtomicSourceCaptureAwaitsAndPropagatesTrustedProvenanceValidation",
+          "OfflineAtomicSourceCaptureChecksEvidenceIntegrityBeforeValidation",
+          "CancellationDuringOfflineAtomicCaptureValidationCannotAcceptSnapshot"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-3fe07d713c03935ed3331f27-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 515,
+        "lastLine": 517,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Publishing a Snapshot",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The manifest and necessary content are written before the head update; they become part of the channel's published state only when selected by `head`. An authorized publisher MUST perform these steps:",
+      "review": {
+        "status": "reviewed",
+        "note": "The channel store validates the manifest and supplied objects before one atomic persistence commit. Store-local identity checks distinguish decoded Group and channel IDs by case, reject case-colliding siblings and recheck competing identities after generation conflicts without advancing the rejected channel. The Group index is not integrated with Core Groups. There is no built-in publisher adapter to read the channel Meta, authorize a writer, acquire source Versions or validate the complete Core graph. The end-to-end publishing sequence remains pending.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "PublishRetainsExactBytesAndAdvancesTheChannelEpoch",
+          "SourceSnapshotWithoutMandatoryProvenanceCannotChangeAPublishedChannelOrPersistence",
+          "OfflineCompletePublicationRequiresAllReferencedBytesBeforeCommit",
+          "ConcurrentPublishersWithTheSameEpochProduceOneUpdateAndOneCoreMismatch",
+          "ChannelReadsAndUpdatesAcceptExactAndPercentEquivalentIds",
+          "WrongCaseChannelPathsCannotDiscloseOrOverwriteTheExistingChannel",
+          "CaseInsensitiveSiblingChannelCollisionsDoNotChangeTheExistingChannel",
+          "CaseVariedParentGroupCannotCreateADifferentChildChannel",
+          "GenerationRetriesRecheckCompetingSiblingAndParentCaseVariants",
+          "MalformedGroupIndexRecordsBlockExistingChannelReadsAndUpdates",
+          "CaseVariedGroupIdentityMetadataCannotAuthorizeEitherChannelSpelling",
+          "CorruptChannelIdentityMetadataBlocksExistingChannelReadsAndUpdates"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-3787c37c5a6b6bedaf25ddb8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 567,
+        "lastLine": 567,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- `scope` MUST equal the new manifest's scope.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store takes scope from the manifest on creation and rejects a later manifest with a different scope before updating the channel.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ScopeCannotChangeAfterChannelCreation"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-4b4fc9a002c2e75a3df9a05b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 568,
+        "lastLine": 570,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- `head` MUST have no separate default-Version alias maintained as a second authority. Core defaults on the channel's metadata-only Version are not publication selection.",
+      "review": {
+        "status": "reviewed",
+        "note": "The current store persists one snapshot descriptor as selection state, but it does not expose a Core Publication Channel Resource or prove the required Meta/default-Version behavior. A Core channel adapter remains pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-ad6079a73421984c8582ebd1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 571,
+        "lastLine": 571,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- The adapter MUST validate the new head before making it visible.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store validates the manifest descriptor, required content, sizes, digests, selected storage access, prospective open record and mandatory extensions before its atomic commit. An optional candidate validator can run the existing partial Federation graph checks against the same supplied bytes before the head changes, including when no extension is required. The Publication graph reader checks Catalog metadata on every Version of a Resource type with the exact Catalog compatibility URI, without verifying that declaration or contacting advertised Registries. It checks API Group and Version format identifiers and their agreement for the server's apigroup/api model selectors, but does not validate API document languages. For explicitly compatible Message models, it checks Group selectors, context-free Version metadata, local base Message and Schema Resource reference types and applicable owning-Group constraints; it does not resolve referenced Resources, compare Schema URIs with binding-specific self URLs or materialize inheritance. For explicitly compatible Endpoint Groups, it checks authored metadata after excluding contained Resource collections; it does not resolve templates or acquire endpoints. Candidate reads share read and byte limits and do not acquire external references; these domain checks use the Federation work budget. A stale epoch is checked before invoking validators and is checked again after validation. Without a configured validator, the store does not validate the captured graph. Complete Core and domain validation and an adapter that exposes the head remain pending.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "PublishRetainsExactBytesAndAdvancesTheChannelEpoch",
+          "OfflineCompletePublicationRequiresAllReferencedBytesBeforeCommit",
+          "AReferenceCannotBeReboundToDifferentBytes",
+          "InvalidStorageAccessCannotCommitAChannel",
+          "StoreSnapshotsItsCallerSuppliedAccessParameters",
+          "StoredObjectsSnapshotTheirCallerSuppliedDescriptorParameters",
+          "UnsupportedRequiredExtensionCannotAdvanceAChannel",
+          "RequiredValidatorReadsPinnedCandidateBeforeTheHeadMoves",
+          "StaleEpochIsReportedBeforeExtensionValidation",
+          "AChannelChangeDuringValidationPreventsTheCandidateCommit",
+          "ValidationReadAndByteLimitsCoverAllCandidateBindings",
+          "FailedOrCanceledValidationDoesNotChangeRetainedState",
+          "CandidateValidatorRunsAfterRequiredExtensionsBeforeHeadMovement",
+          "CandidateValidatorFailureOrCancellationLeavesStateUnchanged",
+          "CandidateValidatorSharesExtensionReadLimits",
+          "CandidateValidatorCannotCommitAfterACompetingChannelUpdate",
+          "CandidateGraphValidationRejectsInvalidDefaultsBeforePublication",
+          "CandidateGraphValidationRejectsAnUnassociatedOfflineVersion",
+          "CandidateGraphValidationRejectsInvalidCatalogMetadataBeforePublishing",
+          "CandidateGraphValidationDoesNotInferCatalogCompatibility",
+          "CatalogMetadataValidationUsesTheSharedFederationWorkBudget",
+          "CandidateGraphValidationRejectsInvalidApiFormatsBeforePublishing",
+          "CandidateGraphValidationDoesNotApplyApiVersionRulesToOtherModelTypes",
+          "ApiMetadataValidationUsesTheSharedFederationWorkBudget",
+          "CandidateGraphValidationRejectsInvalidMessageMetadataBeforePublishing",
+          "CandidateGraphValidationDoesNotInferMessageCompatibility",
+          "CandidateGraphValidationAppliesEndpointGroupConstraintsToCompatibleMessages",
+          "CandidateGraphValidationUsesEndpointEnvelopeRefinement",
+          "CandidateGraphValidationDoesNotResolveMessageBaseReferences",
+          "MessageMetadataValidationUsesTheSharedFederationWorkBudget",
+          "CandidateGraphValidationRejectsInvalidMessageSchemaReferencesBeforePublishing",
+          "CandidateGraphValidationUsesExplicitMessageAndSchemaModelTypes",
+          "CandidateGraphValidationDoesNotResolveOrCompareMessageSchemaReferences",
+          "MessageSchemaReferenceTypeValidationUsesTheSharedFederationWorkBudget",
+          "CandidateGraphValidationRejectsInvalidEndpointGroupsBeforePublishing",
+          "CandidateGraphValidationDoesNotInferEndpointCompatibility",
+          "CandidateGraphValidationExcludesResourceCollectionsFromEndpointGroupMetadata",
+          "EndpointMetadataValidationUsesTheSharedFederationWorkBudget"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-32c415adf6442ad9a5f324b7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 572,
+        "lastLine": 573,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- A stale epoch MUST preserve the old head and return Core's [`mismatched_epoch`](../../core/spec.md#mismatched_epoch).",
+      "review": {
+        "status": "reviewed",
+        "note": "The store preserves the existing head and raises a RegistryException with Core's mismatched_epoch diagnostic and bad_epoch/epoch substitutions when the selected channel epoch has changed. For a valid replacement that also changes scope, the epoch mismatch takes precedence over the scope check. A stale epoch is also reported before prospective storage-access validation or extension validation. If preflight snapshot disposal also fails, that cleanup failure remains attached to the conflict. A persistence-wide generation conflict does not by itself establish an epoch mismatch: the store retries after rereading the channel and retained objects, and reports a concurrency error if unrelated writes exhaust its attempt budget. No built-in Publication HTTP or OPC UA write adapter is present, so adapter response behavior remains pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "StaleEpochIsRejectedWithoutMovingTheChannelHead",
+          "StalePublishEpochTakesPrecedenceOverAnImmutableScopeChange",
+          "StaleEpochIsReportedBeforeExtensionValidation",
+          "StaleEpochPrecedesCandidateStorageAccessValidation",
+          "RequiredExtensionPreflightPreservesConflictAndSnapshotCleanupFailure",
+          "NonzeroEpochForAnUncreatedChannelMismatchesAgainstEpochZero",
+          "ConcurrentPublishersWithTheSameEpochProduceOneUpdateAndOneCoreMismatch",
+          "ConcurrentIndependentChannelsDoNotProduceFalseEpochConflicts",
+          "PersistentUnrelatedGenerationChangesReturnConcurrencyInsteadOfEpochMismatch",
+          "TransientGenerationConflictsCanSucceedOnTheLastAttempt",
+          "LastGenerationConflictReportsAChangedChannelEpoch",
+          "CancellationAfterAnUnrelatedGenerationConflictDoesNotRetry",
+          "UnknownCommitOutcomeIsNotRetried"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-37cb523eb81eb7bb8416a382-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 574,
+        "lastLine": 574,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- Unconditional channel-head updates MUST be rejected by the adapter.",
+      "review": {
+        "status": "reviewed",
+        "note": "PublishAsync always requires an expected epoch, but no built-in Core channel adapter exists to reject an unconditional HTTP or OPC UA head update. Adapter behavior remains pending.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "StaleEpochIsRejectedWithoutMovingTheChannelHead",
+          "ConcurrentPublishersWithTheSameEpochProduceOneUpdateAndOneCoreMismatch"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-83aad4d2034dac944bb63d57-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 575,
+        "lastLine": 575,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "- An implementation lacking atomic compare-and-update MUST NOT offer writes.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store writes only through IRegistryPersistence.PrepareAsync/CommitAsync, whose contract requires an atomic expected-generation check. Concurrent publishers using the same channel epoch produce one commit and one mismatch. There is no separate adapter capability negotiation to assess.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ConcurrentPublishersWithTheSameEpochProduceOneUpdateAndOneCoreMismatch"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-72bc4131491fb81a1293751e-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 581,
+        "lastLine": 586,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "Every successful head update MUST advance the Meta epoch, including a rollback to a previously selected manifest. Rolling `stable` back from S13 to S12 moves the epoch from 17 to 21, not back to 12. The same channel Resource identity MUST NOT be reused after deletion. An authority MUST retain that non-reuse history or use a distinct Resource identity. This avoids an old epoch accidentally authorizing a write to a recreated channel.",
+      "review": {
+        "status": "reviewed",
+        "note": "The channel store advances from the caller's current epoch when publishing any manifest, including one previously selected. Store-local deletion removes the channel and records its exact identity in the same persistence batch, retaining snapshot objects and rejecting reuse after durable reopen. Equivalent encoded paths identify the retired channel; a different-case ID is distinct, while active sibling IDs remain case-insensitively unique. Tests cover stale deletion, unrelated generation conflicts, uncertain commit outcomes and both delete/publish race outcomes. Deleting a Core Resource and enforcing non-reuse through a binding adapter remain pending.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "RollingBackToAPreviouslySelectedManifestAdvancesTheCurrentEpoch",
+          "DeletingAChannelRetainsObjectsAndPreventsIdentityReuse",
+          "DeletedIdentityAndObjectsSurviveDurableStoreReopen",
+          "DeletedCaseVariantIsDistinctAndCannotDeleteTheCurrentChannel",
+          "StaleDeletePreservesTheCurrentHeadAndDoesNotRetireTheChannel",
+          "DeleteRetriesUnrelatedGenerationChangesWithoutInventingAnEpochConflict",
+          "DeleteDoesNotRetryAnUnknownCommitOutcome",
+          "CanceledDeleteLeavesTheChannelAvailable",
+          "InvalidRetiredIdentityMetadataCannotBeReplaced",
+          "ConcurrentDeleteAndPublishHaveOneWinner"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-e62158a3706e9f5432ce23ed-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 597,
+        "lastLine": 601,
+        "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Opening a Channel",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "An authorized reader opens a channel by reading its Meta once, verifying the manifest at `head`, and establishing the immutable context described in [Open Context and Discovery](#open-context-and-discovery). Every subsequent read and page request uses that selected snapshot. It MUST NOT reread the channel to fill missing members. Refresh is a new open operation.",
+      "review": {
+        "status": "reviewed",
+        "note": "The generic reader reads channel Meta once, captures its selected head access parameters before the binding is disposed, pins the selected manifest and exact descriptors, and reopens an open record without rereading the channel. Later changes to a binding-owned parameter dictionary cannot change that selection. The HTTP read binding obtains the selection from one Meta response; a loopback test reopens the retained record after the channel advances. The File document-tree test reopens its record after the channel Meta file is removed. File OCI-layout and OCI Distribution tests reopen digest-pinned artifacts after the channel tag moves. The in-process store binding retains the selected head when the channel moves or is deleted during opening and can reopen pinned records after a durable restart. Missing objects reject rather than selecting the current head. Refresh remains a separate OpenChannelAsync call.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OpenChannelReadsOneCoherentMetaAndSelectsExactBindingsAndVersions",
+          "OpensPinnedSnapshotAndReopensItsRecordWithoutReselectingTheMovedChannel",
+          "OpenRecordReplaysExactFileVersionsAfterChannelMetaDisappears",
+          "OpenRecordReplaysDigestPinnedArtifactsAfterChannelTagMoves",
+          "OciLayoutOpenRecordReplaysDigestPinnedArtifactsAfterChannelTagMoves",
+          "ChannelOpenRetainsTheAccessSelectedBeforeMutableParametersChange",
+          "ChannelOpenRetainsHeadAccessBeforeBindingOwnedParametersChange",
+          "InvalidChannelMetaReleasesBindingWithoutOpeningHead",
+          "OpenRecordReopensPinnedDescriptorsWithoutReadingItsChannel",
+          "PinnedDocumentAndExtensionReadsDoNotRereadChannelMetadata",
+          "PinnedOfflineReplaySurvivesChannelUpdateAndDeletion",
+          "ChannelReplayKeepsItsSelectionWhenTheChannelChangesDuringReplay",
+          "DeletedIdentityAndObjectsSurviveDurableStoreReopen",
+          "PinnedOfflineReplayRejectsMissingObjectsAndConstituentSources",
+          "PublicationChannelStoreTests.StoreReadBindingRetainsPinnedDocumentsAfterChannelMovementAndDeletion",
+          "PublicationChannelStoreTests.StoreReadBindingReopensPinnedDocumentsFromDurablePersistence",
+          "PublicationChannelLifecycleTests.StoreReadBindingKeepsItsSelectionWhenTheChannelChangesDuringOpen",
+          "ProducerPublicationCaptureTests.PreparedCandidateReconstructsThroughThePinnedInProcessStoreBinding"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-9939ac13fa9b8367870b2d67-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 658,
+        "lastLine": 665,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / Open Record",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "The schema defines the `open` record with `format`, `scope`, `snapshot`, `registry`, `completeness`, OPTIONAL `channel` selection, and OPTIONAL constituent `sources`. Here `format` is `xregistry-open/1`. The channel selection records its selected Registry access, Resource XID and observed Meta epoch. Unlike a byte descriptor, its `reference` has `resource` instead of `version`, because a channel selection belongs to Resource Meta. The sample [open record](samples/open.json) for a reader that opened `stable` at epoch 12 is:",
+      "review": {
+        "status": "reviewed",
+        "note": "Open records retain the schema-defined context and optional channel and source selections. Channel references select a Resource rather than a Version and may retain a Git ref or OCI tag; descriptor pinning remains separate. Epochs use exact non-negative integer values, including integral decimal and exponential spellings, without rewriting the received bytes. Caller numeric limits reach the channel and all nested descriptors. Source access must match its pinned descriptor. Retained source provenance does not imply reconstruction of a federated composition.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ValidatesTheOpenRecordAgainstItsExactManifestAndChannelHead",
+          "ChannelEpochUsesExactUnsignedIntegerValuesAndRetainsOpenRecordBytes",
+          "ChannelEpochRejectsNegativeFractionalAndNonNumericValues",
+          "OpenRecordNumbersHonorCallerLimitsForChannelAndAllDescriptors",
+          "SourceParsingRejectsEachIndependentlyDifferentAccessContextField",
+          "SourceParsingAcceptsExactAccessContextAndRetainsPinnedDescriptor",
+          "PinnedReadsRejectMissingLookupsAndOpenMaterializedSnapshotsWithSources",
+          "ChannelSelectionCanUseAMutableBindingReferenceWhileDescriptorsRemainPinned"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-2b5a898070a77e74ce2e6be5-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 707,
+        "lastLine": 710,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / Open Record",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "`snapshot` and `registry` MUST equal the selected manifest descriptor and its Registry descriptor. `scope` and `completeness` MUST match the checked manifest. In the sample, `snapshot` equals the channel's `head`, and `registry` equals the manifest's `registry` field.",
+      "review": {
+        "status": "reviewed",
+        "note": "The reader captures the selected head access parameters before the channel binding is disposed, checks the manifest's exact bytes and snapshot identity, and validates open-record scope, completeness and Registry descriptor against the checked manifest. Later binding-owned parameter changes cannot alter the retained head reference. A Snapshot Resource ID must equal the lowercase manifest digest. Decoded Group, Resource and Version IDs compare case-sensitively; equivalent percent-encoded spellings identify the same values. Mismatched context fields or selected descriptors reject. The reference-comparison correction is retained in the review-only pr571-b9fcc009 supplement.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "ValidatesTheOpenRecordAgainstItsExactManifestAndChannelHead",
+          "RejectsOpenRecordsThatMismatchManifestOrSelectedHead",
+          "RejectsNegativeEpochAndSnapshotIdentityMismatch",
+          "OpenChannelReadsOneCoherentMetaAndSelectsExactBindingsAndVersions",
+          "ChannelOpenRetainsHeadAccessBeforeBindingOwnedParametersChange",
+          "PinnedOfflineReplayRejectsMismatchedContextWithoutSubstitution",
+          "SnapshotValidationRequiresLowercaseDigestAndExactManifestVersion",
+          "OpenRecordRegistryDescriptorMatchesExactDecodedIds",
+          "OpenRecordSelectedHeadMatchesExactDecodedIds",
+          "OfflineReplayRejectsUppercaseSnapshotIdEvenWhenMapped",
+          "OfflineReplayAcceptsEquivalentSnapshotResourceReferencesWithoutChangingBytesOrContext"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-0d8cd4b2d96a932ce82a1b0a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 712,
+        "lastLine": 717,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / Open Record",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "An open record is transport and access context. It is neither a new Core entity nor a replacement for `self`. The record supplies the information needed to retrieve the manifest and captured Registry JSON Version document. It MUST be available to the caller rather than kept only in logs. Library and native bindings MUST return the equivalent schema-defined record or report unsupported publication-context access.",
+      "review": {
+        "status": "reviewed",
+        "note": "The generic Publication library returns the schema-defined open record to its caller and validates it against the exact manifest. HTTP, File document-tree, File OCI-layout, OCI Distribution and caller-acquired Git snapshot tests exercise channel selection and open-record replay. The Distribution test uses separately authorized channel, manifest and content repositories; Git and OCI tests reject an unauthorized head repository. The OPC UA read binding can supply a pinned MetadataResourceType channel and exact local Version bytes. Git smart-HTTP Publication acquisition, other native representations, writes and aggregate qualification remain pending.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "ValidatesTheOpenRecordAgainstItsExactManifestAndChannelHead",
+          "OpenRecordReopensPinnedDescriptorsWithoutReadingItsChannel",
+          "OpensPinnedSnapshotAndReopensItsRecordWithoutReselectingTheMovedChannel",
+          "OpenRecordReplaysExactFileVersionsAfterChannelMetaDisappears",
+          "PinsTheSelectedRootAndKeepsCallerTransportAndDocumentStream",
+          "OpenRecordReplaysDigestPinnedArtifactsAfterChannelTagMoves",
+          "OciLayoutOpenRecordReplaysDigestPinnedArtifactsAfterChannelTagMoves",
+          "ChannelHeadRepositoryRequiresIndependentAuthorization",
+          "GitChannelHeadRepositoryRequiresIndependentAuthorization",
+          "OpenRecordReplaysCommitPinnedArtifactsAfterChannelRefMoves",
+          "PublicationBindingReadsPinnedChannelAndExactVersionDocuments"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-09518a7346b3174cc632b25f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 721,
+        "lastLine": 727,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / OPC UA Access",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "For OPC UA, the caller reads `scope`, the complete `head` and `MetaEpoch` on the selected channel Resource through the binding's Meta representation. The adapter MUST return a coherent selection: a mixed head or a head paired with another update's epoch is not an open result. The reader then resolves the retained references through the selected bindings. The open record is returned as caller-visible context; no HTTP Link, standard UA context node or new companion Method is implied.",
+      "review": {
+        "status": "reviewed",
+        "note": "OpcUaPublicationReadBinding reads scope, head and epoch from one pinned MetadataResourceType Metadata file and supplies exact local Version documents to PublicationReadClient. Fake-session tests cover a moving channel and a complete open record; a live Session reads channel Meta and exact bytes. Other metadata-only mappings, external Version documents, native qualification and Publication writes remain pending.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "PublicationBindingReadsPinnedChannelAndExactVersionDocuments",
+          "PublicationBindingKeepsMetadataRevisionPinnedDuringChannelMovement",
+          "PublicationBindingReadsLiveChannelAndExactVersionAndRetainsConnectionOwnership",
+          "PublicationBindingRejectsAnAliasSelectingADifferentExactVersion",
+          "PublicationBindingDoesNotFetchAnExternalVersionDocument"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-a216ec9d39f14320d8cfa7a3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 729,
+        "lastLine": 734,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / OPC UA Access",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "An adapter offering UA publication writes MUST atomically replace the complete head under the expected Meta epoch and enforce this extension's validation and retention rules. A native Meta extension update can be used only when it provides those guarantees. Separate UA Property writes or a batch of Write requests do not establish atomicity. Otherwise publication writes MUST be reported as unsupported; native read support does not imply write support.",
+      "review": {
+        "status": "reviewed",
+        "note": "There is no OPC UA Publication write adapter or atomic Meta extension mapping in this repository. Do not emulate it with separate Property or Write operations; OPC UA Publication writes remain unsupported.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-d67c8e215d9c4bbae19a1385-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 738,
+        "lastLine": 744,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / HTTP Projection",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "A publication HTTP projection MUST serve a snapshot-specific Registry root through Core HTTP. The root response MUST contain an HTTP `Link` with an absolute `rel` URI of `https://xregistry.io/workingdrafts/publication/context`, targeting the associated open-record JSON. The root's metadata response and its open record MUST describe the same snapshot. The link target is subject to the same credential and redirect policy as any other destination.",
+      "review": {
+        "status": "reviewed",
+        "note": "MapPublicationSnapshot maps the read-only Core projection, serves the exact open record, and attaches its absolute context relation to the root Link header. HTTP tests assert the emitted relation, exact context bytes, read authorization, HEAD behavior, method rejection, and the response budget.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PublicationProjectionRequiresReadOnlyBackendAndEnforcesItsResponseBudget",
+          "PublicationContextGetReturnsExactOpenedRecordBytes",
+          "PublicationContextHeadRetainsContentLengthAndHasNoBody",
+          "PublicationContextRejectsUnsupportedMethodsWith405",
+          "PublicationContextRouteRequiresReadAuthorization",
+          "PublicationSnapshotRootLinkRelationTargetsTheContextUrl"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-eef156f629a54f8eeaacda80-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 746,
+        "lastLine": 750,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / HTTP Projection",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "A moving channel endpoint MAY redirect to that snapshot-specific root. If it serves a response directly, navigation, pagination and the context link MUST remain bound to the selected snapshot. A service unable to supply this guarantee MUST report live behavior, not publication conformance. The extension does not change ordinary non-publication HTTP endpoints.",
+      "review": {
+        "status": "reviewed",
+        "note": "The repository exposes a projection for an already opened snapshot, not a moving channel endpoint that redirects or serves a newly selected view. It therefore does not implement this optional endpoint behavior or its navigation/page binding contract.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-beb0dafee258efbb86b13769-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 752,
+        "lastLine": 757,
+        "section": "xRegistry Publications: Channels and Snapshots / Open Context and Discovery / HTTP Projection",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "A pin-aware consumer MUST obtain and validate the open record and manifest before claiming a pinned result. In an HTTP projection, snapshot-specific API `self` and navigation URLs MUST be retrievable Core URLs. Native projections use their binding's addressing and selected context. Source identities remain in the manifest associations. Contexts are not inferred from equal XIDs or root epochs.",
+      "review": {
+        "status": "reviewed",
+        "note": "PublicationReadClient validates the selected channel Meta, manifest and exact descriptors, and OpenRecordAsync reopens pinned references without rereading the channel. The HTTP projection is per snapshot, but the caller supplies the backend; the mapper cannot prove that its self, navigation and pagination URLs identify the same captured Registry view.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-070874c56c3d34cad67f4c9f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 781,
+        "lastLine": 786,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Export",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Export remains a binding operation over the selected view. For HTTP, Core [`GET /export`](../../core/http.md#get-export) remains the [document-view](../../core/spec.md#doc-flag) and inlining operation. On a publication root it MUST serialize only the already selected snapshot. Native bindings use their own export operations; this extension does not require them to issue HTTP requests.",
+      "review": {
+        "status": "reviewed",
+        "note": "Core HTTP owns GET /export and its document-view behavior. MapPublicationSnapshot requires a read-only backend, but backend construction from the manifest Registry bytes and matching model remains the caller\u2019s responsibility; no integration test proves export is bound to that captured view.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-b3032275d75abaada2c41def-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 788,
+        "lastLine": 791,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Export",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "A publisher MAY also expose the exact captured Registry JSON Version document. API serialization and exported JSON can have different bytes from the stored Registry descriptor while representing the same captured graph. Only the descriptor representation is checked with that descriptor's digest.",
+      "review": {
+        "status": "reviewed",
+        "note": "PublicationOpenedSnapshot exposes the exact captured Registry bytes to a reader. No HTTP publisher endpoint exposes the captured Registry JSON Version document separately from Core API serialization; the draft states this as an optional capability.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-e614be984dd18fec510ad1e3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 795,
+        "lastLine": 798,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Offline Packages",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "A byte-preserving offline export MUST include the manifest and all objects needed by its completeness claim. Captured bytes MUST NOT be rewritten when a package moves to another location. Publication readers MUST NOT fetch external objects during offline replay.",
+      "review": {
+        "status": "reviewed",
+        "note": "Offline-complete replay verifies the manifest and every required descriptor, including when an open record selects retained content after channel deletion. PublicationBundle.WritePackageAsync writes the exact manifest and object bytes into the local package. Package reads check sizes and digests without network access and reject unsupported required extensions. The store rejects records with constituent sources rather than reconstructing their composition.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OfflineReplayReturnsEveryReferencedObjectByteForByte",
+          "OfflineCompletePublicationRequiresAllReferencedBytesBeforeCommit",
+          "PackageRejectsTraversalAndDuplicateEquivalentReferences",
+          "PinnedOfflinePackageRequiresRegisteredExtensionValidation",
+          "PinnedOfflineReplayRejectsMissingObjectsAndConstituentSources",
+          "PinnedOfflineReplayObservesCancellationAfterTheLastObjectRead"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-212076044d5d98ff9e0c8485-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 806,
+        "lastLine": 810,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Offline Packages",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Paths use `/` between nonempty segments of ASCII letters, digits, underscores and hyphens, and end in a file name with one extension. Absolute paths, `.`/`..`, backslashes and percent encodings are prohibited. Readers MUST enforce resolved containment, including symbolic links, and apply byte and traversal limits before reading.",
+      "review": {
+        "status": "reviewed",
+        "note": "Package parsing enforces the portable ASCII path grammar and replay opens each path component relative to retained directory handles without following symbolic links or reparse points. It also checks object counts, traversal depth, individual bytes and aggregate bytes; caller JSON limits remain in effect for the captured manifest. Tests reject a link inserted after the package root is opened and exercise path and byte-limit boundaries. Linux behavior is implemented but has no native evidence in this ledger.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PackageRejectsTraversalAndDuplicateEquivalentReferences",
+          "PackageRejectsSymbolicLinksThatResolveOutsideItsDirectory",
+          "PackageEnforcesDocumentAndAggregateByteLimitsAtTheirBoundaries",
+          "OfflineReplayEnforcesCallerNumberLimitsAtTheManifestBoundary",
+          "OfflineReplayRetainsRelaxedCallerNumberLimitsAcrossEveryManifestParse"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-b937bb03126492324c8defe2-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 812,
+        "lastLine": 814,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Offline Packages",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The `objects` array MUST cover the selected manifest, captured Registry JSON, associated documents and extensions needed for its completeness claim. Parent manifests are not needed merely to read the selected snapshot.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store requires the captured Registry object and, for offline-complete manifests, every document and extension object; offline replay includes the selected manifest and does not require the parent manifest. The package reader verifies the mapped bytes against each descriptor.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OfflineCompletePublicationRequiresAllReferencedBytesBeforeCommit",
+          "OfflineReplayReturnsEveryReferencedObjectByteForByte",
+          "OfflineReplayDoesNotRequireOrReturnParentManifestBytes"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-167a5aa65171fda22155413a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 852,
+        "lastLine": 858,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Offline Packages",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "The byte bundle provides direct offline publication access; it does not define another Federation native Registry layout. A bundle can accompany a directory mapping or OCI layout. Before claiming its Snapshot ID, native readers still need their own format and verified equivalence with the manifest. This extension adds no OCI role or Git directory-mapping field. A byte-bundle reader MUST NOT advertise unsupported native binding conformance.",
+      "review": {
+        "status": "reviewed",
+        "note": "The offline package is a Publication package with local Version-to-file mappings; its reader uses local files only and does not create or invoke a Federation-native Registry layout. Open records may retain source provenance, but source reconstruction remains unsupported.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "OfflineReplayReturnsEveryReferencedObjectByteForByte",
+          "OfflineReplayDoesNotRequireOrReturnParentManifestBytes",
+          "OpenRecordReopensPinnedDescriptorsWithoutReadingItsChannel"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-85deb3a432f3375c3eeb2f86-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 862,
+        "lastLine": 863,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Reference Comparison",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Reference comparison MUST use the `binding` value, endpoint, validated parameters and decoded Version XID:",
+      "review": {
+        "status": "reviewed",
+        "note": "Reference identity includes the selected binding, endpoint, validated parameters and decoded Version XID; Git comparison also applies its specified default path and lowercase full commit identity. The review-only pr571-b9fcc009 supplement corrects the comparison rule: decoded Group, Resource and Version IDs are case-sensitive, while equivalent percent-encoded spellings compare equal. No reference is silently rebound to another access context.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "GitReferenceComparisonUsesItsDefaultPathAndLowercaseCommitIdentity",
+          "VersionReferenceKeysAndDescriptorsUseExactDecodedIdentity",
+          "ResourceReferenceKeysUseExactDecodedGroupAndResourceIds",
+          "UppercaseEntityIdsAreValidWhenTheirDecodedSpellingMatchesExactly",
+          "ReferenceIdentityKeysRejectDetailsRequestPaths",
+          "OfflineMappingsUseExactDecodedGroupResourceAndVersionIds",
+          "PackageRejectsTraversalAndDuplicateEquivalentReferences",
+          "OfflineReplayAcceptsEquivalentSnapshotResourceReferencesWithoutChangingBytesOrContext"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-3e7478c1c50b9309c8eebade-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 875,
+        "lastLine": 876,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Reference Comparison",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "A package MUST reject duplicate equivalent references, even if they name different local files.",
+      "review": {
+        "status": "reviewed",
+        "note": "PublicationPackage.Parse rejects equivalent Version references even when their local paths differ; the duplicate-reference test supplies two equivalent references with distinct package paths.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "PackageRejectsTraversalAndDuplicateEquivalentReferences",
+          "PackageRejectsPercentEquivalentDuplicateMappings"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-27e2eed93800db5f1018a1b4-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 880,
+        "lastLine": 884,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Binding Equivalence",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "A publication consumer MUST verify that any alternate Registry API or package represents the model, metadata and byte associations fixed by the manifest. An unchecked assertion that two endpoints share a Registry ID is insufficient. Binding-specific Git commits, OCI digests and Snapshot IDs remain distinct. A binding without a checked mapping to the manifest MUST NOT claim that ID.",
+      "review": {
+        "status": "reviewed",
+        "note": "The package reader checks mapped bytes against manifest descriptors, but it does not validate the full Core model, metadata identity or document-association graph of an alternate Registry API. The snapshot projection likewise relies on caller-supplied backend provenance.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-77aa84e6ab94f51c496e345a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 886,
+        "lastLine": 893,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Binding Equivalence",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "Binding access fields inside a manifest contribute to its exact-byte identity. Changing HTTP references to UA references creates another manifest and Snapshot ID, even if the captured graph and document bytes agree. To expose one unchanged manifest through another binding, a caller needs an explicit access mapping with checked equivalence to the original exact Version references. This extension does not define an alternate-endpoint discovery protocol. Readers MUST NOT infer such a mapping from equal Registry IDs or silently substitute bindings.",
+      "review": {
+        "status": "reviewed",
+        "note": "Snapshot identity is the digest of the exact manifest bytes, which include each binding access context. Parsing and open records retain received bytes instead of rewriting their references; API serialization remains a distinct representation.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorSizesUseExactUnsignedIntegerValuesWithoutRewritingManifestBytes",
+          "ParsesManifestAndRetainsItsExactBytes"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-803a2395ab7b8a544f6ef6f4-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 897,
+        "lastLine": 902,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Federated Sources",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "Federation MAY discover publication roots through existing HTTP advertisements, or serve checked packages through its other bindings. No new advertisement parameter is added. Existing bindings retain their own format and version rules. A publication reader can use the manifest and Registry descriptors directly without pretending to implement a native package binding.",
+      "review": {
+        "status": "reviewed",
+        "note": "The HTTP snapshot projection serves a context relation, but this repository has no Publication-root discovery, advertisement or Federation binding integration. No new advertisement parameter or native Publication layout is implemented.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-745b31deef874ea55591cc37-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 904,
+        "lastLine": 911,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Federated Sources",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "When several sources form a view, each selected immutable source context, the interpreted view model and the exact composition policy MUST be captured to claim reproducible composition. The `sources` array records each source's snapshot and selected Registry access context. Policy and model records use checked extension descriptors. Their semantics MUST be supported by the producer or consumer that reconstructs the composition. A materialized producer-resolved snapshot can instead be consumed directly under its own complete Registry descriptor.",
+      "review": {
+        "status": "reviewed",
+        "note": "Open records preserve the supplied sources array, while OpenRecordAsync reads only the top-level pinned manifest and Registry. The store emits no composed sources or composition policy, and it cannot verify the model or source contexts used to build a view.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-f7035d3cbc7ed36cc3d7bb6a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 913,
+        "lastLine": 916,
+        "section": "xRegistry Publications: Channels and Snapshots / Export, Federation and Binding Equivalence / Federated Sources",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Independently pinned sources do not establish one simultaneous capture. Federation precedence selects whole Resources, not compatible Versions or substitute channel heads. Source failures MUST retain Federation's no-silent-fallback behavior. Publication writes remain outside Federation.",
+      "review": {
+        "status": "reviewed",
+        "note": "The generic reader does not reconstruct or compose independent source snapshots, so it makes no simultaneous-capture claim. ProducerRegistryView identifies the immediate selected source and exact Version and rejects a malformed Document response without trying another source. Publication capture, source reconstruction and the broader no-fallback obligations remain unfinished.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DocumentSelectionIdentifiesTheOwnerAmongPreviouslyConsultedSources",
+          "DocumentOperationReturningMetadataFailsWithoutSelectingAnotherSource"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-4a19ab7b1b84b5827faade8a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 920,
+        "lastLine": 925,
+        "section": "xRegistry Publications: Channels and Snapshots / Domain Closure and Compatibility",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "Generic completeness covers declared xRegistry content. It does not cover arbitrary links embedded in that content. A domain profile MAY define closure extensions that bind source Version and reference locations to exact target revisions. It MUST identify the recognized reference kinds, source bases, target identities, mandatory validation and handling of cycles and external dependencies.",
+      "review": {
+        "status": "reviewed",
+        "note": "Generic completeness validates declared Registry, document and extension descriptors; it does not traverse arbitrary embedded links. A domain closure profile is not implemented, and the W25 source-classification and projection-vocabulary decisions remain unresolved.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-486acf9ceddd1f2d0da277dd-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 927,
+        "lastLine": 933,
+        "section": "xRegistry Publications: Channels and Snapshots / Domain Closure and Compatibility",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "For a profile that defines a closure extension, the producer MUST identify the entry documents from which the closure is evaluated. It MUST determine references from those documents and their transitive dependencies; the list of bindings alone is not evidence that the closure is complete. Each external reference occurrence in that closure MUST have exactly one binding to an exact target Version. A binding MUST identify its source Version and reference location using the profile's defined rules.",
+      "review": {
+        "status": "reviewed",
+        "note": "No closure profile identifies entry documents or derives their transitive references. The W25 decisions about source classification, occurrence/operator representation and projection source mapping are prerequisites; no semantics are inferred by the generic parser.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-324c1d6fabccde583761c796-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 935,
+        "lastLine": 941,
+        "section": "xRegistry Publications: Channels and Snapshots / Domain Closure and Compatibility",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "Each entry, source Version and target Version MUST be represented by a document association in the captured Registry view. Bindings MUST be unique under the profile's binding key, MUST match the source bytes and MUST cover the complete reachable closure from the entries. A consumer MUST reject missing, duplicate, inconsistent or unreachable bindings and MUST NOT replace a bound target with a live or newer Version. The profile MUST define how a consumer determines that a target satisfies the reference and the caller's acceptance requirements.",
+      "review": {
+        "status": "reviewed",
+        "note": "The manifest parser validates declared document associations, but the repository has no profile-defined binding set that maps every closure entry and source/target Version or proves complete reachability. This depends on the unresolved W25 closure contract.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-332eeb0d7efc3b5595f23b72-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 943,
+        "lastLine": 949,
+        "section": "xRegistry Publications: Channels and Snapshots / Domain Closure and Compatibility",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "Each binding's target MUST identify one exact Version XID in the captured Registry view. The captured Registry model determines that Version's Resource kind; a consumer MUST NOT infer the kind from the XID text or the binding's operator alone. The domain profile MUST define how the source occurrence's identity and expected kind match the target. If a consumer cannot establish that match from the captured content and the profile's rules, it MUST reject the binding rather than resolve the reference against a live Registry.",
+      "review": {
+        "status": "reviewed",
+        "note": "Exact Version descriptors are selected and checked, but no closure binding identifies target occurrences or maps them through captured Registry metadata to a Resource kind. This remains blocked on the W25 target-mapping and projection-vocabulary decisions.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-7bec7b3d83ac4e2aa9c4c042-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 951,
+        "lastLine": 954,
+        "section": "xRegistry Publications: Channels and Snapshots / Domain Closure and Compatibility",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Consumers requesting such a profile MUST reject absent or unsupported closure data. Exact selection and compatibility validation are separate operations. A snapshot fixes what to evaluate. It does not waive an authored floor, compatibility selector or caller acceptance policy.",
+      "review": {
+        "status": "reviewed",
+        "note": "The generic reader rejects every required extension it cannot interpret before reading captured Registry or domain objects. It has no caller profile request or compatibility evaluator, so absent profile-specific closure and authored-floor checks are not implemented.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-e042f747378050669d0b28f7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 956,
+        "lastLine": 960,
+        "section": "xRegistry Publications: Channels and Snapshots / Domain Closure and Compatibility",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "One document revision MAY appear in several snapshots and channels. A channel name such as `stable` or `preview` does not establish a compatibility class. When a selected channel head is incompatible with a constrained request, that request MUST fail. Readers MUST NOT search older snapshots for a compatible result. Raw exact retrieval remains distinct from validated consumption.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store permits immutable document Versions to appear in multiple snapshots and does not infer a compatibility class from channel names. It selects exact heads only; profile compatibility checks for constrained channel requests are not implemented and remain dependent on the W27 admission contract.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-0205abaed5875bc2053d1a2b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 986,
+        "lastLine": 988,
+        "section": "xRegistry Publications: Channels and Snapshots / Workflows and Lifecycle",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- **Retention and deletion.** Retain objects reachable from current heads and retained snapshots. Emergency revocation or deletion can make pins unavailable and MUST be reported explicitly.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store retains published objects and does not implement garbage collection or emergency deletion. Readers report missing or invalid required bytes rather than substituting another object, but deployment retention, revocation and deletion-history policy are not implemented here.",
+        "roles": [
+          "client",
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-b51bbca888a14c0a6e0cac35-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 990,
+        "lastLine": 993,
+        "section": "xRegistry Publications: Channels and Snapshots / Workflows and Lifecycle",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "Snapshot metadata and manifest bytes MUST NOT be overwritten under their existing identity. Domain revisions used by a retained snapshot MUST be captured immutably or served from retained checked bytes. A Core Version ID alone does not ensure immutable content.",
+      "review": {
+        "status": "reviewed",
+        "note": "The store checks existing object metadata and bytes before reusing a reference, so it rejects rebinding both Registry and domain-document Versions to different content. Channel updates retain snapshot manifests and supplied objects through the selected persistence provider.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "AReferenceCannotBeReboundToDifferentBytes",
+          "ADocumentVersionCannotBeReboundToDifferentBytes",
+          "DurablePersistenceReopensTheChannelAndRetainedObjects"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "publication-7764bda418a5081a3c797c3f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr571-d757328e/workingdrafts/publication/spec.md",
+        "sha256": "970163220f096105e1f414a0e0d43a2d41f71f44e70bd48d191e743e5017b3e1",
+        "firstLine": 995,
+        "lastLine": 998,
+        "section": "xRegistry Publications: Channels and Snapshots / Workflows and Lifecycle",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "d757328e4e3ca70761244b4a77cacba6bfb5599b",
+        "status": "working-draft",
+        "sourceId": "pr571-d757328e",
+        "role": "normative",
+        "originalPath": "workingdrafts/publication/spec.md"
+      },
+      "owner": "publication",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Access authorization and retention are deployment policy. Integrity does not grant access or authenticate a publisher. Readers MUST apply Federation's destination, credential, traversal and byte-limit policies. Model or schema validation alone cannot authorize publication.",
+      "review": {
+        "status": "reviewed",
+        "note": "The HTTP snapshot context endpoint uses Core read authorization and the generic reader validates endpoints and byte limits, but destination authorization, credentials and traversal budgets are not integrated with Federation policy. Integrity checks do not authenticate a publisher.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    }
+  ]
+}

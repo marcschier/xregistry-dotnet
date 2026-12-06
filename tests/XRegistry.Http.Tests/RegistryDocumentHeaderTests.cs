@@ -90,7 +90,7 @@ public class RegistryDocumentHeaderTests
         await read.CopyDocumentToAsync(downloaded);
         await Assert.That(Convert.ToHexString(downloaded.ToArray())).IsEqualTo("00FF0D0A807B00");
         await Assert.That(readMetadata.RootElement.GetProperty("self").GetString())
-            .IsEqualTo("https://public.example/registry/" + DocumentPath);
+            .IsEqualTo("https://public.example/registry/" + DocumentPath + "$details");
         read.Dispose();
         response.Dispose();
         client.Dispose();
@@ -101,6 +101,149 @@ public class RegistryDocumentHeaderTests
     }
 
     [Test]
+    public async Task NativeContentTypeWithHorizontalTabsRoundTripsThroughClientAndServer()
+    {
+        const string contentType = "application/octet-stream;\tprofile=\"a\tb\"";
+        string? submitted = null;
+        await using var app = await StartRegistryAsync(context =>
+        {
+            if (context.Request.Method == "PUT") { submitted = context.Request.ContentType; }
+        });
+        using var client = Client(app);
+        using var source = new MemoryStream([0, 255]);
+        var metadata = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("contenttype", contentType);
+            writer.WriteEndObject();
+        });
+        using var created = await client.SendDocumentAsync(HttpMethod.Put, DocumentPath, source, metadata, s_resource);
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(submitted).IsEqualTo(contentType);
+        await Assert.That(created.ReadHeaderMetadata(s_resource).RootElement.GetProperty("contenttype").GetString())
+            .IsEqualTo(contentType);
+
+        using var read = await client.SendAsync(HttpMethod.Get, DocumentPath);
+        await Assert.That(read.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(read.ReadHeaderMetadata(s_resource).RootElement.GetProperty("contenttype").GetString())
+            .IsEqualTo(contentType);
+        using var destination = new MemoryStream();
+        await read.CopyDocumentToAsync(destination);
+        await Assert.That(Convert.ToHexString(destination.ToArray())).IsEqualTo("00FF");
+    }
+
+    [Test]
+    public async Task GroupedScalarValuesAndEncodedCommasRoundTripThroughClientAndServer()
+    {
+        string? generated = null;
+        await using var app = await StartRegistryAsync(context =>
+        {
+            if (context.Request.Method == "PUT" && generated is null)
+            {
+                generated = context.Request.Headers["xRegistry-name"].ToString();
+            }
+        });
+        using var client = Client(app);
+        using var initialBytes = new MemoryStream([1, 2]);
+        using var created = await client.SendDocumentAsync(HttpMethod.Put, DocumentPath, initialBytes,
+            RegistryJson.Parse("""{"name":"one,two"}"""), s_resource);
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(generated).IsEqualTo("one%2Ctwo");
+        await Assert.That(created.Headers.GetValues("xRegistry-name").Single()).IsEqualTo("one%2Ctwo");
+        await Assert.That(created.ReadHeaderMetadata(s_resource).RootElement.GetProperty("name").GetString()).IsEqualTo("one,two");
+
+        using var transport = new RegistryHttpConnectionPolicy(Root(app), allowLoopbackHttp: true).CreateClient();
+        using var grouped = new HttpRequestMessage(HttpMethod.Put, new Uri(Root(app), DocumentPath))
+        {
+            Content = new ByteArrayContent([3, 4])
+        };
+        await Assert.That(grouped.Headers.TryAddWithoutValidation("xRegistry-name", "pre\"  a,\tb%22 \"post")).IsTrue();
+        using var updated = await transport.SendAsync(grouped);
+        await Assert.That(updated.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(updated.Headers.GetValues("xRegistry-name").Single()).IsEqualTo("pre%20%20a%2C%09b%22%20post");
+
+        using var invalid = new HttpRequestMessage(HttpMethod.Put, new Uri(Root(app), DocumentPath))
+        {
+            Content = new ByteArrayContent([9])
+        };
+        await Assert.That(invalid.Headers.TryAddWithoutValidation("xRegistry-name", "one,two")).IsTrue();
+        using var rejected = await transport.SendAsync(invalid);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("header_error");
+
+        using var read = await client.SendAsync(HttpMethod.Get, DocumentPath);
+        await Assert.That(read.ReadHeaderMetadata(s_resource).RootElement.GetProperty("name").GetString())
+            .IsEqualTo("pre  a,\tb\" post");
+        using var destination = new MemoryStream();
+        await read.CopyDocumentToAsync(destination);
+        await Assert.That(Convert.ToHexString(destination.ToArray())).IsEqualTo("0304");
+    }
+
+    [Test]
+    public async Task EncodedMapKeysRoundTripThroughClientAndActualServer()
+    {
+        string? colonHeader = null;
+        await using var app = await StartRegistryAsync(context =>
+        {
+            if (context.Request.Method == "PUT")
+            {
+                colonHeader = context.Request.Headers["xRegistry-labels.org%3Ateam"].ToString();
+            }
+        });
+        using var client = Client(app);
+        using var source = new MemoryStream([0, 255]);
+        using var response = await client.SendDocumentAsync(HttpMethod.Put, DocumentPath, source,
+            RegistryJson.Parse("""{"labels":{"org:team":"ops","a.b":"dot"}}"""), s_resource);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(colonHeader).IsEqualTo("ops");
+        await Assert.That(response.Headers.GetValues("xRegistry-labels.org%3Ateam").Single()).IsEqualTo("ops");
+        await Assert.That(response.Headers.GetValues("xRegistry-labels.a.b").Single()).IsEqualTo("dot");
+        var metadata = response.ReadHeaderMetadata(s_resource);
+        await Assert.That(metadata.RootElement.GetProperty("labels").GetProperty("org:team").GetString()).IsEqualTo("ops");
+        await Assert.That(metadata.RootElement.GetProperty("labels").GetProperty("a.b").GetString()).IsEqualTo("dot");
+        using var bytes = new MemoryStream();
+        await response.CopyDocumentToAsync(bytes);
+        await Assert.That(Convert.ToHexString(bytes.ToArray())).IsEqualTo("00FF");
+
+        using var read = await client.SendAsync(HttpMethod.Get, DocumentPath);
+        await Assert.That(read.ReadHeaderMetadata(s_resource).RootElement.GetProperty("labels")
+            .GetProperty("org:team").GetString()).IsEqualTo("ops");
+    }
+
+    [Test]
+    public async Task DuplicateEncodedMapKeysDoNotChangeDocument()
+    {
+        await using var app = await StartRegistryAsync();
+        using var client = Client(app);
+        using var initialBytes = new MemoryStream([1]);
+        using var created = await client.SendDocumentAsync(HttpMethod.Put, DocumentPath, initialBytes,
+            RegistryJson.Parse("""{"labels":{"a.b":"original"}}"""), s_resource);
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+
+        using var transport = new RegistryHttpConnectionPolicy(Root(app), allowLoopbackHttp: true).CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Put, new Uri(Root(app), DocumentPath))
+        {
+            Content = new ByteArrayContent([2])
+        };
+        request.Headers.TryAddWithoutValidation("xRegistry-labels.a.b", "one");
+        request.Headers.TryAddWithoutValidation("xRegistry-labels.a%2Eb", "two");
+        using var rejected = await transport.SendAsync(request);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("header_error");
+        await Assert.That(problem.GetProperty("args").GetProperty("name").GetString()).IsEqualTo("xRegistry-labels.a%2Eb");
+
+        using var read = await client.SendAsync(HttpMethod.Get, DocumentPath);
+        await Assert.That(read.ReadHeaderMetadata(s_resource).RootElement.GetProperty("labels")
+            .GetProperty("a.b").GetString()).IsEqualTo("original");
+        using var bytes = new MemoryStream();
+        await read.CopyDocumentToAsync(bytes);
+        await Assert.That(Convert.ToHexString(bytes.ToArray())).IsEqualTo("01");
+    }
+
+    [Test]
     public async Task ActualMapAcceptsPostAndExplicitVersionDocumentTargets()
     {
         await using var app = await StartRegistryAsync();
@@ -108,7 +251,7 @@ public class RegistryDocumentHeaderTests
         using var firstBytes = new MemoryStream([1]);
         using var first = await client.SendDocumentAsync(HttpMethod.Post, DocumentPath, firstBytes,
             RegistryJson.Parse("""{"versionid":"v1","name":"first"}"""), s_resource);
-        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(first.ReadHeaderMetadata(s_resource).RootElement.GetProperty("versionid").GetString()).IsEqualTo("v1");
 
         using var nextBytes = new MemoryStream([2]);
@@ -252,7 +395,7 @@ public class RegistryDocumentHeaderTests
     [Arguments("""{"labels":{}}""", "header_error")]
     [Arguments("""{"labels":{"":"bad"}}""", "header_error")]
     [Arguments("""{"labels":{"a":"one","A":"two"}}""", "header_error")]
-    [Arguments("""{"labels":{"a:b":"bad"}}""", "header_error")]
+    [Arguments("""{"labels":{"a%2Eb":"bad"}}""", "header_error")]
     [Arguments("""{"items":[]}""", "header_error")]
     [Arguments("""{"anyvalue":42}""", "header_error")]
     [Arguments("""{"epoch":1.5}""", "header_error")]
@@ -660,9 +803,13 @@ public class RegistryDocumentHeaderTests
 
     [Test]
     [Arguments("xRegistry-name", "%C0%A0")]
+    [Arguments("xRegistry-name", "one,two")]
+    [Arguments("xRegistry-name", "bad\"unfinished")]
     [Arguments("xRegistry-epoch", "not-a-number")]
     [Arguments("xRegistry-isdefault", "1")]
     [Arguments("xRegistry-items", "[]")]
+    [Arguments("Content-Type", "application/*")]
+    [Arguments("Content-Type", "application/json; charset=utf-8; CHARSET=utf-16")]
     public async Task InvalidResponseMetadataDoesNotConsumeOrInvalidateDocumentBytes(string name, string value)
     {
         await using var app = await XRegistryHttpClientTests.StartAsync(app => app.MapGet("/registry/" + DocumentPath,
@@ -673,7 +820,28 @@ public class RegistryDocumentHeaderTests
             }));
         using var client = Client(app);
         using var response = await client.SendAsync(HttpMethod.Get, DocumentPath);
-        await Assert.That(() => response.ReadHeaderMetadata(s_resource)).Throws<RegistryException>();
+        var error = await Assert.That(() => response.ReadHeaderMetadata(s_resource)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("header_error");
+        await Assert.That(response.BodyBytesRead).IsEqualTo(0L);
+        using var bytes = new MemoryStream();
+        await response.CopyDocumentToAsync(bytes);
+        await Assert.That(Convert.ToHexString(bytes.ToArray())).IsEqualTo("00FF");
+    }
+
+    [Test]
+    [Arguments("prefix\"a,b\"suffix", "prefixa,bsuffix")]
+    [Arguments("pre\" a,\tb%22 \"post", "pre a,\tb\" post")]
+    public async Task ClientDecodesGroupedResponseMetadataWithoutReadingTheDocument(string wire, string expected)
+    {
+        await using var app = await XRegistryHttpClientTests.StartAsync(app => app.MapGet("/registry/" + DocumentPath,
+            async (HttpContext context) =>
+            {
+                context.Response.Headers["xRegistry-name"] = wire;
+                await context.Response.Body.WriteAsync(new byte[] { 0, 255 }, context.RequestAborted);
+            }));
+        using var client = Client(app);
+        using var response = await client.SendAsync(HttpMethod.Get, DocumentPath);
+        await Assert.That(response.ReadHeaderMetadata(s_resource).RootElement.GetProperty("name").GetString()).IsEqualTo(expected);
         await Assert.That(response.BodyBytesRead).IsEqualTo(0L);
         using var bytes = new MemoryStream();
         await response.CopyDocumentToAsync(bytes);

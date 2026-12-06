@@ -5,8 +5,12 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>XRegistry.Validation</PackageId>
+    <PackageLicenseExpression>MIT AND Unicode-3.0</PackageLicenseExpression>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="XRegistry.Validation.Tests" />
+    <PackageReference Include="YamlDotNet" />
     <ProjectReference Include="..\XRegistry\XRegistry.csproj" />
+    <None Include="Resources\Unicode-LICENSE.txt" Pack="true" PackagePath="licenses\Unicode-3.0.txt" />
   </ItemGroup>
 </Project>

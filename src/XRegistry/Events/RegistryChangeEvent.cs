@@ -1,7 +1,12 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Net.Http.Headers;
+using System.Numerics;
+using System.Text;
+using System.Text.Json;
 
 namespace XRegistry;
 
@@ -32,7 +37,7 @@ public enum RegistryEventAction
     /// <summary>Attributes or containment changed.</summary>
     Updated,
     /// <summary>The Group or Resource deprecation object changed.</summary>
-    Deprecation,
+    Deprecated,
     /// <summary>The entity was deleted.</summary>
     Deleted
 }
@@ -43,7 +48,8 @@ public sealed class RegistryChangeEvent
     private readonly Lazy<RegistryJson> _json;
 
     internal RegistryChangeEvent(string source, string correlationId, DateTimeOffset time, int ordinal,
-        RegistryEventEntity entity, RegistryEventAction action, string subject, string[]? changed)
+        RegistryEventEntity entity, RegistryEventAction action, string subject, string[]? changed,
+        BigInteger? epoch, BigInteger? metaEpoch)
     {
         Source = source;
         CorrelationId = correlationId;
@@ -51,7 +57,10 @@ public sealed class RegistryChangeEvent
         Entity = entity;
         Action = action;
         Subject = subject;
-        Id = correlationId + ":" + ordinal.ToString(CultureInfo.InvariantCulture);
+        Epoch = epoch;
+        MetaEpoch = metaEpoch;
+        Id = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            correlationId + ":" + ordinal.ToString(CultureInfo.InvariantCulture)));
         Changed = changed is null ? null : Array.AsReadOnly(changed);
         _json = new Lazy<RegistryJson>(Serialize);
     }
@@ -72,11 +81,280 @@ public sealed class RegistryChangeEvent
     public string Subject { get; }
     /// <summary>Gets the complete merged changed-name list, or null when unavailable or prohibited.</summary>
     public IReadOnlyList<string>? Changed { get; }
+    /// <summary>Gets the final subject entity epoch included in event data when available.</summary>
+    public BigInteger? Epoch { get; }
+    /// <summary>Gets the final Resource Meta epoch included in event data when available.</summary>
+    public BigInteger? MetaEpoch { get; }
     /// <summary>Gets the exact standardized CloudEvents type.</summary>
     public string Type => "io.xregistry." + EntityName(Entity) + "." + ActionName(Action);
 
     /// <summary>Produces an owning structured JSON CloudEvent without reflection-based serialization.</summary>
     public RegistryJson ToJson() => _json.Value;
+
+    /// <summary>Gets the JSON payload for a CloudEvents binary-mode binding.</summary>
+    public JsonElement GetPayload() => ToJson().RootElement.GetProperty("data");
+
+    /// <summary>Creates an unsent HTTP POST carrying this CloudEvent in binary mode.</summary>
+    /// <remarks>The caller owns the request and is responsible for sending it to an authorized receiver.</remarks>
+    public HttpRequestMessage CreateBinaryHttpRequest(Uri receiver) =>
+        CreateBinaryHttpRequest(receiver, ToJson().RootElement, CorrelationId);
+
+    internal static HttpRequestMessage CreateBinaryHttpRequest(Uri receiver, JsonElement structured, string correlationId)
+    {
+        ValidateBinaryReceiver(receiver);
+        return PrepareBinaryEvent(structured, correlationId).CreateRequest(receiver);
+    }
+
+    internal static void ValidateBinaryReceiver(Uri receiver)
+    {
+        ArgumentNullException.ThrowIfNull(receiver);
+        if (!receiver.IsAbsoluteUri || receiver.Scheme is not ("http" or "https") || receiver.Host.Length == 0 ||
+            receiver.UserInfo.Length != 0 || receiver.OriginalString.Contains('#', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The event receiver must be an absolute HTTP(S) URL without credentials or a fragment.", nameof(receiver));
+        }
+    }
+
+    internal static PreparedBinaryEvent PrepareBinaryEvent(JsonElement structured, string correlationId)
+    {
+        if (structured.ValueKind != JsonValueKind.Object || !structured.TryGetProperty("data", out var payload) ||
+            payload.ValueKind != JsonValueKind.Object || Read("specversion") != "1.0")
+        {
+            throw new InvalidDataException("A binary xRegistry event requires a structured CloudEvent 1.0 with an object payload.");
+        }
+        var contentType = ReadStructuredDataContentType(structured);
+        var type = Read("type");
+        var source = Read("source");
+        var subject = Read("subject");
+        var id = Read("id");
+        var dataSchema = ReadDataSchema(structured);
+        var time = HasCloudEventAttribute(structured, "time") ? ReadTime(structured, out _) : null;
+        _ = ReadTime(payload, out var interactionTime);
+        var transaction = HasCloudEventAttribute(structured, "xregtxid") ? Read("xregtxid") : null;
+        var legacyCorrelation = HasCloudEventAttribute(structured, "xregcorrelationid") ? Read("xregcorrelationid") : null;
+        if (transaction is not null && transaction != correlationId ||
+            legacyCorrelation is not null && legacyCorrelation != correlationId ||
+            !Matches("action", type) || !Matches("registry", source) ||
+            !Matches("xid", subject) ||
+            (transaction is null ? payload.TryGetProperty("txid", out _) : !Matches("txid", transaction)))
+        {
+            throw new InvalidDataException("The stored xRegistry event payload and interaction context disagree.");
+        }
+        var (entity, action, canonicalSubject) = ValidateIdentity(type, subject);
+        ValidateSource(source);
+        var (epoch, metaEpoch) = RegistryInteractionEvents.RequiredEpochFields(entity, action);
+        CheckEpoch("epoch", epoch);
+        CheckEpoch("meta.epoch", metaEpoch);
+        if (payload.TryGetProperty("changed", out var changed))
+        {
+            if (!RegistryInteractionEvents.AllowsChanged(entity, action) || changed.ValueKind != JsonValueKind.Array)
+            {
+                throw new InvalidDataException("The stored xRegistry event contains an invalid changed list.");
+            }
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in changed.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } name ||
+                    !RegistryInteractionEvents.IsChangedAttributeName(name, entity == RegistryEventEntity.Resource) ||
+                    !names.Add(name))
+                {
+                    throw new InvalidDataException("The stored xRegistry event contains an invalid changed list.");
+                }
+            }
+        }
+        return new(payload, contentType, dataSchema, type, source, subject, id, time, interactionTime, transaction, legacyCorrelation,
+            canonicalSubject, action == RegistryEventAction.Deprecated, ReadBinaryExtensions(structured));
+
+        string Read(string name) =>
+            structured.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
+            value.GetString() is { Length: > 0 } text && !text.Any(char.IsControl)
+                ? text : throw new InvalidDataException($"The stored CloudEvent has an invalid '{name}' attribute.");
+
+        bool Matches(string name, string expected) =>
+            payload.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() == expected;
+
+        void CheckEpoch(string name, bool required)
+        {
+            if (payload.TryGetProperty(name, out var value) != required ||
+                required && !ScalarValues.Matches(RegistryValueType.UInteger, value))
+            {
+                throw new InvalidDataException("The stored xRegistry event contains missing or invalid epoch fields.");
+            }
+        }
+
+        static string? ReadTime(JsonElement plane, out string? normalized)
+        {
+            normalized = null;
+            if (!plane.TryGetProperty("time", out var value)) { return null; }
+            if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text ||
+                !ScalarValues.TryTimestamp(text, out normalized))
+            {
+                throw new InvalidDataException("The stored xRegistry event contains an invalid timestamp.");
+            }
+            return text;
+        }
+    }
+
+    internal static bool HasCloudEventAttribute(JsonElement structured, string name) =>
+        structured.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null;
+
+    internal static MediaTypeHeaderValue ReadStructuredDataContentType(JsonElement structured)
+    {
+        if (structured.TryGetProperty("data_base64", out _))
+        {
+            throw new InvalidDataException("An xRegistry event must use JSON object data, not data_base64.");
+        }
+        if (!structured.TryGetProperty("datacontenttype", out var value) || value.ValueKind == JsonValueKind.Null)
+        {
+            return new("application/json") { CharSet = "utf-8" };
+        }
+        if (value.ValueKind != JsonValueKind.String ||
+            !MediaTypeHeaderValue.TryParse(value.GetString(), out var contentType) ||
+            contentType.MediaType is not { } mediaType || mediaType.Contains('*', StringComparison.Ordinal) ||
+            !(mediaType.EndsWith("/json", StringComparison.OrdinalIgnoreCase) ||
+              mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase)) ||
+            contentType.Parameters.Count(parameter => parameter.Name.Equals("charset", StringComparison.OrdinalIgnoreCase)) > 1 ||
+            contentType.CharSet is { } charset &&
+                !charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase) &&
+                !charset.Equals("\"utf-8\"", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("An xRegistry object payload requires a JSON datacontenttype compatible with UTF-8.");
+        }
+        return contentType;
+    }
+
+    private static string? ReadDataSchema(JsonElement structured)
+    {
+        if (!structured.TryGetProperty("dataschema", out var value) || value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+        if (value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 } schema ||
+            !UriSyntax.IsReference(schema, out var absolute) || !absolute)
+        {
+            throw new InvalidDataException("A CloudEvent dataschema must be an absolute URI.");
+        }
+        return schema;
+    }
+
+    private static ReadOnlyCollection<KeyValuePair<string, string>>? ReadBinaryExtensions(JsonElement structured)
+    {
+        List<KeyValuePair<string, string>>? extensions = null;
+        foreach (var attribute in structured.EnumerateObject())
+        {
+            var name = attribute.Name;
+            if (name is "specversion" or "type" or "source" or "subject" or "id" or "time" or
+                "dataschema" or "datacontenttype" or "data" or "xregtxid" or "xregcorrelationid")
+            {
+                continue;
+            }
+            if (name.Length == 0 || name.Any(static c => c is not (>= 'a' and <= 'z' or >= '0' and <= '9')))
+            {
+                throw new InvalidDataException("A CloudEvent extension has an invalid attribute name.");
+            }
+            if (attribute.Value.ValueKind == JsonValueKind.Null) { continue; }
+            var value = attribute.Value.ValueKind switch
+            {
+                JsonValueKind.String when attribute.Value.GetString() is { } text && !text.Any(char.IsControl) => text,
+                JsonValueKind.True => "true",
+                JsonValueKind.False => "false",
+                JsonValueKind.Number when attribute.Value.TryGetInt32(out var number) => number.ToString(CultureInfo.InvariantCulture),
+                _ => throw new InvalidDataException("A CloudEvent extension has no supported scalar HTTP binary representation.")
+            };
+            (extensions ??= []).Add(new("ce-" + name, EncodeBinaryHeader(value)));
+        }
+        return extensions?.AsReadOnly();
+    }
+
+    internal readonly record struct PreparedBinaryEvent(JsonElement Payload, MediaTypeHeaderValue ContentType,
+        string? DataSchema, string Type, string Source, string Subject,
+        string Id, string? Time, string? InteractionTime, string? Transaction, string? LegacyCorrelation,
+        string CanonicalSubject, bool IsDeprecation, ReadOnlyCollection<KeyValuePair<string, string>>? Extensions)
+    {
+        internal HttpRequestMessage CreateRequest(Uri receiver)
+        {
+            var content = new ByteArrayContent(Encoding.UTF8.GetBytes(Payload.GetRawText()));
+            content.Headers.ContentType = (MediaTypeHeaderValue)((ICloneable)ContentType).Clone();
+            var request = new HttpRequestMessage(HttpMethod.Post, receiver) { Content = content };
+            request.Headers.Add("ce-specversion", "1.0");
+            request.Headers.Add("ce-type", EncodeBinaryHeader(Type));
+            request.Headers.Add("ce-source", EncodeBinaryHeader(Source));
+            request.Headers.Add("ce-subject", EncodeBinaryHeader(Subject));
+            request.Headers.Add("ce-id", EncodeBinaryHeader(Id));
+            if (DataSchema is not null) { request.Headers.Add("ce-dataschema", EncodeBinaryHeader(DataSchema)); }
+            if (Time is not null) { request.Headers.Add("ce-time", EncodeBinaryHeader(Time)); }
+            if (Transaction is not null) { request.Headers.Add("ce-xregtxid", EncodeBinaryHeader(Transaction)); }
+            if (LegacyCorrelation is not null) { request.Headers.Add("ce-xregcorrelationid", EncodeBinaryHeader(LegacyCorrelation)); }
+            if (Extensions is not null)
+            {
+                foreach (var (header, value) in Extensions) { request.Headers.Add(header, value); }
+            }
+            return request;
+        }
+    }
+
+    private static void ValidateSource(string source)
+    {
+        try
+        {
+            if (source.Length > 16384 || !Uri.TryCreate(source, UriKind.Absolute, out var uri))
+            {
+                throw new InvalidDataException("The stored event source is not an absolute Registry-root URL.");
+            }
+            _ = RegistryInteractionEvents.NormalizeSource(uri);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException("The stored event source is not an absolute Registry-root URL.", exception);
+        }
+    }
+
+    private static (RegistryEventEntity Entity, RegistryEventAction Action, string CanonicalSubject) ValidateIdentity(
+        string type, string subject)
+    {
+        const string prefix = "io.xregistry.";
+        var suffix = type.AsSpan();
+        var separator = type.StartsWith(prefix, StringComparison.Ordinal) ? suffix[prefix.Length..].IndexOf('.') : -1;
+        if (separator < 0 ||
+            !Enum.TryParse<RegistryEventEntity>(suffix.Slice(prefix.Length, separator), ignoreCase: true, out var entity) ||
+            !Enum.TryParse<RegistryEventAction>(suffix[(prefix.Length + separator + 1)..], ignoreCase: true, out var action) ||
+            !Enum.IsDefined(entity) || !Enum.IsDefined(action) ||
+            !suffix.Slice(prefix.Length, separator).SequenceEqual(EntityName(entity)) ||
+            !suffix[(prefix.Length + separator + 1)..].SequenceEqual(ActionName(action)) ||
+            !RegistryInteractionEvents.IsSupportedAction(entity, action))
+        {
+            throw new InvalidDataException("The stored xRegistry event has an unsupported entity or action.");
+        }
+        try
+        {
+            return (entity, action, RegistryInteractionEvents.ValidateSubject(entity, subject));
+        }
+        catch (Exception exception) when (exception is ArgumentException or RegistryException)
+        {
+            throw new InvalidDataException("The stored xRegistry event subject does not match its entity type.", exception);
+        }
+    }
+
+    private static string EncodeBinaryHeader(string value)
+    {
+        if (value.All(static c => c is >= '!' and <= '~' and not ('"' or '%'))) { return value; }
+        const string hex = "0123456789ABCDEF";
+        var encoded = new StringBuilder(value.Length);
+        foreach (var b in Encoding.UTF8.GetBytes(value))
+        {
+            if (b is >= (byte)'!' and <= (byte)'~' and not ((byte)'"' or (byte)'%'))
+            {
+                encoded.Append((char)b);
+            }
+            else
+            {
+                encoded.Append('%').Append(hex[b >> 4]).Append(hex[b & 15]);
+            }
+        }
+        return encoded.ToString();
+    }
+
+    private string FormatContextTime() => Time.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture);
 
     private RegistryJson Serialize() => RegistryJson.Create(writer =>
     {
@@ -86,19 +364,35 @@ public sealed class RegistryChangeEvent
         writer.WriteString("source", Source);
         writer.WriteString("subject", Subject);
         writer.WriteString("id", Id);
-        writer.WriteString("time", Time.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", CultureInfo.InvariantCulture));
+        writer.WriteString("time", FormatContextTime());
         writer.WriteString("xregcorrelationid", CorrelationId);
+        writer.WriteString("xregtxid", CorrelationId);
+        writer.WriteStartObject("data");
+        writer.WriteString("action", Type);
+        writer.WriteString("registry", Source);
+        writer.WriteString("xid", Subject);
+        writer.WriteString("time", Time.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture));
+        writer.WriteString("txid", CorrelationId);
+        if (Epoch is { } epoch)
+        {
+            writer.WritePropertyName("epoch");
+            writer.WriteRawValue(epoch.ToString(CultureInfo.InvariantCulture));
+        }
+        if (MetaEpoch is { } metaEpoch)
+        {
+            writer.WritePropertyName("meta.epoch");
+            writer.WriteRawValue(metaEpoch.ToString(CultureInfo.InvariantCulture));
+        }
         if (Changed is not null)
         {
-            writer.WriteStartObject("data");
             writer.WriteStartArray("changed");
             foreach (var name in Changed)
             {
                 writer.WriteStringValue(name);
             }
             writer.WriteEndArray();
-            writer.WriteEndObject();
         }
+        writer.WriteEndObject();
         writer.WriteEndObject();
     });
 
@@ -118,7 +412,7 @@ public sealed class RegistryChangeEvent
     {
         RegistryEventAction.Created => "created",
         RegistryEventAction.Updated => "updated",
-        RegistryEventAction.Deprecation => "deprecation",
+        RegistryEventAction.Deprecated => "deprecated",
         RegistryEventAction.Deleted => "deleted",
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };

@@ -1,8 +1,8 @@
 # Concrete schema selection
 
-`SchemaObjectSelector.SelectAsync` in `XRegistry.Validation` implements the
-concrete-type selection rules in the active Schema Registry specification,
-sections 4.3.1-4.3.5. It accepts **already acquired Document bytes** and the raw
+`SchemaObjectSelector.SelectAsync` in `XRegistry.Validation` applies bounded
+concrete-type selection for the formats listed below. It accepts **already
+acquired schema Document bytes** and the raw
 `dataschemauri` (or another schema-selection URI). It does not read a Registry,
 open a file, issue HTTP requests, or acquire that URI again.
 
@@ -138,7 +138,77 @@ are rejected; `+` is not converted to a space. JSON Pointer then interprets `~0`
 and `~1`, once. For example, `%252F` denotes the literal characters `%2F`, not a
 path separator. A colon separator may itself be percent-encoded after the exact
 Document prefix. An explicit empty local `:` suffix is invalid, not an omitted
-Avro suffix.
+Avro suffix. These checks do not validate the complete URI-reference grammar.
+
+## Embedded Avro and Protobuf schemas
+
+`SelectEmbeddedAsync` takes the containing JSON Document and performs both
+stages of a compound selector. `DocumentReference` identifies the embedded
+schema with an exact URI-fragment JSON Pointer; `SchemaUri` adds `:Name` for
+the record or message. Colon-containing Registry IDs remain part of the
+explicit pointer and do not determine the selector boundary.
+
+```csharp
+const string reference =
+    "https://example.test/registry.json#/schemas/telemetry/schema";
+
+var result = await SchemaObjectSelector.SelectEmbeddedAsync(
+    "Protobuf/3",
+    """
+    {"schemas":{"telemetry":{"schema":"syntax=\"proto3\"; message Event { string id=1; }"}}}
+    """u8.ToArray(),
+    reference + ":Event",
+    new SchemaObjectSelectionOptions { DocumentReference = reference },
+    cancellationToken);
+```
+
+The caller supplies bytes acquired from `https://example.test/registry.json`;
+the selector does not fetch that URL. It parses the complete container with
+duplicate-name rejection, decodes the pointer once, and extracts the Avro JSON
+object or Protobuf string before selecting a declaration. The result owns the
+complete extracted schema, including its declarations and imports. Protobuf
+JSON string escapes are decoded; Avro retains the selected object's JSON text.
+The result does not retain the container or prove its origin or digest.
+
+A direct schema Resource URI such as
+`/schemagroups/g1/schemas/s1#Event` still uses `SelectAsync` with acquired schema
+bytes. Its `#Event` is a declaration selector, not a container pointer.
+Use `:Event` only when the schema itself is selected by an existing fragment.
+Avro may omit the declaration suffix to select a record root; Protobuf requires
+a message suffix even when the schema contains only one message.
+
+Container parsing, extracted-schema ownership, validation and dependencies
+share one budget. Total bytes include the container and extracted schema;
+parsed-node and work limits are not reset between stages. Pointer character
+and step limits also apply before extraction. Missing pointers and missing
+declarations return `NotFound`; a wrong schema representation returns
+`Invalid` with `selection.not_schema`. Acquisition authorization and dependency
+base-URI policy remain with the caller.
+
+The live HTTP workflow publishes a Schema Version through `MapXRegistry` and
+reads that exact Version's schema bytes before direct `#Name` selection.
+It also reads the Version's `$details?inline=schema` representation and applies
+`#/schema:Name` to the acquired container. Both selections retain the same
+declaration after the host stops; neither requires another read. This covers
+explicit Version acquisition and selection, not automatic dispatch from
+arbitrary Message metadata or a remote-source authorization policy.
+
+## Exact-Version JSON Pointer and XPath workflows
+
+For JSON Schema and JSON Structure, the HTTP consumer reads an exact schema
+Version and calls `SelectAsync` with its URI and a JSON Pointer fragment.
+For XSD 1.0, it uses a supported structural XPath fragment. A fragment-free
+JSON Schema URI selects its root; JSON Structure honors its declared `$root`.
+An XSD URI without a fragment requires a unique global element, or a unique
+global named type when there are no global elements.
+
+The HTTP workflow verifies that publishing a newer default does not change
+the exact Version's bytes or an already selected declaration. Selection results
+own the complete schema: they remain usable after the acquisition buffer is
+overwritten and the host stops. Missing definitions return `NotFound`;
+metadata and namespace containers return `Invalid` rather than falling back
+to the root. These are explicit acquisition-and-selection workflows, not
+automatic Message metadata resolution or unrestricted XPath support.
 
 ## Bounded XML selectors
 
@@ -169,6 +239,15 @@ multiple is `Ambiguous`, and a single metadata node is `Invalid`. Non-global
 type/element selection is explicitly `Unsupported` (`selection.xsd_scope`).
 The returned XML `TypeName` is `{targetNamespace}Name`, or `Name` with no target
 namespace.
+
+When `Validation.DocumentUri` identifies a schema inside an XML container by a
+fragment, validation and structural selection both use that schema. The result
+retains the complete container. The schema fragment uses XML ID shorthand or
+`element()` and is separate from the structural XPath selector. When the
+acquisition reference also contains the schema fragment, set `DocumentReference`
+to that exact reference and append the structural path to it. Missing,
+duplicate or wrong-kind fragment targets prevent selection. This path has not
+yet been validated on the target runtimes and platforms.
 
 ## Dependencies, limits and cancellation
 

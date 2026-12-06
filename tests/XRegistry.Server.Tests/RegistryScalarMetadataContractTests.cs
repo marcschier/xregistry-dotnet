@@ -11,9 +11,126 @@ namespace XRegistry.Server.Tests;
 
 public class RegistryScalarMetadataContractTests
 {
+    [Test]
+    [Arguments("self", "", 0)]
+    [Arguments("self", "", 1)]
+    [Arguments("gsurl", "/gs", 0)]
+    [Arguments("gsurl", "/gs", 1)]
+    public async Task GeneratedNavigationSharesTheInclusiveScalarLimitWithItsAttributeName(
+        string attribute, string suffix, int extraBytes)
+    {
+        const string prefix = "https://registry.example/";
+        var root = prefix + new string('a', 4096 - attribute.Length - prefix.Length - suffix.Length + extraBytes);
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "scalar-limit",
+            PublicRoot = new Uri(prefix),
+            Model = RegistryModel.Compile(RegistryJson.Parse(suffix.Length == 0 ? "{}" : ContractModel)),
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        var context = new RegistryOperationContext(Writer().Caller)
+        {
+            EncodeReadNavigation = path => root + (path.Kind == RegistryPathKind.Registry ? "" : path.EscapedPath)
+        };
+        ValueTask<RegistryResult> Read() => engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/")), context);
+
+        if (extraBytes == 0)
+        {
+            var read = await Read();
+            await Assert.That(read.Metadata!.RootElement.GetProperty(attribute).GetString()).IsEqualTo(root + suffix);
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Read())
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("too_large");
+            await Assert.That(failure.Diagnostic.Message).Contains("generated navigation");
+        }
+        var flags = suffix.Length == 0 ? new KeyValuePair<string, string?>[] { new("doc", null) } :
+            [new("doc", null), new("inline", "gs")];
+        var doc = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/")) { Parameters = flags }, context);
+        await Assert.That(doc.Metadata!.RootElement.GetProperty(attribute).GetString()).IsEqualTo("#" + suffix);
+    }
+
     private const string ContractModel = """
         {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}
         """;
+
+    private const string XidTypeModel = """
+        {"attributes":{"reference":"xidtype",
+          "references":{"type":"array","item":{"type":"xidtype"}},
+          "referencebyname":{"type":"map","item":{"type":"xidtype"}}},
+         "groups":{"gs":{"singular":"g","attributes":{"reference":"xidtype"},
+          "resources":{"rs":{"singular":"r","hasdocument":false,"attributes":{"reference":"xidtype"}}}}}}
+        """;
+
+    [Test]
+    [Arguments("/", "/")]
+    [Arguments("/", "/gs/rs/versions")]
+    [Arguments("/gs/g", "/gs")]
+    [Arguments("/gs/g/rs/r/versions/v1", "/gs/rs")]
+    [Arguments("/gs/g/rs/r/versions/v1", "/gs/rs/versions")]
+    public async Task XidTypeAttributesAcceptDefinedPluralModelPathsAcrossEntityPlanes(string path, string typePath)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(XidTypeModel, store);
+        await Send(engine, RegistryAction.Replace, path, Text("reference", typePath));
+
+        var stored = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(stored.GetProperty("reference").GetString()).IsEqualTo(typePath);
+        var restarted = Create(XidTypeModel, store);
+        var retained = (await Send(restarted, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(retained.GetProperty("reference").GetString()).IsEqualTo(typePath);
+    }
+
+    [Test]
+    [Arguments("/unknown")]
+    [Arguments("/gs/unknown")]
+    [Arguments("/g")]
+    [Arguments("/gs/r")]
+    [Arguments("/gs/g")]
+    [Arguments("/GS")]
+    [Arguments("/gs/rs[/versions]")]
+    [Arguments("/gs/rs/versions/v1")]
+    [Arguments("https://example.test/gs")]
+    public async Task XidTypeAttributesRejectUndefinedOrNonModelPathsWithoutChangingState(string typePath)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(XidTypeModel, store);
+        await Send(engine, RegistryAction.Patch, "/", """{"reference":"/gs"}""");
+        var before = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetRawText();
+        var eventCount = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var snapshot = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/", Text("reference", typePath)), "invalid_attribute");
+
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(snapshot.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(eventCount);
+        var restarted = Create(XidTypeModel, store);
+        await Assert.That((await Send(restarted, RegistryAction.Read, "/")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(before);
+    }
+
+    [Test]
+    [Arguments("references", """["/","/gs/rs","/gs/rs/versions"]""", """["/gs","/gs/unknown"]""")]
+    [Arguments("referencebyname", """{"root":"/","resource":"/gs/rs"}""", """{"ok":"/gs","bad":"/gs/r"}""")]
+    public async Task XidTypeCollectionItemsUseTheEffectiveModelAndRejectInvalidUpdates(
+        string attribute, string valid, string invalid)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(XidTypeModel, store);
+        await Send(engine, RegistryAction.Patch, "/", new JsonObject { [attribute] = JsonNode.Parse(valid) }.ToJsonString());
+        var before = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetRawText();
+        using var snapshot = await store.ReadSnapshotAsync();
+
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/",
+            new JsonObject { [attribute] = JsonNode.Parse(invalid) }.ToJsonString()), "invalid_attribute");
+
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(snapshot.Generation);
+        var stored = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetRawText();
+        await Assert.That(stored).IsEqualTo(before);
+    }
 
     [Test]
     [Arguments("/gs/g", "name")]
