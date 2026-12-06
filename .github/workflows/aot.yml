@@ -431,7 +431,7 @@ jobs:
           }
           python -m pip install --require-hashes --only-binary=:all: --find-links $bundle --target $packages -r $lock
           python -c 'import sys; sys.path.insert(0, sys.argv[1]); import aiohttp, aiortc; from av import Codec; Codec("libx264", "w")' $packages
-          "XREGISTRY_TEST_AIORTC=$packages" >> $env:GITHUB_ENV
+          "XREGISTRY_TEST_AIORTC=$packages", 'XREGISTRY_TEST_WEBRTC_VIDEO_CODEC=video/H264' >> $env:GITHUB_ENV
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         if: matrix.rid == 'win-x64'
         with:

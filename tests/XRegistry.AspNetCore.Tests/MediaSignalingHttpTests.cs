@@ -202,7 +202,7 @@ public sealed class MediaSignalingHttpTests
         import sys
         from aiohttp import web
         import aioice.ice
-        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
+        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCRtpSender, RTCSessionDescription, VideoStreamTrack
 
         turn_url = os.environ.get("XREGISTRY_FIXTURE_TURN_URL")
         aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if use_ipv4 and not turn_url else []
@@ -221,7 +221,14 @@ public sealed class MediaSignalingHttpTests
             client = sender if whip else receiver
             server = receiver if whip else sender
             stream = asyncio.get_running_loop().create_future()
-            sender.addTrack(VideoStreamTrack())
+            video_codec = os.environ.get("XREGISTRY_TEST_WEBRTC_VIDEO_CODEC")
+            if video_codec:
+                codecs = [codec for codec in RTCRtpSender.getCapabilities("video").codecs if codec.mimeType == video_codec]
+                if not codecs:
+                    raise RuntimeError(f"The WebRTC fixture does not support {video_codec}.")
+                sender.addTransceiver(VideoStreamTrack(), direction="sendonly").setCodecPreferences(codecs)
+            else:
+                sender.addTrack(VideoStreamTrack())
             if not whip and not counter:
                 receiver.addTransceiver("video", direction="recvonly")
             @receiver.on("track")

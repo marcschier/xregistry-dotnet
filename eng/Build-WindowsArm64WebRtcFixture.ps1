@@ -85,7 +85,7 @@ python -m venv "$work\preflight"
 $python = Join-Path $work 'preflight\Scripts\python.exe'
 & $python -m pip install --require-hashes --only-binary=:all: --find-links $bundle -r $lock
 & $python -c 'from aiortc import RTCPeerConnection; from av import Codec; from cryptography.hazmat.backends.openssl.backend import backend; import aiohttp, google_crc32c; assert google_crc32c.value(b"123456789") == 0xe3069283; Codec("libx264", "w"); assert "OpenSSL 3.5.6" in backend.openssl_version_text()'
-& $python -B (Join-Path $PSScriptRoot 'check-webrtc-video-peer.py')
+& $python -B (Join-Path $PSScriptRoot 'check-webrtc-video-peer.py') 'video/H264'
 
 @(
     foreach ($file in ($archives.Keys | Sort-Object)) { "$($archives[$file][1])  $file  $($archives[$file][0])" }

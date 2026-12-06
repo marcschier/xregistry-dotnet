@@ -1,6 +1,7 @@
 # Copyright (c) 2026 xregistry-dotnet contributors.
 # SPDX-License-Identifier: MIT
 
+import argparse
 import asyncio
 import logging
 
@@ -45,12 +46,14 @@ async def check_video(mime_type: str) -> None:
         await asyncio.gather(sender.close(), receiver.close())
 
 
-async def main() -> None:
+async def main(codecs: list[str]) -> None:
     aioice.ice.get_host_addresses = lambda use_ipv4, use_ipv6: ["127.0.0.1"] if use_ipv4 else []
-    for mime_type in ("video/VP8", "video/H264"):
+    for mime_type in codecs:
         await asyncio.wait_for(check_video(mime_type), 20)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("codecs", nargs="+", choices=("video/VP8", "video/H264"))
     logging.basicConfig(level=logging.WARNING)
-    asyncio.run(main())
+    asyncio.run(main(parser.parse_args().codecs))
