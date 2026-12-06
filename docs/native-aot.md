@@ -393,7 +393,9 @@ missing Arm64 WebRTC wheels (`aiohttp`, `av`, `cryptography`, and `google-crc32c
 from pinned sources. It links PyAV to the shared Arm64 build of the pinned
 FFmpeg release and builds Cryptography with pinned OpenSSL. Both Arm64
 qualification jobs download the same wheel artifact and reconstruct its
-hash-locked requirements before installing or running it.
+hash-locked requirements before installing or running it. Before uploading
+the artifact, the builder verifies that the peer can send and decode a
+640x480 frame over loopback with both VP8 and H.264.
 The retired WoT JSON-LD oracle runs
 in the managed gate only; the Federation suite exercises the production
 processor on both runtimes without loading the oracle dependencies.

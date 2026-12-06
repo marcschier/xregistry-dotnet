@@ -189,10 +189,13 @@ def main():
     client.on_publish = acknowledged
     client.connect("localhost", endpoint.port, keepalive=15)
     try:
-        deadline = time.monotonic() + 20
+        # Match the parent multi-exchange scenario budget, not the per-request deadline.
+        deadline = time.monotonic() + 90
         while expected or native or pages or mutation_requests or published:
             if time.monotonic() >= deadline or client.loop(timeout=0.25) != mqtt.MQTT_ERR_SUCCESS:
-                raise RuntimeError("Independent producer did not complete its replies.")
+                raise RuntimeError("Independent producer did not complete its replies: "
+                                   f"{len(expected) + len(native) + len(pages) + len(mutation_requests)} requests "
+                                   f"and {len(published)} acknowledgments remaining.")
     finally:
         client.disconnect()
 
