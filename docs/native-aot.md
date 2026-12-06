@@ -283,8 +283,10 @@ that agree with the passing cases and verified OS exclusions. The
 verifier also reruns the receipt converter on
 each retained managed proof and requires the specific non-native rejection,
 without writing into the evidence directory. Add `--require-complete` to require all generic suites and
-discovery records. Each native suite CI cell downloads its own retained
-artifact and runs this full verification before reporting success.
+discovery records. Native suite and embedding CI cells wait for their uploaded
+artifact ID and digest to appear in the current run's artifact list. They then
+download that exact archive, check its digest, and verify the downloaded evidence
+before reporting success.
 Use `verify-observed-matrix` with one `--cell FRAMEWORK RID RUN` per cell
 to verify an entire retained suite matrix against one clean checkout. The
 verifier checks tracked test project paths at any depth under `tests` before

@@ -5,6 +5,8 @@
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import unittest
 
 
@@ -31,6 +33,58 @@ class ManagedCiWorkflowTests(unittest.TestCase):
         self.assertIn("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", WORKFLOW)
         self.assertIn("TestResults/**", WORKFLOW)
         self.assertIn("if-no-files-found: ignore", WORKFLOW)
+
+
+class ArtifactVisibilityTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell 7 is required")
+    def test_wait_retries_only_missing_ids_and_requires_the_uploaded_digest(self) -> None:
+        script = r"""
+$ErrorActionPreference = 'Stop'
+$env:GH_TOKEN = 'fixture-token'
+$env:GITHUB_API_URL = 'https://api.github.com'
+$env:GITHUB_REPOSITORY = 'example/repo'
+$env:GITHUB_RUN_ID = '12'
+$digest = 'a' * 64
+$state = @{}
+
+function Invoke-RestMethod {
+    param($Uri, $Headers, [switch]$FollowRelLink, $MaximumRedirection, $TimeoutSec)
+    if ($Uri -ne 'https://api.github.com/repos/example/repo/actions/runs/12/artifacts?per_page=100' -or
+        -not $FollowRelLink -or $Headers.Authorization -ne 'Bearer fixture-token') { throw 'Unexpected listing request' }
+    $state.calls++
+    @{artifacts = @(@{id = 24; expired = $false; digest = "sha256:$digest"})}
+    if ($state.outcome -eq 'mismatch' -or ($state.outcome -eq 'delayed' -and $state.calls -eq 3)) {
+        $hash = if ($state.outcome -eq 'mismatch') { 'b' * 64 } else { $digest }
+        @{artifacts = @(@{id = 42; expired = $false; digest = "sha256:$hash"})}
+    }
+}
+
+function Start-Sleep {
+    param($Seconds)
+    if ($Seconds -ne 2) { throw 'Unexpected retry interval' }
+    $state.sleeps++
+}
+
+foreach ($case in @(
+    @{outcome = 'delayed'; calls = 3; error = '*'},
+    @{outcome = 'mismatch'; calls = 1; error = '*does not match*'},
+    @{outcome = 'missing'; calls = 15; error = '*did not appear*'}
+)) {
+    $state.outcome = $case.outcome
+    $state.calls = 0
+    $state.sleeps = 0
+    $failure = ''
+    try { & (Join-Path eng Wait-GitHubArtifact.ps1) -ArtifactId 42 -ArtifactDigest $digest }
+    catch { $failure = $_.Exception.Message }
+    if ($failure -notlike $case.error -or ($case.outcome -eq 'delayed' -and $failure) -or
+        $state.calls -ne $case.calls -or $state.sleeps -ne ($case.calls - 1)) {
+        throw "Unexpected $($case.outcome) result: $($state.calls) requests, $($state.sleeps) waits; $failure"
+    }
+}
+"""
+        result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+                                cwd=ROOT, text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class NativeSuiteCiWorkflowTests(unittest.TestCase):
@@ -197,6 +251,24 @@ class NativeSuiteCiWorkflowTests(unittest.TestCase):
         self.assertIn("digest-mismatch: error", download)
         self.assertIn("verify-observed-run --run $entries[0].FullName", verify)
         self.assertIn("--framework '${{ matrix.framework }}' --rid '${{ matrix.rid }}' --require-complete", verify)
+
+    def test_same_job_evidence_downloads_wait_for_the_exact_uploaded_artifact(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "aot.yml").read_text(encoding="utf-8")
+        embedding = workflow.split("  native-all-package-consumers:", 1)[1].split("  native-embedding-matrix:", 1)[0]
+        for job, evidence, upload in ((self.job, "native suite", "suite-artifact"),
+                                      (embedding, "embedding", "embedding-artifact")):
+            with self.subTest(evidence=evidence):
+                before, download = job.split(f"- name: Download the retained {evidence} evidence", 1)
+                setup, wait = before.split(f"- name: Wait for the uploaded {evidence} evidence to be listed", 1)
+                self.assertIn("actions: read", setup)
+                self.assertIn(f"id: {upload}", setup)
+                self.assertIn(f"ARTIFACT_ID: ${{{{ steps.{upload}.outputs.artifact-id }}}}", wait)
+                self.assertIn(f"ARTIFACT_DIGEST: ${{{{ steps.{upload}.outputs.artifact-digest }}}}", wait)
+                self.assertIn("Wait-GitHubArtifact.ps1 -ArtifactId $env:ARTIFACT_ID -ArtifactDigest $env:ARTIFACT_DIGEST", wait)
+                download = download.split("- name:", 1)[0]
+                self.assertIn("github-token: ${{ github.token }}", download)
+                self.assertIn("run-id: ${{ github.run_id }}", download)
+                self.assertIn("digest-mismatch: error", download)
 
     def test_native_suite_workflow_checks_cross_host_discovery_after_every_cell_succeeds(self) -> None:
         self.assertIn("needs: native-module-suites", self.matrix)
