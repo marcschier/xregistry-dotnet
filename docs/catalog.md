@@ -835,7 +835,7 @@ permitted matches remain `ambiguous`. Transport support does not grant endpoint
 permission, establish trust, or replace certificate verification.
 
 `OpcUaSessionAdapter` maps read and write operations onto an `ISessionClient`,
-using OPC Foundation .NET Stack 2.0.1. `OpcUaRegistryReader` maps Registry,
+using OPC Foundation .NET Stack 2.0.2. `OpcUaRegistryReader` maps Registry,
 Group, logical Resource and exact Version properties. Default Resource
 operations use the logical Resource's delegated interface; explicit Version
 operations resolve a typed `Versions` component and its exact Version child.
