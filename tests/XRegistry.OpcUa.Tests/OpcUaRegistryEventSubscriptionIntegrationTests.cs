@@ -28,6 +28,7 @@ namespace XRegistry.OpcUa.Tests;
 public class OpcUaRegistryEventSubscriptionIntegrationTests
 {
     private const string ChannelMetadataType = "ChannelMetadataType";
+    private const string CompanionNamespaceUri = "http://opcfoundation.org/UA/xRegistry/";
     private static readonly byte[] ExpectedVersionDocument = [0x00, 0x7f, 0x80, 0xff];
     private static readonly byte[] InitialWritableDocument = "initial document"u8.ToArray();
     private const string EventCorrelationId = "integration-interaction";
@@ -3805,21 +3806,43 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             {
                 server.NamespaceUris.GetIndexOrAppend("urn:xregistry:integration:namespace-padding");
             }
-            nodeManager = new IntegrationNodeManager(
-                server, configuration, externalServerApplicationUri, alternateModelLayout, useNamedGroupCollection,
-                includeResourceMetaExtensions, includeResourceIdCollision, includeFileNamedExtension,
-                includeDataVariableDecoys, useCustomHasPropertySubtype, includeConditionalModel,
-                includeWildcardExtensions, includeResourceUrlPair, includePublicationChannel, deployment);
-            registryType = nodeManager.RegistryType;
-            writeProbe = nodeManager.WriteProbe;
-            return new MasterNodeManager(server, configuration, null, nodeManager);
+            var factory = new IntegrationNodeManagerFactory(
+                deployment is not null,
+                (factoryServer, factoryConfiguration) =>
+                {
+                    nodeManager = new IntegrationNodeManager(
+                        factoryServer, factoryConfiguration, externalServerApplicationUri, alternateModelLayout,
+                        useNamedGroupCollection, includeResourceMetaExtensions, includeResourceIdCollision,
+                        includeFileNamedExtension, includeDataVariableDecoys, useCustomHasPropertySubtype,
+                        includeConditionalModel, includeWildcardExtensions, includeResourceUrlPair,
+                        includePublicationChannel, deployment);
+                    registryType = nodeManager.RegistryType;
+                    writeProbe = nodeManager.WriteProbe;
+                    return nodeManager.ToAsyncNodeManager();
+                });
+            return new MasterNodeManager(server, configuration, null, [factory]);
+        }
+
+        private sealed class IntegrationNodeManagerFactory(
+            bool includeDeploymentNamespace,
+            Func<IServerInternal, ApplicationConfiguration, IAsyncNodeManager> create)
+            : IAsyncNodeManagerFactory
+        {
+            public ArrayOf<string> NamespacesUris => includeDeploymentNamespace
+                ? [InProcessRegistryServer.NamespaceUri, CompanionNamespaceUri, OpcUaDeploymentAddressSpace.NamespaceUri]
+                : [InProcessRegistryServer.NamespaceUri, CompanionNamespaceUri];
+
+            public ValueTask<IAsyncNodeManager> CreateAsync(
+                IServerInternal server,
+                ApplicationConfiguration configuration,
+                CancellationToken cancellationToken = default) =>
+                ValueTask.FromResult(create(server, configuration));
         }
     }
 
     private sealed class IntegrationNodeManager : CustomNodeManager2, ICallAsyncNodeManager
     {
         private const string SpecVersion = "1.0";
-        private const string CompanionNamespaceUri = "http://opcfoundation.org/UA/xRegistry/";
         private const string ModelJson =
             """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{"schemas":{"singular":"schema","hasdocument":true},"metadata":{"singular":"metadata","hasdocument":false,"maxversions":1},"versioned":{"singular":"versioned","hasdocument":true,"maxversions":1}}}}}""";
         private const string ModelWithResourceMetaExtensionsJson =
