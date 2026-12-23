@@ -13,6 +13,8 @@ internal sealed class RecordingPublisher : IOciPublisher
     internal List<string> Calls { get; } = [];
     internal int FailAt { get; set; } = -1;
     internal string? Reference { get; private set; }
+    internal string? ReferenceDigest { get; private set; }
+    private readonly object gate = new();
     public NativeRegistryContext Context { get; set; } = new("oci", "oci://publication.example.org/team/snapshot");
 
     public ValueTask PutBlobAsync(OciSnapshotObject blob, CancellationToken cancellationToken = default) =>
@@ -24,8 +26,11 @@ internal sealed class RecordingPublisher : IOciPublisher
     private async ValueTask PutAsync(OciSnapshotObject item, bool manifest, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Calls.Add((manifest ? "manifest " : "blob ") + item.Digest);
-        if (Calls.Count == FailAt) { throw new FederationException(FederationErrorCode.Unavailable, "Injected publication failure."); }
+        lock (gate)
+        {
+            Calls.Add((manifest ? "manifest " : "blob ") + item.Digest);
+            if (Calls.Count == FailAt) { throw new FederationException(FederationErrorCode.Unavailable, "Injected publication failure."); }
+        }
         await using var input = item.OpenRead();
         using var output = new MemoryStream();
         await input.CopyToAsync(output, cancellationToken);
@@ -44,13 +49,16 @@ internal sealed class RecordingPublisher : IOciPublisher
                 foreach (var layer in parsed["layers"]!.AsArray()) { Require(layer!, false); }
             }
         }
-        Objects[(manifest, item.Digest)] = bytes;
+        lock (gate) { Objects[(manifest, item.Digest)] = bytes; }
     }
 
     private void Require(JsonNode descriptor, bool manifest)
     {
         var digest = descriptor["digest"]!.GetValue<string>();
-        if (!Objects.TryGetValue((manifest, digest), out var bytes) || bytes.LongLength != descriptor["size"]!.GetValue<long>())
+        byte[]? bytes;
+        bool found;
+        lock (gate) { found = Objects.TryGetValue((manifest, digest), out bytes); }
+        if (!found || bytes!.LongLength != descriptor["size"]!.GetValue<long>())
         {
             throw new InvalidOperationException("A manifest was published before its ordinary descriptor closure.");
         }
@@ -63,6 +71,7 @@ internal sealed class RecordingPublisher : IOciPublisher
         if (Calls.Count == FailAt) { throw new FederationException(FederationErrorCode.Unavailable, "Injected reference failure."); }
         if (!Objects.ContainsKey((true, root.Digest))) { throw new InvalidOperationException("The selected root must already be published."); }
         Reference = reference;
+        ReferenceDigest = root.Digest;
         return ValueTask.CompletedTask;
     }
 }

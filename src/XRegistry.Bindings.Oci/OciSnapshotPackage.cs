@@ -32,10 +32,11 @@ public sealed class OciSnapshotObject
     /// <summary>Opens an independently positioned, caller-owned, non-writable exact-byte stream.</summary>
     public Stream OpenRead() => new MemoryStream(bytes, 0, bytes.Length, false, false);
     internal void VerifyDigestHeader(string? digest) => OciObjectSession.VerifyHeader(bytes, digest);
+    internal ReadOnlyMemory<byte> Memory => bytes;
 }
 
 /// <summary>A fully validated immutable producer graph, ready for explicit publication or safe layout composition.</summary>
-public sealed class OciSnapshotPackage
+public sealed partial class OciSnapshotPackage
 {
     internal OciSnapshotPackage(OciSnapshotObject root, OciSnapshotObject[] objects, OciValidationResult validation)
     {
