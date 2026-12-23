@@ -141092,7 +141092,10 @@
           "OciWriterTests.PublisherCommitsReferenceOnlyAfterEveryBlobAndChildManifest",
           "OciWriterTests.IndependentPythonOracleAcceptsProducedLayouts",
           "OciPublicationTests.BlobReuseRequiresMatchingDestinationEvidence",
-          "OciPublicationTests.BlobMountUsesOnlyAnExplicitSameRegistryRepository"
+          "OciPublicationTests.BlobMountUsesOnlyAnExplicitSameRegistryRepository",
+          "OciIncrementalPublicationTests.ChangedDocumentStoresOnlyItsPathAndReadsOnlyTheReplacedPath",
+          "OciIncrementalPublicationTests.UnchangedSnapshotOnlyReadsThePreviousRootAndCommits",
+          "OciIncrementalPublicationTests.DistributionClientReadsAndStoresOnlyTheChangedPath"
         ],
         "nativeEvidence": []
       }
