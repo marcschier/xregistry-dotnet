@@ -94,7 +94,7 @@ try {
     $restoreConfig = Join-Path $consumer 'NuGet.config'
     [IO.File]::WriteAllText($restoreConfig, $configuration)
 
-    foreach ($framework in @('net8.0', 'net10.0')) {
+    foreach ($framework in @('net8.0', 'net10.0', 'net11.0')) {
         $output = Join-Path $run ($framework + '-' + $RuntimeIdentifier)
         & dotnet publish (Join-Path $consumer 'ModelConsumer.csproj') -c Release -r $RuntimeIdentifier `
             "-p:ProbeFramework=$framework" "-p:XRegistryPackageVersion=$version" `

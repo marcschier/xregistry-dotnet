@@ -31,7 +31,7 @@ jobs:
       - name: Native compiler prerequisites
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang zlib1g-dev
       - name: Publish actual native client
-        run: dotnet publish interop/XRegistry.InteropProbe/XRegistry.InteropProbe.csproj -c Release -r linux-x64 -o artifacts/interop-client
+        run: dotnet publish interop/XRegistry.InteropProbe/XRegistry.InteropProbe.csproj -c Release -f net10.0 -r linux-x64 -o artifacts/interop-client
       - name: Qualify independent peer and run native client cases
         shell: pwsh
         run: ./eng/qualify-upstream.ps1 -NativeClient artifacts/interop-client/XRegistry.InteropProbe
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        framework: [net8.0, net10.0]
+        framework: [net8.0, net10.0, net11.0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

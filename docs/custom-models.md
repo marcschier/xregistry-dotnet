@@ -107,7 +107,7 @@ From the repository root:
 ```powershell
 New-Item -ItemType Directory -Path D:\XrProxyRegistry
 $model = (Resolve-Path samples\XRegistry.FileServer\models\xrproxy-model.json).Path
-dotnet run --project samples\XRegistry.FileServer --no-launch-profile -- --DataRoot D:\XrProxyRegistry --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280 --ModelFile $model
+dotnet run --project samples\XRegistry.FileServer -f net10.0 --no-launch-profile -- --DataRoot D:\XrProxyRegistry --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280 --ModelFile $model
 ```
 
 If a custom model declares required Registry-level attributes without defaults,

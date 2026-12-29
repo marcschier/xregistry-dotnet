@@ -1,12 +1,12 @@
 # xRegistry .NET
 
-Current source and CI package version: **0.1.2-alpha.5**.
+Current source and CI package version: **0.2.0-alpha.1**.
 
-A model-driven xRegistry client and ASP.NET Core server for .NET 8 and .NET 10.
+A model-driven xRegistry client and ASP.NET Core server for .NET 8, .NET 10, and .NET 11.
 The source inventory lists 15 library projects covering Core, clients, server,
 storage, validation, federation, and bindings. The two Publication projects
 remain marked `planned`; inventory status does not establish release
-qualification. Three .NET 10 samples exercise host and client profiles.
+qualification. Three samples build for .NET 10 and .NET 11 and exercise host and client profiles.
 
 Start with the [developer getting-started guide](docs/getting-started.md) to
 consume the NuGet packages, call a Registry, embed an ASP.NET Core endpoint, or
@@ -24,7 +24,7 @@ For an isolated local demonstration, use an empty, caller-owned local data
 directory:
 
 ```powershell
-dotnet run --project samples\XRegistry.FileServer --no-launch-profile -- --DataRoot D:\RegistryData --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280
+dotnet run --project samples\XRegistry.FileServer -f net10.0 --no-launch-profile -- --DataRoot D:\RegistryData --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280
 ```
 
 The demo explicitly grants local callers administration. Never forward or

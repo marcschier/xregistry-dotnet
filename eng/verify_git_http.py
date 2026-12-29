@@ -825,7 +825,7 @@ def native_rid() -> str:
 
 def qualify(probe: Path, framework: str, rid: str, output: Path, *, managed_control: Path) -> Path:
     require(native_rid() == rid, "Requested RID differs from the actual oracle/native-process host.")
-    require(framework in ("net8.0", "net10.0"), "Unsupported probe target framework.")
+    require(framework in ("net8.0", "net10.0", "net11.0"), "Unsupported probe target framework.")
     probe = probe.resolve(strict=True)
     require(probe.is_file(), "Native probe executable is missing.")
     managed_control = managed_control.resolve(strict=True)
@@ -953,7 +953,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--managed-control", type=Path, required=True)
-    parser.add_argument("--framework", choices=("net8.0", "net10.0"), required=True)
+    parser.add_argument("--framework", choices=("net8.0", "net10.0", "net11.0"), required=True)
     parser.add_argument("--rid", choices=("win-x64", "win-arm64", "linux-x64", "linux-arm64"), required=True)
     parser.add_argument("--output", type=Path, default=Path("artifacts") / "git-interop" / "runs")
     args = parser.parse_args(argv)

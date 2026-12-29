@@ -12,22 +12,22 @@ remote/local OCI reads, exhaustive layout verification, portable OCI producer
 preparation/publication, built-in model compilation and document validation.
 
 ```powershell
-dotnet run --project samples\XRegistry.Client -- --help
-dotnet run --project samples\XRegistry.Client -- model cloudevents
-dotnet run --project samples\XRegistry.Client -- model media
-dotnet run --project samples\XRegistry.Client -- inspect https://registry.example/xreg
-dotnet run --project samples\XRegistry.Client -- get https://registry.example/xreg /schemagroups
-dotnet run --project samples\XRegistry.Client -- pages https://registry.example/xreg /schemagroups --query limit=100
-dotnet run --project samples\XRegistry.Client -- discover https://registry.example/xreg
-dotnet run --project samples\XRegistry.Client -- discover https://registry.example/xreg --host
-dotnet run --project samples\XRegistry.Client -- put https://registry.example/xreg /schemagroups/demo/schemas/test/versions/v1 schema.json application/schema+json --token-env XREGISTRY_TOKEN
-dotnet run --project samples\XRegistry.Client -- read-file D:\RegistrySnapshot /documents/main/assets/item --operation document
-dotnet run --project samples\XRegistry.Client -- read-oci-layout D:\OciSnapshots offline /dirs/main/files/sample --operation document
-dotnet run --project samples\XRegistry.Client -- verify-oci-layout D:\OciSnapshots offline
-dotnet run --project samples\XRegistry.Client -- read-oci oci://registry.example/team/catalog release / --token-env OCI_REGISTRY_TOKEN
-dotnet run --project samples\XRegistry.Client -- verify-oci-capture D:\CapturedRegistry\capture.json
-dotnet run --project samples\XRegistry.Client -- publish-oci oci://registry.example/team/catalog release D:\CapturedRegistry\capture.json --token-env OCI_REGISTRY_TOKEN
-dotnet publish samples\XRegistry.Client -c Release -r win-x64
+dotnet run --project samples\XRegistry.Client -f net10.0 -- --help
+dotnet run --project samples\XRegistry.Client -f net10.0 -- model cloudevents
+dotnet run --project samples\XRegistry.Client -f net10.0 -- model media
+dotnet run --project samples\XRegistry.Client -f net10.0 -- inspect https://registry.example/xreg
+dotnet run --project samples\XRegistry.Client -f net10.0 -- get https://registry.example/xreg /schemagroups
+dotnet run --project samples\XRegistry.Client -f net10.0 -- pages https://registry.example/xreg /schemagroups --query limit=100
+dotnet run --project samples\XRegistry.Client -f net10.0 -- discover https://registry.example/xreg
+dotnet run --project samples\XRegistry.Client -f net10.0 -- discover https://registry.example/xreg --host
+dotnet run --project samples\XRegistry.Client -f net10.0 -- put https://registry.example/xreg /schemagroups/demo/schemas/test/versions/v1 schema.json application/schema+json --token-env XREGISTRY_TOKEN
+dotnet run --project samples\XRegistry.Client -f net10.0 -- read-file D:\RegistrySnapshot /documents/main/assets/item --operation document
+dotnet run --project samples\XRegistry.Client -f net10.0 -- read-oci-layout D:\OciSnapshots offline /dirs/main/files/sample --operation document
+dotnet run --project samples\XRegistry.Client -f net10.0 -- verify-oci-layout D:\OciSnapshots offline
+dotnet run --project samples\XRegistry.Client -f net10.0 -- read-oci oci://registry.example/team/catalog release / --token-env OCI_REGISTRY_TOKEN
+dotnet run --project samples\XRegistry.Client -f net10.0 -- verify-oci-capture D:\CapturedRegistry\capture.json
+dotnet run --project samples\XRegistry.Client -f net10.0 -- publish-oci oci://registry.example/team/catalog release D:\CapturedRegistry\capture.json --token-env OCI_REGISTRY_TOKEN
+dotnet publish samples\XRegistry.Client -c Release -f net10.0 -r win-x64
 ```
 
 The native executable is `XRegistry.Sample.Client` (with `.exe` on Windows).

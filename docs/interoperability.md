@@ -15,7 +15,7 @@ hidden failed results. Checker accounting is not full specification coverage.
 
 ```powershell
 pwsh -NoProfile -File eng\qualify-upstream.ps1
-dotnet publish interop\XRegistry.InteropProbe\XRegistry.InteropProbe.csproj -c Release -r win-x64
+dotnet publish interop\XRegistry.InteropProbe\XRegistry.InteropProbe.csproj -c Release -f net10.0 -r win-x64
 pwsh -NoProfile -File eng\qualify-upstream.ps1 -NativeClient interop\XRegistry.InteropProbe\bin\Release\net10.0\win-x64\publish\XRegistry.InteropProbe.exe
 ```
 

@@ -30,7 +30,7 @@ assert xml_spec is not None and xml_spec.loader is not None
 safe_xml = importlib.util.module_from_spec(xml_spec)
 xml_spec.loader.exec_module(safe_xml)
 
-FRAMEWORKS = ("net8.0", "net10.0")
+FRAMEWORKS = ("net8.0", "net10.0", "net11.0")
 RIDS = ("win-x64", "win-arm64", "linux-x64", "linux-arm64")
 MAX_TRX_BYTES = 64 * 1024 * 1024
 MAX_PROOF_BYTES = 4096

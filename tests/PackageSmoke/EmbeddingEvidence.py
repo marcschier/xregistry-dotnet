@@ -92,7 +92,7 @@ def is_nonnegative_int64(value: object) -> bool:
 def validate_report(report: dict, framework: str, rid: str, mode: str) -> None:
     require(isinstance(report, dict) and type(report.get("schemaVersion")) is int
             and report["schemaVersion"] == 2, "Unexpected report schema.")
-    require(framework in ("net8.0", "net10.0")
+    require(framework in ("net8.0", "net10.0", "net11.0")
             and rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64"),
             "The requested framework or runtime identifier is invalid.")
     require(report.get("scope") == "development-package-embedding"
@@ -100,7 +100,7 @@ def validate_report(report: dict, framework: str, rid: str, mode: str) -> None:
     require(report.get("framework") == framework and report.get("runtimeIdentifier") == rid,
             "The report does not describe the requested framework/native RID.")
     require(type(report.get("runtimeMajor")) is int
-            and report["runtimeMajor"] == {"net8.0": 8, "net10.0": 10}[framework]
+            and report["runtimeMajor"] == {"net8.0": 8, "net10.0": 10, "net11.0": 11}[framework]
             and report.get("os") == rid.partition("-")[0],
             "The measured runtime or OS does not match the requested framework/native RID.")
     architecture = {"x64": "X64", "arm64": "Arm64"}[rid.split("-")[1]]
@@ -329,7 +329,7 @@ def validate_retained_inventory(manifest: dict, artifact_root: Path, *, source_c
             and manifest["schemaVersion"] == 2,
             "The package inventory schema is not portable.")
     framework = manifest.get("framework")
-    require(framework in ("net8.0", "net10.0"), "The retained package inventory framework is invalid.")
+    require(framework in ("net8.0", "net10.0", "net11.0"), "The retained package inventory framework is invalid.")
     packages = manifest.get("packages")
     require(isinstance(packages, list) and len(packages) == len(PACKAGE_IDS)
             and all(isinstance(item, dict) for item in packages),
@@ -403,14 +403,14 @@ def validate_retained_binaries(summary: dict, artifact_root: Path) -> None:
     require(rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64"),
             "The embedding summary has an invalid RID.")
     frameworks = summary.get("frameworks")
-    require(isinstance(frameworks, list) and 1 <= len(frameworks) <= 2,
+    require(isinstance(frameworks, list) and 1 <= len(frameworks) <= 3,
             "The embedding summary has an invalid framework inventory.")
     root = artifact_root.resolve()
     seen: set[str] = set()
     for item in frameworks:
         require(isinstance(item, dict), "An embedding framework entry is invalid.")
         framework = item.get("framework")
-        require(framework in ("net8.0", "net10.0") and framework not in seen,
+        require(framework in ("net8.0", "net10.0", "net11.0") and framework not in seen,
                 "The embedding summary has an invalid framework inventory.")
         seen.add(framework)
         executable = "EmbeddingConsumer.exe" if rid.startswith("win-") else "EmbeddingConsumer"
@@ -695,7 +695,7 @@ def validate_downloaded_artifact(summary_path: Path, framework: str, rid: str,
 def validate_downloaded_matrix(cells: list[tuple[str, str, Path]], producer: Path | None = None,
                                *, source_commit: str | None = None, tracked_source_sha256: str | None = None,
                                expected_source_manifest_sha256: str | None = None) -> dict:
-    expected = {(framework, rid) for framework in ("net8.0", "net10.0")
+    expected = {(framework, rid) for framework in ("net8.0", "net10.0", "net11.0")
                 for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64")}
     require(len(cells) == len(expected) and {(framework, rid) for framework, rid, _ in cells} == expected,
             "The embedding matrix must contain exactly one artifact for every framework and RID.")
@@ -1045,7 +1045,7 @@ def main() -> None:
     artifact_inventory.add_argument("--summary", type=Path, required=True)
     downloaded = commands.add_parser("verify-artifact")
     downloaded.add_argument("--summary", type=Path, required=True)
-    downloaded.add_argument("--framework", choices=("net8.0", "net10.0"), required=True)
+    downloaded.add_argument("--framework", choices=("net8.0", "net10.0", "net11.0"), required=True)
     downloaded.add_argument("--rid", choices=("win-x64", "win-arm64", "linux-x64", "linux-arm64"), required=True)
     matrix = commands.add_parser("verify-matrix")
     matrix.add_argument("--cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "SUMMARY"), required=True)
@@ -1116,7 +1116,7 @@ def main() -> None:
             with args.output.open("x", encoding="utf-8", newline="\n") as stream:
                 json.dump(report, stream, indent=2, sort_keys=True)
                 stream.write("\n")
-        print("Validated eight development embedding cells against one source fingerprint and one exact package set.")
+        print(f"Validated {len(args.cell)} development embedding cells against one source fingerprint and one exact package set.")
     elif args.command == "record-feed":
         write_json(args.run / "feed-hashes.json", pack_feed_hashes(args.run.resolve()))
     elif args.command == "stage-feed":

@@ -17,8 +17,10 @@ internal sealed class EmbeddingReport(string runtimeIdentifier)
     internal const string Framework = "net8.0";
 #elif NET10_0
     internal const string Framework = "net10.0";
+#elif NET11_0
+    internal const string Framework = "net11.0";
 #else
-#error The embedding probe qualifies only net8.0 and net10.0.
+#error The embedding probe qualifies only net8.0, net10.0, and net11.0.
 #endif
 
     internal bool DynamicCodeSupported { get; } = RuntimeFeature.IsDynamicCodeSupported;

@@ -493,11 +493,11 @@ class IsolationTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
-    def test_probe_is_a_nonpackable_native_test_console_for_both_library_frameworks_not_a_sample(self) -> None:
+    def test_probe_is_a_nonpackable_native_test_console_for_all_library_frameworks_not_a_sample(self) -> None:
         directory = ROOT / "tests" / "XRegistry.Git.InteropProbe"
         project = ET.fromstring((directory / "XRegistry.Git.InteropProbe.csproj").read_bytes())
         properties = {child.tag: child.text for group in project.findall("PropertyGroup") for child in group}
-        self.assertEqual(properties["TargetFrameworks"], "net8.0;net10.0")
+        self.assertEqual(properties["TargetFrameworks"], "net8.0;net10.0;net11.0")
         self.assertNotIn("TargetFramework", properties)
         self.assertEqual(properties["RuntimeIdentifiers"], "win-x64;linux-x64")
         self.assertEqual(properties["OutputType"], "Exe")
@@ -509,14 +509,14 @@ class ConfigurationTests(unittest.TestCase):
                          ["..\\..\\src\\XRegistry.Bindings.Git\\XRegistry.Bindings.Git.csproj"])
         self.assertFalse((directory / "packages.lock.json").exists())
 
-    def test_ci_git_job_is_independent_native_linux_both_tfms_pinned_and_without_privilege_or_docker(self) -> None:
+    def test_ci_git_job_is_independent_native_linux_all_tfms_pinned_and_without_privilege_or_docker(self) -> None:
         text = (ROOT / ".github" / "workflows" / "interop.yml").read_text()
         peer, following = text.split("\n  native-git-to-reference:", 1)
         job = re.split(r"\n  [A-Za-z0-9_-]+:", following, maxsplit=1)[0]
         self.assertIn("native-client-to-peer:", peer)
         self.assertIn("qualify-upstream.ps1", peer)
         self.assertNotIn("needs:", job)
-        self.assertIn("framework: [net8.0, net10.0]", job)
+        self.assertIn("framework: [net8.0, net10.0, net11.0]", job)
         self.assertIn("fail-fast: false", job)
         self.assertIn("runs-on: ubuntu-latest", job)
         self.assertIn("persist-credentials: false", job)

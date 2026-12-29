@@ -45,24 +45,36 @@ jobs:
           - os: windows-latest
             rid: win-x64
             framework: net10.0
+          - os: windows-latest
+            rid: win-x64
+            framework: net11.0
           - os: windows-11-arm
             rid: win-arm64
             framework: net8.0
           - os: windows-11-arm
             rid: win-arm64
             framework: net10.0
+          - os: windows-11-arm
+            rid: win-arm64
+            framework: net11.0
           - os: ubuntu-24.04
             rid: linux-x64
             framework: net8.0
           - os: ubuntu-24.04
             rid: linux-x64
             framework: net10.0
+          - os: ubuntu-24.04
+            rid: linux-x64
+            framework: net11.0
           - os: ubuntu-24.04-arm
             rid: linux-arm64
             framework: net8.0
           - os: ubuntu-24.04-arm
             rid: linux-arm64
             framework: net10.0
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            framework: net11.0
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -198,10 +210,10 @@ jobs:
             throw 'Windows Arm64 FFmpeg version check failed.'
           }
           "XREGISTRY_TEST_FFMPEG=$peer" >> $env:GITHUB_ENV
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.rid == 'win-arm64'
         with:
-          go-version: '1.27.2'
+          go-version: '1.27.5'
           architecture: arm64
           cache: false
       - name: Build the pinned Windows Arm64 MediaMTX and TURN peers
@@ -435,10 +447,10 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: --find-links $bundle --target $packages -r $lock
           python -c 'import sys; sys.path.insert(0, sys.argv[1]); import aiohttp, aiortc; from av import Codec; Codec("libx264", "w")' $packages
           "XREGISTRY_TEST_AIORTC=$packages", 'XREGISTRY_TEST_WEBRTC_VIDEO_CODEC=video/H264' >> $env:GITHUB_ENV
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.rid == 'win-x64'
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.12'
           cache: false
       - name: Build the independent Windows x64 TURN peer
         if: matrix.rid == 'win-x64'
@@ -555,7 +567,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - name: Download the eight native suite artifacts
+      - name: Download the twelve native suite artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: native-module-suites-*
@@ -566,8 +578,8 @@ jobs:
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'native-suite-matrix'
-          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 8) { throw 'Expected exactly eight native suite artifacts.' }
-          $cells = foreach ($framework in @('net8.0', 'net10.0')) {
+          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 12) { throw 'Expected exactly twelve native suite artifacts.' }
+          $cells = foreach ($framework in @('net8.0', 'net10.0', 'net11.0')) {
             foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
               $entries = @(Get-ChildItem -LiteralPath (Join-Path $root "native-module-suites-$rid-$framework") -Force)
               if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw "Expected one native suite run for $rid/$framework." }
@@ -642,7 +654,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        framework: [net8.0, net10.0]
+        framework: [net8.0, net10.0, net11.0]
         os: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm]
         include:
           - os: windows-latest
@@ -775,7 +787,7 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/embedding-shared
           digest-mismatch: error
-      - name: Download the eight consumer evidence artifacts
+      - name: Download the twelve consumer evidence artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: native-all-packages-*
@@ -785,8 +797,8 @@ jobs:
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'embedding-matrix'
-          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 8) { throw 'Expected exactly eight consumer artifacts.' }
-          $cells = foreach ($framework in @('net8.0', 'net10.0')) {
+          if (@(Get-ChildItem -LiteralPath $root -Force).Count -ne 12) { throw 'Expected exactly twelve consumer artifacts.' }
+          $cells = foreach ($framework in @('net8.0', 'net10.0', 'net11.0')) {
             foreach ($rid in @('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')) {
               $entries = @(Get-ChildItem -LiteralPath (Join-Path $root "native-all-packages-$rid-$framework") -Force)
               if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) { throw "Expected one evidence directory for $rid/$framework." }
@@ -798,7 +810,7 @@ jobs:
           python ./eng/run_native_suites.py verify-embedding-matrix --producer-run $feed --commit $env:GITHUB_SHA @cells --output $report
           if ($LASTEXITCODE -ne 0) { throw 'The downloaded embedding matrix failed verification.' }
       - name: Retain the verified embedding matrix report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-embedding-matrix-report
           path: ${{ runner.temp }}/native-embedding-matrix-report.json
@@ -894,7 +906,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang zlib1g-dev
       - name: Restore exact package graph
         run: dotnet restore XRegistry.slnx
-      - name: Publish and execute both model-package consumer TFMs natively
+      - name: Publish and execute all model-package consumer TFMs natively
         shell: pwsh
         run: ./eng/test-model-packages.ps1 -RuntimeIdentifier '${{ matrix.rid }}'
 
@@ -903,7 +915,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm]
-        framework: [net8.0, net10.0]
+        framework: [net8.0, net10.0, net11.0]
         include:
           - os: windows-latest
             rid: win-x64

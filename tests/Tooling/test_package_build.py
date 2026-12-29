@@ -29,7 +29,7 @@ class PackageBuildTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def package(self, suffix, version="1.0.0-rc4", commit="1" * 40,
-                frameworks=("net8.0", "net10.0"), nuspec=None, assets=None):
+                frameworks=("net8.0", "net10.0", "net11.0"), nuspec=None, assets=None):
         name = f"XRegistry.{version}.{suffix}"
         with zipfile.ZipFile(self.root / name, "w") as archive:
             manifest = nuspec if nuspec is not None else f"""
@@ -215,13 +215,13 @@ class PackageBuildTests(unittest.TestCase):
 
     def test_each_package_requires_its_exact_nonempty_asset_for_each_framework(self):
         for suffix, extension in (("nupkg", "dll"), ("snupkg", "pdb")):
-            for framework in ("net8.0", "net10.0"):
+            for framework in ("net8.0", "net10.0", "net11.0"):
                 expected = f"lib/{framework}/XRegistry.{extension}"
                 other_extension = "pdb" if extension == "dll" else "dll"
                 for defect in ("missing", "wrong-id", "wrong-kind", "nested", "empty"):
                     assets = [
                         (f"lib/{target}/XRegistry.{extension}", b"fixture")
-                        for target in ("net8.0", "net10.0") if target != framework
+                        for target in ("net8.0", "net10.0", "net11.0") if target != framework
                     ]
                     replacement = {
                         "missing": None,
@@ -240,11 +240,11 @@ class PackageBuildTests(unittest.TestCase):
 
     def test_each_package_rejects_duplicate_exact_asset_paths(self):
         for suffix, extension in (("nupkg", "dll"), ("snupkg", "pdb")):
-            for framework in ("net8.0", "net10.0"):
+            for framework in ("net8.0", "net10.0", "net11.0"):
                 expected = f"lib/{framework}/XRegistry.{extension}"
                 assets = [
                     (f"lib/{target}/XRegistry.{extension}", b"fixture")
-                    for target in ("net8.0", "net10.0")
+                    for target in ("net8.0", "net10.0", "net11.0")
                 ]
                 assets.append((expected, b"duplicate"))
                 with self.subTest(suffix=suffix, framework=framework):
@@ -268,7 +268,7 @@ class PackageBuildTests(unittest.TestCase):
             for other_suffix, other_extension in (("nupkg", "dll"), ("snupkg", "pdb")):
                 contents = b"fixture" if other_suffix == suffix else b"123456"
                 assets = [(f"lib/{framework}/XRegistry.{other_extension}", contents)
-                          for framework in ("net8.0", "net10.0")]
+                          for framework in ("net8.0", "net10.0", "net11.0")]
                 self.package(other_suffix, assets=assets)
             expected = f"lib/net8.0/XRegistry.{extension}"
             with self.subTest(suffix=suffix), patch.object(tool, "MAX_ASSET_BYTES", len(b"fixture") - 1):
@@ -566,7 +566,7 @@ class PackageBuildTests(unittest.TestCase):
         self.assertEqual(
             {name for name, _ in asset_reads},
             {f"lib/{framework}/XRegistry.{extension}"
-             for framework in ("net8.0", "net10.0") for extension in ("dll", "pdb")},
+             for framework in ("net8.0", "net10.0", "net11.0") for extension in ("dll", "pdb")},
         )
         self.assertTrue(all(0 < size <= tool.ASSET_READ_CHUNK_BYTES for _, size in asset_reads))
 

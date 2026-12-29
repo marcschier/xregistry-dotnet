@@ -14,8 +14,8 @@ $env:GOTOOLCHAIN = 'local'
 $env:GOWORK = 'off'
 $env:GOFLAGS = '-mod=readonly'
 $env:CGO_ENABLED = '0'
-if ((go version) -notmatch '\bgo1\.27\.2 windows/(amd64|arm64)$') {
-    throw 'The Windows peer build requires Go 1.27.2.'
+if ((go version) -notmatch '\bgo1\.27\.5 windows/(amd64|arm64)$') {
+    throw 'The Windows peer build requires Go 1.27.5.'
 }
 
 $work = [IO.Path]::GetFullPath($WorkDirectory)

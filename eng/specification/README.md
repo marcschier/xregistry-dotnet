@@ -354,9 +354,9 @@ expansion manifest with `python eng\test-jsonld-vectors.py --archive <archive>
 --work-root <scratch-directory>`. The script's help lists the archive URL. The
 script verifies the archive digest before extracting fixtures and the upstream
 license. It writes the fixture hashes, one result per manifest entry, and a
-same-process runtime record for .NET 8 and .NET 10. To also compare local
+same-process runtime record for .NET 8, .NET 10, and .NET 11. To also compare local
 Native AOT builds of `XRegistry.JsonLd.VectorProbe`, pass `--native-probes
-<net8-executable> <net10-executable>`. The script requires matching native OS
+<net8-executable> <net10-executable> <net11-executable>`. The script requires matching native OS
 and process architectures, the expected runtime major, zero JIT-compiled
 methods, and byte-identical reports from the matching managed controls.
 This comparison does not verify the executables' source provenance or

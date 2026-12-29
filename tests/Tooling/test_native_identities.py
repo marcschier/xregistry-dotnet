@@ -390,12 +390,12 @@ class ObservedIdentityReportTests(unittest.TestCase):
 
         with patch.object(runner, "verify_observed_run", side_effect=verify) as verify_run:
             report = runner.verify_observed_matrix(cells, self.source)
-            self.assertEqual(verify_run.call_count, 8)
+            self.assertEqual(verify_run.call_count, 12)
             self.assertEqual(report, runner.verify_observed_matrix(list(reversed(cells)), self.source))
             self.assertEqual(report["sourceCommit"], self.source["commit"])
             self.assertEqual(report["sourceSha256"], self.source["sha256"])
             self.assertIs(report["releaseQualified"], False)
-            self.assertEqual(len(report["cells"]), 8)
+            self.assertEqual(len(report["cells"]), 12)
             self.assertEqual(report["cells"][0], {
                 "framework": "net10.0", "rid": "linux-arm64",
                 "summarySha256": hashlib.sha256(b"net10.0/linux-arm64").hexdigest(),
@@ -415,7 +415,7 @@ class ObservedIdentityReportTests(unittest.TestCase):
             self.assertEqual([item["sha256"] for item in drift["signatures"]], ["a" * 64, "b" * 64])
             self.assertEqual(unavailable["testId"], "Unavailable")
             self.assertIs(unavailable["allApplicableCellsPassed"], True)
-            self.assertEqual(len(unavailable["unresolvedCells"]), 4)
+            self.assertEqual(len(unavailable["unresolvedCells"]), 6)
             self.assertTrue(all(cell["rid"].startswith("linux") and cell["status"] == "platform-excluded"
                                 for cell in unavailable["unresolvedCells"]))
             self.assertEqual(report["requirementCoverage"], {

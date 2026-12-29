@@ -33,7 +33,7 @@ def manifest() -> dict:
     return {
         "schemaVersion": 1,
         "repository": "https://github.com/marcschier/xregistry-dotnet",
-        "targetFrameworks": ["net8.0", "net10.0"],
+        "targetFrameworks": ["net8.0", "net10.0", "net11.0"],
         "nativeRuntimeIdentifiers": ["win-x64", "win-arm64", "linux-x64", "linux-arm64"],
         "packages": [
             {"id": "XRegistry", "project": "src\\XRegistry\\XRegistry.csproj", "status": "planned"}
@@ -370,7 +370,7 @@ class ProjectEvaluationTests(unittest.TestCase):
         return {
             "PackageId": "XRegistry",
             "TargetFramework": framework,
-            "TargetFrameworks": "net8.0;net10.0",
+            "TargetFrameworks": "net8.0;net10.0;net11.0",
             "IsPackable": "true",
             "IsAotCompatible": "true",
             "EnableAotAnalyzer": "true",
@@ -395,10 +395,10 @@ class ProjectEvaluationTests(unittest.TestCase):
                 with self.assertRaises(tool.InventoryError):
                     tool.check_evaluated_projects((project,))
 
-    def test_sample_must_declare_only_net10_and_publish_native(self) -> None:
+    def test_sample_must_declare_net10_and_net11_and_publish_native(self) -> None:
         project = tool.Project("XRegistry.Client", Path("sample.csproj"), "implemented", True)
         base = self.library("net10.0")
-        base.update(PackageId=project.name, IsPackable="false", TargetFrameworks="", PublishAot="true")
+        base.update(PackageId=project.name, IsPackable="false", TargetFrameworks="net10.0;net11.0", PublishAot="true")
         for key, bad in (("IsPackable", "true"), ("TargetFrameworks", "net8.0;net10.0"), ("PublishAot", "false")):
             properties = {**base, key: bad}
             with self.subTest(key=key), mock.patch.object(tool, "evaluate_project", return_value=properties):

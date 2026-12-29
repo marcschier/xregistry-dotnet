@@ -482,7 +482,7 @@ public sealed partial class RegistryEngine
                 var record = _snapshot.Find(key);
                 if (record is null)
                 {
-                    if (Children(resource.Key + "/versions").Any())
+                    if (Children(resource.Key + "/versions").Count != 0)
                     {
                         throw ServerErrors.With("invalid-version", resource.Key,
                             "Published incremental revisions have no durable allocation history.", ("name", "versionid"));

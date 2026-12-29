@@ -25,7 +25,7 @@ try {
     if ($IsWindows) {
         $env:PATH = (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer') + ';' + $env:PATH
     }
-    & dotnet publish (Join-Path $sample 'XRegistry.FederationBridge.csproj') -c Release `
+    & dotnet publish (Join-Path $sample 'XRegistry.FederationBridge.csproj') -c Release -f net10.0 `
         -r $RuntimeIdentifier -p:PublishAot=true -p:IsAotCompatible=true -p:TrimmerSingleWarn=false `
         -p:IlcTreatWarningsAsErrors=true --artifacts-path $build -o $output --nologo -v minimal
     if ($LASTEXITCODE -ne 0) { throw 'Native federation bridge publication failed.' }

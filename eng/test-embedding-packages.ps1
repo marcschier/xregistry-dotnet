@@ -5,8 +5,8 @@
 param(
     [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')]
     [string]$RuntimeIdentifier,
-    [ValidateSet('net8.0', 'net10.0')]
-    [string[]]$Framework = @('net8.0', 'net10.0'),
+    [ValidateSet('net8.0', 'net10.0', 'net11.0')]
+    [string[]]$Framework = @('net8.0', 'net10.0', 'net11.0'),
     [ValidateNotNullOrEmpty()]
     [string]$WorkRoot,
     [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Container) })]

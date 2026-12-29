@@ -13,7 +13,7 @@ and OpenUSD Group types. No OPC UA binding or OpenUSD runtime is loaded.
 ## Explicit local demonstration
 
 ```powershell
-dotnet run --project samples\XRegistry.FileServer --no-launch-profile -- --DataRoot D:\RegistryData --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280
+dotnet run --project samples\XRegistry.FileServer -f net10.0 --no-launch-profile -- --DataRoot D:\RegistryData --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280
 ```
 
 This mode grants local callers administration and prints a warning. It is not
@@ -27,7 +27,7 @@ Provide an operator-managed PFX and a high-entropy administrative token in a
 named environment variable:
 
 ```powershell
-dotnet run --project samples\XRegistry.FileServer --no-launch-profile -- --DataRoot D:\RegistryData --PublicRoot https://registry.example:8443/registry --ListenPort 8443 --CertificatePath D:\Certificates\registry.pfx --CertificatePasswordEnvironment REGISTRY_PFX_PASSWORD --WriteTokenEnvironment REGISTRY_ADMIN_TOKEN
+dotnet run --project samples\XRegistry.FileServer -f net10.0 --no-launch-profile -- --DataRoot D:\RegistryData --PublicRoot https://registry.example:8443/registry --ListenPort 8443 --CertificatePath D:\Certificates\registry.pfx --CertificatePasswordEnvironment REGISTRY_PFX_PASSWORD --WriteTokenEnvironment REGISTRY_ADMIN_TOKEN
 ```
 
 Add `--Initialize true` only for a new directory. `--ReadTokenEnvironment`
@@ -98,7 +98,7 @@ Stop the writer, create an empty destination on a supported local filesystem,
 then run:
 
 ```powershell
-dotnet run --project samples\XRegistry.FileServer --no-launch-profile -- --DataRoot D:\RegistryData --BackupTo D:\RegistryBackup
+dotnet run --project samples\XRegistry.FileServer -f net10.0 --no-launch-profile -- --DataRoot D:\RegistryData --BackupTo D:\RegistryBackup
 ```
 
 This does not start HTTP or require server credentials. The exclusive writer

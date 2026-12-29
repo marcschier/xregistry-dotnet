@@ -3,7 +3,8 @@
   "repository": "https://github.com/marcschier/xregistry-dotnet",
   "targetFrameworks": [
     "net8.0",
-    "net10.0"
+    "net10.0",
+    "net11.0"
   ],
   "nativeRuntimeIdentifiers": [
     "win-x64",
