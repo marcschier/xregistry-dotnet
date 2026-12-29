@@ -264,7 +264,12 @@ public class CapturedRegistryReadSourceTests
             finally
             {
                 validation.TrySetResult();
-                if (!canceledPublication.IsCompleted) { await Task.WhenAny(canceledPublication, Task.Delay(2000)); }
+                if (!canceledPublication.IsCompleted)
+                {
+                    using var delayCancellation = new CancellationTokenSource();
+                    await Task.WhenAny(canceledPublication, Task.Delay(2000, delayCancellation.Token));
+                    delayCancellation.Cancel();
+                }
             }
             using var after = await persistence.ReadSnapshotAsync();
             await Assert.That(after.Generation).IsEqualTo(before.Generation);

@@ -926,7 +926,12 @@ public sealed class OpenUsdDeclaredClosureTests
         finally
         {
             release.TrySetResult();
-            if (!operation.IsCompleted) { await Task.WhenAny(operation, Task.Delay(2000)); }
+            if (!operation.IsCompleted)
+            {
+                using var delayCancellation = new CancellationTokenSource();
+                await Task.WhenAny(operation, Task.Delay(2000, delayCancellation.Token));
+                delayCancellation.Cancel();
+            }
         }
         await Assert.That(source.Requests.Count(request => request.Operation == FederationOperation.Document)).IsEqualTo(recheck ? 2 : 0);
     }

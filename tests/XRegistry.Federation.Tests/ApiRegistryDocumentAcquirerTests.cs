@@ -1244,7 +1244,12 @@ public class ApiRegistryDocumentAcquirerTests
         {
             pending.TrySetResult(new FederationDocument("{}"u8, "application/json",
                 documentOrigin: "https://must-not-fetch.invalid/api.json"));
-            if (!attempt.IsCompleted) { await Task.WhenAny(attempt, Task.Delay(2000)); }
+            if (!attempt.IsCompleted)
+            {
+                using var delayCancellation = new CancellationTokenSource();
+                await Task.WhenAny(attempt, Task.Delay(2000, delayCancellation.Token));
+                delayCancellation.Cancel();
+            }
         }
         await Assert.That(source.Reads.Select(static request => request.Target)
             .SequenceEqual(["/apigroups/g/apis/a/meta", Source.Path, Source.Path])).IsTrue();

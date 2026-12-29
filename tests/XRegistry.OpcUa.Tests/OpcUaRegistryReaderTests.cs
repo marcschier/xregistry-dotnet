@@ -12012,7 +12012,11 @@ public partial class OpcUaRegistryReaderTests
     }
     private static OpcUaReference FileRef(string name) =>
         new(new NodeId(name, 1), new QualifiedName(name, 1), NodeClass.Object, ObjectTypeIds.FileType);
-    private static JsonElement Json(string value) => JsonDocument.Parse(value).RootElement.Clone();
+    private static JsonElement Json(string value)
+    {
+        using var document = JsonDocument.Parse(value);
+        return document.RootElement.Clone();
+    }
     private static OpcUaJsonValue Value(string json, BuiltInType builtInType, string? dataTypeName = null) =>
         new(Json(json), builtInType, dataTypeName);
 

@@ -700,7 +700,12 @@ public class PublicationRequiredExtensionTests
         finally
         {
             pending.TrySetResult();
-            if (!attempt.IsCompleted) { await Task.WhenAny(attempt, Task.Delay(2000)); }
+            if (!attempt.IsCompleted)
+            {
+                using var delayCancellation = new CancellationTokenSource();
+                await Task.WhenAny(attempt, Task.Delay(2000, delayCancellation.Token));
+                delayCancellation.Cancel();
+            }
         }
         await Assert.That(await PersistenceImageAsync(persistence)).IsEqualTo(before);
         var current = await store.OpenChannelAsync(Channel);

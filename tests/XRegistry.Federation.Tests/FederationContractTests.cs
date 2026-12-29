@@ -49,8 +49,8 @@ public class FederationContractTests
         await Assert.That(new FederationLabelSelector("note", "").Matches(labels.RootElement)).IsTrue();
         await Assert.That(new FederationLabelSelector("missing", "").Matches(labels.RootElement)).IsFalse();
         await Assert.That(new FederationLabelSelector("stage", "*").Matches(labels.RootElement)).IsFalse();
-        await Assert.That(new FederationLabelSelector("note", "\u00e9").Matches(
-            JsonDocument.Parse("""{"note":"e\u0301"}""").RootElement)).IsFalse();
+        using var decomposedLabel = JsonDocument.Parse("""{"note":"e\u0301"}""");
+        await Assert.That(new FederationLabelSelector("note", "\u00e9").Matches(decomposedLabel.RootElement)).IsFalse();
     }
 
     [Test]
