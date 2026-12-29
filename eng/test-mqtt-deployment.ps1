@@ -19,7 +19,7 @@ param(
     [ValidateScript({ [IO.Path]::IsPathFullyQualified($_) -and (Test-Path -LiteralPath $_ -PathType Leaf) })]
     [string] $NativeTestHost,
     [Parameter(Mandatory, ParameterSetName = 'NativeSuite')]
-    [ValidateSet('net8.0', 'net10.0')]
+    [ValidateSet('net8.0', 'net10.0', 'net11.0')]
     [string] $Framework,
     [Parameter(Mandatory, ParameterSetName = 'NativeSuite')]
     [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')]

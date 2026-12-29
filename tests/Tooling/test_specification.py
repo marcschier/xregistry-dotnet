@@ -1885,7 +1885,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         row["review"] = {"status": "reviewed", "note": "Fixture reviewed.", "roles": ["client"]}
         row["implementation"]["status"] = "qualified"
         row["implementation"]["testIds"] = ["ReaderPreservesExactBytes"]
-        for framework in ("net8.0", "net10.0"):
+        for framework in ("net8.0", "net10.0", "net11.0"):
             for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64"):
                 receipt = {
                     "schemaVersion": 1,

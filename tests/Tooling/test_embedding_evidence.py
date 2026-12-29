@@ -1235,7 +1235,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
         report = self.native_report()
         report["framework"] = framework
         report["runtimeIdentifier"] = rid
-        report["runtimeMajor"] = 8 if framework == "net8.0" else 10
+        report["runtimeMajor"] = {"net8.0": 8, "net10.0": 10, "net11.0": 11}[framework]
         report["os"] = rid.partition("-")[0]
         report["processArchitecture"] = report["osArchitecture"] = "Arm64" if rid.endswith("-arm64") else "X64"
         report["nativeModules"] = [executable, sqlite]
@@ -1340,7 +1340,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
                 tool.validate_downloaded_artifact(summary_path, "net8.0", "win-x64")
 
     def test_downloaded_embedding_artifact_supports_every_framework_and_rid(self) -> None:
-        for framework in ("net8.0", "net10.0"):
+        for framework in ("net8.0", "net10.0", "net11.0"):
             for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64"):
                 with self.subTest(framework=framework, rid=rid), tempfile.TemporaryDirectory() as directory:
                     downloaded, _ = self.create_downloaded_embedding_artifact(Path(directory), framework, rid)
@@ -1373,7 +1373,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
 
     def test_embedding_matrix_requires_all_cells_to_use_the_same_source_and_package_bytes(self) -> None:
         cells = [(framework, rid, Path(f"{framework}-{rid}") / "summary.json")
-                 for framework in ("net8.0", "net10.0")
+                 for framework in ("net8.0", "net10.0", "net11.0")
                  for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64")]
         packages = {name: ("1.0", "a" * 64) for name in tool.PACKAGE_IDS}
         identity = tool.VerifiedEmbeddingCell("b" * 64, packages, "e" * 64, "f" * 64)
@@ -1435,7 +1435,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
 
     def test_embedding_matrix_rejects_producer_feed_changes_during_cell_verification(self) -> None:
         cells = [(framework, rid, Path(f"{framework}-{rid}") / "summary.json")
-                 for framework in ("net8.0", "net10.0")
+                 for framework in ("net8.0", "net10.0", "net11.0")
                  for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64")]
         producer = Path("producer")
         versions = dict.fromkeys(tool.PACKAGE_IDS, "1.0")
@@ -1449,7 +1449,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
                 mock.patch.object(tool, "validate_downloaded_artifact", return_value=cell) as verify:
             with self.assertRaisesRegex(tool.EvidenceError, "producer feed changed"):
                 tool.validate_downloaded_matrix(cells, producer)
-            self.assertEqual(verify.call_count, 8)
+            self.assertEqual(verify.call_count, 12)
 
     def test_embedding_matrix_command_retains_a_report_only_after_verification(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2055,7 +2055,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
             for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64"):
                 artifact_root = root / rid
                 frameworks = []
-                for framework in ("net8.0", "net10.0"):
+                for framework in ("net8.0", "net10.0", "net11.0"):
                     executable = "EmbeddingConsumer.exe" if rid.startswith("win-") else "EmbeddingConsumer"
                     native = f"native/{framework}-{rid}/{executable}"
                     managed = f"consumer-build/{framework}/bin/EmbeddingConsumer.dll"

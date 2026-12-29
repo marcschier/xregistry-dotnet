@@ -1855,7 +1855,7 @@ dotnet run --project tests\XRegistry.AspNetCore.Tests\XRegistry.AspNetCore.Tests
 dotnet run --project tests\XRegistry.AspNetCore.Tests\XRegistry.AspNetCore.Tests.csproj -f net10.0
 
 $env:PATH = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer;' + $env:PATH
-dotnet publish tests\XRegistry.AspNetCore.Tests\NativeSmoke\NativeSmoke.csproj -c Release -r win-x64
+dotnet publish tests\XRegistry.AspNetCore.Tests\NativeSmoke\NativeSmoke.csproj -c Release -f net10.0 -r win-x64
 & .\tests\XRegistry.AspNetCore.Tests\NativeSmoke\bin\Release\net10.0\win-x64\publish\NativeSmoke.exe
 ```
 

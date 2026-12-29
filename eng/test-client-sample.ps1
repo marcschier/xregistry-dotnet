@@ -25,7 +25,7 @@ try {
     if ($IsWindows) {
         $env:PATH = (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer') + ';' + $env:PATH
     }
-    & dotnet publish $project -c Release -r $RuntimeIdentifier -p:PublishAot=true -p:IsAotCompatible=true `
+    & dotnet publish $project -c Release -f net10.0 -r $RuntimeIdentifier -p:PublishAot=true -p:IsAotCompatible=true `
         -p:TrimmerSingleWarn=false -p:IlcTreatWarningsAsErrors=true --artifacts-path $build -o $output --nologo -v minimal
     if ($LASTEXITCODE -ne 0) { throw 'Native client sample publication failed.' }
     $name = if ($IsWindows) { 'XRegistry.Sample.Client.exe' } else { 'XRegistry.Sample.Client' }

@@ -136,8 +136,8 @@ class NativeSuiteCiWorkflowTests(unittest.TestCase):
     def test_native_suite_workflow_declares_every_framework_rid_cell_once(self) -> None:
         cells = re.findall(r"rid: (\S+)\s+framework: (\S+)", self.job)
         expected = {(rid, framework) for rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64")
-                    for framework in ("net8.0", "net10.0")}
-        self.assertEqual(len(cells), 8)
+                    for framework in ("net8.0", "net10.0", "net11.0")}
+        self.assertEqual(len(cells), 12)
         self.assertEqual(set(cells), expected)
         self.assertIn("fail-fast: false", self.job)
         self.assertIn("runs-on: ${{ matrix.os }}", self.job)

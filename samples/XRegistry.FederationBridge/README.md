@@ -18,7 +18,7 @@ Run from the repository root:
 ```powershell
 $configuration = (Resolve-Path samples\XRegistry.FederationBridge\bridge.demo.json).Path
 dotnet run --project samples\XRegistry.FederationBridge\XRegistry.FederationBridge.csproj `
-    -c Release --artifacts-path artifacts\bridge-build --no-launch-profile `
+    -c Release -f net10.0 --artifacts-path artifacts\bridge-build --no-launch-profile `
     -- --config $configuration
 ```
 
@@ -116,7 +116,7 @@ do not initialize a `vcvars64` shell:
 ```powershell
 $env:PATH = (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer') + ';' + $env:PATH
 dotnet publish samples\XRegistry.FederationBridge\XRegistry.FederationBridge.csproj `
-    -c Release -r win-x64 --artifacts-path artifacts\bridge-build `
+    -c Release -f net10.0 -r win-x64 --artifacts-path artifacts\bridge-build `
     -o artifacts\bridge-build\native-host
 pwsh -NoProfile -File samples\XRegistry.FederationBridge\verify-native.ps1
 ```

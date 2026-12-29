@@ -328,7 +328,7 @@ def verify_process(value: object, rid: str, framework: str) -> None:
             and value.get("os") == system and value.get("processArchitecture") == architecture
             and value.get("osArchitecture") == architecture,
             "The same-process proof does not match the selected native OS/architecture.")
-    runtime_majors = {"net8.0": 8, "net10.0": 10}
+    runtime_majors = {"net8.0": 8, "net10.0": 10, "net11.0": 11}
     require(framework in runtime_majors and type(value.get("runtimeMajor")) is int
             and value["runtimeMajor"] == runtime_majors[framework],
             "The same-process proof does not match the selected .NET runtime.")
@@ -1200,7 +1200,7 @@ def verify_observed_matrix_command(argv: list[str]) -> int:
             require_matrix_requirement_coverage(report["requirementCoverage"])
         if args.output is not None:
             write_new_matrix_report(args.output, report)
-        print("Verified eight development native suite cells from one checkout with matching discovery per framework.")
+        print(f"Verified {len(report['cells'])} development native suite cells from one checkout with matching discovery per framework.")
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Native observed matrix verification error: {error}", file=sys.stderr)

@@ -211,7 +211,7 @@ def verify_packages(output: Path, ids: tuple[str, ...], build_version: str, comm
             require(repository.get("commit") == commit and repository.get("url") == REPOSITORY_URL,
                     "Package source provenance does not match this checkout.")
             extension = "dll" if path.suffix == ".nupkg" else "pdb"
-            for framework in ("net8.0", "net10.0"):
+            for framework in inventory.LIBRARY_FRAMEWORKS:
                 asset = f"lib/{framework}/{package_id}.{extension}"
                 matching = [member for member in archive.infolist() if member.filename == asset]
                 require(len(matching) == 1 and 0 < matching[0].file_size <= MAX_ASSET_BYTES,

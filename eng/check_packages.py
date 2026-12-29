@@ -18,7 +18,9 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parent.parent
-FRAMEWORKS = frozenset(("net8.0", "net10.0"))
+LIBRARY_FRAMEWORKS = ("net8.0", "net10.0", "net11.0")
+FRAMEWORKS = frozenset(LIBRARY_FRAMEWORKS)
+SAMPLE_FRAMEWORKS = frozenset(("net10.0", "net11.0"))
 RIDS = frozenset(("win-x64", "win-arm64", "linux-x64", "linux-arm64"))
 SAMPLES = frozenset(
     ("XRegistry.FederationBridge", "XRegistry.FileServer", "XRegistry.Client")
@@ -281,17 +283,16 @@ def check_evaluated_projects(projects: tuple[Project, ...], root: Path = ROOT) -
     for project in projects:
         if project.sample and project.status == "planned" and not project.path.is_file():
             continue
-        frameworks = (None,) if project.sample else tuple(sorted(FRAMEWORKS))
-        for framework in frameworks:
+        frameworks = SAMPLE_FRAMEWORKS if project.sample else FRAMEWORKS
+        for framework in sorted(frameworks):
             properties = evaluate_project(project, framework, root)
-            expected_framework = "net10.0" if project.sample else framework
-            if properties["TargetFramework"] != expected_framework:
+            if properties["TargetFramework"] != framework:
                 raise InventoryError(f"Unexpected evaluated target for {project.name}.")
+            actual_frameworks = properties["TargetFrameworks"].split(";")
+            string_set(actual_frameworks, frameworks, f"{project.name} frameworks")
             if project.sample:
                 if properties["IsPackable"].casefold() != "false":
                     raise InventoryError(f"Sample {project.name} must not be packable.")
-                if properties["TargetFrameworks"]:
-                    raise InventoryError(f"Sample {project.name} must declare only net10.0.")
                 if properties["PublishAot"].casefold() != "true":
                     raise InventoryError(f"Sample {project.name} must enable PublishAot.")
             else:
@@ -299,8 +300,6 @@ def check_evaluated_projects(projects: tuple[Project, ...], root: Path = ROOT) -
                     raise InventoryError(f"PackageId mismatch for {project.name}.")
                 if properties["IsPackable"].casefold() != "true":
                     raise InventoryError(f"Library {project.name} must be packable.")
-                actual_frameworks = properties["TargetFrameworks"].split(";")
-                string_set(actual_frameworks, FRAMEWORKS, f"{project.name} frameworks")
                 for key in ("IsAotCompatible", "EnableAotAnalyzer", "EnableTrimAnalyzer"):
                     if properties[key].casefold() != "true":
                         raise InventoryError(f"{project.name} must enable {key}.")

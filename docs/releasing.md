@@ -1,19 +1,24 @@
 # Releasing xRegistry .NET
 
-The source version is `0.1.2-alpha.5`. This patch updates the .NET SDK
-(`10.0.404` to `10.0.405`), TUnit (`1.85.0` to `1.95.2`),
+The source version is `0.2.0-alpha.1`. This minor release adds `net11.0`
+alongside the existing targets and includes the changes from the untagged
+`0.1.2-alpha.5`. It updates the .NET SDK
+(`10.0.404` to `11.0.101`), TUnit (`1.85.0` to `1.96.0`),
 `Microsoft.Data.Sqlite` (`10.0.15` to `10.0.16`), OPC UA Client and Server
 (`2.0.1` to `2.0.2`), `System.Text.Json` (`10.0.12` to `10.0.16`),
-AngleSharp (`1.5.0` to `1.11.1`), and YamlDotNet (`18.1.0` to `18.1.1`).
+AngleSharp (`1.5.0` to `1.11.4`), and YamlDotNet (`18.1.0` to `18.1.2`,
+which fixes [GHSA-r5w3-c3gf-w53h](https://github.com/advisories/GHSA-r5w3-c3gf-w53h)).
 GitHub Actions setup-dotnet is pinned to `v6.1.0` and setup-python to
-`v7.1.0` across workflows. The package updates retain the declared `net8.0`
-and `net10.0` targets. OPC UA `2.0.2` is the latest release whose packages
-include a `net8.0` asset; upstream `2.0.3` and `2.0.4` packages target
-`net10.0` and .NET Framework 4.8, so they are not compatible with this
+`v7.1.0` across workflows. Native qualification uses setup-go `v7.1.0`,
+Go `1.27.5` for the Windows Arm64 peers, Go `1.26.12` for the other
+TURN peer builds, and upload-artifact `v7.0.2`. The libraries retain
+`net8.0` and `net10.0`; native sample publishing and the shipped container
+runtime remain on .NET 10. OPC UA `2.0.2` is the latest release whose packages
+include a `net8.0` asset; upstream `2.0.3` and `2.0.4` target `net10.0`,
+`net11.0`, and .NET Framework 4.8, so they are not compatible with this
 repository's `net8.0` builds. OPC UA `2.0.2` includes upstream API and
 behavior changes, so both OPC UA binding projects and their integration tests
-must remain in qualification. The numbered alpha identifier advances from
-`alpha.4` to `alpha.5`.
+must remain in qualification.
 All 15 inventoried package projects and three samples are implemented but
 not release-qualified; incomplete native/conformance requirements are not
 marked qualified merely to publish an early alpha, and publishing does not by
@@ -58,7 +63,7 @@ request, and every `v*` tag push. It performs a locked `eng\build.ps1` build,
 then `eng\package_build.py`, which packs the exact source version (from
 `version.json`) for all 15 inventoried library projects and verifies the
 resulting `.nupkg` and `.snupkg` pairs (repository URL, commit and library
-assets for `net8.0` and `net10.0`).
+assets for `net8.0`, `net10.0`, and `net11.0`).
 The build output is uploaded as a non-publishing CI artifact. This job
 has only `contents: read`; it has no publishing token, no OIDC permission and
 never runs `dotnet nuget push`.

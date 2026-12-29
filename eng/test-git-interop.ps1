@@ -7,7 +7,7 @@ param(
     [ValidateSet('win-x64', 'linux-x64')]
     [string]$RuntimeIdentifier,
 
-    [ValidateSet('net8.0', 'net10.0')]
+    [ValidateSet('net8.0', 'net10.0', 'net11.0')]
     [string]$Framework = 'net10.0',
 
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\artifacts\git-interop')

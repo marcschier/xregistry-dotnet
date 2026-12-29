@@ -87,6 +87,8 @@ static void WriteEvidence(Uri repository, string revision, GitSnapshot? snapshot
         json.WriteNumber("jitCompiledMethods", JitInfo.GetCompiledMethodCount());
 #if NET8_0
         json.WriteString("framework", "net8.0");
+#elif NET11_0
+        json.WriteString("framework", "net11.0");
 #else
         json.WriteString("framework", "net10.0");
 #endif

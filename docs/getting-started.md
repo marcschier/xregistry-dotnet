@@ -37,7 +37,7 @@ loopback demo:
 
 ```powershell
 New-Item -ItemType Directory -Path D:\RegistryData
-dotnet run --project samples\XRegistry.FileServer --no-launch-profile -- --DataRoot D:\RegistryData --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280
+dotnet run --project samples\XRegistry.FileServer -f net10.0 --no-launch-profile -- --DataRoot D:\RegistryData --Initialize true --DemoLoopback true --PublicRoot http://127.0.0.1:5280/registry --ListenPort 5280
 ```
 
 Demo mode grants local callers administration. Do not expose, forward, or

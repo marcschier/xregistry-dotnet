@@ -1,7 +1,8 @@
 # Native AOT qualification
 
-Runtime libraries target .NET 8 and .NET 10. The principal samples target
-.NET 10. Required release platforms are Windows/Linux x64 and ARM64; annotation,
+Runtime libraries target .NET 8, .NET 10, and .NET 11. The principal samples
+build for .NET 10 and .NET 11; their published runtime remains .NET 10.
+Required release platforms are Windows/Linux x64 and ARM64; annotation,
 cross-compilation, emulation and successful JIT execution do not satisfy those
 runtime cells.
 
@@ -159,7 +160,7 @@ not retained; their asset-to-archive checks run during restore.
 The verifier checks each JSON document against the inventory using the same
 bytes it parses, rather than relying only on the earlier file inventory scan.
 Use `EmbeddingEvidence.py verify-matrix` with one `--cell FRAMEWORK RID SUMMARY`
-per downloaded cell to check all eight artifacts together. This requires the
+per downloaded cell to check all twelve artifacts together. This requires the
 same source fingerprint and exact NuGet package bytes across the matrix. It
 does not attest that the source was a clean release commit.
 
@@ -170,7 +171,7 @@ to match its own source, copies the exact archives into its isolated feed, and
 rechecks their hashes after testing. Feed verification checks that each
 archive's NuGet ID and version match its filename and the recorded versions.
 The native CI workflow uses one producer
-artifact for all consumer jobs and verifies their eight downloaded results
+artifact for all consumer jobs and verifies their twelve downloaded results
 together against the original producer archive hashes and source fingerprint
 using `verify-matrix --producer-run`. CI also requires each shared package's
 NuGet repository and commit to match the workflow's selected source.
@@ -298,7 +299,7 @@ mapped test IDs that lack a passing, unambiguous signature in any cell or
 resolve to different signatures across frameworks. It lists selected
 non-informative requirements with no test IDs or with unresolved test IDs
 separately. A separate count identifies test IDs that passed in every
-applicable cell on both frameworks and resolved to the same signature in
+applicable cell on all frameworks and resolved to the same signature in
 the verified OS exclusions. For requirements whose only test-ID gaps are
 these exclusions, the report also identifies cells where none of the mapped
 tests passed. Add `--require-requirement-coverage` to reject a matrix with
@@ -307,7 +308,7 @@ requirement without at least one passing mapped test in every cell.
 Complementary OS-specific tests may together cover a requirement; a skip
 never counts as a pass. This option does not qualify a release. CI runs
 the ordinary matrix check after
-all eight suite jobs succeed and retains a development matrix report with
+all twelve suite jobs succeed and retains a development matrix report with
 the checked source commit, checkout hash, discovery identities, and the
 verified summary and observed-report hashes for each cell. When the suite,
 packaged-consumer, and sample matrices pass, CI compares their tracked
@@ -321,8 +322,8 @@ The CI embedding matrix independently recomputes the producer input
 fingerprint from the verified checkout before accepting the feed and
 consumer artifacts.
 For local verification of all three matrices together, run
-`python eng\run_native_suites.py verify-candidate` with eight
-`--suite-cell FRAMEWORK RID RUN` entries, eight
+`python eng\run_native_suites.py verify-candidate` with twelve
+`--suite-cell FRAMEWORK RID RUN` entries, twelve
 `--embedding-cell FRAMEWORK RID SUMMARY` entries, twelve
 `--sample-cell SAMPLE RID ARTIFACT` entries, the original `--producer-run`
 directory, and a new `--output` path. The command checks all three matrices
@@ -370,7 +371,7 @@ A failed suite remains failed while later suites run; a source change aborts
 the remaining suites. Neither a partial run nor a receipt inside a failed
 summary qualifies that cell.
 
-The `native-module-suites` job in `aot.yml` schedules all eight framework/RID
+The `native-module-suites` job in `aot.yml` schedules all twelve framework/RID
 cells and uploads evidence after failure as well as success. Linux jobs
 provision a separate ext4 test-data volume. The Linux Arm64 cells use the
 OpenUSD 26.5 Python fixture built on a native Arm64 runner by

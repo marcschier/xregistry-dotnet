@@ -20,7 +20,7 @@ ARCHIVE_SHA256 = "899cef0444cc994b633c85422ebeba8eab4829024198a4cadeaef28adcf717
 ARCHIVE_URL = f"https://codeload.github.com/w3c/json-ld-api/tar.gz/{REVISION}"
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "tests" / "XRegistry.JsonLd.VectorProbe" / "XRegistry.JsonLd.VectorProbe.csproj"
-FRAMEWORKS = ("net8.0", "net10.0")
+FRAMEWORKS = ("net8.0", "net10.0", "net11.0")
 
 
 def extract_vectors(archive: bytes, root: Path) -> dict[str, str]:
