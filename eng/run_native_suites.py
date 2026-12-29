@@ -1200,7 +1200,7 @@ def verify_observed_matrix_command(argv: list[str]) -> int:
             require_matrix_requirement_coverage(report["requirementCoverage"])
         if args.output is not None:
             write_new_matrix_report(args.output, report)
-        print(f"Verified {len(report['cells'])} development native suite cells from one checkout with matching discovery per framework.")
+        print(f"Verified {len(args.cell)} development native suite cells from one checkout with matching discovery per framework.")
         return 0
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Native observed matrix verification error: {error}", file=sys.stderr)

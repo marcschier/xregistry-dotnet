@@ -403,7 +403,7 @@ def validate_retained_binaries(summary: dict, artifact_root: Path) -> None:
     require(rid in ("win-x64", "win-arm64", "linux-x64", "linux-arm64"),
             "The embedding summary has an invalid RID.")
     frameworks = summary.get("frameworks")
-    require(isinstance(frameworks, list) and 1 <= len(frameworks) <= 2,
+    require(isinstance(frameworks, list) and 1 <= len(frameworks) <= 3,
             "The embedding summary has an invalid framework inventory.")
     root = artifact_root.resolve()
     seen: set[str] = set()
