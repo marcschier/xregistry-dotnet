@@ -27,7 +27,7 @@ try {
 
     $arguments = @(
         'test', '-c', $Configuration, '--minimum-expected-tests', '1',
-        '--zero-tests-policy', 'strict', '--timeout', '5m', '--no-ansi',
+        '--zero-tests-policy', 'strict', '--no-ansi',
         '--max-parallel-test-modules', $MaxParallelTestModules
     )
     if ($Project) { $arguments += @('--project', $Project) }
@@ -36,6 +36,8 @@ try {
     if ($PSBoundParameters.ContainsKey('MaxParallelTests')) {
         $arguments += @('--maximum-parallel-tests', $MaxParallelTests)
     }
+    # SDK 11 otherwise applies --timeout to the entire run, not to each test application.
+    $arguments += @('--', '--timeout', '5m')
     & dotnet @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Managed tests failed or did not execute required cases.' }
 }
