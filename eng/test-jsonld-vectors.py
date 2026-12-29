@@ -49,13 +49,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, epilog=f"Pinned archive: {ARCHIVE_URL}")
     parser.add_argument("--archive", required=True, type=Path)
     parser.add_argument("--work-root", required=True, type=Path)
-    parser.add_argument("--native-probes", type=Path, nargs=2, metavar=("NET8_EXE", "NET10_EXE"),
-                        help="Also run both locally published Native AOT probes and compare their reports.")
+    parser.add_argument("--native-probes", type=Path, nargs=len(FRAMEWORKS),
+                        metavar=("NET8_EXE", "NET10_EXE", "NET11_EXE"),
+                        help="Also run the locally published Native AOT probe for each framework and compare reports.")
     args = parser.parse_args()
     native_probes = dict(zip(FRAMEWORKS, (path.resolve() for path in args.native_probes), strict=True)) \
         if args.native_probes else {}
     if any(not path.is_file() for path in native_probes.values()):
-        parser.error("Both native probe paths must identify files.")
+        parser.error("Every native probe path must identify a file.")
     if native_probes:
         from run_native_suites import native_host, verify_managed_proof, verify_process
         from specification.native_receipt import ReceiptError, read_proof, verify_native_proof

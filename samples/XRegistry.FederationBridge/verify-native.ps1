@@ -20,7 +20,7 @@ if (-not $NativeHost) {
     $NativeHost = Join-Path $repository "artifacts\bridge-build\native-host\XRegistry.FederationBridge$suffix"
 }
 if (-not $ManagedHost) {
-    $ManagedHost = Join-Path $repository "artifacts\bridge-build\bin\XRegistry.FederationBridge\release_$rid\XRegistry.FederationBridge.dll"
+    $ManagedHost = Join-Path $repository "artifacts\bridge-build\bin\XRegistry.FederationBridge\release_net10.0_$rid\XRegistry.FederationBridge.dll"
 }
 $native = [IO.Path]::GetFullPath($NativeHost)
 $managed = [IO.Path]::GetFullPath($ManagedHost)
