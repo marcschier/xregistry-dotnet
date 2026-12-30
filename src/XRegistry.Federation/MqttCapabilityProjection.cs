@@ -67,10 +67,15 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
             throw Unsupported("mutable");
         }
         var wildcard = false;
+        var documentIndex = -1;
         if (body.TryGetProperty("flags", out var flags) && flags.ValueKind == JsonValueKind.Array)
         {
+            var seen = new HashSet<string>(RegistryCaseFolding.CapabilityComparer);
+            var duplicate = false;
+            var index = -1;
             foreach (var flag in flags.EnumerateArray())
             {
+                index++;
                 if (flag.ValueKind != JsonValueKind.String) { continue; }
                 var name = flag.GetString()!;
                 if (name == "*")
@@ -86,6 +91,19 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 {
                     throw Unsupported("flags");
                 }
+                else if (!seen.Add(name))
+                {
+                    duplicate = true;
+                }
+                else if (seen.Comparer.Equals(name, "doc"))
+                {
+                    documentIndex = index;
+                }
+            }
+            if (duplicate)
+            {
+                throw new RegistryException(new("capability_value", "/capabilities/flags",
+                    "Capability values must be case-insensitively unique."));
             }
         }
         if (body.TryGetProperty("available", out var available) && available.ValueKind == JsonValueKind.Object)
@@ -99,8 +117,7 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 }
             }
         }
-        if (!wildcard && (flags.ValueKind != JsonValueKind.Array ||
-            !flags.EnumerateArray().Any(static flag => flag.ValueKind == JsonValueKind.String && flag.GetString() == "doc")))
+        if (!wildcard && documentIndex < 0)
         {
             return RegistryJson.FromElement(body, limits);
         }
@@ -113,14 +130,7 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
         }
         else
         {
-            var requested = input["flags"]!.AsArray();
-            for (var index = requested.Count - 1; index >= 0; index--)
-            {
-                if (requested[index] is JsonValue value && value.TryGetValue<string>(out var name) && name == "doc")
-                {
-                    requested.RemoveAt(index);
-                }
-            }
+            input["flags"]!.AsArray().RemoveAt(documentIndex);
         }
         return RegistryJson.Parse(input.ToJsonString(), limits);
     }

@@ -301,6 +301,62 @@ public sealed class MqttNativeGroupReadTests
     }
 
     [Test]
+    [Arguments("update", """["DOC","INLINE"]""", null)]
+    [Arguments("replace", """["inline","DoC"]""", null)]
+    [Arguments("update", """["doc","doc"]""", "capability_value")]
+    [Arguments("replace", """["DOC","inline","DoC"]""", "capability_value")]
+    [Arguments("update", """["inline","doc","INLINE"]""", "capability_value")]
+    [Arguments("update", """["DoC","*"]""", "capability_wildcard")]
+    [Arguments("replace", """["doc","DoC","*"]""", "capability_wildcard")]
+    [Arguments("update", """[false,"DOC"]""", "capability_value")]
+    public async Task CapabilityFlagsAreUniqueBeforeRemovingTheMqttDocumentView(string action, string flags, string? error)
+    {
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "writer")], "test"));
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new RegistryEngineOptions
+        {
+            RegistryId = "mqtt-test",
+            PublicRoot = new Uri("https://registry.example.test/catalog"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""{"groups":{}}""")),
+            AllowCapabilityUpdates = true
+        }, persistence, new AllowReadWrite());
+        var configuration = new MqttVersionDeletion(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
+        {
+            EnableMetadataReads = true,
+            EnableDocumentReads = true,
+            EnableResourceReads = true,
+            EnableGroupReads = true,
+            EnableRegistryReads = true,
+            EnableRegistryServiceReads = true,
+            EnableCapabilityMutations = true
+        };
+        var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("__protVer", "1.0")]);
+        var payload = $$$"""
+            {"operation":"{{{action}}}","target":"/","surface":"capabilities","body":{"flags":{{{flags}}}}}
+            """;
+        using var before = await persistence.ReadSnapshotAsync();
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(
+            MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(payload)), envelope.Topic, 23, 5, 8192,
+            new(), new(), static (_, _) => ValueTask.FromResult(true), new NoReadSource(), static _ => "local",
+            CancellationToken.None, versionDeletion: configuration, metadataBroker: new Uri("mqtts://broker.example.test:8884"));
+        var reply = RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 8192, 3).Payload.Span).RootElement;
+        if (error is not null)
+        {
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(error);
+            using var after = await persistence.ReadSnapshotAsync();
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+            return;
+        }
+
+        var projected = reply.GetProperty("result").GetProperty("value").GetProperty("flags");
+        await Assert.That(projected.GetRawText()).IsEqualTo("""["inline","doc"]""");
+        var core = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/capabilities")), new(caller));
+        await Assert.That(core.Metadata!.RootElement.GetProperty("flags").GetRawText()).IsEqualTo("""["inline"]""");
+    }
+
+    [Test]
     public async Task OwnerMutationsReturnProcessedMembersAndKeepServiceWritesSeparate()
     {
         var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "writer")], "test"));

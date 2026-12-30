@@ -381,6 +381,11 @@ when both the MQTT route and Core allow replacement.
 the `capabilities` service. These writes change the shared Registry
 configuration, not a private MQTT copy. Replace resets omitted capabilities
 to Core defaults; update replaces only the supplied top-level capabilities.
+The MQTT `doc` flag selects a binding view, not a stored Core flag. The host
+checks the original list for case-insensitive duplicates before removing
+`doc` in any letter case. For example, `["DoC","inline"]` enables `inline`
+in Core and returns both flags over MQTT. `["doc","DOC"]` returns
+`capability_value` without changing the configuration.
 The host rejects settings it cannot serve and checks the projected reply
 before committing.
 `EnableCollectionMutations` serves `upsert`, `update`, and `delete` on
