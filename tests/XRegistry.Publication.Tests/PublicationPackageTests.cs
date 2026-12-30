@@ -361,7 +361,7 @@ public class PublicationPackageTests
         var fixture = Fixture.Create(requireExtension: true, capture: capture);
         await using var directory = await PackageDirectory.CreateAsync(fixture);
         byte[]? document = null;
-        var validator = new PublicationReadClientTests.ExtensionValidator("urn:example:required",
+        var validator = new PublicationReadClientTests.AtomicCaptureValidator("urn:example:required",
             async (snapshot, _, token) => document = await snapshot.ReadDocumentAsync(Fixture.DocumentVersion, token));
 
         var snapshot = openDirectory
@@ -415,9 +415,11 @@ public class PublicationPackageTests
     }
 
     [Test]
-    [Arguments(true)]
-    [Arguments(false)]
-    public async Task OfflineAtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator(bool openDirectory)
+    [Arguments(true, true)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(false, false)]
+    public async Task OfflineAtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator(bool openDirectory, bool requireAtomic)
     {
         var fixture = Fixture.Create(requireExtension: true, capture: "source-snapshot");
         await using var directory = await PackageDirectory.CreateAsync(fixture, writeObjects: false);
@@ -427,7 +429,7 @@ public class PublicationPackageTests
         var validator = new PublicationReadClientTests.ExtensionValidator("urn:example:required");
 
         var error = await Assert.That(async () =>
-                await OpenAtomicPackageAsync(fixture, directory, openDirectory, [validator]))
+                await OpenAtomicPackageAsync(fixture, directory, openDirectory, [validator], requireAtomic: requireAtomic))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected provenance rejection.");
 
         await Assert.That(error.Code).IsEqualTo("atomic_capture_provenance_unsupported");
@@ -1142,12 +1144,12 @@ public class PublicationPackageTests
     private static ValueTask<PublicationOpenedSnapshot> OpenAtomicPackageAsync(Fixture fixture,
         PackageDirectory directory, bool openDirectory,
         IEnumerable<IPublicationExtensionValidator>? validators = null,
-        int maxDocumentBytes = 8 * 1024 * 1024, CancellationToken cancellationToken = default) =>
+        int maxDocumentBytes = 8 * 1024 * 1024, bool requireAtomic = true, CancellationToken cancellationToken = default) =>
         openDirectory
             ? PublicationPackage.OpenDirectoryAsync(directory.PackagePath, maxDocumentBytes: maxDocumentBytes, extensionValidators: validators,
-                requireAtomicSourceCapture: true, cancellationToken: cancellationToken)
+                requireAtomicSourceCapture: requireAtomic, cancellationToken: cancellationToken)
             : fixture.Package.OpenSnapshotAsync(directory.PackagePath, maxDocumentBytes: maxDocumentBytes, extensionValidators: validators,
-                requireAtomicSourceCapture: true, cancellationToken: cancellationToken);
+                requireAtomicSourceCapture: requireAtomic, cancellationToken: cancellationToken);
 
     private sealed class Fixture
     {

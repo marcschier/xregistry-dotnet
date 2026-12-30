@@ -57,7 +57,7 @@ public sealed class PublicationReadClient
 
     /// <summary>Creates a reader with an explicit binding resolver and finite per-document byte limit.</summary>
     /// <remarks>
-    /// When atomic source capture is required, a caller-trusted required extension validator must verify it.
+    /// Every source-snapshot requires a trusted mandatory provenance validator, even when other capture kinds are allowed.
     /// Requested profile extensions must have validators and be declared mandatory by the selected snapshot.
     /// The optional Version policy must be thread-safe. It is checked before acquiring a Version,
     /// during stream reads, and before returning checked bytes. It does not replace binding authorization.
@@ -347,7 +347,7 @@ public sealed class PublicationReadClient
             hasAtomicCaptureValidator |= validator is IPublicationAtomicSourceCaptureValidator;
         }
 
-        if (_requireAtomicSourceCapture && !hasAtomicCaptureValidator)
+        if (manifest.Capture == "source-snapshot" && !hasAtomicCaptureValidator)
         {
             throw PublicationJson.Error("atomic_capture_provenance_unsupported", "/requiredExtensions",
                 "Atomic source capture requires a supported mandatory provenance validator.");

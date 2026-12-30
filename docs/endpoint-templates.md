@@ -182,7 +182,8 @@ checked the literal form.
 Kafka bootstrap values now follow the selected successor specification's client
 address format. Replace listener addresses such as `SSL://broker:9093` with
 `broker:9093` in `bootstrap.servers` and supply transport security separately.
-Authored templates are still stored without resolving their values; consumer
+Each value must end at the port; even an empty query (`broker:9093?`) is
+invalid. Authored templates are still stored without resolving their values; consumer
 materialization rejects schemes after expansion. It no longer strips a listener
 prefix or returns a `kafka_listener_security` deferral.
 

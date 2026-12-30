@@ -739,7 +739,7 @@ selection. It does not resolve the Registry root or contact the Server.
 `OpcUaRegistryReader` applies the protocol rules over an abstract Session: it
 rejects a root that is not a Registry, pages Browse to completion and releases
 continuation points on failure, and reads FileType objects with Open, Read until
-an empty chunk, and an always-attempted Close. It checks `SpecVersion` before
+an empty chunk, and Close on the original Session. It checks `SpecVersion` before
 interpreting Registry contents and parses the `Capabilities` and `Model` files
 as JSON. A pre-cancelled file read does not open a handle. If cancellation
 occurs while Open or Read returns, the reader stops before another read or
@@ -798,8 +798,8 @@ one UInt32 handle, Read returns one ByteString, and Write, SetPosition and Close
 return no output arguments. Unexpected output counts or types report
 `invalid_package`; native status errors retain precedence. If a successful Open
 returns extra arguments but its first output identifies the handle, the adapter
-attempts an uncancelled Close before reporting the malformed response and
-attaches any cleanup failure. This cleanup does not undo staged changes.
+attempts an uncancelled Close for a read handle on the same Session and
+attaches any cleanup failure. It never closes a malformed writable Open.
 A successful native Close consumes the read-handle exemption even if its
 unexpected outputs are then rejected; malformed output does not authorize
 reuse of a closed handle.
@@ -862,9 +862,11 @@ dropping the request or trying another transport. An endpoint scheme without a
 factory in the SDK's default client transport registry also rejects before
 discovery.
 
-Discovered endpoints must first match the advertised URL and optional application
-and transport identities. No identity match remains `not_found`. Matching
-endpoints with no supported profile produce `unsupported_operation`; supported
+An absent advertised endpoint URL produces `not_found`. If the URL is
+present but the expected Application URI does not match, the result is
+`integrity_error`. The connected Session must also confirm the discovered
+application. Matching endpoints that cannot satisfy the requested transport
+profile produce `unsupported_operation`; supported
 matches denied by caller policy produce `policy_denied`. Multiple supported,
 permitted matches remain `ambiguous`. Transport support does not grant endpoint
 permission, establish trust, or replace certificate verification.
@@ -1013,16 +1015,19 @@ remain explicit Property or attribute operations.
 
 Pre-cancelled replacements do not resolve or Open a file. After Open, the
 writer checks cancellation before positioning and after positioning or each
-Write, including the final chunk and empty replacements. It attempts Close
-with an uncancelled token and retains any Close failure on the original error.
+Write, including the final chunk and empty replacements. Only a completed
+transfer proceeds to an uncancelled Close. If positioning or writing fails,
+or cancellation interrupts the transfer, discard the owning Session to
+release the abandoned handle. Closing it could commit a truncated document.
+Never use a handle on a replacement Session, even with the same user.
 `CompleteCreatedResourceDocumentAsync` takes ownership of the supplied
 creation-time handle. It closes that handle unchanged, then reopens the same
 Object with mode 6 before writing, because a creation-time handle does not
 establish truncation semantics. Cancellation or an oversized document still
 closes the supplied handle without writing or reopening it. A failed initial
 Close prevents replacement. Close is a commit operation, not a rollback:
-cancellation after staging bytes does not establish that the Server discarded
-them, and separate create/Open/Write/Close Calls are not one atomic replacement.
+if its response is lost, reconcile the stored Version before retrying.
+Separate create/Open/Write/Close Calls are not one atomic replacement.
 
 The production adapter requires `SignAndEncrypt` before Property Writes,
 named registry/domain Calls, writable file Opens, file Writes and committing
@@ -1735,8 +1740,9 @@ only when a required extension has an
 all required validators succeed. The caller must trust that validator to check
 the source identity and atomic capture evidence. The reader cannot determine
 whether the validator performed those checks, and registering a validator for
-an optional extension does not satisfy the policy. Without this option, the
-reader does not require an atomic capture. The library supplies no
+an optional extension does not satisfy the policy. Without this option,
+the reader also accepts non-atomic capture kinds, but still verifies every
+`source-snapshot` claim. The library supplies no
 source-specific provenance format or validator.
 `PublicationReadClient` and `PublicationPackage` check all required extension
 sizes before reading the Registry, including required atomic capture provenance.

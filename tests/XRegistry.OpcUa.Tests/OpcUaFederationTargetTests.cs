@@ -220,8 +220,9 @@ public class OpcUaFederationTargetTests
             "urn:other:registry",
             "urn:example:transport");
 
-        await Check.Error(() => target.SelectEndpoint([candidate], _ => true, _ => true),
-            FederationErrorCode.NotFound);
+        await Check.Error(() => target.SelectEndpoint([candidate],
+            _ => throw new InvalidOperationException("Mismatched identities must not reach policy."), _ => true),
+            FederationErrorCode.IntegrityError);
     }
 
     [Test]
@@ -234,8 +235,10 @@ public class OpcUaFederationTargetTests
             "urn:example:registry",
             "urn:other:transport");
 
-        await Check.Error(() => target.SelectEndpoint([candidate], _ => true, _ => true),
-            FederationErrorCode.NotFound);
+        var wrongApplication = Endpoint("opc.tcp://registry.example.test:4840", "urn:other", "urn:example:transport");
+        await Check.Error(() => target.SelectEndpoint([wrongApplication, candidate],
+            _ => throw new InvalidOperationException("Mismatched transports must not reach policy."), _ => true),
+            FederationErrorCode.UnsupportedOperation);
     }
 
     [Test]

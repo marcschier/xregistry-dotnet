@@ -593,7 +593,8 @@ advertisement as a negotiated result. It rejects
 SDP key and inline crypto fields and requires
 each dynamic payload type to have a mapping in its own media section.
 For producers, it checks that a receiving media section maps each
-recognized effective codec or the MPEG-TS carriage. It checks the standard
+recognized effective codec or the MPEG-TS carriage. For AAC over RTP,
+`MPEG4-GENERIC` is required; `MP4A-LATM` is not a substitute. It checks the standard
 RTP clock rates for H.264, Opus and MPEG-TS, Opus's channel signaling, and
 the syntax of H.264 `packetization-mode` and `profile-level-id`. It does
 not fetch SDP, verify encoder agreement or MPEG-TS elementary streams,

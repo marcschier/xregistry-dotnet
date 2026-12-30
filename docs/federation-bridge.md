@@ -75,13 +75,16 @@ An explicit Version Document's Content-Location names the alias Version rather
 than the source-local target. The alias itself remains one Resource shadowing
 unit. A missing selected Version never causes source fallback.
 
-Missing, inaccessible and second-hop targets produce the Core identity-only
+Confirmed missing and second-hop targets produce the Core identity-only
 Resource/Meta shape; they do not inherit target attributes. Their API Versions
 collection is empty, an explicit Version is 404, and a dangling default Document
 is empty rather than fetched from another source. Transitive traversal is never
-performed.
+performed. A denied target or competing-owner lookup returns 403, not
+evidence of absence. If a target is absent in the alias's source but another
+source occupies its outward path, the Bridge returns 501 rather than
+turning a dangling reference into a live one.
 
-One explicit compatibility rejection remains: if the source-local target XID
+If an existing source-local target XID
 would be owned by a different configured source in the aggregate, projection
 returns **409 `alias_origin_conflict`**. Silently keeping that `xref` would
 change its meaning. This bounded check may perform targeted Resource probes in

@@ -62411,13 +62411,20 @@
       ],
       "text": "The `rtp-mpegts` carriage requirements defined for RTSP also apply. A `producer` Endpoint MUST provide `sessiondescription`. Its SDP describes the receiver's configured RTP session, including destination ports, payload types, clock rates, and format parameters. Producers MUST use those mappings; codec defaults alone do not determine RTP payload numbers. The description MUST agree with the effective input options. For example, an H.264 input requires the receiver's payload type and RFC 6184 parameters even when `videocodec` is omitted.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Producer SDP must match effective receiving mappings. AAC over RTP requires MPEG4-GENERIC rather than MP4A-LATM. End-to-end enforcement by independent encoders remains to be verified.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MediaEndpointDefinitionTests.RtpProducerRequiresReceivingMappingsForItsEffectiveCarriage",
+          "MediaEndpointDefinitionTests.RtpDescriptionRequiresMediaScopedDynamicMappingsAndNoInlineKeying",
+          "MediaEndpointDefinitionTests.RtpDescriptionRejectsMissingOrInvalidMediaConnections"
+        ],
         "nativeEvidence": []
       }
     },
@@ -65879,13 +65886,20 @@
       ],
       "text": "For `KAFKA` endpoints, the [endpoint addresses](#protocoloptionsendpoints) MUST be carried in `bootstrap.servers` as an array of client bootstrap addresses. Each entry MUST use the `host:port` format without a scheme. The listener-style `uri` format is not an alternative addressing field for a `KAFKA` endpoint.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Kafka clients use scheme-free host:port entries, not listener URIs. The port ends each value, even when a trailing question mark would introduce an empty query.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionConsumerTests.MalformedKafkaBootstrapAddressesAreNotSilentlyIgnored",
+          "EndpointDefinitionConsumerTests.EachAddressEntryRequiresItsProtocolSpecificShape",
+          "EndpointDefinitionConsumerTests.KafkaBootstrapAddressesPreserveSchemeFreeClientHostPortForms",
+          "EndpointDefinitionConsumerTests.KafkaBootstrapTemplateChecksRunAfterExpansionWithoutChangingAuthoredMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -73118,7 +73132,7 @@
       "text": "The resolver MUST resolve the exact full ref or complete object ID in `parameters.revision` once. This binding requires an [exact ref path][git-exact-ref], not Git's search for alternative names. Lightweight tags and branches select their referenced object. The resolver MUST [peel annotated tags recursively][git-revisions]. If the resulting non-tag object is present but is not a commit, the resolver MUST report `invalid_package`. [Errors and Security](#errors-and-security) distinguishes absence from failed acquisition.",
       "review": {
         "status": "reviewed",
-        "note": "Exact ref selection, annotated tag peeling and non-commit rejection are checked independently from missing pinned objects.",
+        "note": "Verified trees and blobs, including a blob selected through an annotated tag, are malformed snapshot selections. The binding maps that failure to invalid_package; the missing-object and unsupported format paths remain distinct.",
         "roles": [
           "client"
         ]
@@ -88270,13 +88284,22 @@
       ],
       "text": "For `source-snapshot`, every reader MUST check the provenance declaration and verify the evidence, even if the caller does not require atomic capture. The reader checks the descriptor and its mandatory marker before evaluating the evidence. It MUST verify the provenance document's bytes against that descriptor before interpreting them. It MUST use a supported evidence profile and a trusted source to establish that the captured model, metadata and document bytes came from one immutable source state. The classification and digest alone do not establish that fact. This extension does not define a universal evidence format.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Every source-snapshot requires a mandatory trusted validator, independent of caller policy. The reader verifies the evidence bytes before invoking the profile and waits for its decision.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationReadClientTests.SourceSnapshotRequiresTrustedProvenanceEvenWithoutAtomicPolicy",
+          "PublicationReadClientTests.AtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator",
+          "PublicationReadClientTests.AtomicSourceCaptureChecksEvidenceIntegrityBeforeValidation",
+          "PublicationReadClientTests.AtomicSourceCaptureAwaitsAndPropagatesTrustedProvenanceValidation",
+          "PublicationPackageTests.OfflineAtomicSourceCaptureRequiresAMandatoryTrustedProvenanceValidator",
+          "PublicationPackageTests.OfflineAtomicSourceCaptureChecksEvidenceIntegrityBeforeValidation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -137655,13 +137678,20 @@
       ],
       "text": "5. After every successful `Open`, the Client MUST attempt `Close(fileHandle)` on success, error, cancellation or limit exhaustion while the Session is usable. A failed `Open` does not allocate a handle to close. Session loss invalidates the handle. Reconnecting requires a new `Open`, not reuse of that handle or file position.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The read loop attempts uncancelled cleanup on the original Session, including EOF, cancellation and byte-limit failure. A replacement Session must not receive the old handle.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.ReplacementSessionNeverReceivesAnEarlierFileHandle",
+          "OpcUaRegistryReaderTests.FileReadConfirmsKnownSizeThroughEofAndCloses",
+          "OpcUaRegistryReaderTests.FileReadCancellationStopsIgnoredTokenAndClosesTransferredHandle",
+          "OpcUaRegistryReaderTests.FileReadRejectsChunkLargerThanRequestAndRetainsCloseFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -137687,13 +137717,19 @@
       ],
       "text": "The Client MUST NOT use a handle on another Object, in another Session or after `Close`. It MUST retain the original read error if cleanup also fails and report the cleanup failure as additional diagnostic information. A Client MUST NOT report unsuccessful cleanup as an entirely successful sequence. A range read via `SetPosition` is not a complete export unless every needed byte has been accounted for. [\u00a711](#11-error-handling) maps StatusCodes and [\u00a711.1](#111-federation-resolver-outcomes) maps resolver outcomes without treating a denied, locked or interrupted file as an absent or empty document.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Session changes interrupt transfer and cleanup errors preserve the primary read failure. Independent range export and native failure translation need additional evidence.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ReplacementSessionNeverReceivesAnEarlierFileHandle",
+          "OpcUaRegistryReaderTests.ReadFailureIsRetainedWhenCloseAlsoFails",
+          "OpcUaRegistryReaderTests.FileReadPreservesClassifiedCloseFailureAndOriginalOperationError"
+        ],
         "nativeEvidence": []
       }
     },
@@ -137909,13 +137945,22 @@
       ],
       "text": "Partial patching of document bytes is not defined. A Client that wants to change document content MUST provide a complete replacement document.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Only a fully supplied replacement proceeds to committing Close. Position failure, interruption and malformed writable Open abandon the handle instead of publishing truncation or a prefix.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.ReplacementSessionNeverReceivesAnEarlierFileHandle",
+          "OpcUaRegistryReaderTests.FileTransfersApplyBufferLimitAlongsideChunkAndCaptureBudgets",
+          "OpcUaRegistryReaderTests.DocumentWriteCancellationClosesOnlyTheUnmodifiedCreationHandle",
+          "OpcUaRegistryReaderTests.ResourceDocumentWritePositionFailureDoesNotCommitTruncation",
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
+          "OpcUaSessionAdapterTests.FileTransferMalformedOpenClosesOnlyReadHandles"
+        ],
         "nativeEvidence": []
       }
     },
@@ -140187,13 +140232,23 @@
       ],
       "text": "Under caller policy, the resolver MUST select a supported transport and endpoint, use OPC UA discovery where needed, and validate the application and security context. If supplied, `applicationuri` MUST match the discovered and authenticated application identity. If supplied, `transportprofileuri` MUST match the endpoint's transport profile. The resolver reports `unsupported_operation` if it cannot recognize or support the [requested profile][catalog-transport] or cannot meet that constraint at the selected endpoint. It MUST NOT drop the constraint. An `https` endpoint alone does not imply an xRegistry HTTP facade.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Discovery distinguishes missing endpoint URLs, mismatched application identities and unsatisfied transport constraints. The selected application is checked again on the connected Session before Registry access.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaFederationTargetTests.SelectEndpointRequiresTheAdvertisedEndpointUrl",
+          "OpcUaFederationTargetTests.SelectEndpointRejectsApplicationUriMismatch",
+          "OpcUaFederationTargetTests.SelectEndpointRejectsTransportProfileUriMismatch",
+          "OpcUaFederationTargetTests.SelectEndpointExcludesUnsupportedProfilesBeforePolicyAndAmbiguityChecks",
+          "OpcUaFederationTargetTests.SelectEndpointRejectsCandidatesOutsideCallerPolicy",
+          "OpcUaSessionConnectionTests.OpenAsyncRejectsUnsupportedRequestedTransportBeforeEndpointDiscovery",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedUsernameSessionDeploysExactBytesAndThenConverges"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145610,7 +145665,7 @@
       "text": "- When present, the selected Server application MUST match this identity under [OPC UA application selection][OPC UA selection]. The Consumer reports `integrity_error` for an identity mismatch under the [OPC UA resolver outcomes][OPC UA outcomes].",
       "review": {
         "status": "reviewed",
-        "note": "The selected application must match its advertised identity. A mismatch is distinct from transport rejection.",
+        "note": "An expected application mismatch at the selected endpoint reports integrity_error, distinct from a missing endpoint and caller policy denial.",
         "roles": [
           "client"
         ]
@@ -145751,7 +145806,7 @@
       "text": "- If the selected `opcua` advertisement requests an unrecognized or unsupported `parameters.transportprofileuri`, the Consumer MUST report `unsupported_operation`. It MUST NOT drop that constraint. The selected endpoint MUST match the requested profile under the [native binding's selection rules][OPC UA selection]. If no supported binding matches the caller's choice, the Consumer reports `unsupported_binding` unless [Section 6.2](#62-advertisement-selection) requires `policy_denied`.",
       "review": {
         "status": "reviewed",
-        "note": "Unsupported transport constraints fail before enumeration and cannot be discarded to admit a different candidate.",
+        "note": "A recognized transport absent from the matching application reports unsupported_operation. An endpoint for another application cannot satisfy the constraint.",
         "roles": [
           "client"
         ]
@@ -149228,13 +149283,19 @@
       ],
       "text": "If the target is confirmed absent in the source, the resolver MUST preserve the dangling reference when it remains dangling under the ordinary outward mapping. If another Resource occupies that outward path, the resolver reports `unsupported_operation` for a result requiring that projection. A denied lookup or insufficient evidence does not establish that the source target is absent.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A denied lookup is not evidence of a dangling alias. A confirmed missing source target stays dangling only if its outward path is also absent. Another owner there makes projection unsupported.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeAliasTests.DanglingAliasRequiresConfirmedAbsenceAcrossSources",
+          "BridgeAliasTests.DanglingAndSecondHopAliasesHaveOnlyIdentityShapeAndNeverFollowAgain",
+          "BridgeAliasTests.AliasCannotBeProjectedOntoAnUnrelatedAggregateTargetShadow"
+        ],
         "nativeEvidence": []
       }
     },

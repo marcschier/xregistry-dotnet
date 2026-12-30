@@ -12,7 +12,7 @@ internal static partial class EndpointDefinitionSemantics
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    private readonly record struct AddressParts(string Scheme, string Path, string Query, int? Port);
+    private readonly record struct AddressParts(string Scheme, string Path, int? Port);
 
     internal static void ValidateAuthoredConnectionOptions(JsonElement endpoint, EndpointDefinitionEvaluation evaluation, bool media)
     {
@@ -154,7 +154,7 @@ internal static partial class EndpointDefinitionSemantics
                 throw AddressError(itemPath, "Kafka client bootstrap addresses must use host:port without a scheme.");
             }
             var address = ParseNetworkAddress("tcp://" + text, itemPath, evaluation.CancellationToken);
-            if (address.Port is null || address.Path.Length != 0 || address.Query.Length != 0 || text.Contains(','))
+            if (address.Port is null || address.Path.Length != 0 || text.Contains('?') || text.Contains(','))
             {
                 throw AddressError(itemPath, "Each Kafka bootstrap value must identify one host and explicit port, without a path or query.");
             }
@@ -233,7 +233,7 @@ internal static partial class EndpointDefinitionSemantics
             throw AddressError(path, "A network endpoint must not contain encoded control characters.");
         }
         RejectCredentialQuery(uriQuery, path, cancellationToken);
-        return new AddressParts(uri.Scheme, uriPath, uriQuery, port);
+        return new AddressParts(uri.Scheme, uriPath, port);
     }
 
     private static string DecodeUriText(string text, string path, CancellationToken cancellationToken)

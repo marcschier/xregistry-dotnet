@@ -247,6 +247,8 @@ public sealed class OpcUaRegistryWriter
     }
 
     /// <summary>Replaces the complete byte stream of a supplied FileType node.</summary>
+    /// <remarks>Close commits a replacement. After an interrupted transfer, abandon the owning
+    /// Session to release the uncommitted handle. Reconcile an uncertain Close before retrying.</remarks>
     public async ValueTask ReplaceFileDocumentAsync(NodeId file, ReadOnlyMemory<byte> contents,
         CancellationToken cancellationToken = default)
     {
@@ -256,9 +258,27 @@ public sealed class OpcUaRegistryWriter
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "The document exceeds the byte budget.");
         }
+        var identity = session.SessionIdentity;
         var chunkSize = await reader.FileChunkSizeAsync(file, cancellationToken).ConfigureAwait(false);
+        reader.RequireFileSession(identity);
         var handle = await session.OpenAsync(file, WriteAndEraseMode, cancellationToken).ConfigureAwait(false);
-        await WriteOpenFileAsync(file, handle, contents, chunkSize, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        reader.RequireFileSession(identity);
+        await session.SetPositionAsync(file, handle, 0, cancellationToken).ConfigureAwait(false);
+        for (var offset = 0; offset < contents.Length;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            reader.RequireFileSession(identity);
+            var length = Math.Min(chunkSize, contents.Length - offset);
+            var chunk = contents.Slice(offset, length).ToArray();
+            await session.WriteAsync(file, handle, chunk, cancellationToken).ConfigureAwait(false);
+            offset += length;
+        }
+
+        // Mode 6 stages truncation at Open. Close only after every chunk succeeded.
+        cancellationToken.ThrowIfCancellationRequested();
+        reader.RequireFileSession(identity);
+        await CloseFileAsync(file, handle, null).ConfigureAwait(false);
     }
 
     /// <summary>Closes a creation-time handle unchanged and reopens with truncation before replacing its document.</summary>
@@ -281,36 +301,6 @@ public sealed class OpcUaRegistryWriter
         }
         await CloseFileAsync(resource, handle, failure).ConfigureAwait(false);
         await ReplaceFileDocumentAsync(resource, contents, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async ValueTask WriteOpenFileAsync(NodeId file, uint handle, ReadOnlyMemory<byte> contents,
-        int chunkSize, CancellationToken cancellationToken)
-    {
-        Exception? failure = null;
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (contents.Length > reader.MaxBytes)
-            {
-                throw new FederationException(FederationErrorCode.LimitExceeded, "The document exceeds the byte budget.");
-            }
-            await session.SetPositionAsync(file, handle, 0, cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            for (var offset = 0; offset < contents.Length;)
-            {
-                var length = Math.Min(chunkSize, contents.Length - offset);
-                var chunk = contents.Slice(offset, length).ToArray();
-                await session.WriteAsync(file, handle, chunk, cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                offset += length;
-            }
-        }
-        catch (Exception exception)
-        {
-            failure = exception;
-        }
-
-        await CloseFileAsync(file, handle, failure).ConfigureAwait(false);
     }
 
     private async ValueTask CloseFileAsync(NodeId file, uint handle, Exception? failure)

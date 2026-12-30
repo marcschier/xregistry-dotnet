@@ -12,7 +12,9 @@ object hashes, sizes, instructions and cumulative work are checked before an
 object set is returned. Missing/cyclic/thin bases do not produce partial sets.
 
 `GitSnapshot.Open` peels actual verified annotated tags and retains the exact
-commit and root tree. `ReadBlob` walks case-sensitive raw tree names, checks
+commit and root tree. A present tree or blob selected directly or through
+a tag is not a commit. The binding reports `invalid_package`, not an
+unsupported Git format. `ReadBlob` walks case-sensitive raw tree names, checks
 entry mode/type, and returns exact bytes. Executable mode means data, not
 permission to execute. Symbolic links, gitlinks and selected LFS pointers are
 explicit failures.

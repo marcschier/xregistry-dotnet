@@ -284,6 +284,8 @@ public class EndpointDefinitionConsumerTests
     [Arguments(":9092")]
     [Arguments("broker:0")]
     [Arguments("broker:65536")]
+    [Arguments("broker:9092?")]
+    [Arguments("[::1]:9092?")]
     [Arguments("SSL://broker:9092/topic")]
     [Arguments("broker:9092,other:9092")]
     public Task MalformedKafkaBootstrapAddressesAreNotSilentlyIgnored(string address) =>

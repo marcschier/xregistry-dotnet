@@ -11081,11 +11081,11 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error.Diagnostic).IsEqualTo("Retained diagnostic.");
         await Assert.That(session.MethodCalls.Single().Method).IsEqualTo("GetOrCreateResource");
         await Assert.That(session.Opened).IsEqualTo(stage == "method" ? 1 : 2);
-        await Assert.That(session.Closed).IsEqualTo(stage == "method" ? 1 : 2);
+        await Assert.That(session.Closed).IsEqualTo(stage == "close" ? 2 : 1);
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(stage == "close" ? 1 : 0);
         if (stage is "position" or "write")
         {
-            await Assert.That(ReferenceEquals(error.Data["OpcUa.FileCloseFailure"], cleanup)).IsTrue();
+            await Assert.That(error.Data.Contains("OpcUa.FileCloseFailure")).IsFalse();
         }
     }
 
@@ -11165,7 +11165,7 @@ public partial class OpcUaRegistryReaderTests
     [Arguments("file", "first", true)]
     [Arguments("file", "final", true)]
     [Arguments("created", "entry", true)]
-    public async Task DocumentWriteCancellationStopsChunksAndClosesTransferredHandle(
+    public async Task DocumentWriteCancellationClosesOnlyTheUnmodifiedCreationHandle(
         string operation, string phase, bool closeFails)
     {
         var (session, writer) = await WriterForResource(chunkSize: 2);
@@ -11191,7 +11191,6 @@ public partial class OpcUaRegistryReaderTests
         var positioned = session.PositionedFiles.Count;
         var opened = session.Opened;
         var file = operation == "resource" ? LogicalResourceNode : File;
-        var expectedHandle = operation == "created" && phase is "entry" or "closed" ? 42u : 7u;
 
         var error = await Assert.ThrowsAsync<OperationCanceledException>(async () =>
         {
@@ -11225,12 +11224,14 @@ public partial class OpcUaRegistryReaderTests
             await Assert.That(session.WrittenChunks[1])
                 .IsEquivalentTo(new byte[] { 3 }, EqualityComparer<byte>.Default);
         }
-        await Assert.That(session.Closed)
-            .IsEqualTo(closed + (operation == "created" && phase is not ("entry" or "closed") ? 2 : 1));
-        await Assert.That(session.ClosedFiles.Last()).IsEqualTo(file);
-        await Assert.That(session.LastClosedHandle).IsEqualTo(expectedHandle);
-        await Assert.That(session.CloseToken.CanBeCanceled).IsFalse();
-        await Assert.That(ReferenceEquals(error.Data["OpcUa.FileCloseFailure"], closeFailure)).IsTrue();
+        await Assert.That(session.Closed).IsEqualTo(closed + (operation == "created" ? 1 : 0));
+        if (operation == "created")
+        {
+            await Assert.That(session.ClosedFiles.Last()).IsEqualTo(file);
+            await Assert.That(session.LastClosedHandle).IsEqualTo(42u);
+            await Assert.That(session.CloseToken.CanBeCanceled).IsFalse();
+            await Assert.That(ReferenceEquals(error.Data["OpcUa.FileCloseFailure"], closeFailure)).IsTrue();
+        }
     }
 
     [Test]
@@ -11309,7 +11310,7 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    public async Task ResourceDocumentWriteCancellationStillClosesFile()
+    public async Task ResourceDocumentWriteCancellationAbandonsTheTruncatedFile()
     {
         var (session, writer) = await WriterForResource(session: new FakeSession
         {
@@ -11320,7 +11321,30 @@ public partial class OpcUaRegistryReaderTests
             await writer.ReplaceResourceDocumentAsync(GroupNode, "/teams/team-a", "schemas", "schema-a",
                 ResourceType, new byte[] { 1 }));
 
-        await Assert.That(session.Closed).IsEqualTo(2);
+        await Assert.That(session.Closed).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplacementSessionNeverReceivesAnEarlierFileHandle(bool writing)
+    {
+        var session = new FakeSession { SessionIdentity = new NodeId("first", 1) };
+        var reader = await ValidatedReader(session, chunkSize: 1);
+        var published = new byte[] { 9 };
+        session.BeforeClose = () => published = session.WrittenChunks.SelectMany(static b => b).ToArray();
+        session.AfterRead = session.AfterWrite = () => session.SessionIdentity = new NodeId("second", 1);
+        session.Chunks.Add([1]);
+        session.Chunks.Add([]);
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (writing) { await new OpcUaRegistryWriter(reader).ReplaceFileDocumentAsync(File, new byte[] { 1, 2 }); }
+            else { _ = await reader.ReadFileAsync(File); }
+        });
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(session.FileReads + session.WrittenChunks.Count).IsEqualTo(1);
+        await Assert.That(session.Closed).IsEqualTo(0);
+        await Assert.That(published.Single()).IsEqualTo((byte)9);
     }
 
     [Test]
@@ -11417,7 +11441,7 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    public async Task ResourceDocumentWriteFailureIsRetainedWhenCloseAlsoFails()
+    public async Task ResourceDocumentWriteFailureDoesNotTriggerACommittingClose()
     {
         var writeFailure = new InvalidOperationException("write");
         var (session, writer) = await WriterForResource(session: new FakeSession
@@ -11431,12 +11455,12 @@ public partial class OpcUaRegistryReaderTests
                 ResourceType, new byte[] { 1 }));
 
         await Assert.That(error!.Message).IsEqualTo("write");
-        await Assert.That(error.Data.Contains("OpcUa.FileCloseFailure")).IsTrue();
-        await Assert.That(session.Closed).IsEqualTo(2);
+        await Assert.That(error.Data.Contains("OpcUa.FileCloseFailure")).IsFalse();
+        await Assert.That(session.Closed).IsEqualTo(1);
     }
 
     [Test]
-    public async Task ResourceDocumentWritePositionFailureStillClosesFile()
+    public async Task ResourceDocumentWritePositionFailureDoesNotCommitTruncation()
     {
         var (session, writer) = await WriterForResource(session: new FakeSession
         {
@@ -11449,7 +11473,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Message).IsEqualTo("position");
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(0);
-        await Assert.That(session.Closed).IsEqualTo(2);
+        await Assert.That(session.Closed).IsEqualTo(1);
     }
 
     [Test]

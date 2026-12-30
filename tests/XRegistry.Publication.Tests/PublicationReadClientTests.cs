@@ -1004,18 +1004,17 @@ public class PublicationReadClientTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task SourceSnapshotWithoutAtomicPolicyUsesOrdinaryRequiredExtensionValidation(bool openChannel)
+    public async Task SourceSnapshotRequiresTrustedProvenanceEvenWithoutAtomicPolicy(bool openChannel)
     {
         var fixture = Fixture.Create(requiredExtension: true, capture: "source-snapshot");
         var validator = new ExtensionValidator("https://publisher.example.test/extensions/policy");
         var client = new PublicationReadClient((_, _) =>
             ValueTask.FromResult<IPublicationReadBinding>(fixture.Binding()), extensionValidators: [validator]);
 
-        var opened = await OpenFixtureAsync(client, fixture, openChannel);
-
-        await Assert.That(opened.Manifest.Capture).IsEqualTo("source-snapshot");
-        await Assert.That(validator.Calls).IsEqualTo(1);
-        await Assert.That(validator.Bytes!.SequenceEqual(fixture.ExtensionBytes)).IsTrue();
+        var error = await Assert.That(async () => await OpenFixtureAsync(client, fixture, openChannel))
+            .Throws<PublicationException>();
+        await Assert.That(error!.Code).IsEqualTo("atomic_capture_provenance_unsupported");
+        await Assert.That(validator.Calls).IsZero();
     }
 
     [Test]

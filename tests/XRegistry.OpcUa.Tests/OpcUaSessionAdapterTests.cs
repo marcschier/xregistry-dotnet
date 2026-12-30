@@ -1182,7 +1182,7 @@ public class OpcUaSessionAdapterTests
     [Arguments((byte)1, true, true)]
     [Arguments((byte)6, false, true)]
     [Arguments((byte)6, true, true)]
-    public async Task FileTransferMalformedOpenClosesIdentifiableHandleAndRetainsCleanupError(
+    public async Task FileTransferMalformedOpenClosesOnlyReadHandles(
         byte mode, bool closeFails, bool cancelDuringOpen)
     {
         var (adapter, proxy) = CreateAdapter();
@@ -1214,6 +1214,12 @@ public class OpcUaSessionAdapterTests
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(failure.Message).Contains("output count");
+        if (mode == 6)
+        {
+            await Assert.That(proxy.MethodCalls.Count).IsEqualTo(1);
+            await Assert.That(failure.Data.Contains("OpcUa.FileCloseFailure")).IsFalse();
+            return;
+        }
         await Assert.That(proxy.MethodCalls.Count).IsEqualTo(2);
         var close = proxy.MethodCalls[1];
         await Assert.That(close.ObjectId).IsEqualTo(file);

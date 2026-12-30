@@ -188,9 +188,13 @@ public class GitMappingCompletionTests
         using var pack = new MemoryStream(Fixtures.Pack(algorithm, "snapshot"));
         var objects = GitObjectReader.ReadPack(pack, algorithm);
         await TestAssert.Fails(() => GitSnapshot.Open(objects, GitObjectId.Parse(algorithm, Fixtures.Id(algorithm, "binary"))),
-            GitFailure.UnsupportedFormat);
+            GitFailure.MalformedData);
         await TestAssert.Fails(() => GitSnapshot.Open(objects, GitObjectId.Parse(algorithm, Fixtures.Id(algorithm, "root"))),
-            GitFailure.UnsupportedFormat);
+            GitFailure.MalformedData);
+        var blobTag = Object(algorithm, GitObjectType.Tag,
+            Encoding.ASCII.GetBytes("object " + Fixtures.Id(algorithm, "binary") + "\ntype blob\ntag blob-tag\n\nfixture\n"));
+        var tagged = GitObjectSet.Create(algorithm, objects.Objects.Append(blobTag));
+        await TestAssert.Fails(() => GitSnapshot.Open(tagged, blobTag.Id), GitFailure.MalformedData);
         var tag = Object(algorithm, GitObjectType.Tag,
             Encoding.ASCII.GetBytes("object " + Fixtures.Id(algorithm, "binary") + "\ntype commit\ntag wrong-type\n\nfixture\n"));
         var extended = GitObjectSet.Create(algorithm, objects.Objects.Append(tag));

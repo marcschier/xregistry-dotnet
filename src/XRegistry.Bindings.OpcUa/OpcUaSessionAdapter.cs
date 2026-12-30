@@ -287,8 +287,10 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         {
             var failure = new FederationException(FederationErrorCode.InvalidPackage,
                 "FileType Open returned an unexpected output count.");
+            if (writable) { throw failure; }
             try
             {
+                RequireFileSession(sourceSession);
                 await CloseAsync(file, handle, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception closeFailure)

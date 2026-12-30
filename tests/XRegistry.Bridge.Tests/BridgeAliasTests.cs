@@ -247,6 +247,32 @@ public class BridgeAliasTests
     }
 
     [Test]
+    [Arguments("origin", HttpStatusCode.Forbidden)]
+    [Arguments("competitor", HttpStatusCode.Forbidden)]
+    [Arguments("occupied", HttpStatusCode.NotImplemented)]
+    public async Task DanglingAliasRequiresConfirmedAbsenceAcrossSources(string scenario, HttpStatusCode expected)
+    {
+        const string target = "/dirs/g/files/missing";
+        var source = AliasSource.Create("local", "v1", new Dictionary<string, string> { ["alias"] = target });
+        var other = new ControlledSource("remote", "v2", ["missing"]);
+        if (scenario != "occupied")
+        {
+            var denied = scenario == "origin" ? source : other;
+            var original = denied.Override;
+            denied.Override = (request, token) => request.Target == target
+                ? throw new FederationException(FederationErrorCode.PolicyDenied, "Target lookup denied.")
+                : original is null ? denied.ReadDefault(request) : original(request, token);
+        }
+        await using var app = await BridgeFixture.StartAsync([source.Registration(), other.Registration()]);
+        using var client = BridgeFixture.Client(app);
+        using var response = await client.GetAsync("/registry/dirs/g/files/alias$details");
+        await Assert.That(response.StatusCode).IsEqualTo(expected);
+        await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString())
+            .IsEqualTo(scenario == "occupied" ? "source_unsupportedoperation" : "source_policydenied");
+        await Assert.That(other.Reads.Any(r => r.Target == target)).IsEqualTo(scenario != "origin");
+    }
+
+    [Test]
     public async Task AliasCannotBeProjectedOntoAnUnrelatedAggregateTargetShadow()
     {
         var local = new ControlledSource("local", "local-v", ["real"]);

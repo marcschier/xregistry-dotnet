@@ -131,14 +131,17 @@ public sealed class OpcUaFederationTarget
         RequireSupportedTransportProfile(isSupportedTransportProfile);
 
         var identityMatches = new List<EndpointDescription>();
+        var endpointFound = false;
         foreach (var candidate in candidates)
         {
             ArgumentNullException.ThrowIfNull(candidate);
-            if (!string.Equals(candidate.EndpointUrl, Endpoint, StringComparison.Ordinal) ||
-                (ApplicationUri is not null &&
-                    !string.Equals(candidate.Server?.ApplicationUri, ApplicationUri, StringComparison.Ordinal)) ||
-                (TransportProfileUri is not null &&
-                    !string.Equals(candidate.TransportProfileUri, TransportProfileUri, StringComparison.Ordinal)))
+            if (!string.Equals(candidate.EndpointUrl, Endpoint, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            endpointFound = true;
+            if (ApplicationUri is not null &&
+                !string.Equals(candidate.Server?.ApplicationUri, ApplicationUri, StringComparison.Ordinal))
             {
                 continue;
             }
@@ -147,12 +150,18 @@ public sealed class OpcUaFederationTarget
 
         if (identityMatches.Count == 0)
         {
+            if (endpointFound)
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The discovered OPC UA application does not match the advertised Application URI.");
+            }
             throw new FederationException(FederationErrorCode.NotFound,
                 "No discovered OPC UA endpoint matches the selected advertisement.");
         }
 
         var supported = identityMatches
             .Where(candidate => candidate.TransportProfileUri is { Length: > 0 } profile &&
+                (TransportProfileUri is null || profile == TransportProfileUri) &&
                 isSupportedTransportProfile(profile)).ToArray();
         if (supported.Length == 0)
         {

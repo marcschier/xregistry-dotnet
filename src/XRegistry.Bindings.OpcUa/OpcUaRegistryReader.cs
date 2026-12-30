@@ -437,12 +437,22 @@ public sealed class OpcUaRegistryReader
         CancellationToken cancellationToken) =>
         ReadFileAsync(file, null, cancellationToken, Math.Min(maxBytes, maximumBytes));
 
+    internal void RequireFileSession(NodeId? expected)
+    {
+        if (session.SessionIdentity != expected)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed during a FileType transfer.");
+        }
+    }
+
     private async ValueTask<byte[]> ReadFileAsync(NodeId file, Func<ValueTask>? whileOpen,
         CancellationToken cancellationToken, int? maximumBytes = null)
     {
         EnsureSpecVersionValidated();
         cancellationToken.ThrowIfCancellationRequested();
         var limit = maximumBytes ?? maxBytes;
+        var identity = session.SessionIdentity;
         var size = await session.ReadFileSizeAsync(file, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (size > (ulong)limit)
@@ -451,12 +461,14 @@ public sealed class OpcUaRegistryReader
                 "The reported file Size exceeds the byte budget.");
         }
         var readChunkSize = await FileChunkSizeAsync(file, cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
         var handle = await session.OpenAsync(file, ReadMode, cancellationToken).ConfigureAwait(false);
         using var buffer = new MemoryStream();
         Exception? failure = null;
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            RequireFileSession(identity);
             if (whileOpen is not null)
             {
                 await whileOpen().ConfigureAwait(false);
@@ -464,9 +476,11 @@ public sealed class OpcUaRegistryReader
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                RequireFileSession(identity);
                 var length = Math.Min(readChunkSize, Math.Max(1, limit - (int)buffer.Length));
                 var chunk = await session.ReadAsync(file, handle, length, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                RequireFileSession(identity);
                 if (chunk.Length == 0)
                 {
                     if (size is { } expected && (ulong)buffer.Length != expected)
@@ -509,7 +523,9 @@ public sealed class OpcUaRegistryReader
 
         try
         {
+            RequireFileSession(identity);
             await session.CloseAsync(file, handle, CancellationToken.None).ConfigureAwait(false);
+            RequireFileSession(identity);
         }
         catch (Exception closeFailure) when (failure is not null)
         {

@@ -168,7 +168,7 @@ public sealed class OpcUaSessionConnection : IAsyncDisposable
             if (serverArray.Count == 0 ||
                 !string.Equals(serverArray[0], serverApplicationUri, StringComparison.Ordinal))
             {
-                throw new FederationException(FederationErrorCode.PolicyDenied,
+                throw new FederationException(FederationErrorCode.IntegrityError,
                     "The connected Session ServerArray does not match the selected endpoint's Server Application URI.");
             }
             var reader = new OpcUaRegistryReader(adapter, resourceUrlMapping: resourceUrlMapping,

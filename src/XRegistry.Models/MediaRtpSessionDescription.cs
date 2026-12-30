@@ -759,8 +759,8 @@ internal static class MediaRtpSessionDescription
                 }
                 result.Add(payload);
                 if (!canReceive) { continue; }
-                hasVideo |= mediaKind == "video" && MatchesEncoding(mapping.Encoding, requiredVideo);
-                hasAudio |= mediaKind == "audio" && MatchesEncoding(mapping.Encoding, requiredAudio);
+                hasVideo |= mediaKind == "video" && mapping.Encoding.Equals(requiredVideo, StringComparison.OrdinalIgnoreCase);
+                hasAudio |= mediaKind == "audio" && mapping.Encoding.Equals(requiredAudio, StringComparison.OrdinalIgnoreCase);
                 hasTransportStream |= mapping.Encoding.Equals("MP2T", StringComparison.OrdinalIgnoreCase);
             }
         }
@@ -1029,10 +1029,6 @@ internal static class MediaRtpSessionDescription
         "AAC" => "MPEG4-GENERIC",
         _ => null
     };
-
-    private static bool MatchesEncoding(string encoding, string? expected) =>
-        encoding.Equals(expected, StringComparison.OrdinalIgnoreCase) ||
-        expected == "MPEG4-GENERIC" && encoding.Equals("MP4A-LATM", StringComparison.OrdinalIgnoreCase);
 
     private static RegistryException Invalid(string message) =>
         new(new("invalid_attribute", "/protocoloptions/sessiondescription", message));

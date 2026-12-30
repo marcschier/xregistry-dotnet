@@ -2229,7 +2229,8 @@ public class MediaEndpointDefinitionTests
     [Arguments("rtp", "none", "m=video 0 RTP/AVP 96|a=rtpmap:96 H264/90000", "effective producer codec")]
     [Arguments("rtp", "none", "a=sendonly|m=video 5004 RTP/AVP 96|a=rtpmap:96 H264/90000", "effective producer codec")]
     [Arguments("rtp", "none", "a=sendonly|m=video 5004 RTP/AVP 96|a=rtpmap:96 H264/90000|a=recvonly", null)]
-    [Arguments("rtp", "AAC", "m=video 5004 RTP/AVP 96|a=rtpmap:96 H264/90000|m=audio 5006 RTP/AVP 96|a=rtpmap:96 MP4A-LATM/48000/2", null)]
+    [Arguments("rtp", "AAC", "m=video 5004 RTP/AVP 96|a=rtpmap:96 H264/90000|m=audio 5006 RTP/AVP 96|a=rtpmap:96 MP4A-LATM/48000/2", "effective producer codec")]
+    [Arguments("rtp", "AAC", "m=video 5004 RTP/AVP 96|a=rtpmap:96 H264/90000|m=audio 5006 RTP/AVP 96|a=rtpmap:96 MPEG4-GENERIC/48000/2", null)]
     [Arguments("rtp-mpegts", "AAC", "m=video 5004 RTP/AVP 33", null)]
     [Arguments("rtp-mpegts", "AAC", "m=video 5004 RTP/AVP 96|a=rtpmap:96 H264/90000", "MPEG-TS RTP payload")]
     public async Task RtpProducerRequiresReceivingMappingsForItsEffectiveCarriage(

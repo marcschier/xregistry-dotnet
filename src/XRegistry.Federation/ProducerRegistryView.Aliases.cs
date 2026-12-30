@@ -52,7 +52,7 @@ public sealed partial class ProducerRegistryView
                 : Entity(await source.ReadAsync(new(FederationOperation.Entity, target + "/meta"), token).ConfigureAwait(false));
             if (targetMeta["xref"] is not null) { targetEntity = null; targetMeta = null; }
         }
-        catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.PolicyDenied)
+        catch (FederationException exception) when (!targetExists && exception.Code == FederationErrorCode.NotFound)
         {
             targetEntity = null;
             targetMeta = null;
@@ -104,7 +104,12 @@ public sealed partial class ProducerRegistryView
             }
             var other = await candidate.GetAsync(token).ConfigureAwait(false);
             try { await other.ReadAsync(new(FederationOperation.Entity, target), token).ConfigureAwait(false); }
-            catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.PolicyDenied) { continue; }
+            catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { continue; }
+            if (!sourceTargetExists)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The outward mapping would resolve a dangling alias to another source's Resource.");
+            }
             throw new FederationException(FederationErrorCode.Ambiguous,
                 "The source-local alias target is owned by another source in the aggregate; its meaning cannot be projected.",
                 "alias_origin_conflict");
