@@ -718,7 +718,7 @@ public class ProducerDocumentSelectionTests
         }).Throws<FederationException>();
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
-        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"]);
+        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"], StringComparer.Ordinal);
     }
 
     [Test]
@@ -839,7 +839,7 @@ public class ProducerDocumentSelectionTests
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(budget.Work).IsEqualTo(budget.Limits.MaxWork);
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsTrue();
-        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"]);
+        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"], StringComparer.Ordinal);
     }
 
     [Test]

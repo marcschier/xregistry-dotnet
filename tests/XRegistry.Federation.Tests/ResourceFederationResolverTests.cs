@@ -80,7 +80,7 @@ public class ResourceFederationResolverTests
         var other = new Source("other", r => Entity(r.Target)) { Group = "next" };
         var resolver = new ResourceFederationResolver(local, [other], static (_, _) => true);
         var groups = await resolver.ReadAsync(new(FederationOperation.Collection, "/groups"));
-        await Assert.That(groups.Members.Select(m => m.Context.Source)).IsEquivalentTo(["urn:test:first", "urn:test:other"]);
+        await Assert.That(groups.Members.Select(m => m.Context.Source)).IsEquivalentTo(["urn:test:first", "urn:test:other"], StringComparer.Ordinal);
         var group = await resolver.ReadAsync(new(FederationOperation.Entity, "/groups/main"));
         await Assert.That(group.Selected!.Context).IsEqualTo(local.Context);
     }

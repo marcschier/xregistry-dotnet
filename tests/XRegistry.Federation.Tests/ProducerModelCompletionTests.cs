@@ -78,7 +78,7 @@ public class ProducerModelCompletionTests
         await Assert.That(payload.GetProperty("opaque").GetProperty("formatvalidated").GetBoolean()).IsTrue();
         await Assert.That(result.SelectedXid).IsEqualTo("/gs/g/rs/item/versions/v1");
         await Assert.That(first.Reads.Any(r => r.Operation == FederationOperation.Collection && r.Target == "/gs/g/rs/item/versions")).IsTrue();
-        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"]);
+        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"], StringComparer.Ordinal);
     }
 
     [Test]
@@ -141,7 +141,7 @@ public class ProducerModelCompletionTests
             await Assert.That(error!.Diagnostic).IsEqualTo("constraint_failure");
         }
         await Assert.That(source.Entities["/gs/g/rs/item/versions/v1"].ToJsonString()).IsEqualTo(original);
-        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"]);
+        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"], StringComparer.Ordinal);
     }
 
     [Test]
