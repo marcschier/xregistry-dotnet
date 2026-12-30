@@ -36,8 +36,11 @@ mutation, missing/unlisted files and links also fail the run.
 
 The `draft` run copies only files from the selected Federation revision.
 It runs seven modules for Federation, MQTT, deployment, Registry, WoT and
-Publication, without corrections or deselections. Its receipt identifies
-the commit and pinned successor inventory. Tests of OPC UA references in
+Publication, without corrections. Windows runs all cases. On other systems
+the runner excludes the Windows device-name case and, on case-sensitive
+filesystems, the filename-alias case. It verifies the exact deselected node
+IDs and lists them in `platformExclusions`. Neither counts as a pass.
+The receipt identifies the commit and pinned successor inventory. Tests of OPC UA references in
 these examples do not establish companion specification conformance.
 
 The first two runs contain OPC-UA-named parameter cases, so their fixed selector is

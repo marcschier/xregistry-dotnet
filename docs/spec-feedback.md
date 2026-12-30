@@ -64,7 +64,9 @@ Install the independent Python oracle dependencies from
 `eng/requirements-oracles.lock` with `--require-hashes` first.
 `eng\test-specification.ps1` runs the original, corrected and working-draft
 corpora separately. The historical runs use `-k "not opcua"`; the selected
-draft modules run without deselections. The runner disables ambient plugins
+draft modules run in full on Windows. Other hosts exclude only the
+[inapplicable Publication filesystem cases](../eng/specification/README.md).
+The runner disables ambient plugins
 and options, requires nonempty case identities, and reconciles collection
 and XML accounting. These counts do not establish .NET conformance.
 

@@ -87,6 +87,21 @@ jobs:
           retention-days: 14
       - name: Verify source formatting
         run: dotnet format XRegistry.slnx --no-restore --verify-no-changes --severity warn
+      - name: Run the complete draft examples including Windows filesystem cases
+        id: draft-oracles
+        if: matrix.os == 'windows-latest'
+        run: python -B eng/specification/run_corrected_oracles.py --mode draft
+      - name: Retain the Windows draft oracle evidence
+        if: always() && matrix.os == 'windows-latest' && steps.draft-oracles.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: specification-draft-windows
+          path: |
+            artifacts/specification-oracles/draft-*/*.json
+            artifacts/specification-oracles/draft-*/results.xml
+            artifacts/specification-oracles/draft-*/pytest.log
+            artifacts/specification-oracles/draft-*/LICENSE
+          if-no-files-found: error
 
   specification-oracles:
     runs-on: ubuntu-latest

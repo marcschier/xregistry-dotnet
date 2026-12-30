@@ -394,6 +394,28 @@ class MaterializationTests(OracleFixture):
 
 
 class AccountingTests(OracleFixture):
+    def test_draft_deselections_must_exactly_match_the_host_and_sample_filesystem(self) -> None:
+        modules = list(tool.DRAFT_MODULES)
+        account, _ = self.pytest_evidence(self.root / "evidence", modules)
+        junit = tool.read_junit(self.root / "evidence" / "results.xml")
+        account["selector"] = ""
+        device = tool.PACKAGE_TESTS + "test_package_reports_unrepresentable_host_path"
+        aliases = tool.PACKAGE_TESTS + "test_package_rejects_case_aliases_on_case_insensitive_host"
+        for system, insensitive, excluded in (("nt", True, []), ("posix", False, [device, aliases]),
+                                               ("posix", True, [device])):
+            with self.subTest(system=system, insensitive=insensitive), mock.patch.object(tool, "os") as host, \
+                    mock.patch.object(Path, "is_file", autospec=True,
+                                      side_effect=lambda p: p.name == "intro.txt" or insensitive):
+                host.name = system
+                account["deselected"] = excluded
+                counts = tool.validate_accounting(account, junit, modules, 0, overlay=self.root)
+                self.assertEqual(counts["passed"], len(modules))
+                self.assertEqual(counts["deselected"], len(excluded))
+                for invalid in ([*excluded, tool.PACKAGE_TESTS + "test_other"], [aliases], [device, device]):
+                    account["deselected"] = invalid
+                    with self.assertRaisesRegex(tool.OracleError, "deselections"):
+                        tool.validate_accounting(account, junit, modules, 0, overlay=self.root)
+
     def test_exact_selected_nodes_modules_phases_and_xml_counts_are_required(self) -> None:
         modules = [*tool.STANDARD_MODULES, self.regression["path"]]
         account, _ = self.pytest_evidence(self.root / "evidence", modules)

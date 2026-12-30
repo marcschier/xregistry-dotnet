@@ -48,6 +48,7 @@ DRAFT_MODULES = (
     "workingdrafts/models/wot/tests/test_wot_examples.py",
     "workingdrafts/publication/tools/test_publication_examples.py",
 )
+PACKAGE_TESTS = "workingdrafts/publication/tools/test_publication_examples.py::"
 REGRESSION_MODULE = re.compile(r"tools/test_implementation_[a-z0-9_]+\.py")
 SELECTOR = "not opcua"
 ARTIFACTS = Path("artifacts") / "specification-oracles"
@@ -119,6 +120,17 @@ def validate_modules(modules: list[str]) -> None:
     for path in modules[len(STANDARD_MODULES):]:
         require(REGRESSION_MODULE.fullmatch(path) is not None and "opcua" not in path.casefold(),
                 f"Unsupported corrected regression module: {path}")
+
+
+def draft_exclusions(overlay: Path) -> list[str]:
+    if os.name == "nt":
+        return []
+    sample = overlay / "workingdrafts" / "publication" / "samples" / "intro.txt"
+    require(sample.is_file(), "The draft Publication sample is missing.")
+    excluded = [PACKAGE_TESTS + "test_package_reports_unrepresentable_host_path"]
+    if not sample.with_name("INTRO.txt").is_file():
+        excluded.append(PACKAGE_TESTS + "test_package_rejects_case_aliases_on_case_insensitive_host")
+    return sorted(excluded)
 
 
 def materialize(root: Path, output: str, mode: str) -> dict[str, Any]:
@@ -214,7 +226,8 @@ def read_junit(path: Path) -> dict[str, Any]:
     return {**counts, "sha256": manage.sha256(data), "cases": cases}
 
 
-def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code: int) -> dict[str, int]:
+def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code: int,
+                        *, overlay: Path | None = None) -> dict[str, int]:
     validate_modules(modules)
     require(isinstance(account, dict) and set(account) == {
         "schemaVersion", "framework", "frameworkVersion", "pythonVersion", "modules", "selector",
@@ -243,10 +256,14 @@ def validate_accounting(account: Any, junit: dict, modules: list[str], exit_code
     require({item["module"] for item in selected} == set(modules),
             "Every requested oracle module must execute nonempty in-scope tests.")
     deselected = account["deselected"]
-    require(isinstance(deselected, list) and not (draft and deselected)
-            and all(isinstance(node, str) and "opcua" in node.casefold()
-                    and node.split("::", 1)[0] in modules for node in deselected),
-            "Only the historical oracles may deselect explicitly OPC-UA-named cases.")
+    require(isinstance(deselected, list) and all(isinstance(node, str) for node in deselected),
+            "Invalid deselected oracle nodes.")
+    if draft:
+        exclusions = draft_exclusions(overlay) if overlay is not None else []
+        require(sorted(deselected) == exclusions, "Unexpected or missing draft platform deselections.")
+    else:
+        require(all("opcua" in node.casefold() and node.split("::", 1)[0] in modules for node in deselected),
+                "Only explicitly OPC-UA-named cases may be deselected.")
     require(len(set(deselected)) == len(deselected) and not set(deselected) & expected.keys(),
             "Duplicate or overlapping deselected oracle nodes.")
     require(type(account["sessionTestsCollected"]) is int
@@ -471,11 +488,12 @@ def worker(directory: Path) -> int:
         def pytest_sessionfinish(self, session, exitstatus):
             account["sessionTestsCollected"] = session.testscollected
 
+    selection = ["--deselect=" + node for node in draft_exclusions(overlay)] if draft else ["-k", SELECTOR]
     arguments = [
         "-c", str(directory / "pytest.ini"), "--rootdir", str(overlay), "--noconftest",
         "-p", "no:cacheprovider", "-o", "junit_family=xunit2", "-o", "junit_suite_name=pytest",
         "-o", "xfail_strict=true", "--basetemp", str(directory / "pytest-tmp"),
-        *([] if draft else ["-k", SELECTOR]), "-q", "--junitxml", str(directory / "results.xml"), *modules,
+        *selection, "-q", "--junitxml", str(directory / "results.xml"), *modules,
     ]
     exit_code = int(pytest.main(arguments, plugins=[AccountingPlugin()]))
     account["exitCode"] = exit_code
@@ -524,7 +542,9 @@ def run_oracles(
         junit = read_junit(manage.contained(root, report["output"] + "/results.xml"))
         report["junit"] = {key: value for key, value in junit.items() if key != "cases"}
         account = manage.read_json(manage.contained(root, report["output"] + "/accounting.json"))
-        report["counts"] = validate_accounting(account, junit, report["modules"], exit_code)
+        report["counts"] = validate_accounting(account, junit, report["modules"], exit_code, overlay=overlay)
+        if mode == "draft":
+            report["platformExclusions"] = account["deselected"]
         report["frameworkVersion"] = account["frameworkVersion"]
         report["pythonVersion"] = account["pythonVersion"]
     except (manage.SpecificationError, OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
