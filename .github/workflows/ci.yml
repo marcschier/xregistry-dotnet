@@ -101,7 +101,7 @@ jobs:
       - name: Install independently hashed oracle dependencies
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r eng/requirements-oracles.lock
-      - name: Execute frozen and active-corrected non-OPC-UA specification corpora
+      - name: Execute original, corrected and selected working-draft specification examples
         shell: pwsh
         run: ./eng/test-specification.ps1
       - name: Retain exact independent-oracle accounting

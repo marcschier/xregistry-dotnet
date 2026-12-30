@@ -14,11 +14,12 @@ pwsh -NoProfile -File eng\test-specification.ps1
 unlisted files and does not need a sibling specification checkout or network.
 `check` also rejects stale generated requirement/report outputs.
 
-`test-specification.ps1` runs **two separate independent pytest invocations**:
-the frozen original corpus and the active corrected corpus. Dependencies are
+`test-specification.ps1` runs **three separate independent pytest invocations**:
+the frozen original corpus, the active corrected corpus and selected
+working-draft examples. Dependencies are
 provisioned from `eng/requirements-oracles.lock` using `--require-hashes`; the
 runner never installs packages or uses a live sibling specification checkout.
-Both runs select the seven explicit HTTP/File/Git/OCI/catalog/federation standard
+The first two runs select the seven explicit HTTP/File/Git/OCI/catalog/federation standard
 modules. The corrected run also selects active
 `tools/test_implementation_[a-z0-9_]+.py` regression files. Manifest `testIds` are
 provenance metadata, never executable selectors.
@@ -33,7 +34,13 @@ corrections, the lock/scope, manifest and existing requirement ledger are hashed
 before and verified again after execution, including failure paths. Overlay
 mutation, missing/unlisted files and links also fail the run.
 
-Mixed modules contain OPC-UA-named parameter cases, so the fixed selector is
+The `draft` run copies only files from the selected Federation revision.
+It runs seven modules for Federation, MQTT, deployment, Registry, WoT and
+Publication, without corrections or deselections. Its receipt identifies
+the commit and pinned successor inventory. Tests of OPC UA references in
+these examples do not establish companion specification conformance.
+
+The first two runs contain OPC-UA-named parameter cases, so their fixed selector is
 `-k "not opcua"`; no OPC-UA helper is imported by the module inventory. External
 pytest configuration, conftests, plugin autoload and inherited Python/pytest
 options are disabled. Every selected module must execute nonempty tests. The
@@ -421,7 +428,7 @@ This diagnostic uses project references and does not qualify packaged consumers.
 one applicable requirement in the selected inventory and rejects incomplete
 semantic review, missing implementation or qualification evidence, missing native cells,
 and changed or invalid execution receipts. Each applicable requirement needs
-the eight net8/net10 Windows/Linux x64/ARM64 cells.
+passing evidence in all twelve .NET 8, 10 and 11 Windows/Linux x64/Arm64 cells.
 
 `python eng\specification\manage.py status` retains the combined ledger counts
 and reports `releaseScope` separately, using the stable gate's source selection.
@@ -442,9 +449,12 @@ against a malicious release operator.
 
 The stable gate rejects even a complete set of schema 1 receipts because
 they do not bind the evidence to the release source. For local strict
-qualification, pass `--native-cell FRAMEWORK RID RUN` once per cell to
-`release --strict`. `RUN` is the retained suite directory, not a matrix
-summary. Keep these directories outside the checkout: the verifier requires
+qualification, pass `--native-cell FRAMEWORK RID RUN` and
+`--supplemental-cell FRAMEWORK RID RUN` once per cell to `release --strict`.
+The first directory contains all 13 generic suites. The second contains
+OPC UA plus Bridge and SampleHosting on the frameworks they target (.NET 10
+and 11). Each `RUN` is a retained suite directory, not a matrix summary.
+Keep these directories outside the checkout: the verifier requires
 the exact clean commit and the ledger already checked by the release gate.
 It checks the raw native and managed results,
 discovery records, and passing requirement coverage. Do not mix detached

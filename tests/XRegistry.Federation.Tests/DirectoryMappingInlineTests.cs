@@ -224,6 +224,81 @@ public class DirectoryMappingInlineTests
         });
         await Check.Error(() => DirectoryMapping.OpenAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
         await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
+        tree.Reads.Clear();
+        await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
+    }
+
+    [Test]
+    public async Task PublicationKeepsCanonicallyEquivalentPathsDistinct()
+    {
+        var names = new[] { "caf\u00e9.json", "cafe\u0301.json" };
+        var originals = new List<string>();
+        var tree = Rewrite(_ => false, node =>
+        {
+            if (node["entity"]?["xid"]?.GetValue<string>() != "/") { return; }
+            for (var i = 0; i < names.Length; i++)
+            {
+                var entry = node["collections"]![i]!;
+                originals.Add(entry["href"]!.GetValue<string>());
+                entry["href"] = names[i];
+            }
+        });
+        for (var i = 0; i < names.Length; i++)
+        {
+            tree.Files.Add(names[i], tree.Files[originals[i]]);
+            tree.Files.Remove(originals[i]);
+        }
+
+        var prepared = await DirectoryMapping.PreparePublicationAsync(tree);
+        foreach (var name in names)
+        {
+            await Assert.That(prepared.Paths.Contains(name)).IsTrue();
+            using var stream = await prepared.OpenReadAsync(name);
+            using var copy = new MemoryStream();
+            await stream!.CopyToAsync(copy);
+            await Assert.That(copy.ToArray().SequenceEqual(tree.Files[name])).IsTrue();
+        }
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task PreparedPublicationIncludesOnlyReachableFilesAndSurvivesSourceChanges(bool inline)
+    {
+        var tree = Rewrite(_ => inline);
+        tree.Files.Add("not-in-the-closure.bin", [0xff]);
+        var root = tree.Files["registry.json"].ToArray();
+        var prepared = await DirectoryMapping.PreparePublicationAsync(tree);
+        await Assert.That(prepared.Paths.Count).IsEqualTo(inline ? 4 : 40);
+        await Assert.That(prepared.Paths.Contains("not-in-the-closure.bin")).IsFalse();
+        await Assert.That(tree.Reads.Count).IsEqualTo(prepared.Paths.Count);
+        await Assert.That(tree.DisposedStreams).IsEqualTo(tree.Reads.Count);
+        tree.Files["registry.json"][0] ^= 0xff;
+        tree.Files.Clear();
+
+        using var stored = await prepared.OpenReadAsync("registry.json");
+        using var result = new MemoryStream();
+        await stored!.CopyToAsync(result);
+        await Assert.That(result.ToArray().SequenceEqual(root)).IsTrue();
+        await Assert.That(await prepared.OpenReadAsync("REGISTRY.json")).IsNull();
+        await using var reopened = await DirectoryMapping.OpenAsync(prepared);
+        await Assert.That(await reopened.ValidateAsync()).IsEqualTo(prepared.Validation);
+        var read = await reopened.ReadAsync(new(FederationOperation.Document, Version));
+        await Assert.That(await DirectoryMappingTests.ReadHex(read.Document!)).IsEqualTo("7B2268656C6C6F223A22776F726C64227D0A");
+    }
+
+    [Test]
+    public async Task PreparedPublicationRejectsAnInvalidOrOverBudgetClosure()
+    {
+        var tree = MemoryTreeReader.Load();
+        var bytes = tree.Files.Where(file => file.Key != ".gitattributes").Sum(file => file.Value.Length);
+        var prepared = await DirectoryMapping.PreparePublicationAsync(tree, new(new(maxResultBytes: bytes)));
+        await Assert.That(prepared.Paths.Sum(path => tree.Files[path].Length)).IsEqualTo(bytes);
+        await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree, new(new(maxResultBytes: bytes - 1))).AsTask(),
+            FederationErrorCode.LimitExceeded);
+        tree.Files["documents/n0.bin"][0] ^= 1;
+        await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.IntegrityError);
     }
 
     [Test]

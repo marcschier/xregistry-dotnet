@@ -220,8 +220,8 @@ public class BridgePagingTests
         await Assert.That(exact.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(exact)).EnumerateObject().Count()).IsEqualTo(2);
         var links = RegistryHttpLink.Parse(exact.Headers.GetValues("Link"));
-        await Assert.That(links.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).ToArray())
-            .IsEquivalentTo(["self"]);
+        await Assert.That(links.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).Single())
+            .IsEqualTo("self");
         var exactSelf = links.Single(link => link.HasRelation("self"));
         await Assert.That(exactSelf.Parameters["count"]).IsEqualTo("2");
         await Assert.That(exactSelf.Parameters["offset"]).IsEqualTo("0");
@@ -232,8 +232,8 @@ public class BridgePagingTests
         using var empty = await client.GetAsync("/registry/dirs/g/files?filter=excludeall&limit=1");
         await Assert.That((await BridgeFixture.Json(empty)).EnumerateObject().Count()).IsEqualTo(0);
         var emptyLinks = RegistryHttpLink.Parse(empty.Headers.GetValues("Link"));
-        await Assert.That(emptyLinks.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).ToArray())
-            .IsEquivalentTo(["self"]);
+        await Assert.That(emptyLinks.Where(link => !link.HasRelation("xregistry-root")).SelectMany(link => link.Relations).Single())
+            .IsEqualTo("self");
         var emptySelf = emptyLinks.Single(link => link.HasRelation("self"));
         await Assert.That(emptySelf.Parameters["count"]).IsEqualTo("0");
         await Assert.That(emptySelf.Parameters.ContainsKey("offset")).IsFalse();

@@ -890,6 +890,10 @@ public sealed partial class RegistryEngine
                 {
                     mutations.Add(RegistryMutation.Put(key, history));
                 }
+                if (_publishingWotVersion && _snapshot.Find(WotProfilePublishedKey) is null)
+                {
+                    mutations.Add(RegistryMutation.Put(WotProfilePublishedKey, RegistryJson.Parse("{}")));
+                }
                 foreach (var allocation in _wotAllocations)
                 {
                     mutations.Add(RegistryMutation.Put(allocation.Key, ServerJson.Own(

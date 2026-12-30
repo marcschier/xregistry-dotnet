@@ -33,6 +33,7 @@ an HTTP facade.
 | `OciSnapshot.ReadAsync(FederationReadRequest)` | Registry/Group/Resource/Meta/Version metadata, complete collections, unique literal label selection, model, capabilities, and embedded documents. Only `DocumentView` is supported. |
 | `OciReadResult` | `Target` retains requested identity; `SelectedXid` retains selected/resolved identity; `Context` retains the snapshot pin. Metadata is in `Value`, selected by `JsonPointer`. Document bytes are in `Document`. |
 | `OciSnapshot.ReadExternalDocumentDescriptorAsync(target)` | Explicitly return an **unfetched** external descriptor with resolved Version and snapshot context. This is not successful byte retrieval. |
+| `OciReadResult.ReadExternalContentAsync(content, budget, cancellationToken)` | Verify a caller-authorized stream against the captured `size` and `digest` pair, if supplied. The caller owns the stream. |
 | `OciSnapshot.ValidateAsync()` | Exhaustive required-closure and semantic validation, separate from selective reads. Returns distinct object/index/manifest/config/document counts. |
 | `IFederationReadSource` implemented by `OciSnapshot` | Adapt materialized Core views into shared complete collection/entity envelopes, and external Document modes into explicit unfetched `{"kind":"external","uri":"..."}` descriptors. Navigation is rebased into the returned envelope; raw configs are never exposed as API metadata. |
 | `OciRepository.Parse` / `ParseProfile` | Validate the repository locator, explicit reference and advertisement parameters; build exact Distribution manifest/blob URIs. |
@@ -205,7 +206,12 @@ full closure validation, and is never returned as domain content.
 `external` agrees with an absolute credential-free Core document URL and is
 allowed only in a linked snapshot. Native `OciSnapshot.ReadAsync` document reads
 return `unavailable` for external content; the explicit native descriptor method
-retains its `mode`/`url`/`contenttype` shape.
+retains `mode`, `url`, `contenttype` and any captured `base`, `size` and
+`digest`. If the caller separately retrieves the bytes,
+`ReadExternalContentAsync` reports `integrity_error` on a length or digest
+mismatch. Without the pair it accepts bounded content of any length, including
+zero, without asserting integrity. It never substitutes the retrieval URL for
+the base used to resolve references inside the document.
 
 Document-form names belong to the Document plane only when the Resource model
 has `hasdocument: true`. On a metadata-only Resource, model-admitted attributes

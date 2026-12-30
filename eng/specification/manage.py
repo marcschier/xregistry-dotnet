@@ -1305,14 +1305,21 @@ def report_semantic_review_gaps(root: Path, ledger: dict[str, Any], lock: dict[s
         print("Awaiting implementation by owner: " + ", ".join(owners), file=sys.stderr)
 
 
-def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], ledger_sha256: str) -> None:
+def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], ledger_sha256: str,
+                                supplemental_cells: list[tuple[str, str, Path]] | None = None) -> None:
     expected = {(framework, rid) for framework in FRAMEWORKS for rid in RIDS}
     if len(cells) != len(expected) or {(framework, rid) for framework, rid, _ in cells} != expected:
         raise SpecificationError("Release evidence needs exactly one native run for each framework and RID.")
+    if not supplemental_cells or len(supplemental_cells) != len(expected) or {
+        (framework, rid) for framework, rid, _ in supplemental_cells
+    } != expected:
+        raise SpecificationError("Release evidence needs exactly one supplemental run for each framework and RID.")
     command = [sys.executable, str(root / "eng" / "run_native_suites.py"),
                "verify-observed-matrix", "--require-requirement-coverage", "--expected-ledger-sha256", ledger_sha256]
     for framework, rid, run in cells:
         command.extend(("--cell", framework, rid, str(run.resolve())))
+    for framework, rid, run in supplemental_cells:
+        command.extend(("--supplemental-cell", framework, rid, str(run.resolve())))
     result = subprocess.run(command, cwd=root, capture_output=True, text=True, encoding="utf-8", check=False,
                             env=os.environ | {"PYTHONIOENCODING": "utf-8"})
     if result.returncode:
@@ -1321,7 +1328,10 @@ def check_native_release_matrix(root: Path, cells: list[tuple[str, str, Path]], 
 
 
 def release_check(root: Path, ledger: dict[str, Any], *, alpha: bool = False,
-                  native_cells: list[tuple[str, str, Path]] | None = None) -> None:
+                  native_cells: list[tuple[str, str, Path]] | None = None,
+                  supplemental_cells: list[tuple[str, str, Path]] | None = None) -> None:
+    if supplemental_cells is not None and native_cells is None:
+        raise SpecificationError("Supplemental native evidence requires the generic matrix.")
     if ledger.get("semanticCoverageReviewed") is not True and not alpha:
         raise SpecificationError("Semantic coverage review is incomplete.")
     rows = ledger.get("requirements")
@@ -1353,7 +1363,7 @@ def release_check(root: Path, ledger: dict[str, Any], *, alpha: bool = False,
     if applicable_count == 0:
         raise SpecificationError("A stable release requires at least one applicable selected requirement.")
     if native_cells is not None:
-        check_native_release_matrix(root, native_cells, sha256(encoded(ledger)))
+        check_native_release_matrix(root, native_cells, sha256(encoded(ledger)), supplemental_cells)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1366,6 +1376,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Release only: apply stable qualification checks even to an alpha version.")
     parser.add_argument("--native-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"),
                         help="Strict release only: verify a detached, retained native suite cell.")
+    parser.add_argument("--supplemental-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"),
+                        help="Strict release only: verify the separate OPC UA and sample suites.")
     args = parser.parse_args(argv)
     try:
         if args.retire_superseded and args.operation != "generate":
@@ -1374,6 +1386,8 @@ def main(argv: list[str] | None = None) -> int:
             raise SpecificationError("--strict requires release.")
         if args.native_cell is not None and not (args.operation == "release" and args.strict):
             raise SpecificationError("--native-cell requires release --strict.")
+        if args.supplemental_cell is not None and args.native_cell is None:
+            raise SpecificationError("--supplemental-cell requires --native-cell.")
         if args.operation == "import":
             if args.snapshot is None:
                 raise SpecificationError("Import requires --snapshot.")
@@ -1402,7 +1416,10 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 if not alpha and ledger["semanticCoverageReviewed"] is not True:
                     report_semantic_review_gaps(ROOT, ledger, lock)
-                release_check(ROOT, ledger, alpha=alpha, native_cells=cells)
+                supplemental = None if args.supplemental_cell is None else [
+                    (framework, rid, Path(run)) for framework, rid, run in args.supplemental_cell
+                ]
+                release_check(ROOT, ledger, alpha=alpha, native_cells=cells, supplemental_cells=supplemental)
         successor_count = lock.get("successorInventory", {}).get("pinnedFiles", 0)
         print(
             f"Specification {args.operation}: {lock['fileCount']} historical and "

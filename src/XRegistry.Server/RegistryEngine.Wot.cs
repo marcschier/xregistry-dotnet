@@ -199,6 +199,8 @@ public sealed partial class RegistryEngine
     private sealed partial class Request
     {
         private const string WotAllocationsKey = "$wotalloc";
+        private const string WotProfilePublishedKey = "$wotprofilepublished";
+        private bool _publishingWotVersion;
         private readonly Dictionary<string, string> _wotAllocations = new(StringComparer.Ordinal);
         private readonly Dictionary<string, byte[]> _wotRevisionDocuments = new(StringComparer.Ordinal);
         private readonly HashSet<string> _wotPublishedVersions = new(StringComparer.Ordinal);
@@ -311,9 +313,10 @@ public sealed partial class RegistryEngine
                 version.Attributes.Remove("modelname");
                 version.Attributes.Remove("discovery");
             }
-            if (assignment is not null && IsIncrementalWot(definition))
+            if (assignment is not null)
             {
-                _wotPublishedVersions.Add(version.Key);
+                _publishingWotVersion = true;
+                if (IsIncrementalWot(definition)) { _wotPublishedVersions.Add(version.Key); }
             }
             if (_operation.CreateResolvedWotDescriptionVersion) { _resolvedWotPublicationVersion = version; }
 

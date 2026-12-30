@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-structure.org/meta/extended/v0/#",
+  "$id": "https://xregistry.io/workingdrafts/models/descriptor/schemas/document-schema.struct.json",
+  "$uses": [
+    "JSONStructureAlternateNames",
+    "JSONStructureValidation"
+  ],
+  "name": "DescriptorRegistryDocument",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Name of the object"
+    },
+    "epoch": {
+      "type": "uint32",
+      "description": "Optimistic concurrency update counter"
+    },
+    "self": {
+      "type": "uri",
+      "description": "URL of the object"
+    },
+    "xid": {
+      "type": "uri",
+      "description": "XID of the object"
+    },
+    "description": {
+      "type": "string",
+      "description": "Description of the object"
+    },
+    "documentation": {
+      "type": "uri",
+      "description": "Documentation URL"
+    },
+    "labels": {
+      "type": "map",
+      "values": {
+        "type": "string"
+      }
+    },
+    "createdat": {
+      "type": "datetime",
+      "description": "Creation time"
+    },
+    "modifiedat": {
+      "type": "datetime",
+      "description": "Modification time"
+    },
+    "registryid": {
+      "type": "string"
+    },
+    "specversion": {
+      "type": "string"
+    },
+    "shortself": {
+      "type": "uri"
+    },
+    "icon": {
+      "type": "uri"
+    },
+    "capabilities": {
+      "type": "map",
+      "values": {
+        "type": "any"
+      },
+      "maxEntries": 0
+    },
+    "model": {
+      "type": "map",
+      "values": {
+        "type": "any"
+      },
+      "maxEntries": 0
+    },
+    "modelsource": {
+      "type": "map",
+      "values": {
+        "type": "any"
+      },
+      "maxEntries": 0
+    },
+    "descriptorgroups": {
+      "type": "map",
+      "values": {
+        "type": {
+          "$ref": "#/definitions/Descriptorgroups/Descriptorgroup"
+        }
+      }
+    },
+    "descriptorgroupsurl": {
+      "type": "uri"
+    },
+    "descriptorgroupscount": {
+      "type": "uint32"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Descriptorgroups": {
+      "DescriptorVersion": {
+        "type": "object",
+        "properties": {
+          "versionid": {
+            "type": "string",
+            "description": "ID of the descriptor version"
+          },
+          "descriptorid": {
+            "type": "string",
+            "description": "ID of the descriptor object"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the object"
+          },
+          "epoch": {
+            "type": "uint32",
+            "description": "Optimistic concurrency update counter"
+          },
+          "self": {
+            "type": "uri",
+            "description": "URL of the object"
+          },
+          "xid": {
+            "type": "uri",
+            "description": "XID of the object"
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of the object"
+          },
+          "documentation": {
+            "type": "uri",
+            "description": "Documentation URL"
+          },
+          "labels": {
+            "type": "map",
+            "values": {
+              "type": "string"
+            }
+          },
+          "createdat": {
+            "type": "datetime",
+            "description": "Creation time"
+          },
+          "modifiedat": {
+            "type": "datetime",
+            "description": "Modification time"
+          },
+          "entityid": {
+            "type": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^#\\s]*$",
+            "description": "Absolute fragment-free identity URI of the described entity; stable across retained Versions"
+          },
+          "entitytype": {
+            "type": "string",
+            "description": "String containing an RFC 3986 URI with a scheme and optional fragment; requires entityid on the same Version"
+          }
+        },
+        "additionalProperties": true
+      },
+      "Descriptor": {
+        "type": "object",
+        "properties": {
+          "descriptorid": {
+            "type": "string",
+            "description": "ID of the descriptor object"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the object"
+          },
+          "epoch": {
+            "type": "uint32",
+            "description": "Optimistic concurrency update counter"
+          },
+          "self": {
+            "type": "uri",
+            "description": "URL of the object"
+          },
+          "xid": {
+            "type": "uri",
+            "description": "XID of the object"
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of the object"
+          },
+          "documentation": {
+            "type": "uri",
+            "description": "Documentation URL"
+          },
+          "labels": {
+            "type": "map",
+            "values": {
+              "type": "string"
+            }
+          },
+          "createdat": {
+            "type": "datetime",
+            "description": "Creation time"
+          },
+          "modifiedat": {
+            "type": "datetime",
+            "description": "Modification time"
+          },
+          "entityid": {
+            "type": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^#\\s]*$",
+            "description": "Absolute fragment-free identity URI of the described entity; stable across retained Versions"
+          },
+          "entitytype": {
+            "type": "string",
+            "description": "String containing an RFC 3986 URI with a scheme and optional fragment; requires entityid on the same Version"
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "descriptorid": {
+                "type": "string",
+                "description": "ID of the descriptor object"
+              },
+              "self": {
+                "type": "uri"
+              },
+              "shortself": {
+                "type": "uri"
+              },
+              "xid": {
+                "type": "uri"
+              },
+              "xref": {
+                "type": "uri"
+              },
+              "epoch": {
+                "type": "uint32"
+              },
+              "labels": {
+                "type": "map",
+                "values": {
+                  "type": "string"
+                }
+              },
+              "createdat": {
+                "type": "datetime"
+              },
+              "modifiedat": {
+                "type": "datetime"
+              },
+              "readonly": {
+                "type": "boolean"
+              },
+              "compatibility": {
+                "type": "string"
+              },
+              "deprecated": {
+                "type": "object",
+                "properties": {
+                  "effective": {
+                    "type": "datetime"
+                  },
+                  "removal": {
+                    "type": "datetime"
+                  },
+                  "alternative": {
+                    "type": "uri"
+                  },
+                  "documentation": {
+                    "type": "uri"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "defaultversionid": {
+                "type": "string"
+              },
+              "defaultversionurl": {
+                "type": "uri"
+              },
+              "defaultversionsticky": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "metaurl": {
+            "type": "uri"
+          },
+          "versionsurl": {
+            "type": "uri"
+          },
+          "versionscount": {
+            "type": "uint32"
+          },
+          "versions": {
+            "type": "map",
+            "values": {
+              "type": {
+                "$ref": "#/definitions/Descriptorgroups/DescriptorVersion"
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      },
+      "Descriptorgroup": {
+        "type": "object",
+        "properties": {
+          "descriptorgroupid": {
+            "type": "string",
+            "description": "ID of the descriptorgroup object"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the object"
+          },
+          "epoch": {
+            "type": "uint32",
+            "description": "Optimistic concurrency update counter"
+          },
+          "self": {
+            "type": "uri",
+            "description": "URL of the object"
+          },
+          "xid": {
+            "type": "uri",
+            "description": "XID of the object"
+          },
+          "description": {
+            "type": "string",
+            "description": "Description of the object"
+          },
+          "documentation": {
+            "type": "uri",
+            "description": "Documentation URL"
+          },
+          "labels": {
+            "type": "map",
+            "values": {
+              "type": "string"
+            }
+          },
+          "createdat": {
+            "type": "datetime",
+            "description": "Creation time"
+          },
+          "modifiedat": {
+            "type": "datetime",
+            "description": "Modification time"
+          },
+          "descriptors": {
+            "type": "map",
+            "values": {
+              "type": {
+                "$ref": "#/definitions/Descriptorgroups/Descriptor"
+              }
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

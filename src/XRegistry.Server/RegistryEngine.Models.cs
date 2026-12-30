@@ -35,10 +35,17 @@ public sealed partial class RegistryEngine
             }
 
             _ = next.EffectiveModel;
-            _ = WotRegistryProfiles.Read(next);
+            var nextProfile = WotRegistryProfiles.Read(next);
             CheckVersionModes(next, _capabilities);
             _ct.ThrowIfCancellationRequested();
             var previous = _model;
+            var previousProfile = WotRegistryProfiles.Read(previous);
+            var profileChanged = previousProfile != nextProfile;
+            if (profileChanged && _snapshot.Find(WotProfilePublishedKey) is not null)
+            {
+                throw ServerErrors.Create("model_compliance_error", "/model",
+                    "A WoT endpoint with published revisions cannot switch profiles in place.");
+            }
             foreach (var (name, group) in previous.Groups)
             {
                 Work();
@@ -67,6 +74,11 @@ public sealed partial class RegistryEngine
             _modelSource = source;
             _modelChanged = true;
             var root = Require("/");
+            // A fixed profile is supplied by the model, not authored Registry data.
+            if (profileChanged && previousProfile != WotVersionProfile.Unknown)
+            {
+                root.Attributes.Remove("wotversionprofile");
+            }
             foreach (var name in previous.Groups.Keys.Except(next.Groups.Keys, StringComparer.Ordinal))
             {
                 root.Attributes.Remove(name + "url");
@@ -81,7 +93,7 @@ public sealed partial class RegistryEngine
                 if (record.Key.StartsWith('$'))
                 {
                     if (record.Key.StartsWith(WotAllocationsKey + "/", StringComparison.Ordinal) &&
-                        (WotRegistryProfiles.Read(previous) != WotRegistryProfiles.Read(next) ||
+                        (profileChanged ||
                          IncrementalResourceChanged(previous, next, record.Key[WotAllocationsKey.Length..])))
                     {
                         throw ServerErrors.Create("model_compliance_error", "/model",
@@ -93,8 +105,8 @@ public sealed partial class RegistryEngine
                 var path = RegistryPath.Parse(record.Key);
                 if (path.Kind == RegistryPathKind.Version &&
                     IsWotResource(previous.Groups[path.GroupType!].Resources[path.ResourceType!]) &&
-                    (WotRegistryProfiles.Read(previous) != WotRegistryProfiles.Read(next) ||
-                     WotRegistryProfiles.Read(previous) == WotVersionProfile.Incremental &&
+                    (profileChanged ||
+                     previousProfile == WotVersionProfile.Incremental &&
                      IncrementalResourceChanged(previous, next, record.Key)))
                 {
                     throw ServerErrors.Create("model_compliance_error", "/model",

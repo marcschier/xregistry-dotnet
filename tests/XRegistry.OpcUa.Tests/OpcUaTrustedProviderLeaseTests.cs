@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Opc.Ua;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -463,10 +464,11 @@ public class OpcUaTrustedProviderLeaseTests
             AddProperty(node, "ModifiedAt", "2026-02-01T00:00:00Z", BuiltInType.DateTime);
         }
 
-        private void AddProperty(NodeId parent, string name, object value, BuiltInType type)
+        private void AddProperty(NodeId parent, string name, JsonNode? value, BuiltInType type)
         {
             var variable = new NodeId(parent.IdentifierAsString + ":" + name, 1);
-            values.Add(variable, new(JsonSerializer.SerializeToElement(value), type));
+            using var document = JsonDocument.Parse(value?.ToJsonString() ?? "null");
+            values.Add(variable, new(document.RootElement.Clone(), type));
             AddReference(parent, new(variable, new QualifiedName(name, 1), NodeClass.Variable,
                 VariableTypeIds.PropertyType, ReferenceTypeIds.HasProperty));
         }

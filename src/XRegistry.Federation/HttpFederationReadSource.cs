@@ -1590,7 +1590,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             if (documentVersion is not null && _options.IsDocumentSource?.Invoke(documentVersion, target) != true)
             {
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                    "The redirect does not establish the exact supplying Version.") { HttpStatusCode = (int)redirect.StatusCode };
+                    "The redirect does not establish the exact supplying Version.")
+                { HttpStatusCode = (int)redirect.StatusCode };
             }
             _budget.ChargeRequest();
             _budget.ChargeObject();

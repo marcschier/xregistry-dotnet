@@ -382,6 +382,39 @@ public class RegistryWireTests
     }
 
     [Test]
+    [Arguments("PUT", "")]
+    [Arguments("PUT", "$details")]
+    [Arguments("PUT", "$doc")]
+    [Arguments("PUT", "$bare")]
+    [Arguments("PATCH", "")]
+    [Arguments("PATCH", "$details")]
+    [Arguments("PATCH", "$doc")]
+    [Arguments("PATCH", "$bare")]
+    public async Task GroupWriteReturnsTheSameViewAndInlineSelectionAsGet(string method, string suffix)
+    {
+        await using var host = new RegistryWireHost();
+        await host.SeedViewsAsync();
+        var target = "/teams/g" + suffix + "?inline=notes";
+        var response = await host.JsonAsync(method, target, Rename);
+        var written = await response.ReadJsonAsync(200);
+        await Assert.That(response.Headers.ContainsKey("Location")).IsFalse();
+        await Assert.That(written.GetProperty("name").GetString()).IsEqualTo("after");
+        var note = written.GetProperty("notes").GetProperty("n");
+        if (suffix == "$doc")
+        {
+            await Assert.That(note.TryGetProperty("name", out _)).IsFalse();
+            await Assert.That(note.GetProperty("self").GetString()).IsEqualTo("#/notes/n");
+        }
+        else
+        {
+            await Assert.That(note.GetProperty("name").GetString()).IsEqualTo("memo");
+        }
+        await Assert.That(written.TryGetProperty("files", out _)).IsFalse();
+        var retrieved = await host.GetJsonAsync(target);
+        await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(written.GetRawText()), JsonNode.Parse(retrieved.GetRawText()))).IsTrue();
+    }
+
+    [Test]
     [Arguments("$doc")]
     [Arguments("$bare")]
     public async Task CreationHeadersIdentifyRetrievableViewsWhenSelfIsLocalOrPruned(string suffix)

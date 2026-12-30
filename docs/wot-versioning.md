@@ -57,7 +57,12 @@ External selection follows this order:
 
 A TD floor `X.Y.Z` admits Versions at or above the floor whose major is X. It excludes the next major's prereleases even with prerelease opt-in. For major zero, a floor of `0.8.0` admits `0.9.4` but not `1.0.0`. Without a floor, a TD reference can select the highest eligible release across majors. TM floors remain uncapped.
 
-A TD's `type` link to a TM uses the existing model-aware floor rules. Supply `WotDocumentVersionContext` with all type links and the document's `version.model`: the effective floor is the greater of the link floor and model version. Several type links with a model version require explicit floors on every link; a missing floor produces `ambiguous-floor` before individual floor validation.
+A TD may have at most one `type` link to a TM. For SemVer, the effective
+floor is the greater of the link floor and the TD's `version.model`.
+During validation and composition, more than one `type` link produces
+`invalid-type-link` before individual floors are evaluated, even when
+every link has an explicit floor. Raw exact replay does not validate the
+referring TD's links.
 
 A floor must be SemVer without build metadata and must not have the reserved `0.0.0-N` generated form. Both explicit floors and a TD's `version.model` used as an implicit type-link floor are dependency requirements, not Core Version identifiers; neither has a 128-character limit. Actual stored and assigned Version identifiers retain Core's limit, as do the authored TM `version.model` and TD `version.instance` values that determine those identifiers. The public `WotSemanticVersion.Parse` and `TryParse` methods validate Version identifiers. Syntax violations produce `invalid-version`. A valid floor beyond all available Versions produces `unsatisfied`, regardless of its length. A `td:minVersion` on a TM reference or `tm:minVersion` on a TD-to-TD reference produces `invalid-floor`. No selection follows a deprecated Resource's successor automatically.
 
@@ -67,16 +72,28 @@ A floor must be SemVer without build metadata and must not have the reserved `0.
 
 A valid SemVer becomes the authored `versionid` verbatim. An absent or non-SemVer value receives the lowest free `0.0.0-N` id and `versionorigin: generated`. Build metadata and overlong SemVer identifiers fail as `invalid-version`. A supplied id must satisfy Core's grammar and match the assignment, or fail as `invalid-version` or `version-mismatch`, respectively. The helper computes the post-publication default without changing a sticky default or mutating the snapshots.
 
-Both TD and TM Resources require `versionmode: semver` and `singleversionroot: true`. `XRegistry.Models` does not package a WoT model. Hosts must configure these Resource rules, set read-only `versionorigin`, preserve document bytes, and make assignment and creation atomic with concurrent writes. The helper computes an assignment; it does not reserve an id or perform a write.
+`WotRegistryProfiles.Compile(WotVersionProfile.SemVer)` supplies the packaged
+model with `versionmode: semver` and `singleversionroot: true` for TD and TM
+Resources. The Incremental preset uses manual versioning with multiple roots.
+The publisher supplies `wotid` even when the Document has an `id`. The server
+checks that the two match exactly. The helper computes an assignment; it does
+not reserve an ID or perform a write.
 
 Incremental-profile allocation, durable revision counters, publication channels, retained snapshots and publication storage are outside this API's implemented scope. No production registry adapter calls this resolver automatically.
 
 ## Verify
 
 ```powershell
-python tests\XRegistry.Core.Tests\Wot\Resolution\shared\check_vectors.py
+python tests\Conformance\Successors\pr571-351e3fb1\workingdrafts\models\wot\tests\resolution\check_vectors.py
 python tests\XRegistry.Core.Tests\Wot\Resolution\regressions\check_vectors.py
 eng\test.ps1 -Project tests\XRegistry.Core.Tests\XRegistry.Core.Tests.csproj -Configuration Release
 ```
 
-`SharedSourceManifestMatchesCopiedBytes` and `ImplementationRegressionManifestMatchesCopiedBytes` check the two file sets independently. `SharedResolutionVectorMatchesLiteralExpectation` and `ImplementationRegressionMatchesLiteralExpectation` run their authored expectations against the .NET resolver or publication helper on both target frameworks. Neither runner derives expected selections from the implementation. Local-reference tests exercise parsing through resolution, including a containing revision absent from the registry snapshot, authored-version errors and next-major prereleases. Additional parser tests cover the Binding floor alternative and distinguish authoring rejection from raw replay.
+`SharedResolutionVectorMatchesLiteralExpectation` runs the selected draft
+vectors without changing their expected outcomes. The two historical file
+sets retain independent manifest checks. For the earlier multi-link
+regressions, `ImplementationRegressionMatchesLiteralExpectation` applies
+the current cardinality rule. Local-reference tests exercise containing
+revisions absent from the snapshot, authored-version errors and next-major
+prereleases. Additional parser tests distinguish authoring rejection from
+raw replay.

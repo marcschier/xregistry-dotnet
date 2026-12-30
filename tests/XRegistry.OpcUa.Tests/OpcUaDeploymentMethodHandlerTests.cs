@@ -59,7 +59,8 @@ public sealed class OpcUaDeploymentMethodHandlerTests
                 static child => child.BrowseName.Name ?? throw new InvalidOperationException("The generated Method has no name."),
                 StringComparer.Ordinal);
             await Assert.That(methods.Keys.ToArray()).IsEquivalentTo(
-                ["GetLimits", "InspectTarget", "Begin", "InspectStage", "Append", "Commit", "Abort"]);
+                ["GetLimits", "InspectTarget", "Begin", "InspectStage", "Append", "Commit", "Abort"],
+                StringComparer.Ordinal);
             await Assert.That(methods["InspectTarget"].InputArguments!.Value[1].ValueRank).IsEqualTo(ValueRanks.OneDimension);
             var append = methods["Append"].InputArguments!.Value;
             await Assert.That(append[0].DataType).IsEqualTo(DataTypeIds.String);

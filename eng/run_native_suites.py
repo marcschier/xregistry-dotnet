@@ -2,7 +2,7 @@
 # Copyright (c) 2026 xregistry-dotnet contributors.
 # SPDX-License-Identifier: MIT
 
-"""Publish and execute source-bound generic TUnit suites on their actual native host."""
+"""Publish and execute source-bound TUnit suites on their actual native host."""
 
 from __future__ import annotations
 
@@ -38,7 +38,9 @@ SUITES = (
 LOCAL_STORAGE_SUITES = frozenset({
     "XRegistry.Federation.Tests", "XRegistry.Http.Tests",
     "XRegistry.Publication.Server.Tests", "XRegistry.Storage.File.Tests",
+    "XRegistry.Bridge.Tests",
 })
+SAMPLE_SUITES = ("XRegistry.Bridge.Tests", "XRegistry.SampleHosting.Tests")
 EXCLUDED = {
     "XRegistry.Federation.LegacyOracle.Tests": "The retired JSON-LD oracle runs only in the managed gate.",
     "XRegistry.OpcUa.Tests": "OPC UA binding Native AOT qualification is outside this generic gate.",
@@ -109,6 +111,15 @@ class ObservedRunIdentity(NamedTuple):
     observed_report_sha256: str
     test_ids: dict[str, tuple[str, str | None]]
     requirement_test_ids: dict[str, tuple[str, ...]]
+    test_projects: dict[str, str] | None = None
+
+
+def supplemental_suites(framework: str) -> tuple[str, ...]:
+    return ("XRegistry.OpcUa.Tests",) + (SAMPLE_SUITES if framework in ("net10.0", "net11.0") else ())
+
+
+def excluded_projects(projects: list[str]) -> dict[str, str]:
+    return {name: reason for name, reason in EXCLUDED.items() if name not in projects}
 
 
 def require(condition: bool, message: str) -> None:
@@ -615,7 +626,8 @@ def missing_fixture_settings(name: str, environment: dict[str, str]) -> list[str
 
 def execute_suite(name: str, framework: str, rid: str, run: Path,
                   environment: dict[str, str], *, check_discovery: bool = False) -> dict:
-    require(name in SUITES, "The native suite is not in the classified inventory.")
+    require(name in SUITES or name in supplemental_suites(framework),
+            "The native suite is not in the classified inventory.")
     missing = missing_fixture_settings(name, environment)
     require(not missing, f"{name} requires fixture settings before publish: {', '.join(missing)}.")
     if rid.startswith("linux-") and name in LOCAL_STORAGE_SUITES:
@@ -653,6 +665,8 @@ def execute_suite(name: str, framework: str, rid: str, run: Path,
         discovery_hashes = (native_discovery_sha, manage.sha256(manage.read_json_bytes(discovery_paths[1])))
     proof = suite / "proof.json"
     native_environment = environment | {"XREGISTRY_NATIVE_PROOF_PATH": str(proof)}
+    if name == "XRegistry.Bridge.Tests":
+        native_environment["XREGISTRY_BRIDGE_REQUIRE_NATIVE"] = "1"
     common = ["--minimum-expected-tests", "1", "--zero-tests-policy", "strict",
               "--timeout", "5m", "--no-ansi", "--report-trx"]
     run_recorded([str(executable), *common, "--report-trx-filename", "native.trx",
@@ -661,6 +675,7 @@ def execute_suite(name: str, framework: str, rid: str, run: Path,
     native_trx = suite / "results" / "native.trx"
     snapshot = verify_run(native_trx, proof, framework, rid, project=name)
     control_environment = environment | {"XREGISTRY_NATIVE_PROOF_PATH": str(suite / "managed-proof.json")}
+    control_environment.pop("XREGISTRY_BRIDGE_REQUIRE_NATIVE", None)
     run_recorded([
         "dotnet", str(managed), *common, "--report-trx-filename", "control.trx",
         "--results-directory", str(suite / "control-results"),
@@ -742,7 +757,7 @@ def build_observed_test_id_report(run: Path, source: dict, projects: list[str], 
     ledger = manage.read_verified_json(ledger_path, ledger_sha256, "The requirement ledger changed.")
     lock = manage.read_verified_json(lock_path, lock_sha256, "Specification lock changed.")
     require(bool(projects) and len(projects) == len(suites) and len(projects) == len(set(projects))
-            and all(project in SUITES for project in projects),
+            and (all(project in SUITES for project in projects) or set(projects) == set(supplemental_suites(framework))),
             "The observed method report requires distinct classified projects.")
 
     inventories: list[dict] = []
@@ -802,7 +817,7 @@ def build_observed_test_id_report(run: Path, source: dict, projects: list[str], 
         "supersededRequirementsExcluded": len(ledger["requirements"]) - len(selected_rows),
         "selectedProjects": projects,
         "allGenericProjectsSelected": set(projects) == set(SUITES),
-        "excludedProjects": sorted(EXCLUDED),
+        "excludedProjects": sorted(excluded_projects(projects)),
         "methodInventories": [
             {"project": project, "sha256": suite["methodInventorySha256"],
              "executableSha256": suite.get("executableSha256"), "managedSha256": suite.get("managedSha256"),
@@ -989,7 +1004,7 @@ def write_observed_test_id_report(run: Path, source: dict, projects: list[str], 
 
 
 def verify_observed_run(run: Path, source: dict, framework: str, rid: str,
-                        *, require_complete: bool = False) -> ObservedRunIdentity:
+                        *, require_complete: bool = False, supplemental: bool = False) -> ObservedRunIdentity:
     before = manage.read_json(manage.contained(run, "source-before.json"))
     after = manage.read_json(manage.contained(run, "source-after.json"))
     require(before == after == source, "The retained native source inventories do not match the verified checkout.")
@@ -1000,15 +1015,20 @@ def verify_observed_run(run: Path, source: dict, framework: str, rid: str,
             and summary.get("scope") == "development-native-tunit-suites" and summary.get("releaseQualified") is False
             and summary.get("outcome") == "passed" and summary.get("framework") == framework
             and summary.get("rid") == rid and summary.get("sourceCommit") == source["commit"]
-            and summary.get("sourceSha256") == source["sha256"] and summary.get("excludedProjects") == EXCLUDED,
+            and summary.get("sourceSha256") == source["sha256"],
             "The retained native summary does not match the requested cell and source.")
     projects, suites = summary.get("selectedProjects"), summary.get("suites")
     require(isinstance(projects, list) and all(isinstance(project, str) for project in projects)
-            and isinstance(suites, list), "The retained native summary has an invalid suite inventory.")
+            and isinstance(suites, list) and summary.get("excludedProjects") == excluded_projects(projects),
+            "The retained native summary has an invalid suite inventory.")
+    if supplemental:
+        require(require_complete and set(projects) == set(supplemental_suites(framework)),
+                "A supplemental run requires all binding and sample suites for its framework.")
+    elif require_complete:
+        require(set(projects) == set(SUITES), "A complete retained run requires all generic suites.")
     if require_complete:
-        require(set(projects) == set(SUITES)
-                and all(isinstance(suite, dict) and "discovery" in suite for suite in suites),
-                "A complete retained run requires all generic suites and their discovery evidence.")
+        require(all(isinstance(suite, dict) and "discovery" in suite for suite in suites),
+                "A complete retained run requires discovery for every selected suite.")
     contents, expected, mapped, selected_rows = build_observed_test_id_report(
         run, source, projects, suites, framework, rid, require_complete_trx=require_complete)
     require(summary.get("observedTestIdReport") == expected, "The retained summary does not match the rebuilt report.")
@@ -1047,10 +1067,13 @@ def verify_observed_run(run: Path, source: dict, framework: str, rid: str,
         expected["sha256"],
         {item["testId"]: native_identities.test_id_resolution(item) for item in mapped},
         requirement_test_ids,
+        {item["testId"]: item["candidateGroups"][0]["project"]
+         for item in mapped if len(item["candidateGroups"]) == 1},
     )
 
 
-def matrix_test_id_coverage(cells: dict[tuple[str, str], dict[str, tuple[str, str | None]]]) -> dict:
+def matrix_test_id_coverage(cells: dict[tuple[str, str], dict[str, tuple[str, str | None]]],
+                            sample_tests: frozenset[str] = frozenset()) -> dict:
     test_ids = next(iter(cells.values())).keys()
     require(all(observed.keys() == test_ids for observed in cells.values()),
             "The verified native runs do not report the same source-bound test IDs.")
@@ -1063,10 +1086,14 @@ def matrix_test_id_coverage(cells: dict[tuple[str, str], dict[str, tuple[str, st
         unresolved = []
         passing_frameworks = set()
         excluded_signatures = set()
+        applicable_frameworks = frameworks - {"net8.0"} if test_id in sample_tests else frameworks
         for (framework, rid), observed in ordered_cells:
             status, fingerprint = observed[test_id]
             cell = {"framework": framework, "rid": rid}
-            if status == "matched" and fingerprint is not None:
+            if framework not in applicable_frameworks:
+                require(status == "not-observed", "A sample-only test was also observed on an unsupported framework.")
+                unresolved.append({**cell, "status": "framework-excluded"})
+            elif status == "matched" and fingerprint is not None:
                 signatures[fingerprint].append(cell)
                 passing_frameworks.add(framework)
             else:
@@ -1079,9 +1106,9 @@ def matrix_test_id_coverage(cells: dict[tuple[str, str], dict[str, tuple[str, st
                 "unresolvedCells": unresolved,
                 "signatures": [{"sha256": digest, "cells": matches} for digest, matches in sorted(signatures.items())],
             }
-            if (unresolved and len(signatures) == 1 and passing_frameworks == frameworks
-                    and excluded_signatures == set(signatures)
-                    and all(cell["status"] == "platform-excluded" for cell in unresolved)):
+            if (unresolved and len(signatures) == 1 and passing_frameworks == applicable_frameworks
+                    and excluded_signatures.issubset(signatures)
+                    and all(cell["status"] in ("platform-excluded", "framework-excluded") for cell in unresolved)):
                 gap["allApplicableCellsPassed"] = True
                 with_verified_exclusions += 1
             gaps.append(gap)
@@ -1127,30 +1154,57 @@ def matrix_requirement_coverage(requirements: dict[str, tuple[str, ...]], test_i
     }
 
 
-def verify_observed_matrix(cells: list[tuple[str, str, Path]], source: dict) -> dict:
+def verify_observed_matrix(cells: list[tuple[str, str, Path]], source: dict,
+                           supplemental_cells: list[tuple[str, str, Path]] | None = None) -> dict:
     expected = {(framework, rid) for framework in native_receipt.FRAMEWORKS for rid in native_receipt.RIDS}
     require(len(cells) == len(expected) and {(framework, rid) for framework, rid, _ in cells} == expected,
             "The native suite matrix needs exactly one retained run for each framework and RID.")
+    supplemental_runs = {(framework, rid): run for framework, rid, run in supplemental_cells or ()}
+    if supplemental_cells is not None:
+        require(len(supplemental_cells) == len(expected) and set(supplemental_runs) == expected,
+                "The supplemental matrix needs exactly one retained run for each framework and RID.")
     validate_suite_inventory(ROOT, (entry["path"] for entry in source["files"]))
     by_framework: dict[str, tuple[str, dict[str, tuple[int, str]]]] = {}
     test_ids_by_cell = {}
     requirement_test_ids = None
     verified_cells = []
+    sample_tests: set[str] = set()
     for framework, rid, run in cells:
         verified = verify_observed_run(run, source, framework, rid, require_complete=True)
-        discovered = verified.discovery
-        test_ids_by_cell[(framework, rid)] = verified.test_ids
+        discovered = dict(verified.discovery)
+        observations = dict(verified.test_ids)
+        cell = {"framework": framework, "rid": rid, "summarySha256": verified.summary_sha256,
+                "observedReportSha256": verified.observed_report_sha256}
+        if supplemental_runs:
+            extra = verify_observed_run(supplemental_runs[framework, rid], source, framework, rid,
+                                        require_complete=True, supplemental=True)
+            require(extra.requirement_test_ids == verified.requirement_test_ids and
+                    extra.test_ids.keys() == observations.keys(),
+                    "The supplemental run does not match the generic run's requirement mappings.")
+            require(set(extra.discovery) == set(supplemental_suites(framework)),
+                    "The supplemental discovery does not cover the expected suites.")
+            discovered.update(extra.discovery)
+            cell["supplementalSummarySha256"] = extra.summary_sha256
+            cell["supplementalObservedReportSha256"] = extra.observed_report_sha256
+            for test_id, result in extra.test_ids.items():
+                if result[0] == "not-observed":
+                    continue
+                require(observations[test_id][0] == "not-observed",
+                        f"Mapped test occurs in both generic and supplemental runs: {test_id}")
+                observations[test_id] = result
+                if extra.test_projects and extra.test_projects.get(test_id) in SAMPLE_SUITES:
+                    sample_tests.add(test_id)
+        test_ids_by_cell[framework, rid] = observations
         if requirement_test_ids is None:
             requirement_test_ids = verified.requirement_test_ids
         require(requirement_test_ids == verified.requirement_test_ids,
                 "The verified native runs do not report the same source-bound requirement mappings.")
-        verified_cells.append({"framework": framework, "rid": rid, "summarySha256": verified.summary_sha256,
-                               "observedReportSha256": verified.observed_report_sha256})
+        verified_cells.append(cell)
         if framework not in by_framework:
             by_framework[framework] = (rid, discovered)
             continue
         reference_rid, reference = by_framework[framework]
-        for project in SUITES:
+        for project in discovered:
             require(discovered[project] == reference[project],
                     f"Discovery differs for {project} on {framework}: {rid} versus {reference_rid}.")
     assert requirement_test_ids is not None
@@ -1158,7 +1212,7 @@ def verify_observed_matrix(cells: list[tuple[str, str, Path]], source: dict) -> 
     require(all(test_id in observed_test_ids
                 for test_ids in requirement_test_ids.values() for test_id in test_ids),
             "The verified native runs omit test IDs from the source-bound requirement mappings.")
-    test_id_coverage = matrix_test_id_coverage(test_ids_by_cell)
+    test_id_coverage = matrix_test_id_coverage(test_ids_by_cell, frozenset(sample_tests))
     return {
         "schemaVersion": 1,
         "scope": "development-native-tunit-matrix",
@@ -1182,6 +1236,7 @@ def verify_observed_matrix_command(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run_native_suites.py verify-observed-matrix",
                                      description="Verify source and discovery across the retained native suite matrix.")
     parser.add_argument("--cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"), required=True)
+    parser.add_argument("--supplemental-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"))
     parser.add_argument("--output", type=Path, help="Write the verified development matrix report to a new file.")
     parser.add_argument("--require-requirement-coverage", action="store_true",
                         help="Require each applicable requirement to have passing mapped evidence in every cell.")
@@ -1194,10 +1249,12 @@ def verify_observed_matrix_command(argv: list[str]) -> int:
                 item["path"] == manage.LEDGER.as_posix() and item["sha256"] == args.expected_ledger_sha256
                 for item in source["files"]
             ), "The verified checkout does not contain the expected requirement ledger.")
-        report = verify_observed_matrix(resolve_cells(args.cell), source)
+        report = verify_observed_matrix(resolve_cells(args.cell), source,
+                                        resolve_cells(args.supplemental_cell) if args.supplemental_cell else None)
         require(source_inventory(ROOT) == source, "Source inputs changed while verifying the observed native matrix.")
         if args.require_requirement_coverage:
             require_matrix_requirement_coverage(report["requirementCoverage"])
+            require(args.supplemental_cell, "Strict requirement coverage needs supplemental native evidence.")
         if args.output is not None:
             write_new_matrix_report(args.output, report)
         print(f"Verified {len(args.cell)} development native suite cells from one checkout with matching discovery per framework.")
@@ -1272,6 +1329,7 @@ def verify_candidate_command(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run_native_suites.py verify-candidate",
                                      description="Verify native suite, packaged-consumer and sample evidence against one checkout.")
     parser.add_argument("--suite-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"), required=True)
+    parser.add_argument("--supplemental-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "RUN"))
     parser.add_argument("--embedding-cell", action="append", nargs=3, metavar=("FRAMEWORK", "RID", "SUMMARY"), required=True)
     parser.add_argument("--sample-cell", action="append", nargs=3, metavar=("SAMPLE", "RID", "ARTIFACT"), required=True)
     parser.add_argument("--producer-run", type=Path, required=True)
@@ -1283,9 +1341,11 @@ def verify_candidate_command(argv: list[str]) -> int:
     try:
         sample_cells = resolve_sample_cells(args.sample_cell)
         source = source_inventory(ROOT)
-        suites = verify_observed_matrix(resolve_cells(args.suite_cell), source)
+        suites = verify_observed_matrix(resolve_cells(args.suite_cell), source,
+                                        resolve_cells(args.supplemental_cell) if args.supplemental_cell else None)
         if args.require_requirement_coverage:
             require_matrix_requirement_coverage(suites["requirementCoverage"])
+            require(args.supplemental_cell, "Strict requirement coverage needs supplemental native evidence.")
         embedding = verify_embedding_matrix(resolve_cells(args.embedding_cell), args.producer_run.resolve(), source)
         if args.expected_package_version is not None:
             packages = embedding["packages"]
@@ -1322,11 +1382,14 @@ def verify_observed_run_command(argv: list[str]) -> int:
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--framework", choices=native_receipt.FRAMEWORKS, required=True)
     parser.add_argument("--rid", choices=native_receipt.RIDS, required=True)
-    parser.add_argument("--require-complete", action="store_true")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--require-complete", action="store_true", help="Require the complete generic suite inventory.")
+    selection.add_argument("--supplemental", action="store_true", help="Require the binding and sample inventory for this framework.")
     args = parser.parse_args(argv)
     try:
         source = source_inventory(ROOT)
-        verify_observed_run(args.run.resolve(), source, args.framework, args.rid, require_complete=args.require_complete)
+        verify_observed_run(args.run.resolve(), source, args.framework, args.rid,
+                            require_complete=args.require_complete or args.supplemental, supplemental=args.supplemental)
         require(source_inventory(ROOT) == source, "Source inputs changed while verifying the observed native run.")
         print(f"Verified retained development native suite evidence: {args.framework}/{args.rid}.")
         return 0
@@ -1388,7 +1451,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--framework", choices=native_receipt.FRAMEWORKS, required=True)
     parser.add_argument("--rid", choices=native_receipt.RIDS, required=True)
-    parser.add_argument("--project", choices=SUITES, action="append")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--project", choices=SUITES, action="append")
+    selection.add_argument("--supplemental", action="store_true",
+                           help="Execute the separate OPC UA and applicable sample suites with discovery and test IDs.")
     parser.add_argument("--artifacts-root", type=Path, required=True)
     parser.add_argument("--work-root", type=Path, required=True,
                         help="Existing local filesystem directory for test TEMP/TMP/TMPDIR; NTFS/ext4 is required by storage.")
@@ -1399,7 +1465,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         require(args.rid == native_host(), "Cross-compilation/emulation is not native execution evidence.")
-        projects = args.project if args.project is not None else list(SUITES)
+        if args.supplemental:
+            projects = list(supplemental_suites(args.framework))
+            args.check_discovery = True
+            args.report_observed_test_ids = True
+        else:
+            projects = args.project if args.project is not None else list(SUITES)
         require(len(projects) == len(set(projects)), "Each suite may be selected only once.")
         for directory in (args.artifacts_root, args.work_root):
             require(directory.is_absolute() and directory.is_dir(), "Artifact and work roots must be existing absolute directories.")
@@ -1426,7 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
             "schemaVersion": 1, "scope": "development-native-tunit-suites", "releaseQualified": False,
             "framework": args.framework, "rid": args.rid, "outcome": "running",
             "sourceCommit": before["commit"], "sourceSha256": before["sha256"],
-            "selectedProjects": projects, "excludedProjects": EXCLUDED, "suites": [],
+            "selectedProjects": projects, "excludedProjects": excluded_projects(projects), "suites": [],
         }
         write_json(run / "summary.json", summary)
         for name in projects:

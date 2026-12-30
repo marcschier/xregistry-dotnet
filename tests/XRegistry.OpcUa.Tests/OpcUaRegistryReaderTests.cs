@@ -61,7 +61,8 @@ public partial class OpcUaRegistryReaderTests
             .IsEqualTo("0102030405");
         await Assert.That(string.Join("|", session.WrittenChunks.Select(chunk => chunk.Length)))
             .IsEqualTo(string.Join("|", expected.Chunk(effective).Select(chunk => chunk.Length)));
-        await Assert.That(session.BufferLimitFiles).IsEquivalentTo(new[] { File, File });
+        await Assert.That(session.BufferLimitFiles)
+            .IsEquivalentTo(new[] { File, File }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Closed).IsEqualTo(2);
     }
 
@@ -211,7 +212,7 @@ public partial class OpcUaRegistryReaderTests
 
         var bytes = await reader.ReadFileAsync(File);
 
-        await Assert.That(bytes).IsEquivalentTo(expected);
+        await Assert.That(bytes).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(session.FileSizeReads).IsEqualTo(2);
         await Assert.That(session.FileSizes.Count).IsEqualTo(0);
         await Assert.That(session.Chunks.Count).IsEqualTo(0);
@@ -289,7 +290,7 @@ public partial class OpcUaRegistryReaderTests
         if (change is "unchanged" or "unknown" or "learned")
         {
             var bytes = await reader.ReadFileAsync(File);
-            await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 });
+            await Assert.That(bytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         }
         else
         {
@@ -403,7 +404,7 @@ public partial class OpcUaRegistryReaderTests
 
         var data = await reader.ReadFileAsync(File);
 
-        await Assert.That(data).IsEquivalentTo(new byte[] { 1, 2, 3 });
+        await Assert.That(data).IsEquivalentTo(new byte[] { 1, 2, 3 }, EqualityComparer<byte>.Default);
         await Assert.That(session.Closed).IsEqualTo(1);
         await Assert.That(session.OpenMode).IsEqualTo((byte)1);
     }
@@ -435,7 +436,7 @@ public partial class OpcUaRegistryReaderTests
         {
             var bytes = await reader.ReadFileAsync(File);
             await Assert.That(bytes).IsEquivalentTo(
-                Enumerable.Range(1, size).Select(value => (byte)value).ToArray());
+                Enumerable.Range(1, size).Select(value => (byte)value).ToArray(), EqualityComparer<byte>.Default);
         }
         else
         {
@@ -449,7 +450,7 @@ public partial class OpcUaRegistryReaderTests
             3 => new[] { 4, 1 },
             _ => new[] { 4, 1, 1 }
         };
-        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths);
+        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths, EqualityComparer<int>.Default);
         await Assert.That(session.Opened).IsEqualTo(1);
         await Assert.That(session.Closed).IsEqualTo(1);
         await Assert.That(session.CloseToken.CanBeCanceled).IsFalse();
@@ -497,14 +498,14 @@ public partial class OpcUaRegistryReaderTests
 
         var bytes = await reader.ReadFileAsync(File);
 
-        await Assert.That(bytes).IsEquivalentTo(contents);
+        await Assert.That(bytes).IsEquivalentTo(contents, EqualityComparer<byte>.Default);
         var expectedLengths = chunkSize switch
         {
             1 => new[] { 1, 1, 1, 1, 1, 1 },
             2 => new[] { 2, 2, 1, 1 },
             _ => new[] { 3, 2, 1 }
         };
-        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths);
+        await Assert.That(session.FileReadLengths).IsEquivalentTo(expectedLengths, EqualityComparer<int>.Default);
         await Assert.That(session.Closed).IsEqualTo(1);
         await Assert.That(session.Chunks.Count).IsEqualTo(0);
     }
@@ -801,7 +802,7 @@ public partial class OpcUaRegistryReaderTests
             async () => await reader.BrowseAllAsync(File));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
-        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 9 });
+        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 9 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -825,7 +826,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(error.Message).IsEqualTo("The Browse result exceeds the page budget.");
-        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { (byte)limit });
+        await Assert.That(session.Released.Single())
+            .IsEquivalentTo(new byte[] { (byte)limit }, EqualityComparer<byte>.Default);
         await Assert.That(session.Pages.Count).IsEqualTo(1);
     }
 
@@ -868,7 +870,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(ReferenceEquals(error.Data["OpcUa.ContinuationReleaseFailure"], failure)).IsTrue();
-        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 7 });
+        await Assert.That(session.Released.Single()).IsEquivalentTo(new byte[] { 7 }, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -1005,7 +1007,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(session.LastOpenedFile).IsEqualTo(file);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
-        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(new byte[] { 8, 9 });
+        await Assert.That(session.WrittenChunks.Single())
+            .IsEquivalentTo(new byte[] { 8, 9 }, EqualityComparer<byte>.Default);
         await Assert.That(session.Closed).IsEqualTo(2);
     }
 
@@ -1083,7 +1086,7 @@ public partial class OpcUaRegistryReaderTests
         {
             var version = await reader.ReadSpecVersionAsync(File, value => value == "1.0-rc4");
             await Assert.That(version).IsEqualTo("1.0-rc4");
-            await Assert.That(reads).IsEquivalentTo(new[] { property.Target });
+            await Assert.That(reads).IsEquivalentTo(new[] { property.Target }, EqualityComparer<NodeId>.Default);
         }
         else
         {
@@ -2639,7 +2642,8 @@ public partial class OpcUaRegistryReaderTests
         if (hasProperty)
         {
             await Assert.That(labels.GetProperty("region").GetString()).IsEqualTo("west");
-            await Assert.That(reads).IsEquivalentTo(new[] { new NodeId("label:region", 1) });
+            await Assert.That(reads)
+                .IsEquivalentTo(new[] { new NodeId("label:region", 1) }, EqualityComparer<NodeId>.Default);
         }
         else
         {
@@ -6512,7 +6516,7 @@ public partial class OpcUaRegistryReaderTests
             var pages = session.BrowsePages[File].ToArray();
             pages[1] = new([.. pages[1].References, VariableRef("RegistryUri")]);
             session.BrowsePages[File] = new(pages);
-            session.JsonValues["RegistryUri"] = Value(JsonSerializer.Serialize(actual), BuiltInType.String);
+            session.JsonValues["RegistryUri"] = StringValue(actual);
         }
         async Task<FederationReadResult> Read()
         {
@@ -6695,7 +6699,7 @@ public partial class OpcUaRegistryReaderTests
         var reversed = await ReadIds(true);
 
         await Assert.That(string.Join("|", first)).IsEqualTo("/teams/other|/teams/shared");
-        await Assert.That(reversed).IsEquivalentTo(first);
+        await Assert.That(reversed).IsEquivalentTo(first, StringComparer.Ordinal);
     }
 
     [Test]
@@ -6795,7 +6799,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(session.Released.Count).IsEqualTo(1);
-        await Assert.That(session.Released[0]).IsEquivalentTo(continuation);
+        await Assert.That(session.Released[0]).IsEquivalentTo(continuation, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -6813,7 +6817,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(session.Released.Count).IsEqualTo(1);
-        await Assert.That(session.Released[0]).IsEquivalentTo(continuation);
+        await Assert.That(session.Released[0]).IsEquivalentTo(continuation, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -9518,7 +9522,7 @@ public partial class OpcUaRegistryReaderTests
         using var stream = result.Document.OpenRead();
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual);
-        await Assert.That(actual).IsEquivalentTo(expected);
+        await Assert.That(actual).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(session.LastOpenedFile).IsEqualTo(DefaultVersionNode);
     }
 
@@ -9559,7 +9563,7 @@ public partial class OpcUaRegistryReaderTests
         using var stream = acquired.Document.OpenRead();
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual);
-        await Assert.That(actual).IsEquivalentTo(expected);
+        await Assert.That(actual).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(session.Opened).IsEqualTo(2);
     }
 
@@ -9650,7 +9654,7 @@ public partial class OpcUaRegistryReaderTests
         using var stream = result.Document.OpenRead();
         var actual = new byte[expected.Length];
         await stream.ReadExactlyAsync(actual);
-        await Assert.That(actual).IsEquivalentTo(expected);
+        await Assert.That(actual).IsEquivalentTo(expected, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|Capabilities|schema-a-default-v1");
         await Assert.That(session.JsonValueReads.Count(node => node.IdentifierAsString == "version:Epoch"))
             .IsEqualTo(4);
@@ -10670,14 +10674,14 @@ public partial class OpcUaRegistryReaderTests
 
         var defaultBytes = await reader.ReadResourceDocumentAsync(
             GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType);
-        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 });
+        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a");
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a");
         var explicitBytes = await reader.ReadResourceDocumentAsync(
             GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, "v2", ResourceVersionsType);
 
-        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 });
-        await Assert.That(explicitBytes).IsEquivalentTo(new byte[] { 8, 9 });
+        await Assert.That(defaultBytes).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
+        await Assert.That(explicitBytes).IsEquivalentTo(new byte[] { 8, 9 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
         await Assert.That(session.BrowsedNodes.Contains(DefaultVersionNode)).IsFalse();
@@ -10897,7 +10901,8 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.Opened).IsEqualTo(2);
         await Assert.That(session.LastOpenedFile).IsEqualTo(VersionTwoNode);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
-        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray()).IsEquivalentTo(contents);
+        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray())
+            .IsEquivalentTo(contents, EqualityComparer<byte>.Default);
         await Assert.That(session.WrittenChunks.Count).IsEqualTo((length + 63) / 64);
         await Assert.That(session.WrittenFiles.All(file => file == VersionTwoNode)).IsTrue();
         await Assert.That(session.Closed).IsEqualTo(2);
@@ -11212,11 +11217,13 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(phase == "first" ? 1 : phase == "final" ? 2 : 0);
         if (session.WrittenChunks.Count > 0)
         {
-            await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 1, 2 });
+            await Assert.That(session.WrittenChunks[0])
+                .IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
         }
         if (phase == "final")
         {
-            await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 3 });
+            await Assert.That(session.WrittenChunks[1])
+                .IsEquivalentTo(new byte[] { 3 }, EqualityComparer<byte>.Default);
         }
         await Assert.That(session.Closed)
             .IsEqualTo(closed + (operation == "created" && phase is not ("entry" or "closed") ? 2 : 1));
@@ -11267,7 +11274,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(session.LastOpenedFile).IsEqualTo(file);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
-        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray()).IsEquivalentTo(contents);
+        await Assert.That(session.WrittenChunks.SelectMany(chunk => chunk).ToArray())
+            .IsEquivalentTo(contents, EqualityComparer<byte>.Default);
         await Assert.That(session.Position).IsEqualTo(0UL);
         await Assert.That(session.FileClosedHandles[^2]).IsEqualTo((file, 42u));
         await Assert.That(session.FileClosedHandles[^1]).IsEqualTo((file, 7u));
@@ -11356,8 +11364,8 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
         await Assert.That(session.Position).IsEqualTo(0UL);
         await Assert.That(session.WrittenChunks.Count).IsEqualTo(2);
-        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 1, 2 });
-        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 3 });
+        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 1, 2 }, EqualityComparer<byte>.Default);
+        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 3 }, EqualityComparer<byte>.Default);
         await Assert.That(session.Closed).IsEqualTo(2);
     }
 
@@ -11472,7 +11480,8 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.Opened).IsEqualTo(2);
         await Assert.That(session.OpenMode).IsEqualTo((byte)6);
         await Assert.That(session.Position).IsEqualTo(0UL);
-        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(new byte[] { 4, 5 });
+        await Assert.That(session.WrittenChunks.Single())
+            .IsEquivalentTo(new byte[] { 4, 5 }, EqualityComparer<byte>.Default);
         await Assert.That(session.LastPositionFile).IsEqualTo(new NodeId("schema-a", 1));
         await Assert.That(session.LastPositionHandle).IsEqualTo(7u);
         await Assert.That(session.LastWrittenFile).IsEqualTo(new NodeId("schema-a", 1));
@@ -12079,6 +12088,8 @@ public partial class OpcUaRegistryReaderTests
     }
     private static OpcUaJsonValue Value(string json, BuiltInType builtInType, string? dataTypeName = null) =>
         new(Json(json), builtInType, dataTypeName);
+    private static OpcUaJsonValue StringValue(string? value) =>
+        Value(JsonValue.Create(value)?.ToJsonString() ?? "null", BuiltInType.String);
 
     private static async ValueTask<JsonElement> ReadMetaWithDeprecated(OpcUaJsonValue value)
     {
@@ -12179,7 +12190,7 @@ public partial class OpcUaRegistryReaderTests
         session.BrowsePages[LogicalResourceNode] = new([new([
             .. references, VariableRef("MetaXref", "logical")
         ])]);
-        session.JsonValues["logical:MetaXref"] = Value(JsonSerializer.Serialize(target), BuiltInType.String);
+        session.JsonValues["logical:MetaXref"] = StringValue(target);
     }
 
     private static void ConfigureSecondGroup(FakeSession session, bool targetExists)
@@ -12293,7 +12304,7 @@ public partial class OpcUaRegistryReaderTests
     {
         var existing = session.BrowsePages[node].Peek().References;
         session.BrowsePages[node] = new([new([.. existing, VariableRef("ResourceUrl", prefix)])]);
-        session.JsonValues[prefix + ":ResourceUrl"] = Value(JsonSerializer.Serialize(value), BuiltInType.String);
+        session.JsonValues[prefix + ":ResourceUrl"] = StringValue(value);
     }
 
     private static void AddResourceAncestorId(FakeSession session, NodeId node, string prefix, string browseName)
@@ -12376,13 +12387,11 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("CreatedAt", valuePrefix), VariableRef("ModifiedAt", valuePrefix),
             VariableRef("Name", valuePrefix)
         ])]);
-        session.JsonValues[valuePrefix + ":Xid"] = Value(
-            System.Text.Json.JsonSerializer.Serialize("/" + collection + "/" + groupId), BuiltInType.String);
+        session.JsonValues[valuePrefix + ":Xid"] = StringValue("/" + collection + "/" + groupId);
         session.JsonValues[valuePrefix + ":Epoch"] = Value("1", BuiltInType.UInt32);
         session.JsonValues[valuePrefix + ":CreatedAt"] = Value("\"2026-01-01T00:00:00Z\"", BuiltInType.DateTime);
         session.JsonValues[valuePrefix + ":ModifiedAt"] = Value("\"2026-01-01T00:00:00Z\"", BuiltInType.DateTime);
-        session.JsonValues[valuePrefix + ":Name"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(collection + " " + groupId), BuiltInType.String);
+        session.JsonValues[valuePrefix + ":Name"] = StringValue(collection + " " + groupId);
     }
 
     private static void RemoveReference(FakeSession session, NodeId node, string browseName)
@@ -12667,7 +12676,7 @@ public partial class OpcUaRegistryReaderTests
                 }
                 var prefix = $"collection:{owner.IdentifierAsString}:{name}";
                 var folder = new NodeId(prefix, 1);
-                JsonValues[prefix + ":CollectionName"] = Value(JsonSerializer.Serialize(name), BuiltInType.String);
+                JsonValues[prefix + ":CollectionName"] = StringValue(name);
                 BrowsePages[folder] = new([new([VariableRef("CollectionName", prefix), .. entries])]);
                 references.RemoveAll(entries.Contains);
                 references.Add(TypedObjectRef(prefix, folder, folderType));
@@ -12918,7 +12927,8 @@ public partial class OpcUaRegistryReaderTests
         await writer.ReplaceResourceDocumentAsync(
             GroupNode, "/teams/team-a", "schemas", "schema-a", ResourceType, new byte[] { 3, 4 });
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a");
-        await Assert.That(session.WrittenChunks.Single()).IsEquivalentTo(new byte[] { 3, 4 });
+        await Assert.That(session.WrittenChunks.Single())
+            .IsEquivalentTo(new byte[] { 3, 4 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.WrittenFiles)).IsEqualTo("logical-schema-a");
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a");
         QueueDocumentSelection(session, explicitVersion: true);
@@ -12928,8 +12938,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
         await Assert.That(NodeIdTrace(session.WrittenFiles)).IsEqualTo("logical-schema-a|schema-a-v2");
-        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 3, 4 });
-        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 7, 8 });
+        await Assert.That(session.WrittenChunks[0]).IsEquivalentTo(new byte[] { 3, 4 }, EqualityComparer<byte>.Default);
+        await Assert.That(session.WrittenChunks[1]).IsEquivalentTo(new byte[] { 7, 8 }, EqualityComparer<byte>.Default);
         await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|logical-schema-a|schema-a-v2");
     }
 
@@ -13186,7 +13196,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(result.Metadata.GetProperty("kind").GetString()).IsEqualTo("collection");
         await Assert.That(result.Metadata.GetProperty("complete").GetBoolean()).IsTrue();
         await Assert.That(entities.EnumerateObject().Select(property => property.Name))
-            .IsEquivalentTo(["metadata-a"]);
+            .IsEquivalentTo(["metadata-a"], StringComparer.Ordinal);
         await AssertMetadataOnlyProjection(entities.GetProperty("metadata-a"), includeOptionalMembers);
         await Assert.That(result.Document).IsNull();
         await Assert.That(result.ExternalDocument.ValueKind).IsEqualTo(JsonValueKind.Undefined);
@@ -14082,11 +14092,11 @@ public partial class OpcUaRegistryReaderTests
         FakeSession session, int openedBefore, int closedBefore)
     {
         await Assert.That(session.OpenedFiles.Skip(openedBefore).ToArray())
-            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) });
+            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Opened).IsEqualTo(openedBefore + 1);
         await Assert.That(session.OpenMode).IsEqualTo((byte)1);
         await Assert.That(session.ClosedFiles.Skip(closedBefore).ToArray())
-            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) });
+            .IsEquivalentTo(new NodeId[] { new("Metadata", 1) }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Closed).IsEqualTo(closedBefore + 1);
         await Assert.That(session.Chunks.Count).IsEqualTo(0);
     }
@@ -14120,16 +14130,18 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.Opened).IsEqualTo(openedBefore);
-        await Assert.That(session.OpenedFiles.ToArray()).IsEquivalentTo(openedFilesBefore);
+        await Assert.That(session.OpenedFiles.ToArray())
+            .IsEquivalentTo(openedFilesBefore, EqualityComparer<NodeId>.Default);
         var openedAfter = session.OpenedFiles.Skip(openedFilesBefore.Length).ToArray();
-        await Assert.That(openedAfter).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(openedAfter).IsEmpty();
         await Assert.That(openedAfter.Contains(metadataFile)).IsFalse();
         await Assert.That(openedAfter.Contains(domainDocumentFile)).IsFalse();
 
         await Assert.That(session.Chunks.Count).IsEqualTo(chunksBefore.Length);
         for (var index = 0; index < chunksBefore.Length; index++)
         {
-            await Assert.That(session.Chunks[index]).IsEquivalentTo(chunksBefore[index]);
+            await Assert.That(session.Chunks[index])
+                .IsEquivalentTo(chunksBefore[index], EqualityComparer<byte>.Default);
         }
     }
 
@@ -14234,7 +14246,8 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(resolved).IsEqualTo(DefaultVersionNode);
         await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(
-            new[] { GroupNode, LogicalResourceNode, VersionsNode, DefaultVersionNode });
+            new[] { GroupNode, LogicalResourceNode, VersionsNode, DefaultVersionNode },
+            EqualityComparer<NodeId>.Default);
         await Assert.That(session.JsonValues["version:VersionId"].Value.GetString()).IsEqualTo("v1");
     }
 
@@ -14256,7 +14269,8 @@ public partial class OpcUaRegistryReaderTests
                 "schema-a", ResourceType));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
-        await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(new[] { GroupNode });
+        await Assert.That(session.BrowsedNodes.Skip(browsedBefore))
+            .IsEquivalentTo(new[] { GroupNode }, EqualityComparer<NodeId>.Default);
     }
 
     [Test]
@@ -14292,7 +14306,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(resolved).IsEqualTo(metadataNode);
         await Assert.That(session.OpenedFiles.Skip(openedBefore))
-            .IsEquivalentTo(new[] { new NodeId("Metadata", 1) });
+            .IsEquivalentTo(new[] { new NodeId("Metadata", 1) }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.Closed).IsEqualTo(closedBefore + 1);
     }
 
@@ -14382,7 +14396,8 @@ public partial class OpcUaRegistryReaderTests
         var resolved = await reader.ResolveGroupNodeAsync(File, "teams", "team-a", groupType);
 
         await Assert.That(resolved).IsEqualTo(GroupNode);
-        await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(new[] { File, GroupNode });
+        await Assert.That(session.BrowsedNodes.Skip(browsedBefore))
+            .IsEquivalentTo(new[] { File, GroupNode }, EqualityComparer<NodeId>.Default);
         await Assert.That(session.JsonValues["group:GroupId"].Value.GetString()).IsEqualTo("team-a");
         await Assert.That(session.JsonValues["group:Xid"].Value.GetString()).IsEqualTo("/teams/team-a");
     }
@@ -14402,7 +14417,8 @@ public partial class OpcUaRegistryReaderTests
                 new NodeId("TargetGroupType", 1)));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
-        await Assert.That(session.BrowsedNodes.Skip(browsedBefore)).IsEquivalentTo(new[] { File });
+        await Assert.That(session.BrowsedNodes.Skip(browsedBefore))
+            .IsEquivalentTo(new[] { File }, EqualityComparer<NodeId>.Default);
     }
 
     [Test]
@@ -14521,7 +14537,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error!.ParamName).IsEqualTo("role");
         await Assert.That(calls).IsEqualTo(0);
         await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(0);
-        await Assert.That(fixture.Session.BrowsedNodes).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(fixture.Session.BrowsedNodes).IsEmpty();
     }
 
     [Test]
@@ -14555,7 +14571,7 @@ public partial class OpcUaRegistryReaderTests
 
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(1);
-        await Assert.That(fixture.Session.OpenedFiles).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(fixture.Session.OpenedFiles).IsEmpty();
     }
 
     [Test]
@@ -14629,8 +14645,8 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error.Code).IsEqualTo(mismatch == "application"
             ? FederationErrorCode.PolicyDenied
             : FederationErrorCode.NotFound);
-        await Assert.That(fixture.Session.OpenedFiles).IsEquivalentTo(Array.Empty<NodeId>());
-        await Assert.That(fixture.Session.BrowsedNodes).IsEquivalentTo(Array.Empty<NodeId>());
+        await Assert.That(fixture.Session.OpenedFiles).IsEmpty();
+        await Assert.That(fixture.Session.BrowsedNodes).IsEmpty();
         await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(1);
     }
 
@@ -14800,8 +14816,7 @@ public partial class OpcUaRegistryReaderTests
             System.Text.Encoding.UTF8.GetBytes("""{"flags":["filter"]}"""), Array.Empty<byte>()
         ]);
         session.JsonValues["RegistryId"] = Value("\"registry-target\"", BuiltInType.String);
-        session.JsonValues["SpecVersion"] = Value(
-            System.Text.Json.JsonSerializer.Serialize(registryPropertySpecVersion), BuiltInType.String);
+        session.JsonValues["SpecVersion"] = StringValue(registryPropertySpecVersion);
         session.JsonValues["Xid"] = Value("\"/\"", BuiltInType.String);
         session.JsonValues["Epoch"] = Value("1", BuiltInType.UInt32);
         session.JsonValues["CreatedAt"] = Value("\"2026-01-01T00:00:00Z\"", BuiltInType.DateTime);

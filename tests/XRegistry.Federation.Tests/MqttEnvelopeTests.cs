@@ -105,9 +105,12 @@ public sealed class MqttEnvelopeTests
         if (transaction is not null) { users.Add(new("xregtxid", transaction)); }
         var reply = s_request with
         {
-            Topic = "client/reply", ResponseTopic = null, MessageExpiryInterval = null,
+            Topic = "client/reply",
+            ResponseTopic = null,
+            MessageExpiryInterval = null,
             ContentType = status == "200" ? "application/json" : null,
-            PayloadFormatIndicator = status == "200" ? (byte)1 : null, UserProperties = users
+            PayloadFormatIndicator = status == "200" ? (byte)1 : null,
+            UserProperties = users
         };
         bool Accepted() => MqttEnvelope.TryValidateReply(reply, "client/reply", new byte[16], status == "200" ? 1 : 0, out _);
         await Assert.That(Accepted()).IsEqualTo(expected);
@@ -120,7 +123,8 @@ public sealed class MqttEnvelopeTests
     {
         var properties = s_request with
         {
-            Topic = "client/reply", ResponseTopic = null,
+            Topic = "client/reply",
+            ResponseTopic = null,
             UserProperties = [new("__protVer", "1.0"), new("__stat", "200"), new("xregtxid", "request-A")]
         };
         var packet = new MqttPublishPacket(properties, 1, false, """{"error":{"code":"not_found","txid":"request-a"}}"""u8.ToArray());

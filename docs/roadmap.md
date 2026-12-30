@@ -14,9 +14,10 @@ release safeguards remain in their subject guides.
   [conformance](conformance.md) and [releasing](releasing.md).
 - Keep package and sample status unqualified until those gates pass; do not
   promote status from build success, test totals, or source-oracle success.
-- Verify all 13 generic suites in the eight .NET 8/10 Windows/Linux x64/ARM64
-  cells using one clean committed checkout. Run `manage.py release --strict`
-  with each retained `--native-cell FRAMEWORK RID RUN` after the selected
+- Verify the 13 generic suites and the separate OPC UA and applicable sample
+  suites in the twelve .NET 8/10/11 Windows/Linux x64/Arm64 cells using one
+  clean committed checkout. Run `manage.py release --strict` with each
+  `--native-cell FRAMEWORK RID RUN` and `--supplemental-cell FRAMEWORK RID RUN` after the selected
   ledger review is complete. The verifier compares native and managed results
   and discovery, checks runtime and source evidence, and requires a mapped
   passing case for every applicable requirement in each relevant cell.

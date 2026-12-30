@@ -30,6 +30,41 @@ public class FileDocumentTreeReaderTests
     }
 
     [Test]
+    public async Task PreparedPublicationReopensAsAnIndependentFileRegistry()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "Fixtures", "Mapping");
+        PreparedDirectoryMapping prepared;
+        using (var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(source)))
+        {
+            prepared = await DirectoryMapping.PreparePublicationAsync(reader);
+        }
+
+        var destination = FileIntegrationFixture.CreateDirectory("xregistry-prepared-tree-");
+        try
+        {
+            foreach (var path in prepared.Paths)
+            {
+                var target = Path.Combine(destination.FullName, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                using var input = await prepared.OpenReadAsync(path);
+                await using var output = System.IO.File.OpenWrite(target);
+                await input!.CopyToAsync(output);
+            }
+            var endpoint = FileIntegrationFixture.Uri(destination.FullName);
+            await using var published = await FileRegistrySource.OpenAsync(
+                endpoint.AbsoluteUri, "document-tree", authorizedRoot: endpoint);
+            var result = await published.ReadAsync(new(FederationOperation.Document,
+                "/documents/main/assets/CON/versions/a:b@c."));
+            await Assert.That(result.Context.RootSha256).IsEqualTo(prepared.Validation.RootSha256);
+            using var stream = result.Document!.OpenRead();
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer);
+            await Assert.That(Convert.ToHexString(buffer.ToArray())).IsEqualTo("0001FF7F0A");
+        }
+        finally { destination.Delete(recursive: true); }
+    }
+
+    [Test]
     [Arguments("../outside")]
     [Arguments("a/../outside")]
     [Arguments("a/%2e%2e/outside")]

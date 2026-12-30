@@ -442,16 +442,16 @@ public static partial class WotJsonLdBaseResolver
 
     private static WotMinimumVersionKind? ReadMinimumVersionKind(string? iri, WotReferenceTargetKind targetKind,
         WotVersionProfile profile, string pointer) => iri switch
-    {
-        _ when IsMinimumVersionIri(iri) && (pointer.Length == 0 ||
-            profile == WotVersionProfile.Incremental && iri != "http://opcfoundation.org/UA/WoT-Binding/minVersion") =>
-            throw new RegistryException(new("invalid-floor", pointer, "The floor is not permitted at this location or for this target profile.")),
-        "https://www.w3.org/2019/wot/tm#minVersion" => WotMinimumVersionKind.ThingModel,
-        "https://www.w3.org/2019/wot/td#minVersion" => WotMinimumVersionKind.ThingDescription,
-        "http://opcfoundation.org/UA/WoT-Binding/minVersion" => targetKind == WotReferenceTargetKind.ThingModel
-            ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription,
-        _ => null
-    };
+        {
+            _ when IsMinimumVersionIri(iri) && (pointer.Length == 0 ||
+                profile == WotVersionProfile.Incremental && iri != "http://opcfoundation.org/UA/WoT-Binding/minVersion") =>
+                throw new RegistryException(new("invalid-floor", pointer, "The floor is not permitted at this location or for this target profile.")),
+            "https://www.w3.org/2019/wot/tm#minVersion" => WotMinimumVersionKind.ThingModel,
+            "https://www.w3.org/2019/wot/td#minVersion" => WotMinimumVersionKind.ThingDescription,
+            "http://opcfoundation.org/UA/WoT-Binding/minVersion" => targetKind == WotReferenceTargetKind.ThingModel
+                ? WotMinimumVersionKind.ThingModel : WotMinimumVersionKind.ThingDescription,
+            _ => null
+        };
 
     private static (string? Minimum, WotMinimumVersionKind? Kind) ReadMinimumVersion(
         List<(WotMinimumVersionKind Kind, JsonElement Value)> floors, string pointer)

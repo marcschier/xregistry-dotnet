@@ -19,6 +19,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
     private readonly Dictionary<string, TreeObject> _objects = new(StringComparer.Ordinal);
     private readonly Dictionary<TreeInlineReference, TreeObject> _inlineObjects = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, byte[]> _documents = new(StringComparer.Ordinal);
+    private Dictionary<string, byte[]>? _publicationFiles;
     private readonly TreeObject _root;
     private readonly RegistryModel _model;
     private readonly DocumentTreeModelValidation _modelValidation;
@@ -57,11 +58,14 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
     public RegistryModel Model => _model;
 
     /// <summary>Captures registry.json once and compiles only its captured, include-resolved model material.</summary>
-    public static async ValueTask<DirectoryMapping> OpenAsync(IDocumentTreeReader reader,
-        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    public static ValueTask<DirectoryMapping> OpenAsync(IDocumentTreeReader reader,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default) =>
+        OpenCoreAsync(reader, budget ?? new(), null, cancellationToken);
+
+    private static async ValueTask<DirectoryMapping> OpenCoreAsync(IDocumentTreeReader reader,
+        FederationReadBudget budget, Dictionary<string, byte[]>? publicationFiles, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        budget ??= new();
         var selected = reader.Context;
         var fileOrigin = selected.FileOriginFor("document-tree");
         budget.ChargeSource();
@@ -128,7 +132,11 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         root = DocumentTreeFormat.Parse(data, model, budget, cancellationToken);
         var validation = new DocumentTreeModelValidation(model, budget);
         validation.Validate(root, cancellationToken);
-        var mapping = new DirectoryMapping(reader, selected, budget, root, model, digest, validation, fileOrigin);
+        publicationFiles?.Add("registry.json", bytes);
+        var mapping = new DirectoryMapping(reader, selected, budget, root, model, digest, validation, fileOrigin)
+        {
+            _publicationFiles = publicationFiles
+        };
         await mapping.ValidateContentsAsync(root, cancellationToken).ConfigureAwait(false);
         return mapping;
     }
@@ -567,6 +575,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             var bytes = await ReadBytesAsync(_reader, _selectedContext, file.Href, _budget, false, cancellationToken,
                 file.Size).ConfigureAwait(false);
             Verify(file, bytes);
+            _publicationFiles?.Add(file.Href, bytes);
             data = FederationJson.Parse(bytes, _budget, cancellationToken);
             ChargeInlineObjects(data, _budget, cancellationToken);
         }
@@ -657,6 +666,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
         var bytes = await ReadBytesAsync(_reader, _selectedContext, reference.Href, _budget, false, cancellationToken,
             reference.Size).ConfigureAwait(false);
         Verify(reference, bytes);
+        _publicationFiles?.Add(reference.Href, bytes);
         _documents.Add(reference.Href, bytes);
         return bytes;
     }

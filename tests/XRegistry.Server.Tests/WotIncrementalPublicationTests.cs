@@ -340,6 +340,41 @@ public class WotIncrementalPublicationTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnpublishedCompositeProfileDoesNotPreventCustomModelInstallation(bool persistRoot)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = RegistryCapabilityTests.MutableEngine(store, BuiltInRegistryModels.CompileAllForServer());
+        if (persistRoot) { await Send(engine, RegistryAction.Patch, "/", """{"name":"retained"}"""); }
+        var initial = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(initial.GetProperty("wotversionprofile").GetString()).IsEqualTo("semver");
+        await Send(engine, RegistryAction.Replace, "/modelsource", """{"groups":{"dirs":{"singular":"dir"}}}""");
+
+        var reopened = RegistryCapabilityTests.MutableEngine(store, BuiltInRegistryModels.CompileAllForServer());
+        var root = (await Send(reopened, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(root.TryGetProperty("wotversionprofile", out _)).IsFalse();
+        await Assert.That(root.GetProperty("dirscount").GetInt32()).IsZero();
+        if (persistRoot) { await Assert.That(root.GetProperty("name").GetString()).IsEqualTo("retained"); }
+    }
+
+    [Test]
+    public async Task PublishedSemVerProfileSurvivesDeletionAndRestart()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer).Source.RootElement.GetRawText();
+        var engine = Create(model, store);
+        await Publish(engine, Resource, Document, "{}");
+        await Send(engine, RegistryAction.Delete, "/thingmodelgroups/g");
+        var reopened = Create(model, store);
+        await ExpectCode(async () => await Send(reopened, RegistryAction.Replace, "/modelsource",
+            WotRegistryProfiles.Compile(WotVersionProfile.Incremental).Source.RootElement.GetRawText()),
+            "model_compliance_error");
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/")).Metadata!.RootElement
+            .GetProperty("wotversionprofile").GetString()).IsEqualTo("semver");
+    }
+
+    [Test]
     public async Task PublishedProfileCannotSwitchEvenAfterAllVisibleHistoryIsDeleted()
     {
         var engine = CreateEngine();

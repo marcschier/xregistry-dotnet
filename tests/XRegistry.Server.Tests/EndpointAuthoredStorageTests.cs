@@ -160,6 +160,72 @@ public class EndpointAuthoredStorageTests
     }
 
     [Test]
+    [Arguments("SRT", """{"streamid":"camera"}""", "mpegts", "AAC")]
+    [Arguments("WebRTC", """{"signaling":"WHIP/RFC9725"}""", "srtp", "Opus")]
+    [Arguments("RTSP/1.0", "{}", "rtp", "AAC")]
+    [Arguments("RTP/2", """{"sessiondescription":"https://example.org/camera.sdp"}""", "rtp", "AAC")]
+    [Arguments("MPEGTS-UDP", "{}", "mpegts", "AAC")]
+    [Arguments("RTMP/1.0", """{"application":"live","streamname":"camera"}""", "flv", "AAC")]
+    [Arguments("RIST-Simple/2020", "{}", "rtp-mpegts", "AAC")]
+    [Arguments("RIST-Main/2024", "{}", "rtp-mpegts", "AAC")]
+    public async Task MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations(
+        string protocol, string options, string format, string audio)
+    {
+        const string path = "/endpoints/camera";
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = Domain(RegistryModelKind.Media, persistence);
+        var authored = JsonNode.Parse(options)!.AsObject();
+        authored["videocodec"] = "none";
+        await Send(engine, RegistryAction.Replace, path, Definition(protocol, authored.ToJsonString()));
+        await Send(engine, RegistryAction.Patch, path, """{"name":"changed"}""");
+        var retained = (await Send(engine, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(retained.RootElement.GetProperty("protocoloptions").GetProperty("videocodec").GetString())
+            .IsEqualTo("none");
+        var effective = EndpointDefinition.MaterializeMedia(retained);
+        await Assert.That(effective.GetProtocolOption("streamformat").GetString()).IsEqualTo(format);
+        await Assert.That(effective.GetProtocolOption("audiocodec").GetString()).IsEqualTo(audio);
+
+        const string deletion = """{"protocoloptions":null}""";
+        var required = protocol is "RTP/2" or "RTMP/1.0" or "WebRTC";
+        if (required)
+        {
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, deletion), "invalid_attribute");
+        }
+        else
+        {
+            await Send(engine, RegistryAction.Patch, path, deletion);
+        }
+        var restarted = Domain(RegistryModelKind.Media, persistence);
+        var stored = (await Send(restarted, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(stored.RootElement.TryGetProperty("protocoloptions", out _)).IsEqualTo(required);
+        if (required) { await Assert.That(MetadataEqual(stored.RootElement, retained.RootElement)).IsTrue(); }
+        var result = EndpointDefinition.MaterializeMedia(stored);
+        await Assert.That(result.GetProtocolOption("videocodec").GetString()).IsEqualTo(required ? "none" : "H264");
+        await Assert.That(result.GetProtocolOption("streamid").ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That((await restarted.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(required ? 2 : 3);
+    }
+
+    [Test]
+    [Arguments("streamformat", "mpegts")]
+    [Arguments("videocodec", "VendorVideo")]
+    [Arguments("audiocodec", "none")]
+    public async Task ChangingMediaUsageChecksRetainedProducerOptions(string name, string value)
+    {
+        var engine = Domain(RegistryModelKind.Media);
+        const string path = "/endpoints/camera";
+        await Send(engine, RegistryAction.Replace, path, Definition("SRT", new JsonObject { [name] = value }.ToJsonString()));
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, """{"usage":["consumer"]}"""), "invalid_attribute");
+        var unchanged = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(unchanged.GetProperty("usage")[0].GetString()).IsEqualTo("producer");
+        await Assert.That(unchanged.GetProperty("protocoloptions").GetProperty(name).GetString()).IsEqualTo(value);
+        await Send(engine, RegistryAction.Patch, path, """{"usage":["consumer"],"protocoloptions":null}""");
+        var stored = (await Send(engine, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(stored.RootElement.GetProperty("usage")[0].GetString()).IsEqualTo("consumer");
+        await Assert.That(EndpointDefinition.MaterializeMedia(stored).GetProtocolOption(name).ValueKind)
+            .IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
     public async Task MetadataRoundTripPreservesValuesWithoutRequiringJsonEscapeSpelling()
     {
         var engine = Create("""

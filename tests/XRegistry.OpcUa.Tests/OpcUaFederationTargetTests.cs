@@ -299,7 +299,7 @@ public class OpcUaFederationTargetTests
                 return false;
             }), FederationErrorCode.UnsupportedOperation);
 
-        await Assert.That(profileChecks).IsEquivalentTo(["urn:example:unsupported"]);
+        await Assert.That(profileChecks).IsEquivalentTo(["urn:example:unsupported"], StringComparer.Ordinal);
     }
 
     [Test]
@@ -367,7 +367,7 @@ public class OpcUaFederationTargetTests
                 return profile == "urn:example:supported";
             }), FederationErrorCode.UnsupportedOperation);
 
-        await Assert.That(checkedProfiles).IsEquivalentTo(["urn:example:unsupported"]);
+        await Assert.That(checkedProfiles).IsEquivalentTo(["urn:example:unsupported"], StringComparer.Ordinal);
     }
 
     [Test]

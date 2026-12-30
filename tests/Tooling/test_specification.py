@@ -1693,28 +1693,34 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(tool.SpecificationError, "not qualified"):
                 tool.release_check(self.root, ledger)
             matrix.assert_not_called()
-            tool.release_check(self.root, ledger, native_cells=cells)
-            matrix.assert_called_once_with(self.root, cells, tool.sha256(tool.encoded(ledger)))
+            extras = [(framework, rid, path / "extra") for framework, rid, path in cells]
+            tool.release_check(self.root, ledger, native_cells=cells, supplemental_cells=extras)
+            matrix.assert_called_once_with(self.root, cells, tool.sha256(tool.encoded(ledger)), extras)
             receipts.assert_not_called()
             self.assertEqual(selected["implementation"]["status"], "implemented")
 
     def test_detached_matrix_requires_exact_cells_and_rechecks_raw_artifacts(self) -> None:
         cells = [(framework, rid, self.root / f"{framework}-{rid}") for framework in tool.FRAMEWORKS for rid in tool.RIDS]
+        extras = [(framework, rid, path / "extra") for framework, rid, path in cells]
         with mock.patch.object(tool.subprocess, "run") as verify:
             for invalid in (cells[:-1], [*cells[:-1], cells[0]]):
                 with self.assertRaisesRegex(tool.SpecificationError, "exactly one native run"):
                     tool.check_native_release_matrix(self.root, invalid, "a" * 64)
+            for invalid in (None, extras[:-1], [*extras[:-1], extras[0]]):
+                with self.assertRaisesRegex(tool.SpecificationError, "exactly one supplemental run"):
+                    tool.check_native_release_matrix(self.root, cells, "a" * 64, invalid)
             verify.assert_not_called()
 
             verify.return_value = subprocess.CompletedProcess([], 1, "", "The retained native source inventories differ.\n")
             with self.assertRaisesRegex(tool.SpecificationError, "matrix did not verify: The retained native source inventories differ"):
-                tool.check_native_release_matrix(self.root, cells, "a" * 64)
+                tool.check_native_release_matrix(self.root, cells, "a" * 64, extras)
             command = verify.call_args.args[0]
             self.assertEqual(command[:4], [sys.executable, str(self.root / "eng" / "run_native_suites.py"),
                                            "verify-observed-matrix", "--require-requirement-coverage"])
             self.assertEqual(command[4:6], ["--expected-ledger-sha256", "a" * 64])
-            self.assertEqual(command[6:], [value for framework, rid, path in cells
-                                          for value in ("--cell", framework, rid, str(path.resolve()))])
+            self.assertEqual(command[6:], [value for flag, runs in (("--cell", cells), ("--supplemental-cell", extras))
+                                          for framework, rid, path in runs
+                                          for value in (flag, framework, rid, str(path.resolve()))])
             self.assertEqual(verify.call_args.kwargs["cwd"], self.root)
 
     def test_release_keeps_baseline_for_review_only_and_selected_design_sources(self) -> None:

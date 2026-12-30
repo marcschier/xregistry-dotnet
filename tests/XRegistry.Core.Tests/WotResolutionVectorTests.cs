@@ -15,6 +15,7 @@ public class WotResolutionVectorTests
     private static string ResolutionDirectory => Path.Combine(AppContext.BaseDirectory, "Wot", "Resolution");
     private static string RegressionDirectory => Path.Combine(ResolutionDirectory, "regressions");
     private static string SharedDirectory => Path.Combine(ResolutionDirectory, "shared");
+    private static string SelectedVectors => Path.Combine(ResolutionDirectory, "selected", "vectors.json");
 
     public static IEnumerable<string> ResolutionVectorNames() =>
         Directory.EnumerateFiles(RegressionDirectory, "*.json").Select(static path => Path.GetFileName(path))
@@ -23,7 +24,7 @@ public class WotResolutionVectorTests
 
     public static IEnumerable<string> SharedVectorNames()
     {
-        using var document = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(SharedDirectory, "vectors.json")));
+        using var document = JsonDocument.Parse(File.ReadAllBytes(SelectedVectors));
         return document.RootElement.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal).ToArray();
     }
 
@@ -61,15 +62,15 @@ public class WotResolutionVectorTests
     public async Task ImplementationRegressionMatchesLiteralExpectation([MethodDataSource(nameof(ResolutionVectorNames))] string name)
     {
         using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(RegressionDirectory, name)));
-        await CheckLiteralExpectation(document.RootElement);
+        await CheckLiteralExpectation(document.RootElement, historical: true);
     }
 
     [Test]
     [CombinedDataSources]
     public async Task SharedResolutionVectorMatchesLiteralExpectation([MethodDataSource(nameof(SharedVectorNames))] string name)
     {
-        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(Path.Combine(SharedDirectory, "vectors.json")));
-        await CheckLiteralExpectation(document.RootElement.GetProperty(name));
+        using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(SelectedVectors));
+        await CheckLiteralExpectation(document.RootElement.GetProperty(name), historical: false);
     }
 
     [Test]
@@ -87,7 +88,7 @@ public class WotResolutionVectorTests
         }
     }
 
-    private static async Task CheckLiteralExpectation(JsonElement root)
+    private static async Task CheckLiteralExpectation(JsonElement root, bool historical)
     {
         var resources = root.GetProperty("registry").EnumerateArray().Select(ParseResource).ToArray();
         var expect = root.GetProperty("expect");
@@ -129,7 +130,7 @@ public class WotResolutionVectorTests
             error = exception.Code;
         }
 
-        if (root.TryGetProperty("document", out var referring) && referring.TryGetProperty("typeLinks", out var links) &&
+        if (historical && root.TryGetProperty("document", out var referring) && referring.TryGetProperty("typeLinks", out var links) &&
             links.GetArrayLength() > 1 && !root.TryGetProperty("pin", out _))
         {
             // The retained vectors predate the single type-link limit.

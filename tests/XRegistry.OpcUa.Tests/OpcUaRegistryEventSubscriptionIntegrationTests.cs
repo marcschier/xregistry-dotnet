@@ -4,7 +4,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -104,7 +104,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 "/departments/team-a/artifacts/versioned-a/versions/v1", deadline.Token);
             var actual = new byte[ExpectedVersionDocument.Length];
             await stream.ReadExactlyAsync(actual, deadline.Token);
-            await Assert.That(actual).IsEquivalentTo(ExpectedVersionDocument);
+            await Assert.That(actual).IsEquivalentTo(ExpectedVersionDocument, EqualityComparer<byte>.Default);
             await Assert.That(stream.ReadByte()).IsEqualTo(-1);
         }
 
@@ -439,8 +439,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
         await Assert.That(resource.GetProperty("size").GetString()).IsEqualTo("domain-size");
         await Assert.That(version.GetProperty("size").GetString()).IsEqualTo("domain-size");
-        await Assert.That(resourceBytes).IsEquivalentTo(InitialWritableDocument);
-        await Assert.That(versionBytes).IsEquivalentTo(InitialWritableDocument);
+        await Assert.That(resourceBytes).IsEquivalentTo(InitialWritableDocument, EqualityComparer<byte>.Default);
+        await Assert.That(versionBytes).IsEquivalentTo(InitialWritableDocument, EqualityComparer<byte>.Default);
     }
 
     [Test]
@@ -1257,7 +1257,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             {
                 transitions.Add(new(item["id"]!.GetValue<string>(), RegistryDeprecationTransition.SetOrChanged));
             }
-            array.Add(item);
+            array.Add((JsonNode)item);
         }
         return new(EventCorrelationId, RegistryJson.Parse(array.ToJsonString()), transitions);
     }
@@ -1316,7 +1316,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             var names = new JsonArray();
             foreach (var name in changed)
             {
-                names.Add(name);
+                names.Add((JsonNode?)name);
             }
             result["changed"] = names;
         }
@@ -1418,23 +1418,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             throw new InvalidOperationException("The integration client certificate is invalid.");
         }
-        var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
-            JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                federationprofiles = new[]
-                {
-                    new
-                    {
-                        binding = "opcua",
-                        endpoint = server.Endpoint,
-                        parameters = new
-                        {
-                            registryroot =
-                                $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
-                        },
-                    },
-                },
-            })).Select(new(["opcua"])));
+        var target = CreateTarget(server.Endpoint);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         await using var connection = await OpcUaSessionConnection.OpenAsync(
@@ -2534,23 +2518,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             {
                 throw new InvalidOperationException("The integration client certificate is invalid.");
             }
-            var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
-                JsonSerializer.SerializeToUtf8Bytes(new
-                {
-                    federationprofiles = new[]
-                    {
-                        new
-                        {
-                            binding = "opcua",
-                            endpoint = server.Endpoint,
-                            parameters = new
-                            {
-                                registryroot =
-                                    $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
-                            },
-                        },
-                    },
-                }), cancellationToken: cancellationToken).Select(new(["opcua"])));
+            var target = CreateTarget(server.Endpoint, cancellationToken);
             var connection = await OpcUaSessionConnection.OpenAsync(
                 target, configuration, telemetry, deploymentIdentity ?? new UserIdentity(), server.RegistryType,
                 endpoint => deploymentIdentity is not null || requireEncryption
@@ -2599,23 +2567,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             throw new InvalidOperationException("The integration client certificate is invalid.");
         }
-        var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
-            JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                federationprofiles = new[]
-                {
-                    new
-                    {
-                        binding = "opcua",
-                        endpoint = server.Endpoint,
-                        parameters = new
-                        {
-                            registryroot =
-                                $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
-                        },
-                    },
-                },
-            })).Select(new(["opcua"])));
+        var target = CreateTarget(server.Endpoint);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var connection = await OpcUaSessionConnection.OpenAsync(
             target, clientConfiguration, telemetry, new UserIdentity(), server.RegistryType,
@@ -2803,7 +2755,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
             receivedIdentities.Add(requested);
             var targetConnection = await OpcUaSessionConnection.OpenAsync(
-                CreateTarget(activeTargetServer.Endpoint),
+                CreateTarget(activeTargetServer.Endpoint, token),
                 clientConfiguration,
                 telemetry,
                 new UserIdentity(),
@@ -2858,7 +2810,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             var actual = new byte[ExpectedVersionDocument.Length];
             await stream.ReadExactlyAsync(actual, cancellation.Token);
-            await Assert.That(actual).IsEquivalentTo(ExpectedVersionDocument);
+            await Assert.That(actual).IsEquivalentTo(ExpectedVersionDocument, EqualityComparer<byte>.Default);
         }
         if (originForm != "target-only")
         {
@@ -2883,13 +2835,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             using var stream = document.Document!.OpenRead();
             var bytes = new byte[ExpectedVersionDocument.Length];
             await stream.ReadExactlyAsync(bytes, cancellation.Token);
-            await Assert.That(bytes).IsEquivalentTo(ExpectedVersionDocument);
+            await Assert.That(bytes).IsEquivalentTo(ExpectedVersionDocument, EqualityComparer<byte>.Default);
             await Assert.That(reconnected.Xid).IsEqualTo(resolvedVersion.Xid);
             await Assert.That(relocatedServer.Endpoint == targetServer.Endpoint).IsFalse();
             await Assert.That(reconnected.ReadSource.Context.Source).IsEqualTo(relocatedServer.Endpoint);
             await Assert.That(reconnected.Node.NamespaceIndex == resolvedVersion.Node.NamespaceIndex).IsFalse();
             await Assert.That(reconnected.Node).IsEqualTo(relocatedServer.VersionNode);
-            await Assert.That(reconnected.SourcePin!.Serialize()).IsEquivalentTo(storedPin);
+            await Assert.That(reconnected.SourcePin!.Serialize()).IsEquivalentTo(storedPin, EqualityComparer<byte>.Default);
         }
         else
         {
@@ -2927,23 +2879,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             throw new InvalidOperationException("The integration client certificate is invalid.");
         }
-        var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
-            JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                federationprofiles = new[]
-                {
-                    new
-                    {
-                        binding = "opcua",
-                        endpoint = server.Endpoint,
-                        parameters = new
-                        {
-                            registryroot =
-                                $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
-                        },
-                    },
-                },
-            })).Select(new(["opcua"])));
+        var target = CreateTarget(server.Endpoint);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await using var connection = await OpcUaSessionConnection.OpenAsync(
             target,
@@ -2976,7 +2912,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 cancellation.Token);
             var contents = await connection.Adapter.ReadAsync(
                 server.DocumentFile, appendedReadHandle, 3, cancellation.Token);
-            await Assert.That(contents).IsEquivalentTo(InitialWritableDocument.Take(3));
+            await Assert.That(contents).IsEquivalentTo(InitialWritableDocument.Take(3), EqualityComparer<byte>.Default);
         }
         finally
         {
@@ -3136,24 +3072,22 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(Convert.ToHexString(readback)).IsEqualTo(Convert.ToHexString(document));
     }
 
-    private static OpcUaFederationTarget CreateTarget(string endpoint) =>
-        OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
-            JsonSerializer.SerializeToUtf8Bytes(new
+    private static OpcUaFederationTarget CreateTarget(string endpoint, CancellationToken cancellationToken = default)
+    {
+        var profile = new JsonObject
+        {
+            ["binding"] = "opcua",
+            ["endpoint"] = endpoint,
+            ["parameters"] = new JsonObject
             {
-                federationprofiles = new[]
-                {
-                    new
-                    {
-                        binding = "opcua",
-                        endpoint,
-                        parameters = new
-                        {
-                            registryroot =
-                                $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
-                        },
-                    },
-                },
-            })).Select(new(["opcua"])));
+                ["registryroot"] = $"nsu={Uri.EscapeDataString(InProcessRegistryServer.NamespaceUri)};s=Registry",
+            },
+        };
+        var catalog = new JsonObject { ["federationprofiles"] = new JsonArray(profile) };
+        return OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(
+            Encoding.UTF8.GetBytes(catalog.ToJsonString()), cancellationToken: cancellationToken)
+            .Select(new(["opcua"]), cancellationToken));
+    }
 
     private static OpcUaRegistryTypeMap CreateMetadataTypeMap(InProcessRegistryServer server)
     {
@@ -3617,12 +3551,15 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
         public void ReuseNextSubscriptionId(uint id)
         {
-            var manager = CurrentInstance.SubscriptionManager;
-            var counter = manager.GetType().GetField("m_lastSubscriptionId",
-                BindingFlags.Instance | BindingFlags.NonPublic) ??
+            if (CurrentInstance.SubscriptionManager is not SubscriptionManager manager)
+            {
                 throw new InvalidOperationException("The SDK Subscription ID counter is unavailable.");
-            counter.SetValue(manager, checked(id - 1));
+            }
+            LastSubscriptionId(manager) = checked(id - 1);
         }
+
+        [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "m_lastSubscriptionId")]
+        private static extern ref uint LastSubscriptionId(SubscriptionManager manager);
 
         public void RequestFastKeepAliveForNextSubscription() =>
             Volatile.Write(ref fastKeepAliveForNextSubscription, 1);

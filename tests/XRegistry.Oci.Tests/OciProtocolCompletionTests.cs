@@ -90,6 +90,50 @@ public class OciProtocolCompletionTests
     }
 
     [Test]
+    [Arguments("payload", true, null)]
+    [Arguments("payloa", true, FederationErrorCode.IntegrityError)]
+    [Arguments("payload!", true, FederationErrorCode.IntegrityError)]
+    [Arguments("Payload", true, FederationErrorCode.IntegrityError)]
+    [Arguments("", false, null)]
+    [Arguments("no declared length", false, null)]
+    public async Task AuthorizedExternalContentChecksExactSizeDigestAndBase(
+        string content, bool pinned, FederationErrorCode? error)
+    {
+        const string version = OciDocumentTests.Sample + "/versions/v2";
+        var tree = MemoryLayout.Load();
+        if (pinned)
+        {
+            GraphFixture.Rewrite(tree, (node, media) =>
+            {
+                if (media == GraphFixture.Config && node["entity"]?["xid"]?.GetValue<string>() == version)
+                {
+                    var descriptor = node["document"]!;
+                    descriptor["size"] = 7;
+                    descriptor["digest"] = GraphFixture.Hash("payload"u8.ToArray());
+                    descriptor["base"] = "https://origin.example/path/";
+                }
+                return GraphFixture.Encode(node);
+            }, "linked");
+        }
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "linked");
+        var selected = await snapshot.ReadExternalDocumentDescriptorAsync(version);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(content);
+        using var input = new MemoryStream(bytes, writable: false);
+        if (error is { } expected)
+        {
+            await Check.Error(() => selected.ReadExternalContentAsync(input).AsTask(), expected);
+        }
+        else
+        {
+            var result = await selected.ReadExternalContentAsync(input);
+            await Assert.That((await Check.Bytes(result)).SequenceEqual(bytes)).IsTrue();
+            await Assert.That(result.Base).IsEqualTo(pinned ? "https://origin.example/path/" : null);
+            await Assert.That(result.ContentType).IsEqualTo("application/schema+json");
+        }
+        await Assert.That(input.CanRead).IsTrue();
+    }
+
+    [Test]
     [Arguments("complete")]
     [Arguments("missing-size")]
     [Arguments("missing-digest")]
@@ -119,8 +163,17 @@ public class OciProtocolCompletionTests
             await Check.Error(() => snapshot.ReadExternalDocumentDescriptorAsync(version).AsTask(), FederationErrorCode.InvalidPackage);
             return;
         }
-        var native = await snapshot.ReadExternalDocumentDescriptorAsync(version);
-        var read = await ((IFederationReadSource)snapshot).ReadAsync(new(FederationOperation.Document, version));
+        var captured = GraphFixture.Capture(tree, "linked");
+        var package = await OciSnapshotWriter.CreateAsync(new(captured.Records, captured.Documents));
+        await using var published = await OciSnapshot.OpenAsync(package.CreateReader(), package.RootDigest);
+        var native = await published.ReadExternalDocumentDescriptorAsync(version);
+        using var input = new MemoryStream("payload"u8.ToArray());
+        await Check.Error(() => native.ReadExternalContentAsync(input,
+            new FederationReadBudget(new(maxResultBytes: 6))).AsTask(), FederationErrorCode.LimitExceeded);
+        await Assert.That(input.Position).IsZero();
+        var acquired = await native.ReadExternalContentAsync(input, new FederationReadBudget(new(maxResultBytes: 7)));
+        await Assert.That(acquired.Length).IsEqualTo(7L);
+        var read = await ((IFederationReadSource)published).ReadAsync(new(FederationOperation.Document, version));
         foreach (var value in new[] { native.ExternalDocument, read.ExternalDocument })
         {
             await Assert.That(value.GetProperty("base").GetString()).IsEqualTo(documentBase);

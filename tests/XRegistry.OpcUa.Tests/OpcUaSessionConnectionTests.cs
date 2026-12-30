@@ -76,7 +76,7 @@ public class OpcUaSessionConnectionTests
                 _ => throw new InvalidOperationException("Core version policy must not run.")));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
-        await Assert.That(checkedProfiles).IsEquivalentTo(["urn:example:unsupported"]);
+        await Assert.That(checkedProfiles).IsEquivalentTo(["urn:example:unsupported"], StringComparer.Ordinal);
     }
 
     [Test]

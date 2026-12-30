@@ -51,7 +51,8 @@ server/database and cannot be retargeted merely through `XR_SERVER`.
 
 The reverse `xr` client has executed native .NET import/get/default/empty/
 metadata/restart operations (17 checks). Its unmodified conformance checker
-executes but rejects the specification-permitted capabilities `mutable` field:
+rejects the Core `events` capability or the top-level `mutable` array,
+depending on the order in which it visits the keys:
 31 pass, 13 fail at peer `10d3ce1f2280`, including the new `TestFilter`
 dependency failure. All exact passing/failing identities are checked and the
 reverse report retains `qualified: false`. This is a peer compatibility blocker, not filtered

@@ -16,7 +16,7 @@ Historical pinned files: **318**. Historical normative documents: **17**. Combin
 Historical sources and their reviews are retained separately from the
 successor composition; new source-qualified requirements do not inherit
 historical implementation claims.
-Successor files: **352**. Successor normative documents: **24**. Selected informative designs: **1**. Individually selected normative blocks: **36**.
+Successor files: **493**. Successor normative documents: **24**. Selected informative designs: **1**. Individually selected normative blocks: **36**.
 
 A selected informative design is an implementation target, not an adopted
 standard. Its obligations still require explicit semantic review.
@@ -38,17 +38,17 @@ it does not transfer historical qualification to a successor.
 | api | 53 | 3 | 0 |
 | catalog | 141 | 141 | 0 |
 | cloudevents | 8 | 5 | 0 |
-| core | 1247 | 704 | 0 |
+| core | 1247 | 717 | 0 |
 | descriptor | 37 | 3 | 0 |
 | endpoint | 187 | 101 | 0 |
 | events | 139 | 96 | 0 |
 | federation | 203 | 59 | 0 |
 | file | 49 | 21 | 0 |
 | git | 44 | 19 | 0 |
-| http | 536 | 288 | 0 |
+| http | 536 | 295 | 0 |
 | http-federation | 101 | 38 | 0 |
 | mapping | 96 | 40 | 0 |
-| media-endpoints | 45 | 13 | 0 |
+| media-endpoints | 45 | 15 | 0 |
 | message | 193 | 122 | 0 |
 | model | 500 | 259 | 0 |
 | mqtt | 113 | 13 | 0 |
@@ -59,7 +59,7 @@ it does not transfer historical qualification to a successor.
 | publication | 90 | 3 | 0 |
 | registry | 154 | 4 | 0 |
 | schema | 48 | 29 | 0 |
-| wot | 163 | 4 | 0 |
+| wot | 163 | 5 | 0 |
 
 ## Artifacts and procedural coverage
 

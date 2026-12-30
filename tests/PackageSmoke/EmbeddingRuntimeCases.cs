@@ -23,8 +23,8 @@ namespace EmbeddingConsumer;
 internal static class EmbeddingRuntimeCases
 {
     private const string BinaryHex = "00FF0D0A0180007B2278223A317DFE";
-    private const string Offline = "sha256:c937f902c54ca9c63e510bab3b4ec07ec3775ad338ac030ac93d916a736efba6";
-    private const string Linked = "sha256:dff871378d2678ee851fb7d97bae5a6b69b05c3d668f224a2f97127e8e8dee88";
+    private const string Offline = "sha256:e614a981e2c52d9e4cb40b7765ee5c59333b3efa34094911dd08ec0bf76aa118";
+    private const string Linked = "sha256:dde0a57e2af30a9cb7d068e0053b7f7ac4f713b1cc98772a5dbcc5e704a13eb4";
 
     internal static async Task RunAsync(EmbeddingReport report, string fixtures, string work, RegistryModel model)
     {
@@ -317,8 +317,8 @@ internal static class EmbeddingRuntimeCases
         var resolved = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, collection, query).ConfigureAwait(false);
         const string describedBy = endpoint + "/descriptorgroups/devices/descriptors/pump/versions/1";
         var documentUrl = endpoint + version.ToXid();
-        var descriptor = new FederationDocument(Encoding.UTF8.GetBytes($$$"""
-            {"thingdescription":{"pump":{"url":"{{{documentUrl}}}","affordanceselector":"/events/pressure"}}}
+        var descriptor = new FederationDocument(Encoding.UTF8.GetBytes($$$$"""
+            {"thingdescription":{"pump":{"url":"{{{{documentUrl}}}}","affordanceselector":"/events/pressure"}}}
             """), "application/json");
         var envelope = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
             resolved, "urn:example:events", "pressure", "event-1", assignment.Type, describedBy, RegistryJson.Parse("42")).ConfigureAwait(false);

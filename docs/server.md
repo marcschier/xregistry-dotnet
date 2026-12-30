@@ -539,12 +539,13 @@ An ordinary success can omit the header if it would exceed the response
 header budget. An ordinary error includes the same ID in its JSON body when
 the body budget permits.
 
-Both discovery mechanisms are specified by the pinned Core specification:
+Core defines two discovery documents and a webpage advertisement:
 
 | Mechanism | Placement with a Registry mounted at `/catalog` |
 | --- | --- |
 | Registry-based | `/catalog/.xregistry` |
 | Optional host-based | `/.well-known/xregistry`, at the origin root |
+| Webpage-based | A `link` element in the page's `head` |
 
 `MapXRegistry` maps Registry-based discovery only. To advertise Registries
 at the origin root, call `app.MapXRegistryHostDiscovery(publicRegistryUrls)`
@@ -556,11 +557,14 @@ Both discovery responses use an array of absolute URL strings:
 {"registries":["https://registry.example/catalog"]}
 ```
 
-The braces shown for the list in the pinned HTTP discovery example contradict
-the Core definition. They are not an alternative wire format: neither JSON
-serialization nor parsing is relaxed to accept them. The specification example
-correction and its successor/regression artifacts are verified through the
-[specification workflow](spec-feedback.md).
+In a Razor page, put the following link in `<head>`. It advertises the
+configured Registry without contacting it. Razor encodes the title and URL;
+do not wrap the link in `Html.Raw`.
+
+```cshtml
+@(new XRegistry.AspNetCore.RegistryDiscoveryLink(
+    new Uri("https://registry.example/catalog"), "Our xRegistry server"))
+```
 
 Nested updates, implicit parents, retention/cascade deletion and all affected
 epochs are published in one expected-generation batch. Sibling ID uniqueness is
@@ -1719,6 +1723,10 @@ Nested object/map/array and Document-header mutations retain the same
 distinction and atomic rollback. Model replacement preserves existing
 Group/Resource singular names and classifies incompatible existing Version
 metadata as `model_compliance_error`.
+Before the first WoT publication, replacing the composite model removes its
+fixed `wotversionprofile` value if the new model does not declare it. Once a
+WoT Version has been published, the profile cannot change, even after deleting
+all visible Versions and reopening the store.
 
 HTTP errors whose specification subject is `request_path` retain the incoming
 escaped path, including `PathBase` and the configured mount, but exclude the

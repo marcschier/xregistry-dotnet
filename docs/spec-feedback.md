@@ -25,6 +25,10 @@ conflicting `shortself` rules. Document View omits the field even when the
 capability is enabled. W89 covers creation responses: the HTTP headers use
 the retrievable URL with the requested view suffix, not a response-local
 JSON Pointer or a field removed from Bare View.
+W90 asks whether the top-level `mutable` array has any meaning independent
+of `available`. The HTTP example lists `model` in that array while declaring
+`available.model.mutable: false`. The server uses the nested Boolean for
+editability and keeps the effective Model read-only.
 
 ## Historical baseline
 
@@ -56,13 +60,13 @@ manifest chain, and retained license. It rejects missing, unlisted, linked,
 aliased, colliding, reordered, or changed evidence. `check` additionally rejects
 stale generated requirements and `docs/conformance.md`.
 
-`eng\test-specification.ps1` installs the independent Python oracle dependencies
-from `eng/requirements-oracles.lock` with `--require-hashes`, then runs the
-original and corrected corpora as separate pytest invocations. The runner
-disables ambient plugins/options, uses the fixed in-scope module inventory and
-`-k "not opcua"` selector, requires nonempty explicit case identities, and
-reconciles collection and XML accounting. Original and corrected pass counts
-are never added together or converted into .NET conformance credit.
+Install the independent Python oracle dependencies from
+`eng/requirements-oracles.lock` with `--require-hashes` first.
+`eng\test-specification.ps1` runs the original, corrected and working-draft
+corpora separately. The historical runs use `-k "not opcua"`; the selected
+draft modules run without deselections. The runner disables ambient plugins
+and options, requires nonempty case identities, and reconciles collection
+and XML accounting. These counts do not establish .NET conformance.
 
 ## Correction capture
 

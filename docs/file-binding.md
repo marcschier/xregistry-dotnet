@@ -100,6 +100,13 @@ snapshots can retain those external descriptors; offline-complete snapshots
 reject them even during an ordinary metadata read that visits the descriptor.
 Budget, context, cancellation and integrity failures return no partial
 validation receipt. Ordinary selective reads do not prove unvisited closure.
+For publication, `DirectoryMapping.PreparePublicationAsync` checks the full
+tree before returning any files. It rejects paths that collide under Unicode
+default case folding and retains each referenced file once, without changing
+its spelling or bytes. Inline records do not allocate files. The producer can
+copy the returned `Paths` using `OpenReadAsync` without reopening the input.
+The returned tree does not make a live source atomic or authorize writes to
+the destination.
 An interrupted file read reports `inconsistent_snapshot`; a short read
 that returns bytes is progress, not a failure. A stable EOF followed by a
 descriptor size or digest mismatch reports `integrity_error`.

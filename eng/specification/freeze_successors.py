@@ -518,6 +518,75 @@ def sources() -> list[dict]:
     select(873, "core/primer.md", "core", "review-only", "informative")
     artifact(873, "core/templates/xregistry_openapi_template.json", "model")
 
+    # Competing generated outputs are evidence for their own branch, not a merged schema.
+    formats = ("document-schema.json", "document-schema.struct.json", "document-schema.avsc", "openapi.json")
+    domains = ("cloudevents", "endpoint", "message", "schema")
+    for number, owners, filenames in (
+        (0, domains, formats), (571, domains, formats[1:]),
+        (867, domains[:3], ("document-schema.json", "document-schema.struct.json", "openapi.json")),
+        (872, ("cloudevents", "schema"), ("openapi.json",)), (873, domains, ("openapi.json",)),
+    ):
+        for owner in owners:
+            for filename in filenames:
+                artifact(number, f"{owner}/schemas/{filename}", owner)
+    for number, directory, owner in (
+        (571, "models/registry", "registry"), (571, "models/openusd", "openusd"),
+        (571, "models/wot", "wot"), (571, "publication", "publication"),
+        (796, "models/descriptor", "descriptor"),
+    ):
+        for filename in formats:
+            artifact(number, f"workingdrafts/{directory}/schemas/{filename}", owner)
+            if owner == "wot":
+                artifact(number, f"workingdrafts/{directory}/schemas/incremental/{filename}", owner)
+    for number in (0, 571, 723, 865, 872, 873):
+        artifact(number, "tools/test_schema_generator.py", "model")
+    for number in (571, 865, 872):
+        artifact(number, "tools/schema-generator.py", "model")
+    artifact(872, "core/templates/xregistry_openapi_template.json", "model")
+    artifact(873, "tools/test-openapi.json", "http")
+    artifact(571, "tools/test_samples.py", "model")
+    for path in ("tools/validate-models.py", "core/model.schema.json", "core/sample-model.json",
+                 "core/sample-model-full.json"):
+        artifact(571, path, "model")
+    artifact(571, "tools/unicode/CaseFolding-17.0.0.txt", "core")
+    select(571, "tools/unicode/LICENSE.txt", "license", "review-only", "license")
+    select(571, "workingdrafts/models/wot/samples/README.md", "wot", "review-only", "informative")
+    select(0, "core/resource.md", "core", "review-only", "informative")
+    select(860, "core/primer.md", "core", "review-only", "informative")
+    for number, path, owner in (
+        (571, "federation/design/design.md", "federation"), (571, "models/wot/decisions.md", "wot"),
+        (571, "tools/rules.md", "model"), (796, "models/descriptor/design/design.md", "descriptor"),
+    ):
+        select(number, "workingdrafts/" + path, owner, "review-only", "informative")
+    artifact(796, "workingdrafts/models/descriptor/samples/descriptor.json", "descriptor")
+    for directory, owner, files in (
+        ("federation/samples", "federation", ("examples.json",)),
+        ("models/registry/samples", "registry", ("bridge-catalog.json", "hub-compatible.json",
+                                                "multi-profile-catalog.json", "relationships-catalog.json")),
+        ("models/wot/samples", "wot", ("cloudevents.json", "publication-closure.json",
+                                      "publication-document-identities.json", "registry.json",
+                                      "registry.xreg-incremental.json", "registry.xreg.json")),
+        ("publication/samples", "publication", ("channel.json", "intro.txt", "manifest.json", "opcua-channel.json",
+                                               "opcua-manifest.json", "opcua-open.json", "open.json",
+                                               "publication-package.json", "registry.json")),
+        ("models/wot/tests", "wot", ("resolution/schema.json", "resolution/check_vectors.py",
+                                    "test_incremental_profile.py", "test_wot_examples.py")),
+        ("models/registry/tools", "registry", ("test_registry_model.py",)),
+        ("publication/tools", "publication", ("build_samples.py", "publication_examples.py",
+                                             "test_publication_examples.py")),
+        ("tools", "model", ("generate_schemas.py", "test_generated_schemas.py")),
+        ("federation/tools", "federation", ("federation_examples.py", "federation_resolution_examples.py",
+                                           "generate_examples.py", "test_deployment_examples.py",
+                                           "test_generate_examples.py", "test_mqtt_wire_examples.py",
+                                           "test_spec_examples.py")),
+        ("bindings/tools", "mapping", ("generate_wot.py", "http_examples.py", "mapping_examples.py",
+                                      "oci_examples.py", "opcua_examples.py", "test_generate_wot.py",
+                                      "test_git_examples.py", "test_http_examples.py", "test_mapping_examples.py",
+                                      "test_oci_examples.py", "test_opcua_examples.py")),
+    ):
+        for filename in files:
+            artifact(571, f"workingdrafts/{directory}/{filename}", owner)
+
     # Each range is a complete extracted obligation. Do not merge stale branch bases into the ledger.
     def clauses(number, path, blocks, replacements=()):
         base = {core: 873, http: 873, model: 860, message: 866}[path]

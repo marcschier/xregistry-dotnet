@@ -945,6 +945,28 @@ public class RegistryEffectiveInputHttpTests
     }
 
     [Test]
+    public async Task WebpageDiscoveryEncodesTitleAndPreservesTheConfiguredRoot()
+    {
+        var link = new RegistryDiscoveryLink(new Uri("https://registry.example/catalog/%7Eteam&tools"),
+            "Schemas \"A\" <B>");
+        using var writer = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+        link.WriteTo(writer, System.Text.Encodings.Web.HtmlEncoder.Default);
+        await Assert.That(writer.ToString()).IsEqualTo(
+            """<link rel="alternative" type="application/xregistry+json" title="Schemas &quot;A&quot; &lt;B&gt;" href="https://registry.example/catalog/%7Eteam&amp;tools"/>""");
+    }
+
+    [Test]
+    [Arguments("relative/path")]
+    [Arguments("https://user@example.test/registry")]
+    [Arguments("https://example.test/registry#fragment")]
+    [Arguments("file:///registry")]
+    public async Task WebpageDiscoveryRequiresAPublicHttpRegistryRoot(string address)
+    {
+        await Assert.That(() => new RegistryDiscoveryLink(new Uri(address, UriKind.RelativeOrAbsolute), "Registry"))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
     [Arguments("relative/path")]
     [Arguments("https://fixture-user@example.test/registry")]
     [Arguments("https://@example.test/registry")]

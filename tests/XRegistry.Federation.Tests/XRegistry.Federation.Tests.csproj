@@ -18,7 +18,7 @@
              Link="Fixtures\Mapping\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Conformance\Sources\workingdrafts\bindings\samples\mapping-example\**\*.json"
              Link="Fixtures\Walkthrough\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="..\Conformance\Successors\pr571-d757328e\workingdrafts\bindings\mapping.md"
+    <Content Include="..\Conformance\Successors\pr571-351e3fb1\workingdrafts\bindings\mapping.md"
              Link="Fixtures\MappingDraft.md" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Conformance\Sources\workingdrafts\federation\samples\selection.json"
              Link="Fixtures\selection.json" CopyToOutputDirectory="PreserveNewest" />

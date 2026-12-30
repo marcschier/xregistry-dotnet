@@ -123,8 +123,26 @@ def validate_checker(result: subprocess.CompletedProcess, expected_passes: int) 
         raise ReverseInteropError(str(error)) from error
 
 
+CAPABILITY_LIMITATIONS = {
+    "Unknown capability specified: mutable.": "XR-CAPABILITIES-MUTABLE",
+    "Unknown capability specified: events.": "XR-CAPABILITIES-EVENTS",
+}
+
+
 def classify_checker_failure(text: str) -> list[str]:
-    return ["XR-CAPABILITIES-MUTABLE"] if "Unknown capability specified: mutable." in text else []
+    lines = text.splitlines()
+    indices = [i for i, line in enumerate(lines) if "Unexpected error:" in line]
+    if len(indices) != 2 or not indices[0]:
+        return []
+    # The pinned Go parser iterates a map twice. Either unknown key can be reported first on each pass.
+    limitations = []
+    for index, name in zip(indices, ("capabilities", "Capabilities"), strict=True):
+        match = re.fullmatch(r"\W*Unexpected error: (.+)", lines[index])
+        if (not re.fullmatch(rf"\W*FAIL: Parsing {name} MUST work", lines[index - 1])
+                or not match or match[1] not in CAPABILITY_LIMITATIONS):
+            return []
+        limitations.append(CAPABILITY_LIMITATIONS[match[1]])
+    return sorted(set(limitations))
 
 
 def observed_checker_totals(text: str) -> dict | None:
@@ -144,17 +162,16 @@ def validate_known_peer_limitation(result: subprocess.CompletedProcess, expected
     except UnicodeError as error:
         raise ReverseInteropError("The known checker limitation is not UTF-8.") from error
 
-    limitation = "XR-CAPABILITIES-MUTABLE"
+    limitations = classify_checker_failure(text)
     lines = text.splitlines()
     totals = observed_checker_totals(text)
     summary_lines = [line for line in lines if accounting.SUMMARY.fullmatch(line)]
-    require(classify_checker_failure(text) == [limitation] and
-            text.count("Unknown capability specified: mutable.") == 2,
-            "The pinned checker reported a failure other than the known mutable-capability parser limitation.")
+    require(bool(limitations) and text.count("Unknown capability specified:") == 2,
+            "The pinned checker reported a failure other than a recorded capability-parser limitation.")
     require(len(summary_lines) == 1 and lines[-1] == summary_lines[0],
             "The pinned checker did not end with one complete summary.")
     require(totals == {"passes": 31, "failures": 13, "warnings": 0, "skips": 0},
-            "The pinned checker totals differ from the recorded mutable-capability limitation.")
+            "The pinned checker totals differ from the recorded capability-parser limitation.")
     require(not any(re.match(r"\W*(?:WARN|SKIP):", line) for line in lines),
             "The pinned checker contains an unexpected warning or skipped assertion.")
     suite_results = {
@@ -233,7 +250,8 @@ def validate_known_peer_limitation(result: subprocess.CompletedProcess, expected
         "TestModel (cached)",
     ]), "The pinned checker replaced or omitted a recorded passing assertion.")
     return {
-        "id": limitation,
+        "id": limitations[0],
+        **({"additionalLimitations": limitations[1:]} if len(limitations) > 1 else {}),
         "exitCode": result.returncode,
         "observed": totals,
         "failedSuites": sorted(name for name, status in suite_results.items() if status == "FAIL"),
@@ -515,7 +533,12 @@ def qualify(args: argparse.Namespace, report: dict) -> None:
                     parsed = validate_checker(result, fixture["checker"]["expectedPasses"])
                 except ReverseInteropError:
                     known = validate_known_peer_limitation(result, fixture["checker"]["expectedPasses"])
-                    report["knownLimitations"] = [known["id"]]
+                    direct = observe(server, "checker-capabilities", "GET", "/registry/capabilities")
+                    inline = observe(server, "checker-inline", "GET", "/registry?inline=capabilities")
+                    require(direct == report["capabilities"] == inline.get("capabilities")
+                            and direct.get("events") == {} and direct.get("mutable") == [],
+                            "The checker limitation requires the same complete capability map before and after restart.")
+                    report["knownLimitations"] = [known["id"], *known.get("additionalLimitations", [])]
                     report["checker"] = {
                         "status": "known-peer-limitation",
                         "expectedPasses": fixture["checker"]["expectedPasses"],
@@ -530,7 +553,7 @@ def qualify(args: argparse.Namespace, report: dict) -> None:
     require(all(item["status"] == "passed" for item in report["cases"] if item not in known),
             "A required reverse case failed.")
     require(not known or (len(known) == 1 and known[0]["name"] == "xr-conform" and
-                          known[0]["limitation"] == "XR-CAPABILITIES-MUTABLE"),
+                          known[0]["limitation"] in CAPABILITY_LIMITATIONS.values()),
             "Only the exact pinned-peer capability limitation may be non-blocking.")
     require(hashlib.sha256(executable.read_bytes()).hexdigest() == report["serverSha256"], "The native executable changed during qualification.")
     report.update(status="passed-with-known-limitation" if known else "passed", qualified=not known)

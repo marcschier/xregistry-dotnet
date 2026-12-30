@@ -36,4 +36,37 @@ public sealed class OciReadResult
     public FederationDocument? Document { get; }
     /// <summary>An explicitly requested, unfetched external locator descriptor; never a successful byte retrieval.</summary>
     public JsonElement ExternalDocument { get; }
+
+    /// <summary>Reads separately authorized external content and checks its captured size and digest when present.</summary>
+    /// <remarks>The caller authorizes and opens the stream, and retains ownership of it. The resource URL is not a document base.</remarks>
+    public async ValueTask<FederationDocument> ReadExternalContentAsync(Stream content,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        if (ExternalDocument.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("Only an external document descriptor can accept external content.");
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new();
+        long? size = null;
+        if (ExternalDocument.TryGetProperty("size", out _))
+        {
+            size = OciJson.Integer(ExternalDocument, "size");
+            budget.CheckObjectBytes(size.Value);
+            budget.CheckResultBytes(size.Value);
+            budget.CheckRemainingBytes(size.Value);
+        }
+        budget.ChargeObject();
+        var bytes = await OciObjectSession.ReadAsync(content, budget, budget.Limits.MaxResultBytes,
+            cancellationToken, size).ConfigureAwait(false);
+        if (size is not null)
+        {
+            if (bytes.LongLength != size) { throw OciObjectSession.Integrity(); }
+            OciObjectSession.VerifyHeader(bytes, OciJson.Text(ExternalDocument, "digest"));
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return FederationDocument.TakeOwnership(bytes, OciJson.Text(ExternalDocument, "contenttype"),
+            documentBase: ExternalDocument.TryGetProperty("base", out var value) ? value.GetString() : null);
+    }
 }

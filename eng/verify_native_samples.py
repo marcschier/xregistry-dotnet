@@ -29,6 +29,7 @@ SAMPLES = {
         "custom-model-administration", "exact-binary-creation", "metadata-update-preserves-document",
         "capability-administration-and-shortself", "present-empty-document", "nested-request-rollback",
         "document-view-export", "protected-storage-health", "killed-process-restart", "offline-backup-and-restore",
+        "isolated-draft-models-and-wot-profile-restart",
     }),
     "bridge": ("*/evidence.json", "nativeHostSha256", {
         "explicit-capability-inlining", "metadata-only-view", "exact-document-bytes",

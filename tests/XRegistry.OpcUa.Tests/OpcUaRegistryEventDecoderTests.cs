@@ -49,7 +49,7 @@ public class OpcUaRegistryEventDecoderTests
         await Assert.That(decoded.Time).IsEqualTo(time);
         await Assert.That(decoded.Epoch).IsEqualTo(42u);
         await Assert.That(decoded.MetaEpoch).IsEqualTo(9u);
-        await Assert.That(decoded.Changed).IsEquivalentTo(["description", "name"]);
+        await Assert.That(decoded.Changed).IsEquivalentTo(["description", "name"], StringComparer.Ordinal);
         await Assert.That(decoded.TxId).IsEqualTo("interaction-7");
     }
 

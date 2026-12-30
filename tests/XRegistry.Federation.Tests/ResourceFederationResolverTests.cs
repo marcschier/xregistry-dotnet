@@ -51,7 +51,8 @@ public class ResourceFederationResolverTests
         var local = new Source("local", r => r.Target == Resource ? Entity(Resource) : throw Missing());
         var remote = new Source("remote", r => r.Operation == FederationOperation.Collection
             ? Collection($$$"""{"{{{id}}}":{"xid":"/groups/main/resources/{{{id}}}"}}""")
-            : throw Missing()) { Group = group };
+            : throw Missing())
+        { Group = group };
         var resolver = new ResourceFederationResolver(local, [remote], static (_, _) => true);
         await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Entity, target)).AsTask(), code);
         await Assert.That(local.Reads).IsEqualTo(1);

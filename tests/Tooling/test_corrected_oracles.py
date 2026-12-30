@@ -206,6 +206,40 @@ class MaterializationTests(OracleFixture):
         self.assertEqual(report["modules"], list(tool.STANDARD_MODULES))
         self.assertEqual(len(report["overlayFiles"]), len(self.sources))
 
+    def test_draft_modules_cannot_be_sourced_from_a_different_revision(self) -> None:
+        entries = []
+        for path in (*tool.DRAFT_MODULES, "workingdrafts/federation/spec.md", "LICENSE"):
+            relative = Path("draft") / path
+            data = path.encode()
+            self.write(relative, data)
+            entries.append({
+                "sourceId": "current", "commit": "e" * 40, "file": relative.as_posix(),
+                "path": path, "role": "normative" if path.endswith("spec.md") else "review-only",
+                "sha256": digest(data), "bytes": len(data),
+            })
+        lock, original, heads, protected = tool.source_state(self.root)
+        lock["successorsSha256"] = "f" * 64
+        with mock.patch.object(tool, "source_state", return_value=(lock, original, heads, protected)), \
+                mock.patch.object(tool.manage, "successor_sources", return_value=entries):
+            entries[0]["sourceId"] = "previous"
+            with self.assertRaisesRegex(tool.OracleError, "required oracle module is missing"):
+                tool.materialize(self.root, self.output, "draft")
+            entries[0]["sourceId"] = "current"
+            report = tool.materialize(self.root, self.output, "draft")
+        self.assertEqual(report["commit"], "e" * 40)
+        self.assertEqual(report["modules"], list(tool.DRAFT_MODULES))
+        self.assertEqual(report["activeCorrectionCount"], 0)
+        self.assertEqual({item["sourceFile"] for item in report["overlayFiles"]}, {e["file"] for e in entries})
+
+    def test_draft_accounting_disallows_even_historical_opcua_deselections(self) -> None:
+        modules = list(tool.DRAFT_MODULES)
+        account, _ = self.pytest_evidence(self.root / "evidence", modules)
+        account["selector"] = ""
+        with self.assertRaisesRegex(tool.OracleError, "deselect"):
+            tool.validate_accounting(account, {}, modules, 0)
+        with self.assertRaises(tool.OracleError):
+            tool.validate_modules(modules[:-1])
+
     def test_protected_history_uses_the_same_manifest_snapshot_as_active_heads(self) -> None:
         manifest = self.root / tool.manage.CORRECTIONS
         altered = copy.deepcopy(self.document)

@@ -3,7 +3,6 @@
 
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Opc.Ua;
 using TUnit.Assertions;
@@ -438,7 +437,7 @@ public partial class OpcUaRegistryReaderTests
         ])]);
         session.JsonValues["metadata:ResourceId"] = Value("\"stable\"", BuiltInType.String);
         session.JsonValues["metadata:VersionId"] = Value("\"channel-v1\"", BuiltInType.String);
-        session.JsonValues["metadata:Xid"] = Value(JsonSerializer.Serialize(PublicationChannel), BuiltInType.String);
+        session.JsonValues["metadata:Xid"] = StringValue(PublicationChannel);
         session.JsonValues["metadata:Epoch"] = Value("1", BuiltInType.UInt32);
         session.JsonValues["metadata:Name"] = Value("\"Stable\"", BuiltInType.String);
         ConfigurePublicationDocument(session, snapshotNode, "snapshots", snapshotId, "manifest", "snapshot");
@@ -478,14 +477,13 @@ public partial class OpcUaRegistryReaderTests
             VariableRef("ResourceId", prefix + "-version"), VariableRef("VersionId", prefix + "-version"),
             VariableRef("Xid", prefix + "-version"), VariableRef("Epoch", prefix + "-version")
         ])]);
-        session.JsonValues[prefix + "-resource:ResourceId"] = Value(JsonSerializer.Serialize(id), BuiltInType.String);
-        session.JsonValues[prefix + "-resource:VersionId"] = Value(JsonSerializer.Serialize(version), BuiltInType.String);
-        session.JsonValues[prefix + "-resource:Xid"] = Value(JsonSerializer.Serialize(resourceXid), BuiltInType.String);
+        session.JsonValues[prefix + "-resource:ResourceId"] = StringValue(id);
+        session.JsonValues[prefix + "-resource:VersionId"] = StringValue(version);
+        session.JsonValues[prefix + "-resource:Xid"] = StringValue(resourceXid);
         session.JsonValues[prefix + "-resource:MetaEpoch"] = Value("1", BuiltInType.UInt32);
-        session.JsonValues[prefix + "-version:ResourceId"] = Value(JsonSerializer.Serialize(id), BuiltInType.String);
-        session.JsonValues[prefix + "-version:VersionId"] = Value(JsonSerializer.Serialize(version), BuiltInType.String);
-        session.JsonValues[prefix + "-version:Xid"] = Value(
-            JsonSerializer.Serialize(resourceXid + "/versions/" + version), BuiltInType.String);
+        session.JsonValues[prefix + "-version:ResourceId"] = StringValue(id);
+        session.JsonValues[prefix + "-version:VersionId"] = StringValue(version);
+        session.JsonValues[prefix + "-version:Xid"] = StringValue(resourceXid + "/versions/" + version);
         session.JsonValues[prefix + "-version:Epoch"] = Value("1", BuiltInType.UInt32);
     }
 

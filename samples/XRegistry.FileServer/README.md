@@ -7,8 +7,9 @@ application-specific model.
 
 This .NET 10 ASP.NET Core host combines `RegistryEngine`,
 `LocalRegistryPersistence`, SQLite metadata and immutable Document files.
-The default `all` model contains Endpoint, Message, Schema, Registry-of-Registries
-and OpenUSD Group types. No OPC UA binding or OpenUSD runtime is loaded.
+The default `all` model contains Endpoint, Message, Schema, Registry-of-Registries,
+OpenUSD, API, Publication and SemVer WoT Group types. No OPC UA binding or
+OpenUSD runtime is loaded.
 
 ## Explicit local demonstration
 
@@ -47,10 +48,22 @@ Registry-relative `.xregistry` and origin-root `/.well-known/xregistry`.
 
 ## Models and files
 
-Use `--Model all|core|endpoint|message|schema|cloudevents|registry|openusd|media`, or
-`--ModelFile MODEL.json` for a custom model. The latter does not implicitly fetch
+Use `--Model` with `all`, `core`, `endpoint`, `message`, `schema`, `cloudevents`,
+`registry`, `openusd`, `media`, `descriptor`, `api`, `publication`, `wot` or
+`wot-incremental`. Use `--ModelFile MODEL.json` for a custom model.
+The latter does not implicitly fetch
 external includes. `--InitialMetadata METADATA.json` supplies required custom
 Registry attributes for first initialization.
+
+Use separate data roots for `wot` (SemVer) and `wot-incremental`. For example,
+a Thing Model with `version.model` set to `1.2.3` gets Version ID `1.2.3` in
+the SemVer Registry. Its first publication in the Incremental Registry gets
+Version ID `1` without changing the authored document. Restarting a store
+with a different model selection does not convert the stored Registry.
+
+The `api` and `publication` choices expose their respective working-draft
+models. Loading the Publication model does not configure a channel store or
+serve a Publication context.
 
 The opt-in `media` choice compiles the pinned Media Endpoints model and its
 packaged dependencies. It does not replace the messaging Endpoint model in
@@ -122,8 +135,9 @@ runtime, and zero JIT count. It rejects the managed control as native, exercises
 both discovery locations and all-model startup, installs a custom
 model, preserves binary/empty Documents across metadata updates, checks nested
 rollback and export, kills/restarts the native process, and reopens an offline
-backup. The Windows x64 run passed 17 checks, including capability administration
-and stable short-URL Document/details behavior across restart.
+backup. It also checks the separate API and Publication presets, WoT Version
+assignment and profile persistence, capability administration and stable
+short-URL Document/details behavior across restart.
 
 These are actual HTTP/durability checks, not full specification qualification.
 Production TLS/authentication has separate real-Kestrel/native coverage in

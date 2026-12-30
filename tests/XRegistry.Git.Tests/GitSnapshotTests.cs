@@ -56,6 +56,8 @@ public class GitSnapshotTests
         using var stream = await reader.OpenReadAsync("nested/raw.bin");
         await Assert.That(stream!.ReadByte()).IsEqualTo(0);
         await Assert.That(stream.ReadByte()).IsEqualTo(255);
+        await Assert.That(await reader.OpenReadAsync("NESTED/raw.bin")).IsNull();
+        await Assert.That(await reader.OpenReadAsync("nested/RAW.bin")).IsNull();
         await Assert.That(await reader.OpenReadAsync("nested/missing.bin")).IsNull();
         await Assert.That(reader.Context.IsImmutable).IsTrue();
         await Assert.That(reader.Context.Revision).IsEqualTo(Fixtures.Id(algorithm, "commit"));

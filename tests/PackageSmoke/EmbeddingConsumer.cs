@@ -218,11 +218,11 @@ internal static class Program
                     incomplete.Definitions.Count == 1, "an unavailable base does not become a complete empty definition");
                 var headerDefinition = RegistryDomainRules.CompleteMessageMetadata(RegistryJson.Parse("""
                     {"protocol":"HTTP","protocoloptions":{"headers":[
-                      {"name":"X-Count","type":"stringified integer","value":"-42","specurl":"../headers/count"}]}}
+                      {"name":"X-Count","type":"stringtemplate","value":"-{count}","specurl":"../headers/count"}]}}
                     """));
                 var declaredHeader = headerDefinition.RootElement.GetProperty("protocoloptions").GetProperty("headers")[0];
-                Require(declaredHeader.GetProperty("type").GetString() == "stringified integer" &&
-                    declaredHeader.GetProperty("value").GetString() == "-42" &&
+                Require(declaredHeader.GetProperty("type").GetString() == "stringtemplate" &&
+                    declaredHeader.GetProperty("value").GetString() == "-{count}" &&
                     !declaredHeader.GetProperty("required").GetBoolean() &&
                     declaredHeader.GetProperty("specurl").GetString() == "../headers/count",
                     "packaged header declarations retain native textual refinements and common defaults");

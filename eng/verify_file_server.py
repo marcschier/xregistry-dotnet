@@ -54,7 +54,7 @@ def free_port() -> int:
 
 
 class Server:
-    def __init__(self, executable: Path, data: Path, initialize: bool, log: Path):
+    def __init__(self, executable: Path, data: Path, initialize: bool, log: Path, model: str = "all"):
         self.port = free_port()
         self.root = f"http://127.0.0.1:{self.port}/registry"
         environment = os.environ.copy()
@@ -66,8 +66,8 @@ class Server:
         self.process = subprocess.Popen([
             str(executable), "--DataRoot", str(data), "--Initialize", str(initialize).lower(),
             "--DemoLoopback", "true", "--PublicRoot", self.root, "--ListenPort", str(self.port),
-            "--Model", "all",
-        ], stdout=self.log, stderr=subprocess.STDOUT, env=environment)
+            "--Model", model,
+        ], cwd=executable.parent, stdout=self.log, stderr=subprocess.STDOUT, env=environment)
         try:
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
@@ -97,6 +97,30 @@ class Server:
         self.close()
 
 
+def verify_model_presets(executable: Path, data: Path, output: Path) -> None:
+    for preset, group in (("api", "apigroups"), ("publication", "publications")):
+        with Server(executable, data / preset, True, output / f"{preset}.log", preset) as server:
+            status, _, body = request(server.port, "GET", "/registry/model")
+            require(status == 200, f"Could not read the {preset} model.")
+            groups = json.loads(body)["groups"]
+            require(group in groups and "thingmodelgroups" not in groups, f"Wrong {preset} preset.")
+
+    resource = "/registry/thingmodelgroups/g/thingmodels/pump"
+    for preset, profile, version in (("wot", "semver", "1.2.3"), ("wot-incremental", "incremental", "1")):
+        with Server(executable, data / preset, True, output / f"{preset}.log", preset) as server:
+            status, _, body = request(server.port, "GET", "/registry")
+            require(status == 200 and json.loads(body)["wotversionprofile"] == profile, "Wrong WoT profile.")
+            model = {"id": "urn:example:pump", "title": "Pump", "version": {"model": "1.2.3"}}
+            status, _, body = request(server.port, "PUT", resource + "$details",
+                                      json.dumps({"wotid": model["id"], "thingmodel": model}).encode(), "application/json")
+            require(status == 201 and json.loads(body)["versionid"] == version, f"Wrong {profile} Version assignment.")
+        with Server(executable, data / preset, False, output / f"{preset}-restart.log") as server:
+            status, _, body = request(server.port, "GET", "/registry")
+            require(status == 200 and json.loads(body)["wotversionprofile"] == profile, "Restart replaced the WoT profile.")
+            status, _, body = request(server.port, "GET", resource + "/versions/" + version)
+            require(status == 200 and json.loads(body) == model, "Restart changed the authored Thing Model.")
+
+
 def main() -> int:
     from run_native_suites import digest, native_host, verify_managed_proof, verify_process
     from specification.native_receipt import RIDS, require_native_proof
@@ -122,7 +146,7 @@ def main() -> int:
     control_sha256 = digest(control_path) if control_path is not None else None
     checks: list[str] = []
     runtime = require_native_proof(json.loads(subprocess.run(
-        [str(executable), "--RuntimeInfo", "true"], capture_output=True, check=True, timeout=20,
+        [str(executable), "--RuntimeInfo", "true"], cwd=executable.parent, capture_output=True, check=True, timeout=20,
     ).stdout))
     verify_process(runtime, rid, "net10.0")
     checks.append("actual-native-runtime")
@@ -130,7 +154,7 @@ def main() -> int:
     if control_path is not None:
         managed = json.loads(subprocess.run(
             ["dotnet", str(control_path), "--RuntimeInfo", "true"],
-            capture_output=True, check=True, timeout=20,
+            cwd=control_path.parent, capture_output=True, check=True, timeout=20,
         ).stdout)
         verify_managed_proof(managed)
         verify_process(managed, rid, "net10.0")
@@ -164,8 +188,9 @@ def main() -> int:
             status, _, _ = request(server.port, "DELETE", "/registry/categories/probe")
             require(status in (200, 204), "The native catalog fixture could not be removed.")
             checks.append("catalog-base-description-without-resolution")
-            status, _, body = request(server.port, "GET", "/.well-known/xregistry")
-            require(status == 200 and json.loads(body) == {"registries": [server.root]},
+            status, headers, body = request(server.port, "GET", "/.well-known/xregistry")
+            require(status == 200 and headers["content-type"] == "application/json; charset=utf-8"
+                    and json.loads(body) == {"registries": [server.root]},
                     "Host discovery is not the normative root-scoped array.")
             status, _, body = request(server.port, "GET", "/registry/.xregistry")
             require(status == 200 and json.loads(body) == {"registries": [server.root]}, "Registry discovery is incorrect.")
@@ -233,11 +258,13 @@ def main() -> int:
             checks.append("killed-process-restart")
         backup.mkdir()
         subprocess.run([str(executable), "--DataRoot", str(data), "--BackupTo", str(backup)],
-                       check=True, capture_output=True, timeout=30)
+                       cwd=executable.parent, check=True, capture_output=True, timeout=30)
         with Server(executable, backup, False, args.output / "restore.log") as server:
             status, _, body = request(server.port, "GET", "/registry/dirs/group/files/resource/versions/v1")
             require(status == 200 and body == BINARY, "The independently reopened backup lost exact Document bytes.")
             checks.append("offline-backup-and-restore")
+        verify_model_presets(executable, Path(temporary), args.output)
+        checks.append("isolated-draft-models-and-wot-profile-restart")
     require(digest(executable) == server_sha256 and (control_path is None or digest(control_path) == control_sha256),
             "The native server or its managed control changed during verification.")
     report.write_text(json.dumps({

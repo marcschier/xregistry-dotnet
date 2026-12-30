@@ -14,6 +14,39 @@ namespace XRegistry.Publication.Tests;
 public class PublicationPackageTests
 {
     [Test]
+    public async Task SelectedDraftPackageReplaysThePinnedRegistryAndDocument()
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "PublicationSamples");
+        var snapshot = await PublicationPackage.OpenDirectoryAsync(directory);
+        await Assert.That(snapshot.OpenRecord.Channel!.Resource).IsEqualTo("/publications/team/channels/stable");
+        await Assert.That(snapshot.OpenRecord.Channel.Epoch).IsEqualTo(new System.Numerics.BigInteger(12));
+        var registry = await File.ReadAllBytesAsync(Path.Combine(directory, "registry.json"));
+        await Assert.That(snapshot.GetExactRegistryBytes().SequenceEqual(registry)).IsTrue();
+        var document = await snapshot.ReadDocumentAsync("/sets/manual/documents/intro/versions/7");
+        await Assert.That(Encoding.UTF8.GetString(document)).IsEqualTo("Exact bytes of authored revision 7.\n");
+    }
+
+    [Test]
+    [Arguments("http", "")]
+    [Arguments("opcua", "opcua-")]
+    public async Task SelectedDraftOpenRecordVerifiesTheBindingSpecificHead(string binding, string prefix)
+    {
+        var directory = Path.Combine(AppContext.BaseDirectory, "PublicationSamples");
+        var metadata = RegistryJson.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, prefix + "channel.json")));
+        var channel = PublicationChannelMetadata.Parse(metadata.RootElement);
+        var opened = PublicationOpenRecord.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, prefix + "open.json")));
+        var manifest = PublicationManifest.Parse(await File.ReadAllBytesAsync(Path.Combine(directory, prefix + "manifest.json")));
+        opened.ValidateSelectedHead(channel.Head);
+        opened.ValidateAgainstManifest(manifest);
+        await Assert.That(opened.Snapshot.Reference.Registry.Binding).IsEqualTo(binding);
+        await Assert.That(opened.Channel!.Epoch).IsEqualTo(channel.Epoch);
+        await Assert.That(manifest.Scope).IsEqualTo("urn:example:manual-publication");
+        var other = PublicationOpenRecord.Parse(await File.ReadAllBytesAsync(
+            Path.Combine(directory, prefix.Length == 0 ? "opcua-open.json" : "open.json")));
+        await Assert.That(() => other.ValidateSelectedHead(channel.Head)).Throws<PublicationException>();
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task OfflineReplayAcceptsEquivalentSnapshotResourceReferencesWithoutChangingBytesOrContext(

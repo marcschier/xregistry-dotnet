@@ -79,6 +79,12 @@ python eng\run_native_suites.py --framework net10.0 --rid win-x64 --project XReg
 ```
 
 Omit `--project` to run all thirteen suites, or repeat it to select several.
+Use a separate invocation with `--supplemental` instead of `--project` to
+run the OPC UA tests on all three frameworks and the Bridge and SampleHosting
+tests on .NET 10 and 11. This invocation always checks discovery and records
+test identities. The `strict_conformance` workflow input enables these runs
+and the strict specification check. It does not change the ordinary CI gate.
+
 Keep `dotnet`, Git and Python on `PATH`; Windows link fixtures use both `pwsh`
 and `powershell.exe`. Install the File/OCI independent-oracle dependency
 closure, with versions and hashes constrained by the existing oracle lock:
@@ -283,8 +289,9 @@ and results, exactly one passing same-process proof test, and summary counters
 that agree with the passing cases and verified OS exclusions. The
 verifier also reruns the receipt converter on
 each retained managed proof and requires the specific non-native rejection,
-without writing into the evidence directory. Add `--require-complete` to require all generic suites and
-discovery records. Native suite and embedding CI cells wait for their uploaded
+without writing into the evidence directory. Add `--require-complete` to
+require all generic suites and discovery records, or `--supplemental` to verify
+the separate binding and sample run. Native suite and embedding CI cells wait for their uploaded
 artifact ID and digest to appear in the current run's artifact list. They then
 download that exact archive, check its digest, and verify the downloaded evidence
 before reporting success.
@@ -305,6 +312,10 @@ these exclusions, the report also identifies cells where none of the mapped
 tests passed. Add `--require-requirement-coverage` to reject a matrix with
 unmapped requirements, unresolved test identities or outcomes, or any
 requirement without at least one passing mapped test in every cell.
+For strict coverage, supply one `--supplemental-cell FRAMEWORK RID RUN` per
+generic cell. Each pair must have the same source and ledger. A test ID
+cannot match both runs. A Bridge or SampleHosting method is not expected on
+.NET 8, but another mapped test must cover that requirement there.
 Complementary OS-specific tests may together cover a requirement; a skip
 never counts as a pass. This option does not qualify a release. CI runs
 the ordinary matrix check after
@@ -335,8 +346,9 @@ consumer cells.
 Pass `--expected-package-version` with the intended release version to
 reject a feed containing a different version, even if its hashes and
 consumer results otherwise agree. This check does not authorize publication.
-Add `--require-requirement-coverage` to reject native suite
-coverage gaps before emitting the combined development report.
+Add `--require-requirement-coverage` and the twelve `--supplemental-cell`
+entries to reject native suite coverage gaps before emitting the combined
+development report. The sample executable checks cannot replace these tests.
 The native suite CI matrix passes `--check-discovery` and
 `--report-observed-test-ids`. Local invocations can pass the same flags.
 `--check-discovery` requires every listed case to belong to the selected test
@@ -404,9 +416,8 @@ Other platforms retain their default codec negotiation.
 The retired WoT JSON-LD oracle runs
 in the managed gate only; the Federation suite exercises the production
 processor on both runtimes without loading the oracle dependencies.
-OPC UA, sample-hosting and bridge tests are also outside this generic-library
-gate. Their
-omission is not evidence that they passed. Scheduling these cells does not
+OPC UA, sample-hosting and bridge tests run separately from the generic
+suites when `strict_conformance` is selected. Scheduling these cells does not
 establish that they pass, review requirement mappings or promote a package's
 qualification status.
 

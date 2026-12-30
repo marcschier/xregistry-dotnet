@@ -61556,18 +61556,20 @@
       "text": "The `protocol` selector identifies the media mapping. Its typed `protocoloptions` define connection setup and producer input requirements. OPTIONAL options have no default unless stated otherwise. Core's null-as-deletion behavior for updates remains unchanged.",
       "review": {
         "status": "reviewed",
-        "note": "The compiled model checks typed options, authored storage keeps defaults out of metadata, and the Core conditional PATCH test distinguishes null deletion from omission. This evidence does not exercise each Media option's default or deletion behavior.",
+        "note": "For each producer mapping, omitted protocoloptions survive PATCH. Null deletes optional options but cannot erase required declarations. Effective defaults do not become authored data.",
         "roles": [
           "server",
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "BuiltInRegistryModelsTests.CompiledMediaModelRetainsProtocolOptionsAndExactStreamEnums",
-          "EndpointAuthoredStorageTests.AbstractEndpointsStayAbstractAndOptionDefaultsAreNotStored",
-          "RegistryConditionalPatchTests.OptionalConditionalNullDeletesWhileOmissionPreservesTheStoredValue"
+          "MediaEndpointDefinitionTests.ProducerDefaultsMatchTheMediaDraft",
+          "EndpointAuthoredStorageTests.MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations",
+          "EndpointAuthoredStorageTests.AbsentMediaOptionsStayAbsentAcrossPersistenceRestart",
+          "MediaEndpointDefinitionTests.ConsumerSelectorsMaterializeWithoutProducerDefaults"
         ],
         "nativeEvidence": []
       }
@@ -61632,17 +61634,18 @@
       "text": "Implementations MUST compose the protocol definitions into the existing Endpoint Group model. The base `protocol.ifvalues` and `siblingattributes` mechanism selects the applicable `protocoloptions`. Common base options MUST be retained without defining colliding conditional and unconditional attributes.",
       "review": {
         "status": "reviewed",
-        "note": "The packaged Media model compiles its protocol branches under the existing Endpoint Group and exposes shared typed options on the selected branches, including the shared HTTP selector. This evidence is scoped to the packaged model.",
+        "note": "The Media preset composes typed protocoloptions under the Endpoint Group's protocol selector, including HTTP, while retaining common options and extensions.",
         "roles": [
           "server",
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "BuiltInRegistryModelsTests.CompiledMediaModelRetainsProtocolOptionsAndExactStreamEnums",
-          "BuiltInRegistryModelsTests.CompiledMediaModelExposesCanonicalHttpEndpointOptions"
+          "BuiltInRegistryModelsTests.CompiledMediaModelExposesCanonicalHttpEndpointOptions",
+          "MediaEndpointDefinitionTests.InheritedMediaOptionsPreservePreferenceAndDeferAuthorizationWithoutLivenessClaims"
         ],
         "nativeEvidence": []
       }
@@ -61669,17 +61672,19 @@
       "text": "A `producer` Endpoint describes the input accepted by a configured receiver. The following options occur directly in `protocoloptions` for the `producer` mappings listed below. Each value is a requirement, not a preference or an enumeration of alternatives. Consumers MUST omit these producer-only options.",
       "review": {
         "status": "reviewed",
-        "note": "Explicit Media materialization rejects producer-only options on consumers. Passive registry storage retains these declarations for validation at materialization; actual receiver admission is not established.",
+        "note": "Consumers cannot retain streamformat, videocodec or audiocodec when changing usage. A single update can remove those options and change the role.",
         "roles": [
           "client",
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption",
-          "XRegistry.Server.Tests.EndpointAuthoredStorageTests.PassiveStorageLeavesConsumerOnlyViolationsToMaterialization"
+          "EndpointAuthoredStorageTests.ChangingMediaUsageChecksRetainedProducerOptions",
+          "MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption",
+          "EndpointAuthoredStorageTests.MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites",
+          "MediaEndpointDefinitionTests.ConsumerSelectorsMaterializeWithoutProducerDefaults"
         ],
         "nativeEvidence": []
       }
@@ -62013,7 +62018,7 @@
       "text": "An explicitly supplied `streamid` MUST satisfy the referenced implementation's Stream ID syntax and size limits and MUST NOT be a secret. Providers MUST include it when routing requires it. Omission means the caller supplies no Stream ID. The caller passes the value unchanged; `channel` is not a substitute for it. The [SRT access-control guidelines][srt-access] define the structured Stream ID convention used in the examples. Credentials and security configuration use native provisioning.",
       "review": {
         "status": "reviewed",
-        "note": "The pinned SRT socket option permits free-form text. Managed evidence covers the 512 UTF-8 byte limit and distinct empty and absent values. A native caller and the provider's routing and credential policies are not exercised.",
+        "note": "The caller route preserves the exact Stream ID, including omitted and empty values, independently of channel. Server and client apply the 512-byte limit. Provider routing and credential policies still require independent verification.",
         "roles": [
           "client",
           "producer"
@@ -62022,9 +62027,11 @@
       "implementation": {
         "status": "pending",
         "testIds": [
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.SrtStreamIdPreservesOmissionAndEmptyValue",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.SrtStreamIdLengthUsesUtf8BytesAcrossValidationPaths",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.SrtStreamIdLengthIsCheckedAfterTemplateExpansion"
+          "MediaEndpointDefinitionTests.SrtLiveCallerRoutePreservesTheSelectedListenerAndStreamId",
+          "MediaEndpointDefinitionTests.SrtStreamIdPreservesOmissionAndEmptyValue",
+          "MediaEndpointDefinitionTests.SrtStreamIdLengthUsesUtf8BytesAcrossValidationPaths",
+          "MediaEndpointDefinitionTests.SrtStreamIdLengthIsCheckedAfterTemplateExpansion",
+          "EndpointAuthoredStorageTests.SrtStreamIdLimitPreservesStoredMetadataAndEvents"
         ],
         "nativeEvidence": []
       }
@@ -62346,21 +62353,24 @@
       "text": "| `sessiondescription` | URI | Conditional | Absolute HTTPS URI of a native SDP session description under RFC 8866; REQUIRED for producers, OPTIONAL for consumers. |",
       "review": {
         "status": "reviewed",
-        "note": "Media materialization checks producer presence and HTTPS URI syntax. The client can prepare a policy-approved GET and validate a bounded, complete application/sdp response with the native RTP mapping reader. Dispatch, destination trust and codec/peer compatibility remain caller responsibilities.",
+        "note": "RTP producers need an absolute HTTPS sessiondescription. Consumers can omit it. Authorized retrieval checks the media type, complete response and SDP payload mappings.",
         "roles": [
           "client",
-          "producer"
+          "producer",
+          "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.MediaDescriptionReferencesRequireAbsoluteHttpsWithoutCredentials",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.PublicRtpSessionDescriptionRequestRequiresAuthorizationForTheAdvertisedUri",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.PublicRtpSessionDescriptionResponseReadsNativePayloadMappings",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.PublicRtpSessionDescriptionResponseRejectsInvalidOrOversizedBodies",
-          "XRegistry.Models.Tests.MediaEndpointDefinitionTests.PublicRtpSessionDescriptionResponseDoesNotAcceptPartialContentOrRedirects"
+          "MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption",
+          "EndpointAuthoredStorageTests.MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations",
+          "MediaEndpointDefinitionTests.ConsumerSelectorsMaterializeWithoutProducerDefaults",
+          "MediaEndpointDefinitionTests.MediaDescriptionReferencesRequireAbsoluteHttpsWithoutCredentials",
+          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionRequestRequiresAuthorizationForTheAdvertisedUri",
+          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionResponseReadsNativePayloadMappings",
+          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionResponseRejectsInvalidOrOversizedBodies",
+          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionResponseDoesNotAcceptPartialContentOrRedirects"
         ],
         "nativeEvidence": []
       }
@@ -62727,13 +62737,23 @@
       ],
       "text": "Validation checks the resulting entity after an update, not a partial patch in isolation. It MUST check permitted usage, attribute types, URI syntax, message-association prohibition, and the applicable selector rules. In particular, WHIP cannot be declared for `consumer` usage, HLS and DASH have no `producer` mapping here, and RTSP/2.0 has no recording mapping here.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Updates validate the resulting Endpoint, including retained options, URI syntax, selected direction and existing Message associations. Invalid changes preserve the prior representation and event stream.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointAuthoredStorageTests.ChangingMediaUsageChecksRetainedProducerOptions",
+          "EndpointAuthoredStorageTests.MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations",
+          "EndpointAuthoredStorageTests.MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites",
+          "MediaMessageAssociationTests.SwitchingMessagingEndpointToMediaPreservesItsMessagesOnRejection",
+          "MediaEndpointDefinitionTests.ProtocolDirectionRestrictionsRejectInvalidRoles",
+          "MediaEndpointDefinitionTests.MediaDescriptionReferencesRequireAbsoluteHttpsWithoutCredentials"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62760,18 +62780,23 @@
       "text": "For `producer` Endpoints, validation MUST apply the selected mapping's defaults before checking option combinations. It MUST NOT reject a codec identifier solely because it is absent from this document or unknown to the validator. It MUST reject known invalid format/codec combinations, both codecs set to `none`, and producer-only options on `consumer` Endpoints. RTP producers require a session-description URI; RTMP Endpoints require application and stream names.",
       "review": {
         "status": "reviewed",
-        "note": "Validation checks option defaults, role, known media kinds and simultaneous none declarations. These cases do not prove native format and codec interoperability.",
+        "note": "Metadata validation applies protocol defaults, enforces the declared carriage, known codec kinds, role and required RTP and RTMP fields. Unknown codecs remain exact. Receiver compatibility is a separate connector obligation.",
         "roles": [
-          "server"
+          "server",
+          "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MediaEndpointDefinitionTests.ProducerDefaultsMatchTheMediaDraft",
           "MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption",
+          "EndpointAuthoredStorageTests.ChangingMediaUsageChecksRetainedProducerOptions",
+          "EndpointAuthoredStorageTests.MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations",
+          "EndpointAuthoredStorageTests.MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites",
           "MediaEndpointDefinitionTests.KnownCodecsCannotBeDeclaredForTheOtherMediaKind",
-          "MediaEndpointDefinitionTests.UnrecognizedCodecNamesRemainExactForBothMediaKinds"
+          "MediaEndpointDefinitionTests.UnrecognizedCodecNamesRemainExactForBothMediaKinds",
+          "EndpointAuthoredStorageTests.MediaDeclarationsPreserveExactCodecNamesAcrossWritesAndPersistenceRestart"
         ],
         "nativeEvidence": []
       }
@@ -62830,13 +62855,19 @@
       ],
       "text": "Successful metadata validation establishes neither reachability nor media compatibility. Negotiation, native descriptions, and actual media determine whether a consumer can receive and decode a stream. Implementations MUST NOT report static end-to-end media compatibility merely because selectors or channel names match.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Materialization reports pending setup and producer compatibility checks instead of inferring reachability or native compatibility from matching metadata.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.MediaMaterializationDefersNativeSetupAndProducerCompatibility",
+          "MediaEndpointDefinitionTests.InheritedMediaOptionsPreservePreferenceAndDeferAuthorizationWithoutLivenessClaims",
+          "MediaEndpointDefinitionTests.ReferencedMediaDescriptionsRemainDeferredAfterSuccessfulTemplateBinding"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70027,15 +70058,20 @@
       "text": "Other than the fixed `registry.json` root, only external metadata references allocate record or index paths. Inline objects occupy no path of their own; local Version document descriptors allocate document paths. Metadata files describing different records or indexes MUST have distinct paths. For portable collision detection only, producers and consumers MUST compare storage paths using the Unicode 17.0.0 default case folding defined for [Core string equality](../../core/spec.md#filter-flag), without normalization. If distinct path strings fold to the same value, the producer MUST NOT use both and the consumer MUST report `invalid_package` when it encounters both. The consumer MUST use the original spelling for lookup, including [Git tree-entry comparison](git.md#revision-and-object-selection).",
       "review": {
         "status": "reviewed",
-        "note": "Directory mapping rejects distinct paths with the same Unicode full fold before opening either metadata file.",
+        "note": "Preparing and opening a mapping reject full-fold path conflicts without Unicode normalization. Inline objects allocate no files. Reopened File and Git reads require the original spelling.",
         "roles": [
+          "producer",
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "DirectoryMappingInlineTests.PortablePathCollisionsUseFullCaseFoldingBeforeOpeningEitherFile"
+          "DirectoryMappingInlineTests.PortablePathCollisionsUseFullCaseFoldingBeforeOpeningEitherFile",
+          "DirectoryMappingInlineTests.PublicationKeepsCanonicallyEquivalentPathsDistinct",
+          "DirectoryMappingInlineTests.PreparedPublicationIncludesOnlyReachableFilesAndSurvivesSourceChanges",
+          "FileDocumentTreeReaderTests.PreparedPublicationReopensAsAnIndependentFileRegistry",
+          "GitSnapshotTests.MappingAdapterDistinguishesMissingPathsFromMissingPinnedObjects"
         ],
         "nativeEvidence": []
       }
@@ -75329,15 +75365,17 @@
       "text": "Under [Federation's snapshot rules][snapshots], the producer MUST preserve known reference bases and content integrity descriptors. For `external`, `document.base` records the known absolute base for references inside the document, not its retrieval locator. The OPTIONAL pair `document.size` and `document.digest` records the nonnegative byte count and `sha256:` digest (64 lowercase hexadecimal digits) of the external bytes. Omission means the information was unavailable. An omitted pair does not indicate a zero-byte document. When retrieving external bytes with this pair, the resolver MUST verify both values and report `integrity_error` for a mismatch.",
       "review": {
         "status": "reviewed",
-        "note": "The linked record retains its base and requires paired size and digest. Record validation does not itself acquire external bytes.",
+        "note": "The writer preserves the external base and optional size/digest pair. Reading an authorized stream checks length and digest before returning bytes, and does not infer an empty body or a base from the locator.",
         "roles": [
+          "producer",
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "OciProtocolCompletionTests.LinkedDocumentRetainsTheBaseAndOnlyAPairedIntegrityAssertion"
+          "OciProtocolCompletionTests.LinkedDocumentRetainsTheBaseAndOnlyAPairedIntegrityAssertion",
+          "OciProtocolCompletionTests.AuthorizedExternalContentChecksExactSizeDigestAndBase"
         ],
         "nativeEvidence": []
       }
@@ -96370,13 +96408,21 @@
       ],
       "text": "The Incremental model uses Core [`versionmode`][Core versionmode] `manual` and [`singleversionroot`][Core singleversionroot] `false`. Core lineage and default retrieval do not define compatibility or numeric ordering. A Registry MUST NOT change its versioning profile in place after publishing Versions.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The Incremental preset fixes manual versioning and disables singleversionroot. The first published WoT Version locks the profile even after deletion and restart, unlike an unpublished preset.",
+        "roles": [
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotIncrementalPublicationTests.ProfilePresetIsFixedAndDoesNotMutateThePackagedModel",
+          "WotIncrementalPublicationTests.UnpublishedCompositeProfileDoesNotPreventCustomModelInstallation",
+          "WotIncrementalPublicationTests.PublishedProfileCannotSwitchEvenAfterAllVisibleHistoryIsDeleted",
+          "WotIncrementalPublicationTests.PublishedSemVerProfileSurvivesDeletionAndRestart"
+        ],
         "nativeEvidence": []
       }
     },
@@ -126745,16 +126791,15 @@
       "text": "- REQUIRED if the `shortself` capability is enabled.",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Entity metadata includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
           "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
         ],
         "nativeEvidence": []
@@ -126781,13 +126826,18 @@
       ],
       "text": "- MUST NOT appear in responses if the `shortself` capability is disabled.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Disabling shortself omits the attribute for all five entity kinds, including inlined collection members.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
+        ],
         "nativeEvidence": []
       }
     },
@@ -126812,13 +126862,18 @@
       ],
       "text": "- MUST be immutable for the lifetime of the entity.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A short URL survives metadata edits and disabling and re-enabling the capability.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews"
+        ],
         "nativeEvidence": []
       }
     },
@@ -126843,13 +126898,18 @@
       ],
       "text": "- MUST be unique across all entities in the Registry.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The Registry, Group and Resource have distinct allocated identifiers. Meta and Version add their own suffixes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryCompletionHttpTests.MutableCapabilitiesAndShortDocumentUrlsUseLiteralHeadersAndTrustedPublicRoot"
+        ],
         "nativeEvidence": []
       }
     },
@@ -126874,13 +126934,19 @@
       ],
       "text": "- MUST be a non-empty absolute URL referencing the same entity as the `self` URL, either directly or indirectly via a protocol-specific redirect.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Resolving each absolute short URL returns the original XID. A document-bearing Resource also returns the same exact bytes.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryCompletionHttpTests.MutableCapabilitiesAndShortDocumentUrlsUseLiteralHeadersAndTrustedPublicRoot"
+        ],
         "nativeEvidence": []
       }
     },
@@ -126905,13 +126971,18 @@
       ],
       "text": "- MUST be a read-only attribute.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Forged Registry and Group shortself inputs do not replace the server-generated links.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
+          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews"
+        ],
         "nativeEvidence": []
       }
     },
@@ -129578,17 +129649,16 @@
       "text": "- [`shortself`](#shortself-attribute) - OPTIONAL in API and Document views, based on the `shortself` capability. OPTIONAL/ignored in requests.",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Registry metadata includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
-          "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews"
         ],
         "nativeEvidence": []
       }
@@ -131481,17 +131551,16 @@
       "text": "- Description: Indicates whether the `shortself` attribute MUST be included in the server serialization of the entities within the Registry (value of `true`).",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Capability-controlled metadata includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
-          "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryCompletionHttpTests.MutableCapabilitiesAndShortDocumentUrlsUseLiteralHeadersAndTrustedPublicRoot"
         ],
         "nativeEvidence": []
       }
@@ -132182,17 +132251,16 @@
       "text": "- [`shortself`](#shortself-attribute) - OPTIONAL in API and Document views, based on the `shortself` capability. OPTIONAL/ignored in requests.",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Group metadata includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
-          "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews"
         ],
         "nativeEvidence": []
       }
@@ -132788,17 +132856,16 @@
       "text": "- [`shortself`](#shortself-attribute) - OPTIONAL in API and Document views, based on the `shortself` capability. OPTIONAL/ignored in requests. References the Resource, not the default Version.",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Resource metadata rather than its default Version includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
-          "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryCompletionHttpTests.MutableCapabilitiesAndShortDocumentUrlsUseLiteralHeadersAndTrustedPublicRoot"
         ],
         "nativeEvidence": []
       }
@@ -134475,17 +134542,16 @@
       "text": "- [`shortself`](#shortself-attribute) - OPTIONAL in API and Document views, based on the `shortself` capability. OPTIONAL/ignored in requests. References the Meta entity, not the Resource.",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Meta metadata at the Resource's /meta path includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
-          "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
+          "RegistryCompletionHttpTests.MutableCapabilitiesAndShortDocumentUrlsUseLiteralHeadersAndTrustedPublicRoot"
         ],
         "nativeEvidence": []
       }
@@ -136007,16 +136073,15 @@
       "text": "- [`shortself`](#shortself-attribute) - OPTIONAL in API and Document view, based on the `shortself` capability. OPTIONAL/ignored in requests.",
       "review": {
         "status": "reviewed",
-        "note": "The explicit Document omission rule takes precedence over general capability and entity-list wording. The unresolved specification conflict is W88 in xregistry/spec#721.",
+        "note": "Version metadata at its own Version path includes shortself when enabled in API and Details. The explicit Document omission and Bare pruning rules take precedence over the general entity lists (W88 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "RegistryRepresentationTests.RegistryIdentityAndEpochAreProjectedInBothViews",
-          "RegistryRepresentationTests.GroupRequiredMetadataUsesCanonicalEntityValuesInBothViews",
+          "RegistryCompletionHttpTests.ShortSelfIsStableAndRetrievableOnlyInTheApplicableMetadataViews",
           "RegistryRepresentationTests.CollectionsProjectionKeepsOnlyNestedEntityShortSelf"
         ],
         "nativeEvidence": []
@@ -142523,13 +142588,19 @@
       ],
       "text": "If access to the root of a hosting environment is available, then it is RECOMMENDED that implementations leverage the [`/.well-known` discovery mechanism](https://www.iana.org/assignments/well-known-uris/well-known-uris.xhtml) by making xRegistry \"discovery\" metadata available at the following URL:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Host discovery is opt-in at /.well-known/xregistry, independent of the Registry mount.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount",
+          "RegistryDiscoveryTests.RegistryAndHostDiscoveryUseTheirDistinctNormativeLocations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142554,13 +142625,20 @@
       ],
       "text": "If supported, a request (`GET`) to this location MUST return a document of the form:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The host returns a registries array of absolute URLs, including other origins. Clients distinguish an empty array from malformed entries.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount",
+          "RegistryDiscoveryTests.RegistryAndHostDiscoveryUseTheirDistinctNormativeLocations",
+          "RegistryDiscoveryTests.MalformedDiscoveryDoesNotBecomeAnEmptySuccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142585,13 +142663,19 @@
       ],
       "text": "Similar to the [Host-based Discovery](#host-based-discovery) mechanism, an xRegistry server instance MAY advertise a list of additional xRegistry servers by supporting a protocol-specific retrieval mechanism.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Registry discovery is available below the mount; the client can distinguish an absent discovery endpoint from an empty result.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.DiscoveryAtMountedRegistryRootReturnsItsPublicRegistryUrl",
+          "RegistryDiscoveryTests.OptInDiscoveryDistinguishesMissingEndpointsFromEmptyAdvertisements"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142616,13 +142700,20 @@
       ],
       "text": "Regardless of the exact protocol mechanism, the data returned MUST adhere to the same format as the Host-based discovery mechanism:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Both discovery resources use the same JSON registries array and require absolute URLs.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount",
+          "RegistryEffectiveInputHttpTests.DiscoveryAtMountedRegistryRootReturnsItsPublicRegistryUrl",
+          "RegistryDiscoveryTests.MalformedDiscoveryDoesNotBecomeAnEmptySuccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142647,13 +142738,17 @@
       ],
       "text": "- While not expected, the list MAY include the current server's URL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The default Registry advertisement includes the configured public Registry URL.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.DiscoveryAtMountedRegistryRootReturnsItsPublicRegistryUrl"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142678,13 +142773,19 @@
       ],
       "text": "- This list MAY, but is not mandated to, include URLs from the host-based discovery mechanism. It is expected that clients will detect duplicate URLs if needed.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Host and Registry results may overlap. DiscoverBothAsync preserves both lists so callers can identify duplicate URLs.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount",
+          "RegistryDiscoveryTests.OptInDiscoveryDistinguishesMissingEndpointsFromEmptyAdvertisements"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142709,13 +142810,18 @@
       ],
       "text": "Since clients might not be aware of the hosting limitations of the servers, to maximize the set of xRegistries servers found, both Host-based and Registry-based mechanisms SHOULD be attempted.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "DiscoverBothAsync queries the Registry and host separately, continuing after a missing discovery resource, not an authorization failure.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryDiscoveryTests.OptInDiscoveryDistinguishesMissingEndpointsFromEmptyAdvertisements",
+          "RegistryDiscoveryTests.RegistryAndHostDiscoveryUseTheirDistinctNormativeLocations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142741,13 +142847,18 @@
       ],
       "text": "Web pages MAY choose to advertise the location of a related xRegistry server by including a `<link>` element in the page's `<head>` section. The format of the element MUST adhere to:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "RegistryDiscoveryLink emits the specified HTML relation, media type, title and public Registry URL with attribute encoding.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.WebpageDiscoveryEncodesTitleAndPreservesTheConfiguredRoot",
+          "RegistryEffectiveInputHttpTests.WebpageDiscoveryRequiresAPublicHttpRegistryRoot"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145608,14 +145719,16 @@
       "text": "A successful response MUST return the same response as a `GET` to the entity (or entities) processed, showing their current representation with the same view indicator (or not) as the request, with the following exceptions:",
       "review": {
         "status": "reviewed",
-        "note": "Metadata writes preserve the requested representation. Creation locators use retrievable URLs, not the local self pointer or a field absent from Bare JSON. See W89 in xregistry/spec#721.",
+        "note": "PUT and PATCH use the GET representation for the selected view and flags. Creation headers use a retrievable URL even when self is local or pruned (W89 in xregistry/spec#721).",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "RegistryWireTests.GroupWriteReturnsTheSameViewAndInlineSelectionAsGet",
+          "RegistryRepresentationHttpTests.VersionWriteResponseMatchesGetAndHonorsRequestedInlining",
           "RegistryWireTests.CreationHeadersIdentifyRetrievableViewsWhenSelfIsLocalOrPruned",
           "RegistryWireTests.SuffixedPatchChangesNameButNotBytes",
           "RegistryWireTests.ExactVersionWriteUsesDetailsLocators"
@@ -145644,13 +145757,19 @@
       ],
       "text": "- In the `POST` case, or a `PATCH` directed to an xRegistry collection, the result MUST contain only the entities processed, not the entire Registry collection.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "POST and collection PATCH responses include only the processed entries. Unmentioned members remain in the stored collection.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.GroupCollectionWriteReturnsOnlyProcessedGroupsAndUsesMethodSpecificReplacement",
+          "RegistryEffectiveInputHttpTests.GroupPostReturnsOnlyProcessedResourceMapsAndRejectsGroupAttributes",
+          "RegistryEffectiveInputHttpTests.RootPostReturnsOnlyProcessedGroupsAndPreservesIgnoredConfiguration"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145675,13 +145794,18 @@
       ],
       "text": "- The responses MUST NOT include any inlineable attributes (such as `<RESOURCE>`, `<RESOURCE>base64` or nested objects/collections) unless requested.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Writes omit unrequested child collections and Document bytes. Explicit inline and binary flags control their inclusion.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryWireTests.GroupWriteReturnsTheSameViewAndInlineSelectionAsGet",
+          "RegistryRepresentationHttpTests.VersionWriteResponseMatchesGetAndHonorsRequestedInlining"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145706,13 +145830,18 @@
       ],
       "text": "Otherwise an HTTP `200 OK` without an HTTP `Location` header MUST be returned.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Updating existing Groups and Versions returns 200 without a Location header.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryWireTests.GroupWriteReturnsTheSameViewAndInlineSelectionAsGet",
+          "RegistryRepresentationHttpTests.VersionWriteResponseMatchesGetAndHonorsRequestedInlining"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145737,13 +145866,18 @@
       ],
       "text": "Note that the response MUST be generated applying the semantics of any [request flags](#request-flags--query-parameters) specified in the request URL (e.g. `?inline`).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A write applies the same requested collection or binary Document projection as GET.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryWireTests.GroupWriteReturnsTheSameViewAndInlineSelectionAsGet",
+          "RegistryRepresentationHttpTests.VersionWriteResponseMatchesGetAndHonorsRequestedInlining"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145768,13 +145902,17 @@
       ],
       "text": "All API responses, including errors, SHOULD include a `Link` HTTP header of the form:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Both ordinary responses and rejected methods identify the public Registry root, independent of the local mount and proxy prefix.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.MountedRegistryUsesTheSamePrefixAndRootLinkForAllRouteFamilies"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150952,13 +151090,19 @@
       ],
       "text": "As defined by the [core specification](./spec.md#xregistry-discovery), clients MAY query an xRegistry server for the list of additional xRegistry servers that might be of interest. If supported, the Registry-based discovery file, for an HTTP server, MUST be available at the root of the Registry (e.g. as a sibling API to `/model`) via the `/.xregistry` API:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "GET uses the Registry-relative /.xregistry path, not the origin-root discovery location.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.DiscoveryAtMountedRegistryRootReturnsItsPublicRegistryUrl",
+          "RegistryDiscoveryTests.RegistryAndHostDiscoveryUseTheirDistinctNormativeLocations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150983,13 +151127,20 @@
       ],
       "text": "A successful response MUST be of the form:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Discovery returns 200 with a UTF-8 application/json object and a registries array. Clients reject malformed responses.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.DiscoveryAtMountedRegistryRootReturnsItsPublicRegistryUrl",
+          "RegistryDiscoveryTests.MalformedDiscoveryDoesNotBecomeAnEmptySuccess",
+          "RegistryDiscoveryTests.DiscoveryRejectsInvalidMediaTypeWithoutProbingTheOtherEndpoint"
+        ],
         "nativeEvidence": []
       }
     },
@@ -152052,7 +152203,7 @@
       }
     }
   ],
-  "successorsSha256": "68ccbebee02cacec29977484340ef81a08e8e39cd2ceb1770ad64f7105ddc35c",
+  "successorsSha256": "ece99fa5de3a2cd5a03221c0592a1258a85b210a37b38e65925f6a19e20b744f",
   "semanticObligationsSha256": "6f04cdacdcf0bb6f5bf6e081db3c4bb244d35cba7a296e448e619a8fc23f10b0",
   "supersededReviews": [
     {

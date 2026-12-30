@@ -18,7 +18,7 @@ GitHub Actions setup-dotnet is pinned to `v6.1.0` and setup-python to
 `v7.1.0` across workflows. Native qualification uses setup-go `v7.1.0`,
 Go `1.27.5` for the Windows Arm64 peers, Go `1.26.12` for the other
 TURN peer builds, and upload-artifact `v7.0.2`. The libraries retain
-`net8.0` and `net10.0`; native sample publishing and the shipped container
+`net8.0`, `net10.0` and `net11.0`; native sample publishing and the shipped container
 runtime remain on .NET 10. OPC UA `2.0.2` is the latest release whose packages
 include a `net8.0` asset; upstream `2.0.3` and `2.0.4` target `net10.0`,
 `net11.0`, and .NET Framework 4.8, so they are not compatible with this
@@ -46,7 +46,7 @@ in-memory `xrserver` image at source `30fa45f4005a6c9b2646a113115bb5f363464dd2`
 in `interop\forward-peer-lock.json`. Its checker still requires seven named
 suites (including `TestFilter`), a `TestRegistry` wrapper, and all 117 clean
 passes. The 17-check reverse functional slice retains
-the exact `mutable`-capability limitation: exit code 1, 31 passes, 13 failures, no warnings
+the exact `events` or `mutable` parser limitation: exit code 1, 31 passes, 13 failures, no warnings
 or skips, and `qualified: false`. Every recorded passing/failing identity is
 required; a green accounting job is not successful reverse conformance.
 The [reverse interoperability report](reverse-interoperability.md) enumerates

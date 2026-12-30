@@ -10,5 +10,7 @@
   <ItemGroup>
     <PackageReference Include="TUnit" />
     <ProjectReference Include="..\..\src\XRegistry.Publication\XRegistry.Publication.csproj" />
+    <Content Include="..\Conformance\Successors\pr571-351e3fb1\workingdrafts\publication\samples\*"
+             Link="PublicationSamples\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

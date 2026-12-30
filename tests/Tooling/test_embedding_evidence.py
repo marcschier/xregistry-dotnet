@@ -550,6 +550,13 @@ class EmbeddingEvidenceTests(unittest.TestCase):
             expected = json.loads((destination / "oci" / "expected.json").read_bytes())
             self.assertEqual(99, expected["roots"]["offline"]["objects"])
             self.assertEqual(98, expected["roots"]["linked"]["objects"])
+            for reference, digest in (
+                ("offline", "e614a981e2c52d9e4cb40b7765ee5c59333b3efa34094911dd08ec0bf76aa118"),
+                ("linked", "dde0a57e2af30a9cb7d068e0053b7f7ac4f713b1cc98772a5dbcc5e704a13eb4"),
+            ):
+                self.assertEqual("sha256:" + digest, expected["roots"][reference]["digest"])
+                layout = destination / "oci" / "layout"
+                self.assertEqual(digest, tool.sha256(layout / "blobs" / "sha256" / digest))
 
     def test_retained_fixtures_can_be_verified_after_artifact_relocation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2205,7 +2212,7 @@ class EmbeddingEvidenceTests(unittest.TestCase):
             (root / name).write_text("fixture", encoding="utf-8")
         (root / "eng").mkdir()
         for name in ("test-embedding-packages.ps1", "packages.json", "package_build.py", "check_packages.py",
-                     "specification/safe_xml.py", "specification/native_publish.py"):
+                     "specification/safe_xml.py", "specification/native_publish.py", "oci_fixture.py"):
             path = root / "eng" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("fixture", encoding="utf-8")
