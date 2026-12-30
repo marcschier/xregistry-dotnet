@@ -11,12 +11,12 @@ not evidence that the client/server implements them. Keyword extraction can
 combine multiple obligations and miss procedural or artifact-only requirements;
 each family requires explicit semantic coverage review.
 
-Historical pinned files: **318**. Historical normative documents: **17**. Combined requirement rows: **4731**.
+Historical pinned files: **318**. Historical normative documents: **17**. Combined requirement rows: **4732**.
 
 Historical sources and their reviews are retained separately from the
 successor composition; new source-qualified requirements do not inherit
 historical implementation claims.
-Successor files: **498**. Successor normative documents: **24**. Selected informative designs: **1**. Individually selected normative blocks: **36**.
+Successor files: **500**. Successor normative documents: **24**. Selected informative designs: **1**. Individually selected normative blocks: **36**.
 
 A selected informative design is an implementation target, not an adopted
 standard. Its obligations still require explicit semantic review.
@@ -39,7 +39,7 @@ it does not transfer historical qualification to a successor.
 | catalog | 141 | 141 | 0 |
 | cloudevents | 8 | 5 | 0 |
 | core | 1247 | 717 | 0 |
-| descriptor | 37 | 3 | 0 |
+| descriptor | 38 | 24 | 0 |
 | endpoint | 187 | 116 | 0 |
 | events | 139 | 96 | 0 |
 | federation | 204 | 65 | 0 |

@@ -629,6 +629,45 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
+    [Arguments("acme.servicekind")]
+    [Arguments("Acme_servicekind")]
+    [Arguments("1acme_servicekind")]
+    [Arguments("acme-servicekind")]
+    public async Task InvalidDescriptorPropertyNamesCannotBePublishedOrValidatedAsVersionMetadata(string name)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CreateDescriptorEngine(store);
+        var metadata = $$"""{"{{name}}":"sensor"}""";
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, Descriptor, metadata), "unknown_attribute");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+
+        var error = await Assert.That(() => RegistryDomainRules.ValidateDescriptorMetadata(RegistryJson.Parse(metadata).RootElement))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/" + name);
+    }
+
+    [Test]
+    public async Task DescriptorPrefixIsOptionalAndCountsTowardTheCompleteAttributeName()
+    {
+        var name = "acme_" + new string('a', 58);
+        var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
+        var result = await Send(engine, RegistryAction.Replace, Descriptor, $$$"""
+            {"age":18,"acme_servicekind":"sensor","{{{name}}}":{"local.key":true}}
+            """);
+        var version = result.Metadata!.RootElement;
+        await Assert.That(version.GetProperty("age").GetInt32()).IsEqualTo(18);
+        await Assert.That(version.GetProperty("acme_servicekind").GetString()).IsEqualTo("sensor");
+        await Assert.That(version.GetProperty(name).GetProperty("local.key").GetBoolean()).IsTrue();
+        RegistryDomainRules.ValidateDescriptorMetadata(version);
+        var invalid = $$"""{"{{name}}x":null}""";
+        var error = await Assert.That(() => RegistryDomainRules.ValidateDescriptorMetadata(RegistryJson.Parse(invalid).RootElement))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/" + name + "x");
+    }
+
+    [Test]
     public async Task ArbitraryTopLevelPropertiesNeedNoEntriesMapAndCanBePatched()
     {
         const string version = Descriptor + "/versions/1";
@@ -781,6 +820,31 @@ public class DescriptorServerPresetTests
         await Assert.That(RegistryDomainRules.MatchesDescriptorEntity(metadata, "urn:assets:pump")).IsFalse();
         await Assert.That(RegistryDomainRules.MatchesDescriptorAssetUrl(metadata, "https://assets.example/%7E")).IsTrue();
         await Assert.That(RegistryDomainRules.MatchesDescriptorAssetUrl(metadata, "https://assets.example/~")).IsFalse();
+    }
+
+    [Test]
+    public async Task DesignatedDescriptorComparesOnlyValidCloudEventSourcesWithoutNormalization()
+    {
+        var metadata = RegistryJson.Parse("""{"entityid":"https://EXAMPLE.test/\u0070ump%37"}""").RootElement;
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata, "https://EXAMPLE.test/pump%37")).IsTrue();
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata, "https://example.test/pump%37")).IsFalse();
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata, "https://EXAMPLE.test/pump7")).IsFalse();
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata, "pump7")).IsFalse();
+    }
+
+    [Test]
+    [Arguments("{}", "urn:pump", "/entityid")]
+    [Arguments("""{"entityid":null}""", "urn:pump", "/entityid")]
+    [Arguments("""{"entityid":"urn:pump#part"}""", "urn:pump", "/entityid")]
+    [Arguments("""{"entityid":"urn:pump","message":"relative"}""", "urn:other", "/message")]
+    [Arguments("""{"entityid":"urn:pump"}""", "", "/source")]
+    [Arguments("""{"entityid":"urn:pump"}""", "urn:bad%zz", "/source")]
+    public async Task UnusableDescriptorOrEventSourceCannotEstablishAMismatch(string json, string source, string path)
+    {
+        var error = await Assert.That(() =>
+            RegistryDomainRules.MatchesDescriptorEventSource(RegistryJson.Parse(json).RootElement, source))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo(path);
     }
 
     [Test]

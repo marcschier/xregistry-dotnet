@@ -148,9 +148,12 @@ notes below describe those snapshots.
 
 At `e1584f3b`, #571 changes the OPC UA binding, Federation specification
 and design, and Registry specification. The previous selection at `351e3fb1`
-remains the clause source for unchanged documents. For a `retainedFrom`
-entry, the freezer compares the bytes acquired at both commits before
-writing the manifest. The verifier requires the earlier file at the same
+remains the clause source for unchanged documents. At `b9a231e3`, #796
+clarifies producer-defined Descriptor property names. The model, example
+and generated schemas are unchanged from `88c92f9a`.
+
+For a `retainedFrom` entry, the freezer compares the bytes acquired at both
+commits before writing the manifest. The verifier requires the earlier file at the same
 repository path, with the same owner, kind, length and digest. Only
 review-only entries can share that file. The draft runner uses the new
 commit's inventory, not a fallback to the previous revision.

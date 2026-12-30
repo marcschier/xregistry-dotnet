@@ -91198,1191 +91198,6 @@
       }
     },
     {
-      "id": "descriptor-780ec603be11f3fac6a7a109-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 69,
-        "lastLine": 71,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 2. Notations and Terminology",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MAY",
-        "MUST",
-        "MUST NOT",
-        "OPTIONAL",
-        "RECOMMENDED",
-        "REQUIRED",
-        "SHALL",
-        "SHALL NOT",
-        "SHOULD",
-        "SHOULD NOT"
-      ],
-      "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" are interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-f9be1054b9f1dc1f198d7f34-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 86,
-        "lastLine": 86,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 2. Notations and Terminology",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "| REQUIRED linked representation | A linked document or other representation that the applicable rules require for the intended use of the Descriptor. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-a76ed4af31c126010fa37cf1-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 95,
-        "lastLine": 99,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 2. Notations and Terminology",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "OPTIONAL"
-      ],
-      "text": "The pseudo-JSON follows [Core's Notational Conventions][Core notation]. `<...>` denotes a placeholder, `?` an OPTIONAL item, `*` zero or more occurrences and `#` the start of a comment. Each `KEY` stands for the enclosed Group's `descriptorgroupid` or Resource's `descriptorid`. Ellipses denote omissions.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-1a9e81bb9efc331d37fa61ba-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 150,
-        "lastLine": 154,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST NOT"
-      ],
-      "text": "Descriptor Groups, Resources and [Versions][Core Version] follow [xRegistry Core 1.0-rc4][Core]. Core attributes describe their owning entities. Consumers MUST NOT substitute Core metadata for an input an extension requires. The only shared property is `documentation`, which serves both purposes under [Section 4.3](#43-descriptor-properties).",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-4e464bec69ffd29faf91b730-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 158,
-        "lastLine": 159,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.1. Descriptor Groups",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "The Group type is `descriptorgroup`, with collection name `descriptorgroups`. Every Descriptor Resource MUST reside in a Descriptor Group.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-0f685cbb39b4657692353816-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 161,
-        "lastLine": 163,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.1. Descriptor Groups",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST NOT"
-      ],
-      "text": "Applications can organize Descriptors into Groups such as `devices`, `actors` and `streams`. Consumers MUST NOT infer property semantics, participant identity or permissions from Group or Resource names.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-ef976df290bfdbd92d192e38-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 179,
-        "lastLine": 183,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.2. Descriptor Resources",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST",
-        "SHOULD"
-      ],
-      "text": "Consumers requiring a fixed interpretation SHOULD use a specific Version URL. The proposed [OPC UA Descriptor Profile][OPC UA] requires a fixed Descriptor version for OPC UA stream metadata. When the event's `describedby` identifies a Descriptor in this Registry for that purpose, the Producer MUST set `describedby` to a specific Descriptor Version URL.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-df5155ac1a4075141190a6f7-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 195,
-        "lastLine": 195,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "OPTIONAL"
-      ],
-      "text": "| `documentation` | [Descriptor Reference][CE documentation] and [Core][Core documentation] | One OPTIONAL link shared by both definitions for events. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-10c8864bef2f6e43201bd39a-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 196,
-        "lastLine": 196,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "OPTIONAL"
-      ],
-      "text": "| `endpoint` | [Descriptor Reference][CE endpoint] | An OPTIONAL absolute, fragment-free HTTP(S) URI identifying xRegistry Endpoint Group metadata, not the messaging address. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-0e2f4fe2376e214c3ce211c4-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 197,
-        "lastLine": 197,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "OPTIONAL"
-      ],
-      "text": "| `message` | [Descriptor Reference][CE message] | An OPTIONAL absolute, fragment-free HTTP(S) URI identifying the xRegistry Message Definition for the CloudEvent. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-8bd066d5d442615cf5e4b537-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 203,
-        "lastLine": 207,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "The Version's `documentation` is the existing Core attribute. If a Descriptor published for events includes `documentation`, the Publisher MUST use one absolute HTTP(S) URL that retrieves documentation about both the Version and the events it describes. For catalog use alone, only the Core definition applies.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-cc257acaa3df2f9ca73ca256-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 209,
-        "lastLine": 212,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "Each named entry in `thingdescription`, `thingmodel` or `usdasset` is an object. The entry's REQUIRED `url` is an absolute, fragment-free HTTP(S) URL of the document or asset itself. Requiring `url` within an entry does not make every linked representation necessary for interpretation.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-331d3fe3604c73c84cc23efb-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 226,
-        "lastLine": 228,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST",
-        "OPTIONAL"
-      ],
-      "text": "The Version's OPTIONAL `entityid` identifies the described entity. Its Core type is [`uriabsolute`][Core types]. Its value MUST be a nonempty [absolute URI][absolute URI] without a fragment. URNs are permitted.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-f4912614b2abd17aca6f4bcf-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 230,
-        "lastLine": 236,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MAY",
-        "MUST",
-        "OPTIONAL"
-      ],
-      "text": "The Version's OPTIONAL `entitytype` describes the entity's type under an applicable vocabulary. If `entitytype` is present, the same Version MUST have a non-null `entityid`. `entitytype` MUST be a string containing an [RFC 3986 URI][URI syntax] with a scheme. A fragment MAY identify an ontology class. When Publishers or Consumers compare `entitytype` values, they MUST compare the complete decoded strings, including any fragments, without normalization.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-7b596e54bc50441086537935-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 249,
-        "lastLine": 252,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST",
-        "MUST NOT"
-      ],
-      "text": "Before publication the Publisher MUST verify that either every retained Version of the Resource lacks `entityid` or every retained Version has the same decoded `entityid` string. The Publisher MUST NOT normalize the strings. This check applies to the resulting Versions, not just the write request.",
-      "review": {
-        "status": "reviewed",
-        "note": "The entity association must agree across retained Versions. Protected publication retains the association across deletion, restart and alias retargeting.",
-        "roles": [
-          "producer"
-        ]
-      },
-      "implementation": {
-        "status": "implemented",
-        "testIds": [
-          "DescriptorServerPresetTests.EntityIdentityMustMatchExactlyAcrossRetainedVersions",
-          "DescriptorServerPresetTests.PublicationHistorySurvivesDeletionAndEngineReopen",
-          "DescriptorServerPresetTests.PublishedDescriptorCrossReferenceCannotPointToAnotherEntityAfterDeletion"
-        ],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-4d4be86800da99a461e15feb-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 254,
-        "lastLine": 259,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST",
-        "MUST NOT"
-      ],
-      "text": "At first publication the presence and value of `entityid` establish the Resource's entity association. After publication the Publisher MUST use a new Resource to add, remove or change that association. The Publisher MUST NOT reassign a published Resource URL to another Resource, even after deletion. Updating the sole Version, updating all Versions together or pruning Versions does not change these rules.",
-      "review": {
-        "status": "reviewed",
-        "note": "The entity association must agree across retained Versions. Protected publication retains the association across deletion, restart and alias retargeting.",
-        "roles": [
-          "producer"
-        ]
-      },
-      "implementation": {
-        "status": "implemented",
-        "testIds": [
-          "DescriptorServerPresetTests.EntityIdentityMustMatchExactlyAcrossRetainedVersions",
-          "DescriptorServerPresetTests.PublicationHistorySurvivesDeletionAndEngineReopen",
-          "DescriptorServerPresetTests.PublishedDescriptorCrossReferenceCannotPointToAnotherEntityAfterDeletion"
-        ],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-71312a368a0e3ad1f8cb9427-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 261,
-        "lastLine": 266,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "**Matching an event's `source`.** This comparison applies only when the event stream rules explicitly declare that `source` identifies the described entity. Those rules MUST identify which Descriptor supplies `entityid`. The designated Descriptor can be the one at `describedby` or a separate Descriptor. In either case, `describedby` identifies the document used to interpret the event.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-b5fe151d1e51f299f3c105e9-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 268,
-        "lastLine": 273,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "When the comparison applies, the event's `source` MUST match the designated Descriptor Version's `entityid`. If both values are valid, the Producer and Consumer MUST compare the decoded strings exactly, without normalization. Only unequal valid values constitute a mismatch. The comparison cannot be made if the designated Descriptor is unavailable or invalid, if `entityid` is missing or invalid, or if `source` is invalid.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-b6e65cfe4086af01ffdd1052-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 324,
-        "lastLine": 331,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.1. Ordinary Retrieval",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST",
-        "MUST NOT"
-      ],
-      "text": "[Core filter comparisons][Core filter] fold case for strings and URIs. For each candidate the Consumer uses as a match, it MUST compare the Version's decoded `entityid` or the relevant asset entry's decoded `url` with the lookup value exactly, without normalization. For example, a filter for `urn:example:asset:pump7` can also return a candidate with `urn:example:asset:Pump7`. That candidate is not an exact match. The Consumer MUST NOT infer uniqueness from a result's position. An asset URL identifies a retrieval location, not the described entity.",
-      "review": {
-        "status": "reviewed",
-        "note": "Catalog filter candidates are checked by exact decoded identity, not by folded lookup equality.",
-        "roles": [
-          "client"
-        ]
-      },
-      "implementation": {
-        "status": "implemented",
-        "testIds": [
-          "DescriptorServerPresetTests.DescriptorCatalogHitsRequireExactDecodedIdentities"
-        ],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-33e715a9a934f550ffbf647f-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 333,
-        "lastLine": 337,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.1. Ordinary Retrieval",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MAY"
-      ],
-      "text": "If the Registry supports the `filter` flag, a Consumer MAY apply the filter to the Descriptor Resource's `versionsurl` to search retained Versions. A Consumer that already knows the Version MAY retrieve it directly and compare the corresponding field in the Version metadata. Catalog lookups do not replace the event's `describedby`.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-96ae2ec123ee376bc8bef4ec-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 366,
-        "lastLine": 368,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.2. Writes",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MAY",
-        "MUST",
-        "RECOMMENDED"
-      ],
-      "text": "On error, the Registry MUST undo the entire request under [Core Error Processing][Core errors]. The following errors are RECOMMENDED by Core for these conditions. The Registry MAY use a more appropriate error.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-b9c0a74eaac6ad017f1d1c18-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 387,
-        "lastLine": 391,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "RECOMMENDED"
-      ],
-      "text": "Under [Descriptor Reference][Descriptor guidance], it is STRONGLY RECOMMENDED that the CloudEvents producer keep the Descriptor properties and linked representations needed to interpret events unchanged for the processing and replay period. This Registry mapping places the following obligations on the Publisher:",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-fa5adb2c9a8b8e5fb322c228-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 393,
-        "lastLine": 394,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "- The Publisher MUST preserve each published Version's processing-significant properties. A semantic change requires a new Version.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-643d871616773eacd3920989-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 395,
-        "lastLine": 397,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST",
-        "REQUIRED"
-      ],
-      "text": "- The Publisher MUST keep the [REQUIRED linked representations][terms] stable and available throughout the intended period of use, including processing and replay.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-cbc2b5af958382e31e1f4483-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 402,
-        "lastLine": 406,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST NOT",
-        "SHOULD"
-      ],
-      "text": "Under Core's [`maxversions` rules][Core maxversions], `0` permits the Registry to prune non-default Versions at any time. A fixed Version URL does not guarantee availability. Consumers SHOULD bound cache freshness when using a Descriptor Resource URL. The Consumer MUST NOT substitute another Version if the selected historical Version is unavailable.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-a7c981bbb220fc159add2216-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 414,
-        "lastLine": 420,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.4. Publishing Descriptors and Linked Resources",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MAY",
-        "MUST"
-      ],
-      "text": "If the Registry supports the operation and the relevant Group types, the Publisher MAY include the Descriptor and its linked Resources in one [`POST /`][HTTP root publication] containing the relevant Groups. For example, the Publisher can stage the Groups, verify the linked representations and then make the Descriptor available to catalog readers. If the write immediately makes the Descriptor available, the Publisher MUST complete the checks before the write.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-7c987649d114eab11ead7eaa-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 459,
-        "lastLine": 463,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 6. Examples",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "OPTIONAL"
-      ],
-      "text": "The Consumer needs the selected Thing Description to interpret this event. The entry's [`planurl`][WoT plan] identifies the projection plan that produced that description. The plan is OPTIONAL provenance in this example. If the plan is unavailable, the Consumer can still use the valid Thing Description.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-9674b44583c14b9491207b71-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 467,
-        "lastLine": 468,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "Before [publication for use](#53-publication-and-identity-stability), the Publisher MUST perform all of the following checks:",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-38f7b3b361c0c98afe6ff52a-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 476,
-        "lastLine": 479,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "- Make each REQUIRED linked representation available and verify that it satisfies the applicable rules. For example, the WoT schema checks the syntax of a selector, but the Publisher also checks that the selector identifies an affordance in the selected Thing Description.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-a863cc27aaa013ca55721620-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 481,
-        "lastLine": 482,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST NOT",
-        "REQUIRED"
-      ],
-      "text": "If any check fails or the Publisher cannot verify a REQUIRED linked representation, the Publisher MUST NOT publish the Descriptor for use.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-b8a6b1f3c9e737c1ad89896b-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 484,
-        "lastLine": 486,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "When using a Descriptor to interpret an event, the Consumer MUST perform the following checks in order. Each check assumes the preceding checks succeeded.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-aa5d4ea72c08b36a4e28ac47-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 494,
-        "lastLine": 496,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "4. Check the availability and validity of each REQUIRED linked representation. The Consumer uses the supplied URLs subject to the [policies in Section 8](#8-security).",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-d6726ca7748ebb303cf66a51-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 505,
-        "lastLine": 505,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "| Retrieved Descriptor invalid | The media type, document shape or selected property is invalid, or the Consumer cannot select a REQUIRED input from the Descriptor. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-2d2be920968a5e55ef71912f-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 506,
-        "lastLine": 506,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "| REQUIRED linked representation unavailable | The Consumer cannot retrieve the selected Thing Description. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-338d9b8f3774093b9d4c0020-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 507,
-        "lastLine": 507,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "REQUIRED"
-      ],
-      "text": "| REQUIRED linked representation invalid | The Consumer retrieves the Thing Description but the selector does not identify an affordance in it. |",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-8e9d7829bd2ab4a59ee18766-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 514,
-        "lastLine": 518,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 8. Security",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "Deployments define [authentication and authorization policy][Core policy] for Registry operations. On a Descriptor read, the Registry MUST return only information the caller is authorized to read, including inline properties and Core metadata. Both can disclose participant identities, network locations and operational information.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
-      "id": "descriptor-a6ce74b8a82e2f718bfa87a1-1",
-      "source": {
-        "path": "tests/Conformance/Successors/pr796-88c92f9a/workingdrafts/models/descriptor/spec.md",
-        "sha256": "c575b45ccc6094eb510fb537d804df8c6ba558ca65aa178842a968456e3378ae",
-        "firstLine": 524,
-        "lastLine": 528,
-        "section": "Descriptor Registry Service - Version 1.0-rc4 / 8. Security",
-        "repository": "https://github.com/xregistry/spec",
-        "commit": "88c92f9a056ad50045723b79ee58edc507f67965",
-        "status": "working-draft",
-        "sourceId": "pr796-88c92f9a",
-        "role": "normative",
-        "originalPath": "workingdrafts/models/descriptor/spec.md"
-      },
-      "owner": "descriptor",
-      "strengths": [
-        "MUST"
-      ],
-      "text": "Linked URLs and Descriptor property values are untrusted input. Before requesting a linked representation, the Consumer MUST apply the caller's authorization and outbound request policies. Before using the returned representation, the Consumer MUST apply the caller's content-validation policy.",
-      "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
-      },
-      "implementation": {
-        "status": "pending",
-        "testIds": [],
-        "nativeEvidence": []
-      }
-    },
-    {
       "id": "model-896c7d20f4d3cdaca212500a-1",
       "source": {
         "path": "tests/Conformance/Successors/pr860-996c62d1/core/model.md",
@@ -153051,6 +151866,1317 @@
       }
     },
     {
+      "id": "descriptor-fb5365637afbfde6f1e904d9-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 69,
+        "lastLine": 71,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 2. Notations and Terminology",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "MUST NOT",
+        "OPTIONAL",
+        "RECOMMENDED",
+        "REQUIRED",
+        "SHALL",
+        "SHALL NOT",
+        "SHOULD",
+        "SHOULD NOT"
+      ],
+      "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" are interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
+      "review": {
+        "status": "informative",
+        "note": "This paragraph defines the normative vocabulary for the document. The listed terms are not independent operations.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-e65bb6963a66810b4e93159d-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 86,
+        "lastLine": 86,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 2. Notations and Terminology",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "| REQUIRED linked representation | A linked document or other representation that the applicable rules require for the intended use of the Descriptor. |",
+      "review": {
+        "status": "informative",
+        "note": "Definition of a required linked representation. The checks for publishers and consumers occur in section 7.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-f2b0b1807e03f4101ffe9972-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 95,
+        "lastLine": 99,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 2. Notations and Terminology",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "The pseudo-JSON follows [Core's Notational Conventions][Core notation]. `<...>` denotes a placeholder, `?` an OPTIONAL item, `*` zero or more occurrences and `#` the start of a comment. Each `KEY` stands for the enclosed Group's `descriptorgroupid` or Resource's `descriptorid`. Ellipses denote omissions.",
+      "review": {
+        "status": "informative",
+        "note": "Legend for the pseudo-JSON examples, not an alternative serialization or set of runtime defaults.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-3f0494e0ece196930ec5c7a3-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 150,
+        "lastLine": 154,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "Descriptor Groups, Resources and [Versions][Core Version] follow [xRegistry Core 1.0-rc4][Core]. Core attributes describe their owning entities. Consumers MUST NOT substitute Core metadata for an input an extension requires. The only shared property is `documentation`, which serves both purposes under [Section 4.3](#43-descriptor-properties).",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-a24da984f2e2b3cf27564db9-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 158,
+        "lastLine": 159,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.1. Descriptor Groups",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The Group type is `descriptorgroup`, with collection name `descriptorgroups`. Every Descriptor Resource MUST reside in a Descriptor Group.",
+      "review": {
+        "status": "reviewed",
+        "note": "The Descriptor preset stores a metadata-only Resource under a Descriptor Group. The consumer rejects a different Group or Resource collection in a response XID.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.MetadataOnlyDescriptorPreservesPortableFieldsWithoutAdvertisingABundle",
+          "DescriptorBundleHttpTests.DescriptorResponseIdentityMustUseThePinnedDescriptorCollections"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-121f4db1201e45ae4129db63-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 161,
+        "lastLine": 163,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.1. Descriptor Groups",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST NOT"
+      ],
+      "text": "Applications can organize Descriptors into Groups such as `devices`, `actors` and `streams`. Consumers MUST NOT infer property semantics, participant identity or permissions from Group or Resource names.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-799e94eb7603d3e2358e06ad-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 179,
+        "lastLine": 183,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.2. Descriptor Resources",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST",
+        "SHOULD"
+      ],
+      "text": "Consumers requiring a fixed interpretation SHOULD use a specific Version URL. The proposed [OPC UA Descriptor Profile][OPC UA] requires a fixed Descriptor version for OPC UA stream metadata. When the event's `describedby` identifies a Descriptor in this Registry for that purpose, the Producer MUST set `describedby` to a specific Descriptor Version URL.",
+      "review": {
+        "status": "reviewed",
+        "note": "The consumer can require an exact Version and reject a changed default. Enforcement of a fixed describedby URL by the OPC UA event producer has not been established.",
+        "roles": [
+          "client",
+          "producer"
+        ]
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [
+          "DescriptorBundleHttpTests.OrdinaryDescriptorConsumerChecksTheSelectedVersionWithoutFallingBack",
+          "DescriptorBundleHttpTests.DescribedByBundleCorrelationNeverSubstitutesTheNewDefault"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-57cd23836df3e7feef894473-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 195,
+        "lastLine": 195,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "| `documentation` | [Descriptor Reference][CE documentation] and [Core][Core documentation] | One OPTIONAL link shared by both definitions for events. |",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-6a32a2bae91fa81f572f2d88-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 196,
+        "lastLine": 196,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "| `endpoint` | [Descriptor Reference][CE endpoint] | An OPTIONAL absolute, fragment-free HTTP(S) URI identifying xRegistry Endpoint Group metadata, not the messaging address. |",
+      "review": {
+        "status": "reviewed",
+        "note": "A supplied endpoint must be an absolute fragment-free HTTP(S) link. It is not a native connection address and publication performs no acquisition.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.InvalidPortableMetadataDoesNotCommit",
+          "DescriptorServerPresetTests.ArbitraryTopLevelPropertiesNeedNoEntriesMapAndCanBePatched"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-705a08060471622508d021e7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 197,
+        "lastLine": 197,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "| `message` | [Descriptor Reference][CE message] | An OPTIONAL absolute, fragment-free HTTP(S) URI identifying the xRegistry Message Definition for the CloudEvent. |",
+      "review": {
+        "status": "reviewed",
+        "note": "The optional message link accepts an absolute HTTP(S) URL and rejects a fragment before publication.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.MetadataOnlyDescriptorPreservesPortableFieldsWithoutAdvertisingABundle",
+          "DescriptorServerPresetTests.InvalidPortableMetadataDoesNotCommit"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-7529c02af993146121fe9816-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 203,
+        "lastLine": 207,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "The Version's `documentation` is the existing Core attribute. If a Descriptor published for events includes `documentation`, the Publisher MUST use one absolute HTTP(S) URL that retrieves documentation about both the Version and the events it describes. For catalog use alone, only the Core definition applies.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-71e903bff584a84ef309d996-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 209,
+        "lastLine": 212,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "Each named entry in `thingdescription`, `thingmodel` or `usdasset` is an object. The entry's REQUIRED `url` is an absolute, fragment-free HTTP(S) URL of the document or asset itself. Requiring `url` within an entry does not make every linked representation necessary for interpretation.",
+      "review": {
+        "status": "reviewed",
+        "note": "Each supplied named link is an object with a required absolute HTTP(S) url. A missing URL, fragment or invalid scheme aborts the write. Consumers fetch only selected inputs.",
+        "roles": [
+          "producer",
+          "server",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.InvalidPortableMetadataDoesNotCommit",
+          "DescriptorServerPresetTests.DescriptorPatchReplacesEntriesAndRejectsDeletingARequiredLink",
+          "DescriptorBundleHttpTests.CorrelatesOnlyTheDescriptorAndThingDescriptionSelectedByTheEvent"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-a3569016ccdd804d741febdc-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 220,
+        "lastLine": 223,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.3. Descriptor Properties",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "SHOULD"
+      ],
+      "text": "When choosing a name for a producer-defined Descriptor property, the Publisher SHOULD use a prefix that identifies the organization defining the property, for example `acme_` in `acme_servicekind`. The complete name has to satisfy Core's attribute rules.",
+      "review": {
+        "status": "reviewed",
+        "note": "An organization prefix is recommended, not required. The complete Version attribute name, including any prefix, must satisfy Core syntax. Dots inside an opaque value or other properties of a standalone Descriptor document do not create top-level Version attributes.",
+        "roles": [
+          "producer",
+          "server",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.DescriptorPrefixIsOptionalAndCountsTowardTheCompleteAttributeName",
+          "DescriptorServerPresetTests.InvalidDescriptorPropertyNamesCannotBePublishedOrValidatedAsVersionMetadata",
+          "DescriptorBundleHttpTests.DottedPortablePropertyIsNotARegistryVersionAttribute"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-75455c7b8a4b886885f8a7f0-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 232,
+        "lastLine": 234,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST",
+        "OPTIONAL"
+      ],
+      "text": "The Version's OPTIONAL `entityid` identifies the described entity. Its Core type is [`uriabsolute`][Core types]. Its value MUST be a nonempty [absolute URI][absolute URI] without a fragment. URNs are permitted.",
+      "review": {
+        "status": "reviewed",
+        "note": "A supplied entityid must be an absolute URI with no fragment. URNs are valid, and a Descriptor without an entity association remains valid.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.MetadataOnlyDescriptorPreservesPortableFieldsWithoutAdvertisingABundle",
+          "DescriptorServerPresetTests.ArbitraryTopLevelPropertiesNeedNoEntriesMapAndCanBePatched",
+          "DescriptorServerPresetTests.InvalidPortableMetadataDoesNotCommit",
+          "DescriptorServerPresetTests.UnusableDescriptorOrEventSourceCannotEstablishAMismatch"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-3bd862c787b1ba4cff44b51a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 236,
+        "lastLine": 242,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "OPTIONAL"
+      ],
+      "text": "The Version's OPTIONAL `entitytype` describes the entity's type under an applicable vocabulary. If `entitytype` is present, the same Version MUST have a non-null `entityid`. `entitytype` MUST be a string containing an [RFC 3986 URI][URI syntax] with a scheme. A fragment MAY identify an ontology class. When Publishers or Consumers compare `entitytype` values, they MUST compare the complete decoded strings, including any fragments, without normalization.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-b3bbb3b6113269f94d2f11a8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 255,
+        "lastLine": 258,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "Before publication the Publisher MUST verify that either every retained Version of the Resource lacks `entityid` or every retained Version has the same decoded `entityid` string. The Publisher MUST NOT normalize the strings. This check applies to the resulting Versions, not just the write request.",
+      "review": {
+        "status": "reviewed",
+        "note": "Core compares the decoded identity exactly across retained Versions. A case change fails and does not create the new Version.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.EntityIdentityMustMatchExactlyAcrossRetainedVersions",
+          "DescriptorServerPresetTests.PublicationProtectionPreservesEntrySemanticsButAllowsBookkeepingAndNewVersions"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-2a90e0e968967348959bd91f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 260,
+        "lastLine": 265,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "At first publication the presence and value of `entityid` establish the Resource's entity association. After publication the Publisher MUST use a new Resource to add, remove or change that association. The Publisher MUST NOT reassign a published Resource URL to another Resource, even after deletion. Updating the sole Version, updating all Versions together or pruning Versions does not change these rules.",
+      "review": {
+        "status": "reviewed",
+        "note": "A protected publication retains the first association or its absence across edits, deletion and reopening. Reassigning an alias or editing all Versions cannot change the published identity.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.PublicationHistorySurvivesDeletionAndEngineReopen",
+          "DescriptorServerPresetTests.PublicationProtectionPreservesEntrySemanticsButAllowsBookkeepingAndNewVersions",
+          "DescriptorServerPresetTests.PublishedDescriptorCrossReferenceCannotPointToAnotherEntityAfterDeletion"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-0b843e84d10971d83289a8a5-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 267,
+        "lastLine": 272,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "**Matching an event's `source`.** This comparison applies only when the event stream rules explicitly declare that `source` identifies the described entity. Those rules MUST identify which Descriptor supplies `entityid`. The designated Descriptor can be the one at `describedby` or a separate Descriptor. In either case, `describedby` identifies the document used to interpret the event.",
+      "review": {
+        "status": "reviewed",
+        "note": "Source comparison is an explicit operation on the caller-designated Descriptor. Selecting an event interpretation document does not itself compare source or infer the designation.",
+        "roles": [
+          "producer",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.DesignatedDescriptorComparesOnlyValidCloudEventSourcesWithoutNormalization",
+          "DescriptorServerPresetTests.UnusableDescriptorOrEventSourceCannotEstablishAMismatch",
+          "DescriptorBundleHttpTests.CorrelatesOnlyTheDescriptorAndThingDescriptionSelectedByTheEvent"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-8ca49218ae36cd2b8e2ef63c-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 274,
+        "lastLine": 279,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 4. Descriptor Registry / 4.4. `entityid` and `entitytype` Attributes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "When the comparison applies, the event's `source` MUST match the designated Descriptor Version's `entityid`. If both values are valid, the Producer and Consumer MUST compare the decoded strings exactly, without normalization. Only unequal valid values constitute a mismatch. The comparison cannot be made if the designated Descriptor is unavailable or invalid, if `entityid` is missing or invalid, or if `source` is invalid.",
+      "review": {
+        "status": "reviewed",
+        "note": "Only unequal valid values are a mismatch. The comparison decodes JSON once and does not normalize URI spelling, case or escapes. Missing identity, malformed metadata and invalid source are errors.",
+        "roles": [
+          "producer",
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.DesignatedDescriptorComparesOnlyValidCloudEventSourcesWithoutNormalization",
+          "DescriptorServerPresetTests.UnusableDescriptorOrEventSourceCannotEstablishAMismatch"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-aa8467c78a562129ec3372bc-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 330,
+        "lastLine": 337,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.1. Ordinary Retrieval",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST",
+        "MUST NOT"
+      ],
+      "text": "[Core filter comparisons][Core filter] fold case for strings and URIs. For each candidate the Consumer uses as a match, it MUST compare the Version's decoded `entityid` or the relevant asset entry's decoded `url` with the lookup value exactly, without normalization. For example, a filter for `urn:example:asset:pump7` can also return a candidate with `urn:example:asset:Pump7`. That candidate is not an exact match. The Consumer MUST NOT infer uniqueness from a result's position. An asset URL identifies a retrieval location, not the described entity.",
+      "review": {
+        "status": "reviewed",
+        "note": "The consumer checks each decoded entityid or asset URL exactly after catalog filtering. Case folding and URI normalization cannot establish a match.",
+        "roles": [
+          "client"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.DescriptorCatalogHitsRequireExactDecodedIdentities"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-e32791902590adb2db965307-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 339,
+        "lastLine": 343,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.1. Ordinary Retrieval",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MAY"
+      ],
+      "text": "If the Registry supports the `filter` flag, a Consumer MAY apply the filter to the Descriptor Resource's `versionsurl` to search retained Versions. A Consumer that already knows the Version MAY retrieve it directly and compare the corresponding field in the Version metadata. Catalog lookups do not replace the event's `describedby`.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-13e03421f106ebf1728aa50b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 372,
+        "lastLine": 374,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.2. Writes",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MAY",
+        "MUST",
+        "RECOMMENDED"
+      ],
+      "text": "On error, the Registry MUST undo the entire request under [Core Error Processing][Core errors]. The following errors are RECOMMENDED by Core for these conditions. The Registry MAY use a more appropriate error.",
+      "review": {
+        "status": "reviewed",
+        "note": "Invalid nested changes, conflicting identities and a rejected or canceled publication check leave the entire candidate unpublished.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.DescriptorDependencyFailureOrCancellationLeavesNoPartialBatch",
+          "DescriptorServerPresetTests.EntityIdentityMustMatchExactlyAcrossRetainedVersions",
+          "DescriptorServerPresetTests.InvalidPortableMetadataDoesNotCommit",
+          "DescriptorServerPresetTests.DescriptorPatchReplacesEntriesAndRejectsDeletingARequiredLink"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-8bdfed767cdc30c1d3bf46b1-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 393,
+        "lastLine": 397,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "RECOMMENDED"
+      ],
+      "text": "Under [Descriptor Reference][Descriptor guidance], it is STRONGLY RECOMMENDED that the CloudEvents producer keep the Descriptor properties and linked representations needed to interpret events unchanged for the processing and replay period. This Registry mapping places the following obligations on the Publisher:",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-c4ddc6c26e2a7e8965fcc15a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 399,
+        "lastLine": 400,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "- The Publisher MUST preserve each published Version's processing-significant properties. A semantic change requires a new Version.",
+      "review": {
+        "status": "reviewed",
+        "note": "Published processing properties cannot be changed on an existing Version, even after deletion. Bookkeeping may change and a new Version may carry new semantics.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.PublicationProtectionPreservesEntrySemanticsButAllowsBookkeepingAndNewVersions",
+          "DescriptorServerPresetTests.PublicationHistorySurvivesDeletionAndEngineReopen",
+          "DescriptorServerPresetTests.PublicationHistoryRetainsDeepDescriptorEntriesAcrossDeletionAndReopen"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-18f89c5cf34cff7e86135622-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 401,
+        "lastLine": 403,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST",
+        "REQUIRED"
+      ],
+      "text": "- The Publisher MUST keep the [REQUIRED linked representations][terms] stable and available throughout the intended period of use, including processing and replay.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-d7f321ade20d22f90e988c8f-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 408,
+        "lastLine": 412,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.3. Publication and Identity Stability",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST NOT",
+        "SHOULD"
+      ],
+      "text": "Under Core's [`maxversions` rules][Core maxversions], `0` permits the Registry to prune non-default Versions at any time. A fixed Version URL does not guarantee availability. Consumers SHOULD bound cache freshness when using a Descriptor Resource URL. The Consumer MUST NOT substitute another Version if the selected historical Version is unavailable.",
+      "review": {
+        "status": "reviewed",
+        "note": "The HTTP host prevents stale cached default selections. A deleted or unavailable historical Version cannot be replaced by the new default.",
+        "roles": [
+          "client",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorBundleHttpTests.OrdinaryDescriptorConsumerChecksTheSelectedVersionWithoutFallingBack",
+          "DescriptorBundleHttpTests.OrdinaryDescriptorAliasResponsesDoNotPermitCachedDefaultSelections",
+          "DescriptorBundleHttpTests.DescribedByBundleCorrelationNeverSubstitutesTheNewDefault"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-26ff8151fb7504836c46c65b-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 420,
+        "lastLine": 426,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 5. Retrieval and Publication / 5.4. Publishing Descriptors and Linked Resources",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MAY",
+        "MUST"
+      ],
+      "text": "If the Registry supports the operation and the relevant Group types, the Publisher MAY include the Descriptor and its linked Resources in one [`POST /`][HTTP root publication] containing the relevant Groups. For example, the Publisher can stage the Groups, verify the linked representations and then make the Descriptor available to catalog readers. If the write immediately makes the Descriptor available, the Publisher MUST complete the checks before the write.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-f83e31115554922b43c03fea-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 465,
+        "lastLine": 469,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 6. Examples",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "OPTIONAL"
+      ],
+      "text": "The Consumer needs the selected Thing Description to interpret this event. The entry's [`planurl`][WoT plan] identifies the projection plan that produced that description. The plan is OPTIONAL provenance in this example. If the plan is unavailable, the Consumer can still use the valid Thing Description.",
+      "review": {
+        "status": "informative",
+        "note": "This example distinguishes optional projection plan provenance from the required Thing Description. It does not impose that selection on other streams.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-921e7b8fdf0a0b2d41054dc7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 473,
+        "lastLine": 474,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Before [publication for use](#53-publication-and-identity-stability), the Publisher MUST perform all of the following checks:",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-1193303971c8c3ebaf72f45a-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 482,
+        "lastLine": 485,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "- Make each REQUIRED linked representation available and verify that it satisfies the applicable rules. For example, the WoT schema checks the syntax of a selector, but the Publisher also checks that the selector identifies an affordance in the selected Thing Description.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-73b302f408a5eaa54b5f51d2-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 487,
+        "lastLine": 488,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST NOT",
+        "REQUIRED"
+      ],
+      "text": "If any check fails or the Publisher cannot verify a REQUIRED linked representation, the Publisher MUST NOT publish the Descriptor for use.",
+      "review": {
+        "status": "reviewed",
+        "note": "When publication protection and the dependency validator are configured, a failed check rejects the batch without recording history. Restoration requires another successful check.",
+        "roles": [
+          "producer",
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.RequiredDescriptorDependenciesAreCheckedBeforeProtectedPublication",
+          "DescriptorServerPresetTests.DescriptorDependencyFailureOrCancellationLeavesNoPartialBatch"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-8eb10a32cfee5e3cefc197a7-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 490,
+        "lastLine": 492,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "When using a Descriptor to interpret an event, the Consumer MUST perform the following checks in order. Each check assumes the preceding checks succeeded.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-b65c759e0b52e5283b12b9f4-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 500,
+        "lastLine": 502,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "4. Check the availability and validity of each REQUIRED linked representation. The Consumer uses the supplied URLs subject to the [policies in Section 8](#8-security).",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-25986a05da1e3f40c5f6c2c8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 511,
+        "lastLine": 511,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "| Retrieved Descriptor invalid | The media type, document shape or selected property is invalid, or the Consumer cannot select a REQUIRED input from the Descriptor. |",
+      "review": {
+        "status": "informative",
+        "note": "Informative example of an invalid Descriptor. The validation procedure is defined earlier in section 7.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-288ac356aca9e0a0c0b46eb8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 512,
+        "lastLine": 512,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "| REQUIRED linked representation unavailable | The Consumer cannot retrieve the selected Thing Description. |",
+      "review": {
+        "status": "informative",
+        "note": "Informative example of an unavailable required representation. The operative retrieval rule is in step 4.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-c5fb3be502859818c667a8aa-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 513,
+        "lastLine": 513,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 7. Validation and Failure Handling",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "REQUIRED"
+      ],
+      "text": "| REQUIRED linked representation invalid | The Consumer retrieves the Thing Description but the selector does not identify an affordance in it. |",
+      "review": {
+        "status": "informative",
+        "note": "Informative example of a selector that does not resolve. The operative validation rule is in step 4.",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-33af0b9231bdbcb5e7aa93c8-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 520,
+        "lastLine": 524,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 8. Security",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Deployments define [authentication and authorization policy][Core policy] for Registry operations. On a Descriptor read, the Registry MUST return only information the caller is authorized to read, including inline properties and Core metadata. Both can disclose participant identities, network locations and operational information.",
+      "review": {
+        "status": "reviewed",
+        "note": "The disclosure policy checks Core metadata, inline properties and assembled documents, including inlined and paginated responses. Denied content is not returned by conditional requests.",
+        "roles": [
+          "server"
+        ]
+      },
+      "implementation": {
+        "status": "implemented",
+        "testIds": [
+          "DescriptorBundleHttpTests.DescriptorResponsePolicyDeniesInlineAndCoreDisclosureBeforeLinkedReadsOrConditionals",
+          "DescriptorBundleHttpTests.MetadataOnlyDescriptorHostCanAuthorizeDisclosureWithoutEnablingBundles",
+          "DescriptorBundleHttpTests.DescriptorDisclosureChecksInlinedEntitiesAndRechecksOnlyTheRequestedCursorPage"
+        ],
+        "nativeEvidence": []
+      }
+    },
+    {
+      "id": "descriptor-1108c1bf65558f24ebb217e9-1",
+      "source": {
+        "path": "tests/Conformance/Successors/pr796-b9a231e3/workingdrafts/models/descriptor/spec.md",
+        "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569",
+        "firstLine": 530,
+        "lastLine": 534,
+        "section": "Descriptor Registry Service - Version 1.0-rc4 / 8. Security",
+        "repository": "https://github.com/xregistry/spec",
+        "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+        "status": "working-draft",
+        "sourceId": "pr796-b9a231e3",
+        "role": "normative",
+        "originalPath": "workingdrafts/models/descriptor/spec.md"
+      },
+      "owner": "descriptor",
+      "strengths": [
+        "MUST"
+      ],
+      "text": "Linked URLs and Descriptor property values are untrusted input. Before requesting a linked representation, the Consumer MUST apply the caller's authorization and outbound request policies. Before using the returned representation, the Consumer MUST apply the caller's content-validation policy.",
+      "review": {
+        "status": "unreviewed",
+        "note": "",
+        "roles": []
+      },
+      "implementation": {
+        "status": "pending",
+        "testIds": [],
+        "nativeEvidence": []
+      }
+    },
+    {
       "id": "publication-semantic-f44e9254a97fb951fa19a091",
       "source": {
         "sha256": "705b39cf15351f8c344124860382001455014b782ab30730fccb474511fcd554",
@@ -153118,7 +153244,7 @@
       }
     }
   ],
-  "successorsSha256": "120359a78fc42ccb54ccd2ebf5b5b2714eadad6e6ca85164eb871df7c86a912f",
+  "successorsSha256": "120e124542187acd29ff3695fea52754615635eaf37e41cac9ba82820d478ab4",
   "semanticObligationsSha256": "6f04cdacdcf0bb6f5bf6e081db3c4bb244d35cba7a296e448e619a8fc23f10b0",
   "supersededReviews": [
     {
@@ -153176,6 +153302,10 @@
     {
       "file": "tests/Conformance/Reviews/4494055e14c90770d8479b1fa6313a154b0b3cde79caa58705ce56e6d178fc9f.json",
       "sha256": "4494055e14c90770d8479b1fa6313a154b0b3cde79caa58705ce56e6d178fc9f"
+    },
+    {
+      "file": "tests/Conformance/Reviews/2bc12fdcef3ff0e4c2f18587de9b91f3f77d5992c924042ba3e73ecd39d04990.json",
+      "sha256": "2bc12fdcef3ff0e4c2f18587de9b91f3f77d5992c924042ba3e73ecd39d04990"
     }
   ]
 }

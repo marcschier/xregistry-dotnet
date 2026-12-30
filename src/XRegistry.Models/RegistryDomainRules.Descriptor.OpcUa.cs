@@ -285,7 +285,7 @@ public static partial class RegistryDomainRules
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
         if (namedEntry is not null and not "opcua")
         {
             throw Invalid("OPC UA metadata is supplied by the single opcua property.", "/opcua");

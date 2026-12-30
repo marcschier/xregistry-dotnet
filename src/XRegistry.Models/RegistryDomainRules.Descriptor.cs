@@ -14,15 +14,22 @@ public static partial class RegistryDomainRules
     public const string DescriptorModelUri = "https://xregistry.invalid/spec/workingdrafts/models/descriptor/model.json";
     private static readonly UTF8Encoding s_descriptorUtf8 = new(false, true);
 
-    /// <summary>Checks portable Descriptor Version metadata without retrieving linked documents.</summary>
+    /// <summary>Checks Registry Descriptor Version metadata without retrieving linked documents.</summary>
     public static void ValidateDescriptorMetadata(JsonElement metadata, CancellationToken cancellationToken = default) =>
-        ValidateDescriptor(metadata, null, cancellationToken);
+        ValidateDescriptor(metadata, null, versionAttributes: true, cancellationToken);
 
     /// <summary>Validates the optional bundle extension's entry map before acquiring linked documents.</summary>
     public static void ValidateDescriptorBundleMetadata(JsonElement metadata, CancellationToken cancellationToken = default)
     {
         ValidateDescriptorMetadata(metadata, cancellationToken);
         ValidateBundleExtension(metadata, null, cancellationToken);
+    }
+
+    internal static void ValidateDescriptorDocument(JsonElement document, CancellationToken cancellationToken,
+        bool bundleEntries = false)
+    {
+        ValidateDescriptor(document, null, versionAttributes: false, cancellationToken);
+        if (bundleEntries) { ValidateBundleExtension(document, null, cancellationToken); }
     }
 
     private static void ValidateBundleExtension(JsonElement metadata, RegistryJsonLimits? limits, CancellationToken token)
@@ -45,6 +52,24 @@ public static partial class RegistryDomainRules
         ValidateDescriptorMetadata(metadata, cancellationToken);
         return metadata.TryGetProperty("entityid", out var value) && value.ValueKind == JsonValueKind.String &&
             value.ValueEquals(entityId);
+    }
+
+    /// <summary>Compares a CloudEvent source with the entityid of the Descriptor designated by the event stream rules.</summary>
+    /// <remarks>Use only when the stream identifies its source with the described entity.
+    /// A missing or invalid input raises a diagnostic; only unequal valid values return false.</remarks>
+    public static bool MatchesDescriptorEventSource(JsonElement designatedDescriptor, string source,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateDescriptorMetadata(designatedDescriptor, cancellationToken);
+        if (!designatedDescriptor.TryGetProperty("entityid", out var identity) || identity.ValueKind == JsonValueKind.Null)
+        {
+            throw Invalid("The designated Descriptor has no entity identity to compare.", "/entityid");
+        }
+        if (string.IsNullOrEmpty(source) || !UriSyntax.IsReference(source, out _))
+        {
+            throw Invalid("The CloudEvent source must be a nonempty URI-reference.", "/source");
+        }
+        return identity.ValueEquals(source);
     }
 
     /// <summary>Checks the exact asset URL across the named asset map. A hit does not identify the entity.</summary>
@@ -75,12 +100,12 @@ public static partial class RegistryDomainRules
         ArgumentNullException.ThrowIfNull(bundle);
         limits ??= new RegistryJsonLimits();
         limits.Validate();
-        ValidateDescriptor(bundle.RootElement, limits, cancellationToken);
+        ValidateDescriptor(bundle.RootElement, limits, versionAttributes: false, cancellationToken);
         ValidateBundleExtension(bundle.RootElement, limits, cancellationToken);
     }
 
     private static void ValidateDescriptor(JsonElement metadata, RegistryJsonLimits? bundleLimits,
-        CancellationToken cancellationToken)
+        bool versionAttributes, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         RequireMetadataObject(metadata);
@@ -99,10 +124,14 @@ public static partial class RegistryDomainRules
         foreach (var property in metadata.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = "/" + property.Name;
+            var path = At("", property.Name);
             if (property.Name.Length == 0 || !names.Add(property.Name))
             {
                 throw Invalid("Descriptor properties require nonempty, unique names.", path);
+            }
+            if (versionAttributes && !RegistryNames.IsAttribute(property.Name))
+            {
+                throw Invalid("A Descriptor Version property must have a valid Core attribute name.", path);
             }
             if (property.Value.ValueKind == JsonValueKind.Null) { continue; }
             switch (property.Name)

@@ -406,12 +406,13 @@ def historical_sources() -> list[dict]:
 
 MAIN = "04cfc2b222d22809ccbf24a4c15c661c460a47fb"
 FEDERATION_BASE = "351e3fb1d5860c2c8c10ec0ec178958f9130d7bb"
+DESCRIPTOR_BASE = "88c92f9a056ad50045723b79ee58edc507f67965"
 PROPOSALS = {
     571: "e1584f3b90b507a79e17279a542378aaf2f6ccdc",
     715: "e86c3b4c63c85c68524cf5526a49a6745a9580f0",
     716: "832c7f9a94726d1b94ecf18b260be1f9559c551a",
     723: "6721bb38fec0b017fb662a6477dc9e825feeb142",
-    796: "88c92f9a056ad50045723b79ee58edc507f67965",
+    796: "b9a231e3d7018e64ddc4959694f7959f427dcd16",
     827: "bfd2030de9a0f900b0ac271a1ff42d06174d7b26",
     859: "99db54d51d6745040f130975aa2f8a6315c622a7",
     860: "996c62d130becee9efcf830dfe3f5149db715826",
@@ -617,19 +618,23 @@ def sources() -> list[dict]:
     clauses(872, http, [[371, 375], [376, 379], [1630, 1633]], [([431, 434], 0), ([1656, 1659], 2)])
     # Retain the existing clause identities for byte-identical files. The draft
     # oracle still requires an independent pin for every file at the new head.
-    current = heads[571]
-    previous = deepcopy(current)
-    previous.update(id=f"pr571-{FEDERATION_BASE[:8]}", commit=FEDERATION_BASE)
-    result[result.index(current)] = previous
-    result.append(current)
-    for old, new in zip(previous["files"], current["files"], strict=True):
-        if new["path"] in {
-            "workingdrafts/bindings/opcua.md", "workingdrafts/federation/spec.md",
-            "workingdrafts/federation/design/design.md", "workingdrafts/models/registry/spec.md",
-        }:
-            old["role"] = "review-only"
-        elif new["path"] != "LICENSE":
-            new.update(role="review-only", retainedFrom=previous["id"])
+    def retain_unchanged(number, base, changed):
+        current = heads[number]
+        previous = deepcopy(current)
+        previous.update(id=f"pr{number}-{base[:8]}", commit=base)
+        result[result.index(current)] = previous
+        result.append(current)
+        for old, new in zip(previous["files"], current["files"], strict=True):
+            if new["path"] in changed:
+                old["role"] = "review-only"
+            elif new["path"] != "LICENSE":
+                new.update(role="review-only", retainedFrom=previous["id"])
+
+    retain_unchanged(571, FEDERATION_BASE, {
+        "workingdrafts/bindings/opcua.md", "workingdrafts/federation/spec.md",
+        "workingdrafts/federation/design/design.md", "workingdrafts/models/registry/spec.md",
+    })
+    retain_unchanged(796, DESCRIPTOR_BASE, {"workingdrafts/models/descriptor/spec.md"})
     return result
 
 

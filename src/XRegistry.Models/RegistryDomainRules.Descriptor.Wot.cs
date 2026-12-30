@@ -212,7 +212,7 @@ public static partial class RegistryDomainRules
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
         return SelectDescriptorPayloadSchema(metadata.RootElement, dataschema, namedEntry, required, cancellationToken);
     }
 
@@ -263,7 +263,7 @@ public static partial class RegistryDomainRules
         string? namedEntry = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(metadata);
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
         if (!metadata.RootElement.TryGetProperty("thingdescription", out var entries) || entries.ValueKind == JsonValueKind.Null)
         {
             throw Invalid("The Descriptor does not contain a Thing Description map.", "/thingdescription");
@@ -303,7 +303,7 @@ public static partial class RegistryDomainRules
             throw Invalid("The decoded event type does not identify a WoT contract revision.", "/type");
         }
 
-        ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
+        ValidateDescriptorDocument(metadata.RootElement, cancellationToken);
         if (!metadata.RootElement.TryGetProperty("thingmodel", out var entries) || entries.ValueKind == JsonValueKind.Null)
         {
             throw Invalid("The Descriptor does not contain a Thing Model map.", "/thingmodel");

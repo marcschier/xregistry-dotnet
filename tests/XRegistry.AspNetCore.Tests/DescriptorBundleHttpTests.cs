@@ -1662,6 +1662,25 @@ public class DescriptorBundleHttpTests
     }
 
     [Test]
+    public async Task DottedPortablePropertyIsNotARegistryVersionAttribute()
+    {
+        const string json = """
+            {"xid":"/descriptorgroups/assets/descriptors/pump/versions/1","descriptorid":"pump","versionid":"1",
+             "acme.servicekind":"sensor","thingdescription":{"view":{"url":"https://assets.example/td"}}}
+            """;
+        var selected = RegistryDomainRules.SelectDescriptorThingDescription(RegistryJson.Parse(json));
+        await Assert.That(selected.Name).IsEqualTo("view");
+        var root = new Uri("https://registry.example/");
+        using var handler = new StaticBundleHandler(json, ["application/json"]);
+        using var http = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(root, http);
+        var failure = await Assert.That(async () => await DescriptorBundleAcquirer.AcquireMetadataAsync(
+            client, new Uri(root, Resource + "/versions/1"))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/acme.servicekind");
+        await Assert.That(handler.Requests.Count).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task OrdinaryDescriptorConsumerChecksTheSelectedVersionWithoutFallingBack()
     {
         await using var host = await StartAsync(null);

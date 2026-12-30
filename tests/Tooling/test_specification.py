@@ -808,7 +808,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             "pr715-e86c3b4c": {"workingdrafts/models/api/spec.md"},
             "pr716-832c7f9a": {"workingdrafts/models/media-endpoints.md"},
             "pr723-6721bb38": {"schema/spec.md", "cloudevents/spec.md"},
-            "pr796-88c92f9a": {"workingdrafts/models/descriptor/spec.md"},
+            "pr796-b9a231e3": {"workingdrafts/models/descriptor/spec.md"},
             "pr860-996c62d1": {"core/events.md", "core/model.md"},
             "pr866-57a35ee0": {"message/spec.md"},
             "pr873-cbce9e42": {"core/spec.md", "core/http.md"},

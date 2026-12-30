@@ -50,7 +50,16 @@ whose committed Descriptor Versions are published for use. It prevents
 reassigning a published Resource URL or changing a published Version's
 processing properties. Descriptor properties such as `endpoint`, `message`,
 `thingdescription`, `thingmodel`, `opcua` and `usdasset` appear directly on
-the Version. `entitytype` requires an `entityid`; an `entityid` cannot
+the Version. For producer-defined properties, use an organization prefix
+such as `acme_` in `acme_servicekind`. The prefix is recommended, not
+required. The complete name must be a Core attribute name: 1 to 63
+lowercase ASCII letters, digits or underscores, without a leading digit.
+For example, `acme.servicekind` cannot be a Version attribute. This rule
+does not change the keys inside a property of type `any`.
+When selecting an entry in a standalone CloudEvents Descriptor document,
+the selector does not interpret other properties as Registry attributes.
+
+`entitytype` requires an `entityid`; an `entityid` cannot
 contain a fragment. History uses the configured metadata depth limit,
 is committed atomically with the metadata, and survives deletion.
 Enable protection before exposing the Registry and
@@ -64,6 +73,16 @@ A Descriptor cross-reference written under this policy retains its target
 Resource path. Deleting the alias does not permit retargeting it or replacing
 it with a local Version. The original target can still publish new Versions
 for the same entity.
+
+Call `RegistryDomainRules.MatchesDescriptorEventSource` only when the
+event stream rules identify the CloudEvent `source` with the described
+entity. Pass the Descriptor Version those rules designate. It need not
+be the Descriptor at `describedby`. The comparison uses the decoded
+strings without URI normalization. A missing `entityid`, invalid Version
+metadata or malformed `source` raises `RegistryException`. Only unequal
+valid values return `false`. If the designated Version is unavailable,
+the caller cannot make the comparison.
+
 For the separate `entries` extension, ASP.NET hosts can enable bundle negotiation
 with `RegistryHttpOptions.DescriptorBundleReader`. Set
 `AuthorizeDescriptorResponse` to check the selected route's Core properties and

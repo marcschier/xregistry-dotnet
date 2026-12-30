@@ -4830,6 +4830,100 @@
           "retainedFrom": "pr571-351e3fb1"
         }
       ]
+    },
+    {
+      "id": "pr796-b9a231e3",
+      "repository": "https://github.com/xregistry/spec",
+      "commit": "b9a231e3d7018e64ddc4959694f7959f427dcd16",
+      "status": "working-draft",
+      "files": [
+        {
+          "path": "LICENSE",
+          "owner": "license",
+          "kind": "license",
+          "bytes": 11349,
+          "sha256": "c07c2bf22d1b6eadecdbc008b0693c9a876f85c1485c375ff57301085ffc8db9"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/spec.md",
+          "owner": "descriptor",
+          "kind": "normative",
+          "bytes": 31940,
+          "sha256": "44fcc326cc8d145a57a3ddce7d4a1e3690ad93e4f06731b597bc61a4e386e569"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/model.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 1385,
+          "sha256": "f5f90cba27adc5290e5f9c3dfe4b27e4ffbc9d6b5aada3419fbece01d48a7146",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/openusd/spec.md",
+          "owner": "openusd",
+          "kind": "normative",
+          "bytes": 60735,
+          "sha256": "6f82b31d5374b228bfb6c33527aa405738c3a42baf0c4a280588fd5c9f8221f5",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/openusd/model.json",
+          "owner": "openusd",
+          "kind": "artifact",
+          "bytes": 8453,
+          "sha256": "b53a1d51b3967ad667dbf3d8ebad1d766554b6a0f987d303155071f78889eeaf",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/document-schema.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 13880,
+          "sha256": "3d4280147ff97689a912abd3062ba7fa727d8c592fb69cdda2eede6ad58141b5",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/document-schema.struct.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 9648,
+          "sha256": "5b12e7439f8e37df62d6a4ee811f63fdb6b7ec25f118f5887b45ebd8e39a4caa",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/document-schema.avsc",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 19264,
+          "sha256": "1553201f226e520d64e26d74532b2b5e826388817bb1efef45f6e1d14710a457",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/schemas/openapi.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 149307,
+          "sha256": "f5571f824d0bb209c3fcd2dece3b1e2c8a3758b861dcd9414be109cc393731f7",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/design/design.md",
+          "owner": "descriptor",
+          "kind": "informative",
+          "bytes": 5177,
+          "sha256": "aad8c78c99e6ff065e4bc503f3851c24a795182da1fc5c14e7194f2ed0277719",
+          "retainedFrom": "pr796-88c92f9a"
+        },
+        {
+          "path": "workingdrafts/models/descriptor/samples/descriptor.json",
+          "owner": "descriptor",
+          "kind": "artifact",
+          "bytes": 1793,
+          "sha256": "7fb53becaf5db60cd2a7492990ce6e76d8614da964ace964b8d83ac10399e282",
+          "retainedFrom": "pr796-88c92f9a"
+        }
+      ]
     }
   ],
   "composition": [
@@ -6995,7 +7089,7 @@
     {
       "source": "pr796-88c92f9a",
       "path": "workingdrafts/models/descriptor/spec.md",
-      "role": "normative"
+      "role": "review-only"
     },
     {
       "source": "pr796-88c92f9a",
@@ -8333,6 +8427,61 @@
     {
       "source": "pr571-e1584f3b",
       "path": "workingdrafts/bindings/tools/test_opcua_examples.py",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "LICENSE",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/spec.md",
+      "role": "normative"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/model.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/openusd/spec.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/openusd/model.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/schemas/document-schema.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/schemas/document-schema.struct.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/schemas/document-schema.avsc",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/schemas/openapi.json",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/design/design.md",
+      "role": "review-only"
+    },
+    {
+      "source": "pr796-b9a231e3",
+      "path": "workingdrafts/models/descriptor/samples/descriptor.json",
       "role": "review-only"
     }
   ]

@@ -122,7 +122,7 @@ public static class DescriptorBundleAcquirer
         {
             return metadata;
         }
-        RegistryDomainRules.ValidateDescriptorBundleMetadata(root, token);
+        RegistryDomainRules.ValidateDescriptorDocument(root, token, bundleEntries: true);
         try
         {
             return RegistryJson.Create(WriteSelectors, limits);
