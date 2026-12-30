@@ -14,11 +14,28 @@ internal sealed class PublicationHandler : HttpMessageHandler
     internal Uri? UploadLocation { get; set; }
     internal Func<string, HttpResponseMessage>? BlobHead { get; set; }
     internal Func<Uri, HttpResponseMessage?>? Mount { get; set; }
+    internal bool ServeManifests { get; init; }
+    private readonly Dictionary<string, string> tags = [];
+    private readonly object gate = new();
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        Requests.Add(request.Method + " " + request.RequestUri!.PathAndQuery);
+        lock (gate) { Requests.Add(request.Method + " " + request.RequestUri!.PathAndQuery); }
         var uri = request.RequestUri!;
+        if (request.Method == HttpMethod.Get && ServeManifests && uri.AbsolutePath.Contains("/manifests/", StringComparison.Ordinal))
+        {
+            var name = uri.AbsolutePath[(uri.AbsolutePath.LastIndexOf('/') + 1)..];
+            byte[]? stored;
+            lock (gate)
+            {
+                Objects.TryGetValue((true, tags.GetValueOrDefault(name, name)), out stored);
+            }
+            if (stored is null) { return new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request }; }
+            var found = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(stored), RequestMessage = request };
+            found.Content.Headers.ContentType = new(JsonNode.Parse(stored)!["mediaType"]!.GetValue<string>());
+            found.Headers.TryAddWithoutValidation("Docker-Content-Digest", GraphFixture.Hash(stored));
+            return found;
+        }
         if (request.Method == HttpMethod.Head && BlobHead is { } head)
         {
             return head(uri.AbsolutePath[(uri.AbsolutePath.LastIndexOf('/') + 1)..]);
@@ -39,7 +56,7 @@ internal sealed class PublicationHandler : HttpMessageHandler
         if (uri.AbsolutePath.Contains("/blobs/uploads/", StringComparison.Ordinal))
         {
             if (!uri.Query.Contains("digest=" + digest, StringComparison.Ordinal)) { throw new InvalidOperationException("Missing exact upload digest."); }
-            Objects[(false, digest)] = bytes;
+            lock (gate) { Objects[(false, digest)] = bytes; }
         }
         else
         {
@@ -58,8 +75,11 @@ internal sealed class PublicationHandler : HttpMessageHandler
                 Require(node["config"]!, false);
                 foreach (var layer in node["layers"]!.AsArray()) { Require(layer!, false); }
             }
-            Objects[(true, digest)] = bytes;
-            if (reference == "release") { CommittedDigest = digest; }
+            lock (gate)
+            {
+                Objects[(true, digest)] = bytes;
+                if (!reference.StartsWith("sha256:", StringComparison.Ordinal)) { tags[reference] = digest; CommittedDigest = digest; }
+            }
         }
         var response = new HttpResponseMessage(HttpStatusCode.Created) { RequestMessage = request };
         response.Headers.TryAddWithoutValidation("Docker-Content-Digest", digest);
@@ -69,7 +89,9 @@ internal sealed class PublicationHandler : HttpMessageHandler
     private void Require(JsonNode edge, bool manifest)
     {
         var digest = edge["digest"]!.GetValue<string>();
-        if (!Objects.TryGetValue((manifest, digest), out var bytes) || bytes.LongLength != edge["size"]!.GetValue<long>())
+        byte[]? bytes;
+        lock (gate) { Objects.TryGetValue((manifest, digest), out bytes); }
+        if (bytes is null || bytes.LongLength != edge["size"]!.GetValue<long>())
         {
             throw new InvalidOperationException("Published parent precedes a required native-route object.");
         }

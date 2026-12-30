@@ -38,7 +38,7 @@ an HTTP facade.
 | `OciRepository.Parse` / `ParseProfile` | Validate the repository locator, explicit reference and advertisement parameters; build exact Distribution manifest/blob URIs. |
 | `OciDistributionClient` | Origin-policy-controlled HTTPS reader and separately invoked `IOciPublisher`. Credentials come only from an explicit provider. |
 | `OciSnapshotInput` / `OciSnapshotWriter.CreateAsync` | Capture immutable portable records and exact documents, construct a deterministic native graph, and validate it through the same reader before making it publishable. |
-| `OciSnapshotPackage` / `IOciPublisher` | Owned immutable objects and bottom-up publication; commit the selected reference last. `CreateLayoutEntryPoint` supplies a bounded single-root layout entrypoint for a safe File host. |
+| `OciSnapshotPackage` / `IOciPublisher` | Owned immutable objects and bottom-up publication; commit the selected reference last. `OciPublishOptions` skips what a previous root in the destination reaches and publishes each level concurrently. `CreateLayoutEntryPoint` supplies a bounded single-root layout entrypoint for a safe File host. |
 
 OCI checks for cancellation after opening a response and after each
 stream read, including EOF. It does not accept bytes returned after
@@ -331,6 +331,35 @@ is authorized to read. A `201` must confirm the digest; a `202` continues with
 the returned, destination-scoped upload session. The client never infers a
 mount source or follows a redirect.
 
+For a later publication to the same repository, pass `OciPublishOptions` to
+`PublishAsync`. `PreviousReference` names a root that the destination already
+holds, and `Destination` is a reader with the publisher's context, such as the
+same `OciDistributionClient`. The package stores only the objects that the
+previous root does not reach. This is the reuse of unchanged subtrees that the
+OCI binding's production section recommends. It reads only the indexes and
+manifests of the previous root that the package does not contain. A previous
+index or manifest that the package also contains has the same closure, so it is
+not read. A level of the previous root is read only while it takes no more
+reads than objects of the package remain unknown, so a snapshot that drops most
+of the previous one stores a few objects again instead of reading the removed
+part. A previous root that reaches an object the destination does not hold
+fails with `inconsistent_snapshot` before anything is stored. An absent
+previous reference stores everything. The new root is a complete graph, and
+reading it never needs the previous root. `MaxConcurrency` publishes the
+blobs, and then each level of indexes and manifests from the leaves up,
+concurrently. A level starts only after the previous one is complete, and the
+reference is still committed last. The result reports what was stored, reused
+and read.
+
+```csharp
+var result = await package.PublishAsync(publisher, "2", new OciPublishOptions
+{
+    PreviousReference = "1",
+    Destination = publisher,
+    MaxConcurrency = 16,
+}, cancellationToken: cancellationToken);
+```
+
 For a local layout, the safe File host can stream `package.Objects` to their
 digest-derived locations, write `oci-layout` version `1.0.0`, and atomically
 publish `package.CreateLayoutEntryPoint(reference)` last. This helper creates a
@@ -458,6 +487,7 @@ transitively. OCI does not use it for document wrapping or decompression.
 | HTTPS routes, credentials and token/redirect denial | `DistributionUsesManifestAndBlobRoutesAndPinsTagOnce`, `UnauthorizedRedirectAndTokenFlowNeverForwardCredentials`, `AmbientCredentialsAddedAfterConstructionAreNotSent` |
 | Deterministic coherent producer, 999 entities and byte-driven splits | `EquivalentInputsProduceIdenticalRootsAndInputOwnershipPreventsTornCaptures`, `WriterPartitionsLargeCollectionsWithoutA256EntityCap`, `WriterSplitsByExactBytesBelowTheDescriptorLimitAndRejectsImpossibleEntries`, `WriterSplitsImmediatelyBeforeTheIndependentExactEncodedIndexBoundary` |
 | Independent writer validation and publication | `IndependentPythonOracleAcceptsProducedLayouts`, `PublisherCommitsReferenceOnlyAfterEveryBlobAndChildManifest`, `DistributionPublishesOrdinaryBlobsAndNestedManifestsBeforeTheSelectedTag`, `UploadSessionDestinationsRequireIndependentRepositoryScopedAuthorization` |
+| Incremental and concurrent publication | `FirstPublicationStoresEveryObjectClosureFirstAndCommitsLast`, `UnchangedSnapshotOnlyReadsThePreviousRootAndCommits`, `ChangedDocumentStoresOnlyItsPathAndReadsOnlyTheReplacedPath`, `AbsentPreviousReferencePublishesEverything`, `IncompletePreviousClosureFailsBeforeAnyStoreOrCommit`, `PreviousRootMustComeFromThePublicationDestinationAndMatchItsDigest`, `OptionsAreValidatedBeforeAnyCall`, `DistributionClientReadsAndStoresOnlyTheChangedPath` |
 
 Commands, from the repository root:
 
