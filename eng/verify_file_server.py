@@ -175,8 +175,8 @@ def main() -> int:
             checks.append("custom-model-administration")
             path = "/registry/dirs/group/files/resource/versions/v1"
             status, headers, body = request(server.port, "PUT", path, BINARY, "application/octet-stream")
-            require(status == 201 and body == BINARY and headers.get("xregistry-xregcorrelationid"),
-                    "The native server did not acknowledge exact binary creation and correlated commit.")
+            require(status == 201 and body == BINARY and headers.get("xregistry-txid"),
+                    "The native server did not acknowledge exact binary creation with a transaction ID.")
             checks.append("exact-binary-creation")
             status, _, body = request(server.port, "GET", path + "$details")
             details = json.loads(body)

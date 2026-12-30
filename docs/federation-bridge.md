@@ -22,7 +22,8 @@ only when explicitly selected by `inline`; `inline=*` does not include them.
 Their standalone routes remain available. This output projection does not
 discard captured source metadata or fetch additional configuration planes.
 Collection responses contain complete immediate
-entity maps. The aggregate implements Core `doc`, `inline`, `collections`,
+entity maps. The aggregate supports `$details`, `$doc` and `$bare` view
+indicators and the flags `inline`, `collections`,
 `binary`, `filter` and `sort`. Filtering, sorting and query facts use the actual
 shared `XRegistry.Queries` implementation. Retained pagination is advertised only
 when an explicit current retained-read authorization policy is configured (as it
@@ -89,7 +90,7 @@ Producer-owned first views do not retraverse excluded configured sources.
 
 Core document view does not dereference aliases. It emits alias identity and
 Meta/xref data and omits target state/Versions. A direct alias Version or
-Versions-collection `?doc` request returns **400 `cannot_doc_xref`**, the
+Versions-collection `$doc` request returns **400 `cannot_doc_xref`**, the
 specified view conflict, not a generic unsupported-view response. With multiple
 sources the same target-ownership compatibility check still applies.
 
@@ -121,10 +122,10 @@ and terminal `*`. Unknown paths, entity IDs in paths, non-inlineable attributes
 and nonterminal wildcards return `bad_inline`. Wildcards exclude root `model`,
 `modelsource` and `capabilities` unless explicitly selected.
 
-With `doc`, every rendered entity's `self` points into the actual response
+With `$doc`, every rendered entity's `self` points into the actual response
 document. Collection/Meta/default-Version links become response-local pointers
 only when their targets are actually included. A standalone Meta read therefore
-keeps an absolute default-Version metadata URL. Resources contain no duplicated
+keeps an absolute default-Version URL ending in `$doc`. Resources contain no duplicated
 default-Version attributes, Versions lose the specified validation flags and
 their dependent reason fields, and
 `shortself` is omitted. Opaque extension objects and inlined domain JSON are
@@ -151,10 +152,9 @@ returns the content type and representable scalar and map metadata headers.
 Document responses include an attachment `Content-Disposition` with the
 decoded Resource ID as the `filename`, including on a redirect.
 An explicit Version Document response includes Content-Location for that Version.
-A Resource Document response omits this optional header: the Core HTTP text
-equates it with `meta.defaultversionurl`, which identifies the Version metadata
-rather than the Document bytes. The `xRegistry-versionid` header identifies the
-selected default Version.
+A Resource Document response omits this optional header. `xRegistry-versionid`
+identifies the selected default Version. `xRegistry-self` identifies the raw
+route and `xRegistry-detailsurl` identifies the metadata route.
 Resource Document headers retain the Resource identity and its Meta and Versions
 navigation while using attributes from the selected default Version. A Version
 Document response uses the Version identity without Resource navigation headers.
@@ -176,9 +176,12 @@ when the URL or origin is not accepted and 502 when the metadata URL is missing
 or differs from the descriptor. Relative URLs and binding-specific external
 references cannot be redirected by this host.
 
-`X-Bridge-Sources`, `X-Bridge-Binding`, `X-Bridge-Revision`,
-`X-Bridge-Root-Sha256` and `X-Bridge-Consistency` carry available provenance
-outside Core entity attributes. A parent epoch is not a global capture token.
+`X-Bridge-Sources` lists the sources consulted, including those checked for
+conflicting sibling IDs. For Documents, `X-Bridge-Binding`, `X-Bridge-Revision`
+and `X-Bridge-Root-Sha256` describe the source that supplied the bytes or
+external descriptor. Metadata responses include these fields only for a
+single source. `X-Bridge-Consistency` describes the whole read.
+A parent epoch is not a global capture token.
 HTTP captures remain live best-effort, even if root epochs repeat. File/Git/OCI
 contexts retain exactly the pin/verification guarantees supplied by their
 bindings; multiple immutable sources are not advertised as one atomic snapshot.
@@ -237,7 +240,7 @@ the explicit mount policy. The configured mount model determines metadata
 versus Document bodies; Content-Type is not used to guess that distinction.
 
 The bounded mount profile accepts core methods and these query names:
-`binary`, `collections`, `doc`, `epoch`, `filter`, `ignore`, `inline`,
+`binary`, `collections`, `epoch`, `filter`, `ignore`, `inline`,
 `setdefaultversionid`, `sort`, `specversion`, `limit`, `offset`. Their original order,
 repetition, empty values, flag spelling and escaped query bytes are retained.
 Value semantics and Core rejections remain authoritative upstream decisions.

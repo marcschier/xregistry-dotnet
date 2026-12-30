@@ -11,6 +11,30 @@ namespace XRegistry.Server.Tests;
 public class RegistryInheritedConstraintTests
 {
     [Test]
+    public async Task EquivalentNestedConstraintPathsNarrowOnceAndPreserveBothSpellings()
+    {
+        const string model = """
+            {"groups":{"gs":{"singular":"g","constraints":{"rs.settings['color']":{"enum":["red","blue"]}},
+              "resources":{"rs":{"singular":"r","hasdocument":false,"attributes":{
+                "settings":{"type":"object","attributes":{"color":"string"}}
+              }}}}}}
+            """;
+        var engine = Create(model);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/gs/g", """
+            {"constraints":{"rs.settings.color":{"enum":["red"]},"rs.settings[\"color\"]":{"enum":["red"]}}}
+            """), "invalid_attribute");
+        await Send(engine, RegistryAction.Replace, "/gs/g", """{"constraints":{"rs.settings.color":{"enum":["red"]}}}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/gs/g/rs/r",
+            """{"settings":{"color":"blue"}}"""), "constraint_failure");
+        await Send(engine, RegistryAction.Replace, "/gs/g/rs/r", """{"settings":{"color":"red"}}""");
+        var group = (await Send(engine, RegistryAction.Read, "/gs/g")).Metadata!.RootElement;
+        var type = (await Send(engine, RegistryAction.Read, "/model")).Metadata!.RootElement
+            .GetProperty("groups").GetProperty("gs");
+        await Assert.That(group.GetProperty("constraints").EnumerateObject().Single().Name).IsEqualTo("rs.settings.color");
+        await Assert.That(type.GetProperty("constraints").EnumerateObject().Single().Name).IsEqualTo("rs.settings['color']");
+    }
+
+    [Test]
     [Arguments("{}")]
     [Arguments("""{"enum":null}""")]
     [Arguments("""{"enum":[]}""")]

@@ -44,7 +44,7 @@ public sealed partial class RegistryEngine
         ArgumentNullException.ThrowIfNull(resource);
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(context);
-        if (resource.Kind != RegistryPathKind.Resource || resource.IsDetails)
+        if (resource.Kind != RegistryPathKind.Resource || resource.HasView)
         {
             throw new ArgumentException("A Thing Description publication requires a Resource Document route.", nameof(resource));
         }
@@ -86,7 +86,7 @@ public sealed partial class RegistryEngine
         ArgumentNullException.ThrowIfNull(closureFingerprint);
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
-        if (resource.Kind != RegistryPathKind.Resource || resource.IsDetails)
+        if (resource.Kind != RegistryPathKind.Resource || resource.HasView)
         {
             throw new ArgumentException("A Thing Description publication requires a Resource Document route.", nameof(resource));
         }
@@ -182,7 +182,7 @@ public sealed partial class RegistryEngine
         ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
-        if (version.Kind != RegistryPathKind.Version || version.IsDetails)
+        if (version.Kind != RegistryPathKind.Version || version.HasView)
         {
             throw new ArgumentException("An exact Thing Description Version Document route is required.", nameof(version));
         }
@@ -221,8 +221,19 @@ public sealed partial class RegistryEngine
                     "A resolved WoT publication requires a Thing Description Resource.");
             }
             WotVersionAssignment? assignment = null;
+            Entity? previous = null;
             if (IsWotResource(definition))
             {
+                if (requestedVersionId is not null)
+                {
+                    previous = Find(resource.Key + "/versions/" + Uri.EscapeDataString(requestedVersionId));
+                }
+                if (previous is not null && input.TryGetPropertyValue("wotid", out var identity) &&
+                    !ServerJson.Equal(previous.Attributes["wotid"], identity))
+                {
+                    throw ServerErrors.With("invalid_attribute", previous.Key,
+                        "A WoT revision cannot change its identity.", ("name", "wotid"));
+                }
                 if (_headerWotAssignment is not null && _headerWotResourceKey == resource.Key)
                 {
                     assignment = _headerWotAssignment;
@@ -239,6 +250,25 @@ public sealed partial class RegistryEngine
                 {
                     assignment = AssignWotVersion(resource, definition, input, requestedVersionId);
                 }
+                if (assignment is not null)
+                {
+                    foreach (var retained in Children(resource.Key + "/versions"))
+                    {
+                        Work();
+                        if (ServerJson.Text(retained.Attributes, "wotid") != assignment.WotId)
+                        {
+                            throw ServerErrors.With("mismatched_version_attribute", resource.Key,
+                                "All Versions of a WoT Resource must have the same exact wotid.", ("name", "wotid"));
+                        }
+                    }
+                }
+                if (previous is not null && IsIncrementalWot(definition) &&
+                    (!patch || input.ContainsKey("compatibilityline")) &&
+                    !ServerJson.Equal(previous.Attributes["compatibilityline"], input["compatibilityline"]))
+                {
+                    throw ServerErrors.With("inconsistent-publication", previous.Key,
+                        "An incremental Version cannot change its fixed compatibility line.", ("name", "compatibilityline"));
+                }
             }
             if (_operation.CreateResolvedWotDescriptionVersion && assignment is null)
             {
@@ -246,6 +276,8 @@ public sealed partial class RegistryEngine
                     "A resolved WoT publication requires a complete Document.");
             }
             var versionId = assignment?.VersionId ?? requestedVersionId ?? GenerateVersionId(resource, definition);
+            var omitContentType = assignment is not null && !documentMode && !input.ContainsKey("contenttype") &&
+                (!patch || previous?.Attributes["contenttype"] is null);
             if (_operation.CreateResolvedWotDescriptionVersion)
             {
                 var existing = resource.Key + "/versions/" + Uri.EscapeDataString(versionId);
@@ -271,6 +303,13 @@ public sealed partial class RegistryEngine
             {
                 version.Attributes["versionorigin"] = assignment.Origin;
                 Touch(version);
+            }
+            if (omitContentType) { version.Attributes.Remove("contenttype"); }
+            if (assignment is not null && definition.Singular == "thingdescription")
+            {
+                version.Attributes.Remove("manufacturer");
+                version.Attributes.Remove("modelname");
+                version.Attributes.Remove("discovery");
             }
             if (assignment is not null && IsIncrementalWot(definition))
             {
@@ -315,12 +354,12 @@ public sealed partial class RegistryEngine
             var bytes = WotDocumentBytes(definition, input);
             if (bytes is null)
             {
-                if (IsIncrementalWot(definition) && (input.ContainsKey(definition.Singular) ||
+                if (input.ContainsKey(definition.Singular) ||
                     requestedVersionId is null ||
-                    Find(resource.Key + "/versions/" + Uri.EscapeDataString(requestedVersionId)) is null))
+                    Find(resource.Key + "/versions/" + Uri.EscapeDataString(requestedVersionId)) is null)
                 {
                     throw ServerErrors.With("invalid_attribute", resource.Key,
-                        "A new incremental WoT revision requires its complete Document.", ("name", definition.Singular));
+                        "A new WoT revision requires its complete Document.", ("name", definition.Singular));
                 }
                 return null;
             }
@@ -350,6 +389,16 @@ public sealed partial class RegistryEngine
                         "A published Thing Description must include the WoT TD 1.1 context.", ("name", definition.Singular));
                 }
 
+                if (!input.ContainsKey("wotid") && !_operation.CreateResolvedWotDescriptionVersion)
+                {
+                    if (requestedVersionId is null ||
+                        Find(resource.Key + "/versions/" + Uri.EscapeDataString(requestedVersionId)) is not { } existingVersion)
+                    {
+                        throw ServerErrors.With("invalid_attribute", resource.Key,
+                            "Creating a WoT Version requires an explicit wotid, even when its Document contains id.", ("name", "wotid"));
+                    }
+                    input["wotid"] = existingVersion.Attributes["wotid"]?.DeepClone();
+                }
                 string wotId;
                 if (root.TryGetProperty("id", out var idElement))
                 {
@@ -380,11 +429,20 @@ public sealed partial class RegistryEngine
                         "A WoT Document without an id member requires a supplied wotid.", ("name", "wotid"));
                 }
 
+                if (!UriSyntax.IsReference(wotId, out var absolute) || !absolute)
+                {
+                    throw ServerErrors.With("invalid_attribute", resource.Key, "wotid must be a URI.", ("name", "wotid"));
+                }
                 input["wotid"] = wotId;
                 var versionField = definition.Singular == "thingmodel" ? "model" : "instance";
                 if (IsIncrementalWot(definition))
                 {
                     return AssignIncrementalWotVersion(resource, definition, input, requestedVersionId, root, versionField, bytes, wotId);
+                }
+                if (input.ContainsKey("compatibilityline") || WotCompatibilityLineDeclaration(root, resource.Key) is not null)
+                {
+                    throw ServerErrors.With("invalid-line", resource.Key,
+                        "A SemVer Version cannot supply a compatibility line.", ("name", "compatibilityline"));
                 }
                 var authoredVersion = AuthoredWotVersion(root, versionField, resource.Key);
                 var origin = authoredVersion is null ? "generated" : "authored";
@@ -428,6 +486,10 @@ public sealed partial class RegistryEngine
                 throw ServerErrors.Wrap(exception, "invalid-version", path, ("name", "versionid"));
             }
 
+            if (versionId is "null" or "request")
+            {
+                throw ServerErrors.With("invalid-version", path, "A reserved value is not a Version ID.", ("name", "versionid"));
+            }
             return versionId;
         }
 
@@ -441,7 +503,7 @@ public sealed partial class RegistryEngine
                 authored = value.GetString();
             }
 
-            var submitted = Identifier(input, "versionid", resource.Key);
+            var submitted = WotVersionIdentifier(input, resource.Key);
             if (requestedVersionId is not null && submitted is not null && requestedVersionId != submitted)
             {
                 throw ServerErrors.With("version-mismatch", resource.Key, "Conflicting incremental revision ids.",
@@ -516,9 +578,9 @@ public sealed partial class RegistryEngine
             {
                 assignment = WotIncrementalVersionAllocator.Assign(watermark, authored, candidate);
             }
-            catch (RegistryException exception) when (exception.Diagnostic.Code == "invalid-version")
+            catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid-version" or "version-exhausted")
             {
-                throw ServerErrors.Wrap(exception, "invalid-version", resource.Key, ("name", "versionid"));
+                throw ServerErrors.Wrap(exception, exception.Diagnostic.Code, resource.Key, ("name", "versionid"));
             }
             catch (RegistryException exception) when (exception.Diagnostic.Code == "version-mismatch")
             {
@@ -534,34 +596,40 @@ public sealed partial class RegistryEngine
         private void ApplyIncrementalLine(JsonObject input, JsonElement root, string path,
             RegistryResourceDefinition definition)
         {
-            const string lineIri = "http://opcfoundation.org/UA/WoT-Binding/compatibilityLine";
-            var metadata = input["compatibilityline"];
             string? line = null;
-            if (metadata is not null)
+            if (input.TryGetPropertyValue("compatibilityline", out var metadata))
             {
                 if (metadata is not JsonValue scalar || !scalar.TryGetValue<string>(out line))
                 {
                     throw ServerErrors.With("invalid-line", path, "The compatibility line must be an absolute URI.",
                         ("name", "compatibilityline"));
                 }
+                ValidateLine(line);
             }
-            var declaration = WotCompatibilityLineDeclaration(root, lineIri, path);
+            var declaration = WotCompatibilityLineDeclaration(root, path);
             if (declaration is { } value)
             {
-                if (value.ValueKind != JsonValueKind.String ||
-                    line is not null && line != value.GetString())
+                if (value.ValueKind != JsonValueKind.String)
                 {
-                    throw ServerErrors.With("invalid-line", path, "Document and metadata compatibility lines must agree exactly.",
+                    throw ServerErrors.With("invalid-line", path, "A compatibility line must be an absolute URI string.",
                         ("name", "compatibilityline"));
                 }
-                line = value.GetString();
+                var authored = value.GetString()!;
+                ValidateLine(authored);
+                if (line is not null && line != authored)
+                {
+                    throw ServerErrors.With("inconsistent-publication", path,
+                        "Document and metadata compatibility lines must agree exactly.", ("name", "compatibilityline"));
+                }
+                input["compatibilityline"] = authored;
             }
-            if (line is not null)
+
+            void ValidateLine(string candidate)
             {
                 try
                 {
                     _ = RegistryMetadataValidator.Validate(RegistryJson.Parse(new JsonObject
-                    { ["compatibilityline"] = line }.ToJsonString()),
+                    { ["compatibilityline"] = candidate }.ToJsonString()),
                         new Dictionary<string, RegistryAttributeDefinition>
                         { ["compatibilityline"] = definition.Attributes["compatibilityline"] },
                         new() { Limits = _engine.Limits.Json }, _ct);
@@ -570,12 +638,12 @@ public sealed partial class RegistryEngine
                 {
                     throw ServerErrors.Wrap(exception, "invalid-line", path, ("name", "compatibilityline"));
                 }
-                input["compatibilityline"] = line;
             }
         }
 
-        private static JsonElement? WotCompatibilityLineDeclaration(JsonElement root, string lineIri, string path)
+        private static JsonElement? WotCompatibilityLineDeclaration(JsonElement root, string path)
         {
+            const string lineIri = "http://opcfoundation.org/UA/WoT-Binding/compatibilityLine";
             var hasBindingPrefix = false;
             var hasUnresolvedContext = false;
             if (root.TryGetProperty("@context", out var context))
@@ -615,6 +683,12 @@ public sealed partial class RegistryEngine
             JsonElement? declaration = null;
             foreach (var property in root.EnumerateObject())
             {
+                if (property.Name is "uav:minVersion" or "tm:minVersion" or "td:minVersion" or
+                    "http://opcfoundation.org/UA/WoT-Binding/minVersion" or "https://www.w3.org/2019/wot/tm#minVersion" or
+                    "https://www.w3.org/2019/wot/td#minVersion")
+                {
+                    throw ServerErrors.With("invalid-floor", path, "A WoT document root cannot declare a floor.", ("name", property.Name));
+                }
                 if (property.NameEquals(lineIri) ||
                     hasBindingPrefix && property.NameEquals("uav:compatibilityLine"))
                 {
@@ -692,6 +766,11 @@ public sealed partial class RegistryEngine
             {
                 Work();
                 var candidate = "0.0.0-" + number.ToString(CultureInfo.InvariantCulture);
+                if (candidate.Length > 128)
+                {
+                    throw ServerErrors.With("version-exhausted", resource.Key,
+                        "No generated WoT Version ID fits the Core limit.", ("name", "versionid"));
+                }
                 if (!existing.Contains(candidate))
                 {
                     return candidate;

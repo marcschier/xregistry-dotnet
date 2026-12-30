@@ -9,6 +9,8 @@ namespace XRegistry.Server;
 
 internal sealed class CapabilityProfile
 {
+    private static IEqualityComparer<string> TokenComparer => RegistryCaseFolding.CapabilityComparer;
+
     internal CapabilityProfile(RegistryJson metadata, string revision)
     {
         Metadata = metadata;
@@ -16,7 +18,7 @@ internal sealed class CapabilityProfile
         var root = metadata.RootElement;
         Available = root.GetProperty("available").EnumerateObject().ToFrozenDictionary(
             static property => property.Name, static property => property.Value.GetProperty("mutable").GetBoolean(),
-            StringComparer.OrdinalIgnoreCase);
+            TokenComparer);
         Flags = Strings(root, "flags");
         Ignores = Strings(root, "ignores");
         Formats = Strings(root, "formats");
@@ -26,8 +28,8 @@ internal sealed class CapabilityProfile
         Compatibilities = root.GetProperty("compatibilities").EnumerateObject().ToFrozenDictionary(
             static property => property.Name,
             static property => (IReadOnlySet<string>)property.Value.EnumerateArray().Select(static value => value.GetString()!)
-                .ToFrozenSet(StringComparer.OrdinalIgnoreCase),
-            StringComparer.OrdinalIgnoreCase);
+                .ToFrozenSet(TokenComparer),
+            TokenComparer);
     }
 
     internal RegistryJson Metadata { get; }
@@ -97,6 +99,10 @@ internal sealed class CapabilityProfile
 
         RequireMember(result["specversions"]!.AsArray(), "1.0-rc4", "specversions");
         RequireMember(result["versionmodes"]!.AsArray(), "manual", "versionmodes");
+        if (result["events"] is not JsonObject { Count: 0 })
+        {
+            throw ValueError("events", result["events"], "{}", "The events capability requires an empty object.");
+        }
         foreach (var name in new[] { "pagination", "shortself" })
         {
             if (result[name] is not JsonValue value || !value.TryGetValue<bool>(out var enabled))
@@ -113,7 +119,7 @@ internal sealed class CapabilityProfile
         var flags = result["flags"]!.AsArray();
         if (result["pagination"]!.GetValue<bool>())
         {
-            if (!flags.Any(static flag => string.Equals(flag!.GetValue<string>(), "limit", StringComparison.OrdinalIgnoreCase)))
+            if (!flags.Any(static flag => TokenComparer.Equals(flag!.GetValue<string>(), "limit")))
             {
                 flags.Add((JsonNode?)JsonValue.Create("limit"));
             }
@@ -122,7 +128,7 @@ internal sealed class CapabilityProfile
         {
             for (var index = flags.Count - 1; index >= 0; index--)
             {
-                if (string.Equals(flags[index]!.GetValue<string>(), "limit", StringComparison.OrdinalIgnoreCase))
+                if (TokenComparer.Equals(flags[index]!.GetValue<string>(), "limit"))
                 {
                     flags.RemoveAt(index);
                 }
@@ -135,7 +141,7 @@ internal sealed class CapabilityProfile
         {
             Spend(baseValues["available"]!.AsObject().Count + 1);
             var name = baseValues["available"]!.AsObject().Select(static pair => pair.Key)
-                .FirstOrDefault(name => string.Equals(name, entry.Key, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(name => TokenComparer.Equals(name, entry.Key));
             if (name is null || normalized.ContainsKey(name))
             {
                 throw ValueError("available", JsonValue.Create(entry.Key), string.Join(", ", baseValues["available"]!.AsObject().Select(static item => item.Key)),
@@ -168,7 +174,7 @@ internal sealed class CapabilityProfile
 
         result["available"] = normalized;
         var formatNames = result["formats"]!.AsArray().Select(static value => value!.GetValue<string>()).ToArray();
-        var enabledFormats = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var enabledFormats = new Dictionary<string, string>(TokenComparer);
         foreach (var format in formatNames)
         {
             Spend(1L + format.Length);
@@ -178,7 +184,7 @@ internal sealed class CapabilityProfile
             throw ValueError("compatibilities", result["compatibilities"], "object", "compatibilities must be an object.");
         var compatibility = new JsonObject();
         var offeredCompatibility = offered.GetProperty("compatibilities");
-        Dictionary<string, List<JsonElement>>? exactOffers = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, List<JsonElement>>? exactOffers = new(TokenComparer);
         foreach (var entry in offeredCompatibility.EnumerateObject())
         {
             Spend(1L + entry.Name.Length);
@@ -193,8 +199,8 @@ internal sealed class CapabilityProfile
             }
             matches.Add(entry.Value);
         }
-        var offeredModes = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-        var selectedModes = new Dictionary<string, (JsonArray Values, HashSet<string> Seen)>(StringComparer.OrdinalIgnoreCase);
+        var offeredModes = new Dictionary<string, string[]>(TokenComparer);
+        var selectedModes = new Dictionary<string, (JsonArray Values, HashSet<string> Seen)>(TokenComparer);
         string[] OfferedModes(string format)
         {
             if (offeredModes.TryGetValue(format, out var cached))
@@ -204,7 +210,7 @@ internal sealed class CapabilityProfile
 
             var matches = false;
             var modes = new List<string>();
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>(TokenComparer);
             if (exactOffers is { } indexed)
             {
                 Spend(1L + format.Length);
@@ -275,7 +281,7 @@ internal sealed class CapabilityProfile
                 var modes = NormalizeList(entry.Value, OfferedModes(format), "compatibilities", Spend, format);
                 if (!selectedModes.TryGetValue(format, out var selected))
                 {
-                    selected = (new JsonArray(), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                    selected = (new JsonArray(), new HashSet<string>(TokenComparer));
                     selectedModes.Add(format, selected);
                     compatibility[format] = selected.Values;
                 }
@@ -323,12 +329,12 @@ internal sealed class CapabilityProfile
             return new JsonArray(offered.Select(static item => (JsonNode?)JsonValue.Create(item)).ToArray());
         }
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(TokenComparer);
         var result = new JsonArray();
         foreach (var item in supplied)
         {
             spend(offered.Length + 1);
-            var canonical = offered.FirstOrDefault(choice => string.Equals(choice, item, StringComparison.OrdinalIgnoreCase));
+            var canonical = offered.FirstOrDefault(choice => TokenComparer.Equals(choice, item));
             if (canonical is null)
             {
                 if (compatibilityFormat is not null)
@@ -354,14 +360,14 @@ internal sealed class CapabilityProfile
 
     private static void RequireMember(JsonArray values, string required, string name)
     {
-        if (!values.Any(value => string.Equals(value!.GetValue<string>(), required, StringComparison.OrdinalIgnoreCase)))
+        if (!values.Any(value => TokenComparer.Equals(value!.GetValue<string>(), required)))
         {
             throw Error("capability_missing_value", "The capability is missing a mandatory value.", ("name", name), ("value", required));
         }
     }
 
     private static FrozenSet<string> Strings(JsonElement root, string name) =>
-        root.GetProperty(name).EnumerateArray().Select(static value => value.GetString()!).ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+        root.GetProperty(name).EnumerateArray().Select(static value => value.GetString()!).ToFrozenSet(TokenComparer);
     private static RegistryException Error(string code, string message, params (string Name, string Value)[] arguments) =>
         ServerErrors.With(code, "/capabilities", message, arguments);
     private static RegistryException ValueError(string name, JsonNode? value, string choices, string message) =>

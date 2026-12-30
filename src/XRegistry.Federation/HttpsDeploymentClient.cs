@@ -375,7 +375,7 @@ internal sealed class HttpsDeploymentClient : IDisposable
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentException.ThrowIfNullOrWhiteSpace(grantIdentity);
-        if (target.Kind != RegistryPathKind.Version || target.IsDetails ||
+        if (target.Kind != RegistryPathKind.Version || target.HasView ||
             grantIdentity.Length > 256 || grantIdentity.Any(char.IsControl))
         {
             throw Error("The commit attempt must identify an exact Version and bounded opaque grant identity.");

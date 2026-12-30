@@ -43,15 +43,15 @@ public sealed class OpenUsdDeclaredClosureTests
     public async Task DescriptorPrimAssociationResultsShareAnInclusiveByteLimit(int delta)
     {
         var metadata = RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/root.usda","primpath":"/Scene","fieldmode":"byname",
+            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/root.usda","primpath":"/Scene","fieldmode":"byname",
                 "fieldmappings":[{"field":"/sensor","prim":"Sensor"},{"field":"/absent","prim":"Absent"}]}}}
             """);
         var data = RegistryJson.Parse("""{"sensor":1,"absent":2,"extra":3}""");
         var bytes = "geometryhttps://assets.example/root.usda/Scene/sensor/Scene/Sensor/absent/Scene/Absent/extra/Scene/extra"u8.Length;
         var budget = new FederationReadBudget(new(maxResultBytes: bytes + delta));
         DescriptorOpenUsdAssociationResult Resolve() => DescriptorOpenUsdAssociations.Resolve(metadata, data,
-            static (_, path) => path is "/Scene" or "/Scene/Sensor" or "/Scene/extra", budget: budget);
+            static (_, path) => path is "/Scene" or "/Scene/Sensor" or "/Scene/extra", "geometry", budget: budget);
         if (delta == 0)
         {
             var result = Resolve();
@@ -359,25 +359,27 @@ public sealed class OpenUsdDeclaredClosureTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ResolvesAnExactMemberFromItsPublishedVersionOrItsAcquiredPackage(bool published)
+    public async Task ResolvesAnExactMemberFromItsPackageUnlessThePackageIsAbsent(bool hasPackage)
     {
         var package = Package(("dir/Image.png", [1]));
         var member = new OpenUsdAcquiredArtifact(Version("pkg.usdz[dir/Image.png]", "image", "Texture"),
             new FederationDocument([2], "image/png", "https://assets.example/published.png"));
         var result = await OpenUsdDeclaredClosure.ResolveAssetAsync("./pkg.usdz[dir/Image.png]",
-            published ? [package, member] : [package]);
+            hasPackage ? [package, member] : [member]);
         await Assert.That(result.AssetIdentifier).IsEqualTo("pkg.usdz[dir/Image.png]");
-        await Assert.That(result.Source.Version.VersionXid).IsEqualTo(published ? member.Version.VersionXid : package.Version.VersionXid);
+        await Assert.That(result.Source.Version.VersionXid).IsEqualTo(hasPackage ? package.Version.VersionXid : member.Version.VersionXid);
         using var document = result.Document.OpenRead();
-        await Assert.That(document.ReadByte()).IsEqualTo(published ? 2 : 1);
-        await Assert.That(result.Document.Base).IsEqualTo(published ? "https://assets.example/published.png" : null);
+        await Assert.That(document.ReadByte()).IsEqualTo(hasPackage ? 1 : 2);
+        await Assert.That(result.Document.Base).IsEqualTo(hasPackage ? null : "https://assets.example/published.png");
     }
 
     [Test]
     public async Task RefusesUncapturedOrCaseMismatchedAssetsWithoutANameFallback()
     {
         var package = Package(("dir/Image.png", [1]));
-        var error = await Assert.That(async () => await OpenUsdDeclaredClosure.ResolveAssetAsync("pkg.usdz[dir/image.png]", [package]))
+        var standalone = new OpenUsdAcquiredArtifact(Version("pkg.usdz[dir/image.png]", "image", "Texture"),
+            new FederationDocument([2]));
+        var error = await Assert.That(async () => await OpenUsdDeclaredClosure.ResolveAssetAsync("pkg.usdz[dir/image.png]", [package, standalone]))
             .Throws<FederationException>();
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
         var unrelated = await Assert.That(async () => await OpenUsdDeclaredClosure.ResolveAssetAsync("dir/Image.png", [package]))
@@ -552,15 +554,15 @@ public sealed class OpenUsdDeclaredClosureTests
         var package = packaged ? Package(("scene.usda", childBytes)).Document : null;
         var source = new OpenUsdSource(false, packagedChild: package, scene: (root, child));
         var descriptor = RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/container/root.usda","primpath":"/Scene","fieldmode":"byname",
+            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/container/root.usda","primpath":"/Scene","fieldmode":"byname",
                 "fieldmappings":[{"field":"/sensor","prim":"Sensor"},{"field":"/absent","prim":"Absent"}]}
             }}
             """);
         var result = await DescriptorOpenUsdAssociations.ResolveFromContainerAsync(descriptor,
             RegistryJson.Parse("""{"sensor":1,"absent":2,"Temperature":3,"temperature":4}"""),
             (_, _) => ValueTask.FromResult<FederationDocument?>(root),
-            new(source, null, [OpenUsdSource.Root, OpenUsdSource.Child]), Compose);
+            new(source, null, [OpenUsdSource.Root, OpenUsdSource.Child]), Compose, namedEntry: "geometry");
 
         await Assert.That(result.Fields.SequenceEqual(
             [new("/sensor", "/Scene/Sensor"), new("/Temperature", "/Scene/Temperature")])).IsTrue();
@@ -653,8 +655,8 @@ public sealed class OpenUsdDeclaredClosureTests
             defaultVersion: scenario == "default-matched" ? "3" : null,
             rootContentType: scenario.StartsWith("media-", StringComparison.Ordinal) ? "model/vnd.usda" : null);
         var descriptor = RegistryJson.Parse("""
-            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-              "geometry":{"class":"usdasset","url":"https://assets.example/container/root.usda","primpath":"/Scene"}
+            {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+              "geometry":{"url":"https://assets.example/container/root.usda","primpath":"/Scene"}
             }}
             """);
         var stage = new RootStage();
@@ -680,7 +682,7 @@ public sealed class OpenUsdDeclaredClosureTests
                 await Assert.That(closure[1].Version.VersionXid).IsEqualTo(OpenUsdSource.Child);
                 await Assert.That(closure[1].Version.Digest).IsEqualTo(Hex(SHA256.HashData("child"u8)));
                 return stage;
-            });
+            }, namedEntry: "geometry");
         if (matched)
         {
             await Assert.That((await Resolve()).AnchorPrim).IsEqualTo("/Scene");
@@ -1399,12 +1401,12 @@ public sealed class OpenUsdDeclaredClosureTests
     [Arguments(false)]
     public async Task PlansExactReachableVersionsIncludingDeclaredRuntimeArcsAndPackageMembers(bool declaresRoot)
     {
-        var root = Version("root.usda", "root", "RootLayer", "./sub.usda", "texture.usdz[image.png]");
+        var root = Version("root.usda", "root", "RootLayer", "sub.usda", "texture.usdz[image.png]");
         var sub = Version("sub.usda", "sub", "SubLayer", "runtime.usda", "root.usda");
         var package = Version("texture.usdz", "package", "Package");
         var runtime = Version("runtime.usda", "runtime", "SubLayer");
-        var result = OpenUsdDeclaredClosure.Plan(declaresRoot ? "./root.usda" : null,
-            [Version("unrelated.usda", "other", "SubLayer"), package, runtime, root, sub]);
+        var result = OpenUsdDeclaredClosure.Plan(declaresRoot ? "root.usda" : null,
+            [Version("texture.usdz[image.png]", "other", "Texture"), package, runtime, root, sub]);
         await Assert.That(string.Join(",", result.Select(static item => item.VersionXid)))
             .IsEqualTo(string.Join(",", new[] { root, sub, package, runtime }.Select(static item => item.VersionXid)));
     }
@@ -1434,7 +1436,7 @@ public sealed class OpenUsdDeclaredClosureTests
     [Test]
     public async Task AcquiredClosureRetainsTheDependenciesItActuallyPlanned()
     {
-        string[] dependencies = ["./z.usda", "a.usda", "z.usda", "./a.usda"];
+        string[] dependencies = ["z.usda", "a.usda", "z.usda", "a.usda"];
         var root = Version("root.usda", "root", "RootLayer", dependencies);
         var first = Version("z.usda", "first", "SubLayer");
         var second = Version("a.usda", "second", "SubLayer");
@@ -1449,7 +1451,7 @@ public sealed class OpenUsdDeclaredClosureTests
             return ValueTask.FromResult<FederationDocument?>(new("layer"u8));
         });
 
-        string[] authored = ["./z.usda", "a.usda", "z.usda", "./a.usda"];
+        string[] authored = ["z.usda", "a.usda", "z.usda", "a.usda"];
         await Assert.That(plan[0].DependsOn.SequenceEqual(authored)).IsTrue();
         await Assert.That(closure[0].Version.DependsOn.SequenceEqual(authored)).IsTrue();
         await Assert.That(reads.SequenceEqual([root.VersionXid, first.VersionXid, second.VersionXid])).IsTrue();
@@ -1515,7 +1517,7 @@ public sealed class OpenUsdDeclaredClosureTests
         var root = Version("root.usda", "root", "RootLayer", "texture.usdz[image.png]");
         OpenUsdArtifactVersion[] inventory = nonPackage ? [root, Version("texture.usdz", "not-a-package", "Texture")] : [root];
         var error = await Assert.That(() => OpenUsdDeclaredClosure.Plan("root.usda", inventory)).Throws<FederationException>();
-        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(error!.Code).IsEqualTo(nonPackage ? FederationErrorCode.InvalidPackage : FederationErrorCode.Unavailable);
     }
 
     [Test]

@@ -90,7 +90,9 @@ public class RegistryDocumentHeaderTests
         await read.CopyDocumentToAsync(downloaded);
         await Assert.That(Convert.ToHexString(downloaded.ToArray())).IsEqualTo("00FF0D0A807B00");
         await Assert.That(readMetadata.RootElement.GetProperty("self").GetString())
-            .IsEqualTo("https://public.example/registry/" + DocumentPath + "$details");
+            .IsEqualTo("https://public.example/registry/" + DocumentPath);
+        await Assert.That(readMetadata.RootElement.GetProperty("documenturl").GetString())
+            .IsEqualTo("https://public.example/registry/" + DocumentPath);
         read.Dispose();
         response.Dispose();
         client.Dispose();
@@ -251,7 +253,7 @@ public class RegistryDocumentHeaderTests
         using var firstBytes = new MemoryStream([1]);
         using var first = await client.SendDocumentAsync(HttpMethod.Post, DocumentPath, firstBytes,
             RegistryJson.Parse("""{"versionid":"v1","name":"first"}"""), s_resource);
-        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That(first.ReadHeaderMetadata(s_resource).RootElement.GetProperty("versionid").GetString()).IsEqualTo("v1");
 
         using var nextBytes = new MemoryStream([2]);

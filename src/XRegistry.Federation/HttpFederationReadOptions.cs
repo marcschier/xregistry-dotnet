@@ -19,6 +19,9 @@ public sealed record HttpFederationReadOptions
     /// <remarks>The callback receives the actual response URI and the resolved target, after origin and
     /// mount checks and before credential lookup or dispatch. It cannot broaden the allowed origin or mount.</remarks>
     public Func<Uri, Uri, bool>? CanFollowRegistryLink { get; init; }
+    /// <summary>Trusted mapping from an exact supplying Version XID to a relocated document URL.
+    /// Permission to follow a same-Registry redirect alone is not supplier evidence.</summary>
+    public Func<string, Uri, bool>? IsDocumentSource { get; init; }
     /// <summary>Gets an optional admission policy for an unfetched external Document reference.</summary>
     /// <remarks>The callback receives the original URL reference and the actual response URI. A false result
     /// rejects the descriptor. Admission never authorizes or performs a later network request.</remarks>

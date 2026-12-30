@@ -58,7 +58,8 @@ internal static class DescriptorBundle
         result.Metadata?.RootElement.ValueKind == JsonValueKind.Object;
 
     internal static bool AppliesTo(RegistryResult result) =>
-        IsDescriptorMetadata(result) &&
+        IsDescriptorMetadata(result) && result.Path.View is RegistryView.Api or RegistryView.Details &&
+        result.Metadata!.RootElement.TryGetProperty("entries", out var entries) && entries.ValueKind == JsonValueKind.Object &&
         (!result.Metadata!.RootElement.TryGetProperty("self", out var self) ||
             self.ValueKind == JsonValueKind.String && !self.GetString()!.StartsWith('#'));
 
@@ -194,7 +195,7 @@ internal static class DescriptorBundle
         var metadataLimits = limits.Json with { MaxBytes = limits.MaxResponseBytes };
         var remaining = limits.MaxResponseBytes - Encoding.UTF8.GetByteCount(metadata.GetRawText());
         var linked = new Dictionary<string, (DescriptorBundleDocument Content, string Type, RegistryJson? Json)>(StringComparer.Ordinal);
-        RegistryDomainRules.ValidateDescriptorMetadata(metadata, token);
+        RegistryDomainRules.ValidateDescriptorBundleMetadata(metadata, token);
         var entries = metadata.GetProperty("entries");
         foreach (var entry in entries.EnumerateObject())
         {

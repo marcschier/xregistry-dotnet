@@ -81,7 +81,7 @@ public sealed class MqttNativePaginationTests
                 EnableMetadataReads = true,
                 EnableDocumentReads = true,
                 EnableResourceReads = true,
-                EnableResourceProcess = true,
+                EnableResourceUpsert = true,
                 EnableResourceMutations = true,
                 EnableGroupReads = true,
                 EnableRegistryReads = true,
@@ -137,7 +137,7 @@ public sealed class MqttNativePaginationTests
         var revokedRequest = RegistryJson.Parse(ContinuationJson("/gs/g/rs", ReadCursor(fresh, "next")));
         policy.DenyRead("/gs/g/rs/b");
         var revoked = await ExchangeOutcomeAsync(revokedRequest, initial);
-        await Assert.That(revoked.MrpcStatus).IsEqualTo("200");
+        await Assert.That(revoked.Status).IsEqualTo("200");
         await Assert.That(revoked.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(revoked.Error.GetProperty("code").GetString()).IsEqualTo("forbidden");
         policy.DenyRead(null);
@@ -147,7 +147,7 @@ public sealed class MqttNativePaginationTests
         var retainedCursor = ReadCursor(first, "next");
         clock.Elapsed = TimeSpan.FromMinutes(1);
         var expired = await ExchangeOutcomeAsync(RegistryJson.Parse(ContinuationJson("/gs/g/rs", retainedCursor)), initial);
-        await Assert.That(expired.MrpcStatus).IsEqualTo("200");
+        await Assert.That(expired.Status).IsEqualTo("200");
         await Assert.That(expired.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(expired.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
 
@@ -162,27 +162,27 @@ public sealed class MqttNativePaginationTests
         var options = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse("""
             {"operation":"options","target":"/gs/not-created","flags":{"specversion":"1.0.42-RC4"}}
             """), trustRoot: root, cancellationToken: token));
-        await Assert.That(options.MrpcStatus).IsEqualTo("200");
+        await Assert.That(options.Status).IsEqualTo("200");
         await Assert.That(options.Result.GetProperty("value").GetProperty("operations").EnumerateArray()
             .Select(static operation => operation.GetString()!).Order(StringComparer.Ordinal)
             .SequenceEqual(["options", "read"])).IsTrue();
         var unsupported = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse("""
             {"operation":"read","target":"/","surface":"capabilities","flags":{"specversion":"2.0"}}
             """), trustRoot: root, cancellationToken: token));
-        await Assert.That(unsupported.MrpcStatus).IsEqualTo("200");
+        await Assert.That(unsupported.Status).IsEqualTo("200");
         await Assert.That(unsupported.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(unsupported.Error.GetProperty("code").GetString()).IsEqualTo("unsupported_specversion");
-        var processed = await ExchangeNativeAsync(() => sender.ProcessResourceMetadataWithFlagsAsync(RegistryJson.Parse("""
-            {"operation":"process","target":"/gs/g/rs/d","flags":{"doc":true,"setdefaultversionid":"request"},"body":{"versionid":"named","name":"broker created"}}
+        var processed = await ExchangeNativeAsync(() => sender.UpsertResourceMetadataWithFlagsAsync(RegistryJson.Parse("""
+            {"operation":"upsert","target":"/gs/g/rs/d","flags":{"doc":true,"setdefaultversionid":"request"},"body":{"versionid":"named","name":"broker created"}}
             """), trustRoot: root, cancellationToken: token));
-        await Assert.That(processed.MrpcStatus).IsEqualTo("200");
+        await Assert.That(processed.Status).IsEqualTo("200");
         await Assert.That(processed.Result.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
         var created = MqttNavigationAddress.Parse(processed.Result.GetProperty("contentlocation").GetString()!);
         await Assert.That(created.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/d/versions/named");
         var staleDelete = await ExchangeNativeAsync(() => sender.DeleteResourceWithFlagsAsync(RegistryJson.Parse("""
             {"operation":"delete","target":"/gs/g/rs/d","flags":{"epoch":999,"specversion":"1.0-rc4"}}
             """), trustRoot: root, cancellationToken: token));
-        await Assert.That(staleDelete.MrpcStatus).IsEqualTo("200");
+        await Assert.That(staleDelete.Status).IsEqualTo("200");
         await Assert.That(staleDelete.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(staleDelete.Error.GetProperty("code").GetString()).IsEqualTo("mismatched_epoch");
         var retained = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse("""
@@ -192,15 +192,15 @@ public sealed class MqttNativePaginationTests
         await Assert.That(retained.Result.GetProperty("value").GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
 
         var shortModel = await ReadShortAsync("""{"operation":"model","target":"/"}""");
-        await Assert.That(shortModel.GetProperty("model").GetProperty("groups").GetProperty("gs").GetProperty("singular").GetString())
+        await Assert.That(shortModel.GetProperty("groups").GetProperty("gs").GetProperty("singular").GetString())
             .IsEqualTo("g");
         var shortCapabilities = await ReadShortAsync("""{"operation":"capabilities","target":"/"}""");
-        await Assert.That(FederationCapabilities.GetResolutionOwner(shortCapabilities)).IsEqualTo(FederationResolutionOwner.Producer);
+        await Assert.That(shortCapabilities.GetRawText()).IsEqualTo(enabled.GetRawText());
         var shortRoot = await ReadShortAsync("""{"operation":"entity","target":"/"}""");
         await Assert.That(shortRoot.GetProperty("registryid").GetString()).IsEqualTo("mqtt-test");
         var shortCollection = await ReadShortAsync("""{"operation":"collection","target":"/gs/g/rs"}""");
         await Assert.That(shortCollection.EnumerateObject().Select(static member => member.Name)
-            .Order(StringComparer.Ordinal).SequenceEqual(["a", "b"])).IsTrue();
+            .Order(StringComparer.Ordinal).SequenceEqual(["a", "b", "c", "d"])).IsTrue();
         byte[] liveBytes = [0, 0x7f, 0x0d, 0x0a];
         using (var input = new MemoryStream(liveBytes, writable: false))
         {
@@ -213,21 +213,20 @@ public sealed class MqttNativePaginationTests
         var nativeDocument = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse(
             $$"""{"operation":"read","target":"{{exactDocument}}","view":"document"}"""),
             verifiedModel: captureModel, trustRoot: root, cancellationToken: token));
-        await Assert.That(nativeDocument.MrpcStatus).IsEqualTo("200");
+        await Assert.That(nativeDocument.Status).IsEqualTo("200");
         await Assert.That(nativeDocument.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(nativeDocument.Document!.CopyBytes().SequenceEqual(liveBytes)).IsTrue();
         var shortDocument = await ExchangeNativeAsync(() => sender.ReadDocumentAsync(RegistryPath.Parse(exactDocument),
-            (_, result, _) => ValueTask.FromResult(result.GetProperty("origin").GetProperty("revision").GetString() ==
-                "before-broker-writes" ? capture.Model : null), trustRoot: root, cancellationToken: token));
-        await Assert.That(shortDocument.MrpcStatus).IsEqualTo("200");
+            (_, _, _) => ValueTask.FromResult<RegistryModel?>(captureModel), trustRoot: root, cancellationToken: token));
+        await Assert.That(shortDocument.Status).IsEqualTo("200");
         await Assert.That(shortDocument.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-        await Assert.That(shortDocument.Document!.CopyBytes().SequenceEqual(capturedBytes)).IsTrue();
+        await Assert.That(shortDocument.Document!.CopyBytes().SequenceEqual(liveBytes)).IsTrue();
 
         async Task<JsonElement> ReadShortAsync(string request)
         {
             var outcome = await ExchangeNativeAsync(() => sender.ReadAsync(RegistryJson.Parse(request),
                 trustRoot: root, cancellationToken: token));
-            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            await Assert.That(outcome.Status).IsEqualTo("200");
             if (outcome.Error.ValueKind != JsonValueKind.Undefined)
             {
                 throw new InvalidOperationException($"Short request {request} failed: {outcome.Error.GetRawText()}");
@@ -239,7 +238,7 @@ public sealed class MqttNativePaginationTests
         {
             var outcome = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse(request),
                 trustRoot: root, cancellationToken: token));
-            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            await Assert.That(outcome.Status).IsEqualTo("200");
             if (outcome.Error.ValueKind != JsonValueKind.Undefined)
             {
                 throw new InvalidOperationException($"Native request {request} failed: {outcome.Error.GetRawText()}");
@@ -253,7 +252,7 @@ public sealed class MqttNativePaginationTests
         async Task<JsonElement> ExchangeAsync(RegistryJson request, RegistryJson? original = null)
         {
             var outcome = await ExchangeOutcomeAsync(request, original);
-            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            await Assert.That(outcome.Status).IsEqualTo("200");
             await Assert.That(outcome.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
             return outcome.Result;
         }
@@ -308,7 +307,7 @@ public sealed class MqttNativePaginationTests
             Model = model
         }, new InMemoryRegistryPersistence(), new AllowPolicy());
         var access = new PublicationRegistryAccess("mqtt", address,
-            new Dictionary<string, string> { ["requesttopic"] = requests });
+            new Dictionary<string, string> { ["topicbase"] = requests });
         var registry = """{"registryid":"captured"}"""u8.ToArray();
         byte[] document = [0, 0xff, 0x0d, 0x0a];
         var manifest = PublicationManifest.Create("urn:example:release", "assembled", "linked", Describe(registryVersion, registry),
@@ -387,7 +386,7 @@ public sealed class MqttNativePaginationTests
                     writer.WriteString("binding", "mqtt");
                     writer.WriteString("endpoint", address);
                     writer.WriteStartObject("parameters");
-                    writer.WriteString("requesttopic", requests);
+                    writer.WriteString("topicbase", requests);
                     writer.WriteEndObject();
                     writer.WriteEndObject();
                     writer.WriteString("version", version);
@@ -427,7 +426,7 @@ public sealed class MqttNativePaginationTests
 
     private static readonly MqttPublishProperties s_request = new("tenant/registry", 1, false, "client/reply",
         Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-        [new("mrpc-version", "mrpc/1.0")]);
+        [new("__protVer", "1.0")]);
     private const string Target = "/gs/%67/rs";
 
     [Test]
@@ -451,7 +450,7 @@ public sealed class MqttNativePaginationTests
             """;
         async ValueTask<MqttShortReadExchange> Dispatch(string payload)
         {
-            var answer = await MqttShortReadDispatcher.DispatchPacketAsync(new(s_request, 17, false, Encoding.UTF8.GetBytes(payload)),
+            var answer = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, Encoding.UTF8.GetBytes(payload)),
                 "tenant/registry", 23, 5, 8192, new(), new(),
                 (_, _) => ValueTask.FromResult(scenario != "route-denied"), new NoReadSource(),
                 static _ => throw new InvalidOperationException("Native pages cannot label a short-read source."),
@@ -508,7 +507,7 @@ public sealed class MqttNativePaginationTests
         const string payload = """
             {"operation":"read","target":"/gs/g/rs","flags":{"doc":true,"filter":[["name=b"],["name=a"]],"sort":"name=desc"}}
             """;
-        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(s_request, 17, false, Encoding.UTF8.GetBytes(payload)),
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, Encoding.UTF8.GetBytes(payload)),
             "tenant/registry", 23, 5, maxPacketBytes, new(), new(), static (_, _) => ValueTask.FromResult(true),
             new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is not the Core query route."),
             CancellationToken.None, enableNativeDocumentViewCollections: enableCollections, pagination: route);
@@ -592,7 +591,7 @@ public sealed class MqttNativePaginationTests
 
         await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/capabilities"))
         {
-            Metadata = RegistryJson.Parse("""{"flags":["doc","limit","inline","binary"]}""")
+            Metadata = RegistryJson.Parse("""{"flags":["limit","inline","binary"]}""")
         }, new(caller));
         var unsupported = await Assert.That(async () => await Read(pager, initial, caller, s_request)).Throws<RegistryException>();
         await Assert.That(unsupported!.Diagnostic.Code).IsEqualTo("unsupported_operation");
@@ -636,7 +635,7 @@ public sealed class MqttNativePaginationTests
 
         await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/capabilities"))
         {
-            Metadata = RegistryJson.Parse("""{"flags":["doc","limit"]}""")
+            Metadata = RegistryJson.Parse("""{"flags":["limit"]}""")
         }, new(caller));
         var unsupported = await Assert.That(async () => await Read(pager, filtered, caller, s_request)).Throws<RegistryException>();
         await Assert.That(unsupported!.Diagnostic.Code).IsEqualTo("unsupported_operation");

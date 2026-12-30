@@ -1385,9 +1385,10 @@ and invalid encoded bytes report `Invalid`.
 
 String-inlined XML Documents use the same decoding precedence. If their bytes
 cannot be decoded, the inline representation uses base64 of the original bytes.
-Read responses inline the exact four-byte JSON Document `null`. Padded JSON
-null uses base64 to preserve its bytes. In a metadata write, a null Document
-field still requests an empty Document; use base64 to write the literal `null`.
+Read responses use base64 for a JSON Document whose value is `null`, with
+or without surrounding whitespace. This preserves its bytes on replay. A
+null Document field in a metadata write requests an empty Document. The JSON
+string `"null"` can still be inlined as a string.
 An inline string write uses the MIME charset. Without one, it uses the XML
 declaration's encoding, or UTF-8 when neither is present. An unavailable
 encoding or an unrepresentable character rejects the write. Raw Document reads retain the

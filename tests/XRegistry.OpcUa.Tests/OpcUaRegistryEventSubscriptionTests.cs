@@ -225,7 +225,7 @@ public class OpcUaRegistryEventSubscriptionTests
             new ExtensionObject(result), Decoder("io.xregistry.group.deprecated"), s_messageContext, header);
 
         await Assert.That(issues.Select(static issue => issue.FieldName).ToArray())
-            .IsEquivalentTo(["Epoch", "MetaEpoch", "Changed", "CorrelationId"]);
+            .IsEquivalentTo(["Epoch", "MetaEpoch", "Changed", "TxId"]);
         await Assert.That(issues.Select(static issue => issue.FieldIndex).ToArray())
             .IsEquivalentTo([7, 8, 9, 10]);
         await Assert.That(issues.Select(static issue => issue.Result.StatusCode.CodeBits).ToArray())
@@ -1044,7 +1044,7 @@ public class OpcUaRegistryEventSubscriptionTests
         await Assert.That(clauses.All(clause => clause.TypeDefinitionId == ObjectTypeIds.BaseEventType)).IsTrue();
         await Assert.That(selectedPaths).IsEqualTo(
             "0:EventId,0:EventType,0:SourceNode,0:SourceName,0:Time," +
-            "2:SourceUrl,2:Subject,2:Epoch,2:MetaEpoch,2:Changed,2:CorrelationId");
+            "2:SourceUrl,2:Subject,2:Epoch,2:MetaEpoch,2:Changed,2:TxId");
         await Assert.That(filter.WhereClause.Elements.Count).IsEqualTo(0);
         await Assert.That(clauses.All(clause => string.IsNullOrEmpty(clause.IndexRange))).IsTrue();
     }

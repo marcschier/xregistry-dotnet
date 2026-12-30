@@ -127,6 +127,15 @@ public static class WotVersionResolver
     public static string SelectVersionId(WotVersionResource? resource, WotVersionResolutionRequest request) =>
         Select(resource, request).VersionId;
 
+    internal static void ValidateReplayPin(WotVersionResolutionRequest request)
+    {
+        if ((request.VersionIdPin is not null || request.DigestPin is not null) &&
+            !global::XRegistry.Wot.WotVersionResolver.IsValidPin(request.VersionIdPin, request.DigestPin))
+        {
+            throw Error("invalid-pin", "Raw replay requires one valid Core Version ID or lowercase SHA-256 digest.");
+        }
+    }
+
     private static WotVersionCandidate Select(WotVersionResource? resource, WotVersionResolutionRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -143,17 +152,20 @@ public static class WotVersionResolver
             throw Error("not-found", "The requested WoT Resource does not exist in the selected Registry scope.");
         }
 
-        ValidateResource(resource);
+        ValidateReplayPin(request);
+        if (request.VersionIdPin is null && request.DigestPin is null)
+        {
+            if (request.ThingModelTypeLinkCount > 1)
+            {
+                throw Error("invalid-type-link", "A Thing Description can have at most one type link.");
+            }
+            ValidateResource(resource);
+        }
         return SelectResource(resource, request) with { Profile = resource.Profile };
     }
 
     private static WotVersionCandidate SelectResource(WotVersionResource resource, WotVersionResolutionRequest request)
     {
-        if (request.VersionIdPin is not null && request.DigestPin is not null)
-        {
-            throw Error("invalid-pin", "A request cannot contain both a versionid pin and a content-digest pin.");
-        }
-
         if (request.VersionIdPin is { } versionPin)
         {
             var pinned = resource.Versions.FirstOrDefault(version =>
@@ -172,6 +184,8 @@ public static class WotVersionResolver
                 throw Error("pin-mismatch", "The selected Resource has no Version with the pinned content digest.");
             }
 
+            if (matching.Length == 1) { return matching[0]; }
+            ValidateResource(resource);
             var selected = resource.Profile == WotVersionProfile.Incremental
                 ? matching.MaxBy(version => ParseRevision(version.VersionId))! : Highest(matching);
             return selected;
@@ -264,7 +278,7 @@ public static class WotVersionResolver
 
     private static void ValidateResource(WotVersionResource resource)
     {
-        if (!Enum.IsDefined(resource.Profile))
+        if (resource.Profile is not (WotVersionProfile.SemVer or WotVersionProfile.Incremental))
         {
             throw Error("unknown-profile", "The selected WoT endpoint has an unknown Version profile.");
         }
@@ -408,15 +422,6 @@ public static class WotVersionResolver
 
     private static WotSemanticVersion? DeriveFloor(WotVersionResolutionRequest request)
     {
-        if (request.Operator == WotReferenceOperator.ThingModelTypeLink &&
-            request.ReferencingThingDescriptionModelVersion is { } modelVersion &&
-            request.ThingModelTypeLinkCount > 1 &&
-            !request.AllThingModelTypeLinksHaveMinimumVersion)
-        {
-            throw Error("ambiguous-floor",
-                "Every Thing Model type link requires tm:minVersion when a TD has several type links and version.model.");
-        }
-
         if (request.MinimumVersion is not null)
         {
             ValidateMinimumVersionKind(request);

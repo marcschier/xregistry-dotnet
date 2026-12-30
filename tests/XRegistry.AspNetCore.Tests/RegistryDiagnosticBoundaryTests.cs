@@ -91,14 +91,14 @@ public class RegistryDiagnosticBoundaryTests
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That((await ReadMetadata(created)).GetProperty("field").GetString()).IsEqualTo("fallback");
 
-        foreach (var route in new[] { resource, version, version + "?doc" })
+        foreach (var route in new[] { resource, version, version + "$doc" })
         {
             using var response = await host.Client.GetAsync(route);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(route);
             await Assert.That((await ReadMetadata(response)).GetProperty("field").GetString()).IsEqualTo("fallback");
         }
 
-        using var document = await host.Client.GetAsync(resource + "?doc&inline=versions");
+        using var document = await host.Client.GetAsync(resource + "$doc?inline=versions");
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var root = await ReadMetadata(document);
         await Assert.That(root.TryGetProperty("field", out _)).IsFalse();
@@ -287,7 +287,7 @@ public class RegistryDiagnosticBoundaryTests
         using var missing = await host.Client.GetAsync("/outer/registry/teams/absent?unused=private-query");
         await RequireProblem(missing, "not_found", "/teams/absent", HttpStatusCode.NotFound);
         using var details = await host.Client.PatchAsync("/outer/registry/teams/g/files/f", Json("{}"));
-        await RequireProblem(details, "details_required", "/teams/g/files/f", HttpStatusCode.MethodNotAllowed);
+        await RequireProblem(details, "view_required", "/teams/g/files/f", HttpStatusCode.MethodNotAllowed);
     }
 
     private static async Task RequireProblem(HttpResponseMessage response, string code, string subject, HttpStatusCode status)

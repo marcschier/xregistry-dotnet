@@ -270,7 +270,7 @@ public class OpcUaTrustedProviderLeaseTests
             await Assert.That(result.Node).IsEqualTo(Resource);
             await Assert.That(result.Xid).IsEqualTo(ResourceXid);
             await Assert.That(result.SpecVersion).IsEqualTo(Version);
-            await Assert.That(ReferenceEquals(result.ReadSource.Context, lease.Context)).IsTrue();
+            await Assert.That(result.ReadSource.Context).IsEqualTo(lease.Context with { RootIdentityChecked = true });
             await Assert.That(lease.DisposeCalls).IsEqualTo(0);
         }
 
@@ -396,7 +396,7 @@ public class OpcUaTrustedProviderLeaseTests
         {
             [("teams", "schemas")] = new(ResourceType, new NodeId("ResourceVersionsType", 1))
         },
-        new NodeId("AttributesType", 1));
+        new NodeId("AttributesType", 1), new NodeId("GroupCollectionType", 1), new NodeId("ResourceCollectionType", 1));
 
     private sealed class TrackingLease : IOpcUaTrustedProviderLease
     {
@@ -440,9 +440,17 @@ public class OpcUaTrustedProviderLeaseTests
             AddEntity(Resource, "ResourceId", "schema-a", ResourceXid, "Schema A");
             AddFile("Model",
                 """{"groups":{"teams":{"singular":"team","resources":{"schemas":{"singular":"schema"}}}}}""");
-            AddFile("Capabilities", """{"flags":["doc"]}""");
-            AddReference(Root, new(Group, new QualifiedName("team-a", 1), NodeClass.Object, GroupType));
-            AddReference(Group, new(Resource, new QualifiedName("schema-a", 1), NodeClass.Object, ResourceType));
+            AddFile("Capabilities", """{"flags":["inline"]}""");
+            var groups = new NodeId("groups", 1);
+            var schemas = new NodeId("schemas", 1);
+            AddReference(Root, new(groups, new QualifiedName("groups", 1), NodeClass.Object,
+                new NodeId("GroupCollectionType", 1), ReferenceTypeIds.Organizes));
+            AddProperty(groups, "CollectionName", "teams", BuiltInType.String);
+            AddReference(groups, new(Group, new QualifiedName("team-a", 1), NodeClass.Object, GroupType, ReferenceTypeIds.Organizes));
+            AddReference(Group, new(schemas, new QualifiedName("schemas", 1), NodeClass.Object,
+                new NodeId("ResourceCollectionType", 1), ReferenceTypeIds.Organizes));
+            AddProperty(schemas, "CollectionName", "schemas", BuiltInType.String);
+            AddReference(schemas, new(Resource, new QualifiedName("schema-a", 1), NodeClass.Object, ResourceType, ReferenceTypeIds.Organizes));
         }
 
         private void AddEntity(NodeId node, string idName, string id, string xid, string name)

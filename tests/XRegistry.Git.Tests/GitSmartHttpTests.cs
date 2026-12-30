@@ -128,16 +128,16 @@ public class GitSmartHttpTests
     }
 
     [Test]
-    [Arguments(GitHashAlgorithm.Sha1, "commit", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha1, "tag", "tag", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha1, "tag", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha1, "commit", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha1, "tag", "tag", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha1, "tag", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "tag", GitFailure.SelectionUnavailable)]
     [Arguments(GitHashAlgorithm.Sha1, "commit", "root", GitFailure.MissingObject)]
     [Arguments(GitHashAlgorithm.Sha1, "nestedTag", "root", GitFailure.MissingObject)]
-    [Arguments(GitHashAlgorithm.Sha256, "commit", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha256, "tag", "tag", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha256, "tag", "commit", GitFailure.PathNotFound)]
-    [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "tag", GitFailure.PathNotFound)]
+    [Arguments(GitHashAlgorithm.Sha256, "commit", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha256, "tag", "tag", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha256, "tag", "commit", GitFailure.SelectionUnavailable)]
+    [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "tag", GitFailure.SelectionUnavailable)]
     [Arguments(GitHashAlgorithm.Sha256, "commit", "root", GitFailure.MissingObject)]
     [Arguments(GitHashAlgorithm.Sha256, "nestedTag", "root", GitFailure.MissingObject)]
     public async Task MissingSelectionAndPinnedTreeHaveDifferentFailures(
@@ -189,7 +189,7 @@ public class GitSmartHttpTests
             ?? throw new InvalidOperationException("Expected the requested snapshot to be unavailable.");
 
         await Assert.That(failure.Failure).IsEqualTo(expectedFailure);
-        if (expectedFailure == GitFailure.PathNotFound)
+        if (expectedFailure == GitFailure.SelectionUnavailable)
         {
             var cause = failure.InnerException as GitDataException
                 ?? throw new InvalidOperationException("Expected the unavailable object to remain the cause.");

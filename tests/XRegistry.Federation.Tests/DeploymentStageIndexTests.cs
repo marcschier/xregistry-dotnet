@@ -341,6 +341,14 @@ public sealed class DeploymentStageIndexTests
             await Assert.That(stages.Find(deleted, before.Grant.Owner, allocated.Stage.Id, CancellationToken.None)).IsNotNull();
         }
         await engine.ExecuteAsync(new(RegistryAction.Delete, group), context);
+        using (var removedGroup = await persistence.ReadSnapshotAsync())
+        {
+            var absent = await Assert.That(async () => await Inspect(removedGroup)).Throws<RegistryException>();
+            await Assert.That(absent!.Diagnostic.Code).IsEqualTo("not_found");
+            var stale = await Assert.That(async () => await inspections.CheckAsync(removedGroup, allocated.Stage,
+                before.Precondition!.Token, context, CancellationToken.None)).Throws<RegistryException>();
+            await Assert.That(stale!.Diagnostic.Code).IsEqualTo("stale_precondition");
+        }
         await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = empty }, context);
         using var recreated = await persistence.ReadSnapshotAsync();
         await Assert.That(recreated.Find("/gs/g")!.Metadata.RootElement.GetProperty("attributes").GetRawText())

@@ -14,6 +14,23 @@ namespace XRegistry.File.Tests;
 public class FileBindingCompletionTests
 {
     [Test]
+    public async Task AbsentFileAuthoritySelectsTheSameApprovedDirectory()
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xregistry-file-local-");
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, FileRegistryLayout.DocumentTree);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            var locator = endpoint.AbsoluteUri.Replace("file:///", "file:/", StringComparison.Ordinal);
+            await using var source = await FileRegistrySource.OpenAsync(locator, "document-tree", authorizedRoot: endpoint);
+            var result = await source.ReadAsync(new(FederationOperation.Document, "/documents/main/assets/item"));
+            await Assert.That(result.SelectedXid).IsEqualTo("/documents/main/assets/item/versions/v1");
+            await Assert.That(result.Context.FileOrigin!.Layout).IsEqualTo("document-tree");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
     [Arguments("broken%GG")]
     [Arguments("broken%2")]
     [Arguments("broken%")]
@@ -32,7 +49,7 @@ public class FileBindingCompletionTests
             }).Throws<FederationException>()
                 ?? throw new InvalidOperationException("Expected original File URI escape rejection.");
 
-            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+            await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         }
         finally { root.Delete(recursive: true); }
     }

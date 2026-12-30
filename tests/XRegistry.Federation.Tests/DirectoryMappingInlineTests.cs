@@ -200,7 +200,7 @@ public class DirectoryMappingInlineTests
     }
 
     [Test]
-    public async Task SelectiveInlineReadDoesNotValidateAnUnvisitedTarget()
+    public async Task OpeningAMetadataFileValidatesEvenUnrequestedInlineTargets()
     {
         var tree = Rewrite(_ => true, node =>
         {
@@ -209,11 +209,21 @@ public class DirectoryMappingInlineTests
                 node["formatversion"] = "2";
             }
         });
-        await using var mapping = await DirectoryMapping.OpenAsync(tree);
-        var selected = await mapping.ReadAsync(new(FederationOperation.Entity, Version));
-        await Assert.That(selected.Metadata.GetProperty("entity").GetProperty("versionid").GetString()).IsEqualTo("v1");
-        await Check.Error(() => mapping.ValidateAsync().AsTask(), FederationErrorCode.InvalidPackage);
+        await Check.Error(() => DirectoryMapping.OpenAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
         await Assert.That(string.Join(",", tree.Reads)).IsEqualTo("registry.json");
+    }
+
+    [Test]
+    public async Task PortablePathCollisionsUseFullCaseFoldingBeforeOpeningEitherFile()
+    {
+        var tree = Rewrite(_ => false, node =>
+        {
+            if (node["entity"]?["xid"]?.GetValue<string>() != "/") { return; }
+            node["collections"]![0]!["href"] = "Straße.json";
+            node["collections"]![1]!["href"] = "STRASSE.json";
+        });
+        await Check.Error(() => DirectoryMapping.OpenAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
     }
 
     [Test]

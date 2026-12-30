@@ -5,6 +5,21 @@ namespace XRegistry.Federation;
 
 internal static class FederationSyntax
 {
+    internal static string? RegistryIdentity(string? value)
+    {
+        if (value is not null && (value.Contains('#') || !UriSyntax.IsReference(value, out var absolute) || !absolute))
+        {
+            throw FederationJson.Invalid("Registry identity must be an absolute URI without a fragment.");
+        }
+        return value;
+    }
+
+    internal static string? RegistryIdentity(System.Text.Json.JsonElement root)
+    {
+        FederationJson.RequireObject(root);
+        return root.TryGetProperty("registryuri", out _) ? RegistryIdentity(FederationJson.String(root, "registryuri")) : null;
+    }
+
     internal static bool Id(string value) => RegistryId.IsValid(value);
 
     internal static bool Attribute(string value) => value.Length is >= 1 and <= 63 &&

@@ -40,10 +40,8 @@ public class RegistrySharedQueryHttpTests
         await Assert.That(resourceDocument.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("1");
         await Assert.That(resourceDocument.Headers.GetValues("xRegistry-isdefault").Single()).IsEqualTo("true");
         await Assert.That(Encoding.UTF8.GetString(await resourceDocument.Content.ReadAsByteArrayAsync())).IsEqualTo("x");
-        if (resourceDocument.Content.Headers.ContentLocation is { } location)
-        {
-            await Assert.That(location.AbsoluteUri).IsEqualTo(defaultVersionUrl);
-        }
+        await Assert.That(resourceDocument.Content.Headers.ContentLocation?.AbsoluteUri)
+            .IsEqualTo("https://public.example/registry/workspaces/g%3Aone/schemas/r/versions/1");
 
         using var versionDocument = await host.Client.GetAsync("/registry/workspaces/g%3Aone/schemas/r/versions/2");
         await Assert.That(versionDocument.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -52,8 +50,8 @@ public class RegistrySharedQueryHttpTests
         await Assert.That(Encoding.UTF8.GetString(await versionDocument.Content.ReadAsByteArrayAsync())).IsEqualTo("y");
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
-            "/registry/workspaces/g%3aone/schemas?filter=rank%3E9007199254740992%2Cmeta.defaultversionid%3D1" +
-            "&sort=rank%3Ddesc&inline=meta%2Cversions.schema&doc&binary");
+            "/registry/workspaces/g%3aone/schemas$doc?filter=rank%3E9007199254740992,meta.defaultversionid%3D1" +
+            "&sort=rank%3Ddesc&inline=meta%2Cversions.schema&binary");
         request.Headers.Host = "untrusted.invalid";
         using var response = await host.Client.SendAsync(request);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);

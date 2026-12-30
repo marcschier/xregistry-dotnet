@@ -61,7 +61,7 @@ internal static class MqttNativeMutationReply
         return new("200", result, error, document);
     }
 
-    internal static MqttResourceProcessOutcome ParseResourceProcess(ReadOnlySpan<byte> payload,
+    internal static MqttResourceUpsertOutcome ParseResourceUpsert(ReadOnlySpan<byte> payload,
         RegistryPath target, RegistryJsonLimits limits, bool documentView, RegistryId? requestedVersion,
         bool documentProjection = false)
     {
@@ -82,7 +82,7 @@ internal static class MqttNativeMutationReply
         var metadata = value;
         var document = documentView ? MqttNativeReadReply.ParseDocumentValue(value, resource: null, out metadata) : null;
         if (!metadata.TryGetProperty("xid", out var xid) || xid.ValueKind != JsonValueKind.String ||
-            RegistryPath.Parse(xid.GetString()!) is not { IsDetails: false } resource || resource.Kind != target.Kind ||
+            RegistryPath.Parse(xid.GetString()!) is not { HasView: false } resource || resource.Kind != target.Kind ||
             !MatchesResource(resource, target) || !metadata.TryGetProperty("self", out var selfValue) ||
             selfValue.ValueKind != JsonValueKind.String)
         {
@@ -101,14 +101,14 @@ internal static class MqttNativeMutationReply
         RegistryId? createdVersion = null;
         if (result.TryGetProperty("contentlocation", out var version))
         {
-            if (version.ValueKind != JsonValueKind.String) { throw InvalidWrite(); }
+            if (target.Kind == RegistryPathKind.Meta || version.ValueKind != JsonValueKind.String) { throw InvalidWrite(); }
             createdVersion = ValidateNavigation(version.GetString()!,
                 path => path.Kind == RegistryPathKind.Version && MatchesResource(path, resource))?.VersionId;
         }
         if (result.TryGetProperty("origin", out var origin))
         {
             var selectedOrigin = MqttShortReadReply.Origin(origin);
-            if (document is not null) { MqttShortReadReply.ValidateDocumentOrigin(selectedOrigin, createdVersion); }
+            if (documentView) { MqttShortReadReply.ValidateDocumentOrigin(selectedOrigin, createdVersion); }
             else if (selectedOrigin.Kind != target.Kind) { throw InvalidWrite(); }
         }
         return new("200", result, default, document);
@@ -147,7 +147,7 @@ internal static class MqttNativeMutationReply
             throw InvalidWrite();
         }
         var hasLocation = result.TryGetProperty("location", out var location);
-        if (request.Operation == "process")
+        if (request.Operation == "upsert")
         {
             if (hasLocation) { throw InvalidWrite(); }
             foreach (var member in value.EnumerateObject())
@@ -270,7 +270,7 @@ internal static class MqttNativeMutationReply
     }
 
     private static bool MatchesEntity(RegistryPath path, RegistryPath target) =>
-        path.Kind == target.Kind && !path.IsDetails && MatchesResource(path, target) && path.VersionId == target.VersionId;
+        path.Kind == target.Kind && !path.HasView && MatchesResource(path, target) && path.VersionId == target.VersionId;
 
     private static RegistryPath ChildPath(RegistryPath parent, string name) =>
         RegistryPath.Parse(parent.EscapedPath.TrimEnd('/') + "/" + Uri.EscapeDataString(name));
@@ -301,11 +301,10 @@ internal static class MqttNativeMutationReply
         ValidateSelf(self, documentProjection, path => MatchesVersion(path, selected.VersionId));
         var hasLocation = result.TryGetProperty("location", out var location);
         var hasContentLocation = result.TryGetProperty("contentlocation", out var contentLocation);
-        // A newly created external Document can have Content-Location but no entity-creation Location.
         if (hasContentLocation && (contentLocation.ValueKind != JsonValueKind.String ||
-                !hasLocation && !process && (!documentView || document is not null) ||
+                !hasLocation && (process || !documentView || document is not null) ||
                 !documentProjection && contentLocation.GetString() != self) ||
-            hasLocation && (process || !hasContentLocation || location.ValueKind != JsonValueKind.String ||
+            hasLocation && (!hasContentLocation || location.ValueKind != JsonValueKind.String ||
                 location.GetString() != (documentProjection ? contentLocation.GetString() : self)))
         {
             throw InvalidWrite();
@@ -317,13 +316,13 @@ internal static class MqttNativeMutationReply
         if (result.TryGetProperty("origin", out var origin))
         {
             var selectedOrigin = MqttShortReadReply.Origin(origin);
-            if (document is not null) { MqttShortReadReply.ValidateDocumentOrigin(selectedOrigin, selected.VersionId); }
+            if (documentView) { MqttShortReadReply.ValidateDocumentOrigin(selectedOrigin, selected.VersionId); }
             else if (selectedOrigin.Kind != RegistryPathKind.Version) { throw InvalidWrite(); }
         }
         return (result, default, document);
 
         bool MatchesVersion(RegistryPath actual, RegistryId? versionId) =>
-            actual is { Kind: RegistryPathKind.Version, IsDetails: false } && MatchesResource(actual, target) &&
+            actual is { Kind: RegistryPathKind.Version, HasView: false } && MatchesResource(actual, target) &&
             (versionId is null || actual.VersionId == versionId);
     }
 
@@ -381,14 +380,15 @@ internal static class MqttNativeMutationReply
     // Call before publishing a Core mutation. The host must authorize the reply topic and ensure that
     // its native metadata reads make the prepared navigation retrievable.
     internal static byte[] Prepare(MqttNativeRequest request, MqttNativeMutationResult result, Uri metadataBroker,
-        MqttPublishProperties envelope, ushort replyIdentifier, uint expiry, int maxPacketBytes, RegistryJsonLimits limits)
+        MqttPublishProperties envelope, ushort replyIdentifier, uint expiry, int maxPacketBytes, RegistryJsonLimits limits,
+        string? transactionId = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(result);
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPacketBytes, 2);
-        if (request.Operation is not ("replace" or "update" or "process" or "delete"))
+        if (request.Operation is not ("replace" or "update" or "upsert" or "delete"))
         {
             throw new ArgumentException("Expected a native mutation request.", nameof(request));
         }
@@ -398,6 +398,9 @@ internal static class MqttNativeMutationReply
             throw new RegistryException(new("invalid_package", "/result/value", "The prepared value does not match the mutation."));
         }
         if ((deletion || request.Surface is not null) && (result.EntityCreated || result.VersionCreated) ||
+            request is { Operation: "upsert", Target.Kind: RegistryPathKind.Resource } &&
+                (result.EntityCreated != result.VersionCreated ||
+                 result.EntityLocation?.PathWithoutView != result.VersionLocation?.PathWithoutView) ||
             result.EntityCreated != (result.EntityLocation is not null) ||
             result.VersionCreated != (result.VersionLocation is not null) ||
             result.VersionLocation is { Kind: not RegistryPathKind.Version })
@@ -408,7 +411,7 @@ internal static class MqttNativeMutationReply
         var contentLocation = Location(result.VersionLocation);
         var responseTopic = envelope.ResponseTopic ??
             throw new ArgumentException("The prepared reply needs an admitted Response Topic.", nameof(envelope));
-        var payloadLimit = MqttPublishPacket.ReplyPayloadLimit(responseTopic, maxPacketBytes, limits.MaxBytes);
+        var payloadLimit = MqttPublishPacket.ReplyPayloadLimit(responseTopic, maxPacketBytes, limits.MaxBytes, transactionId);
         if (payloadLimit == 0)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "The MQTT mutation reply cannot fit in a packet.");
@@ -431,12 +434,12 @@ internal static class MqttNativeMutationReply
             writer.WriteEndObject();
         }, limits with { MaxBytes = payloadLimit });
         return MqttPublishPacket.EncodeReply(envelope, replyIdentifier, expiry, "200",
-            Encoding.UTF8.GetBytes(json.RootElement.GetRawText()), maxPacketBytes);
+            Encoding.UTF8.GetBytes(json.RootElement.GetRawText()), maxPacketBytes, transactionId);
 
         string? Location(RegistryPath? target)
         {
             if (target is null) { return null; }
-            try { return MqttNavigationAddress.EncodeMetadataEntity(metadataBroker, envelope.Topic, target); }
+            try { return MqttNavigationAddress.EncodeMetadataEntity(metadataBroker, request.TopicBase ?? envelope.Topic, target); }
             catch (RegistryException exception) { throw UnsupportedNavigation(exception); }
         }
     }

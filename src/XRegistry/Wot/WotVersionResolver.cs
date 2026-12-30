@@ -1,6 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Buffers;
+
 namespace XRegistry.Wot;
 
 /// <summary>A registry-independent snapshot of a Thing Model or Thing Description Version.</summary>
@@ -47,6 +49,8 @@ public sealed class WotVersionException(string code) : Exception($"WoT version o
 /// <remarks>This component has no dependency on registry storage, transport or document acquisition.</remarks>
 public static class WotVersionResolver
 {
+    private static readonly SearchValues<char> s_hexDigits = SearchValues.Create("0123456789abcdef");
+
     /// <summary>Resolves a reference to one versioned Resource snapshot.</summary>
     public static WotResolutionResult Resolve(IEnumerable<WotResourceSnapshot> resources, WotReferenceRequest reference,
         string origin, WotDocumentVersionContext? document = null, WotVersionPin? pin = null, bool allowPrerelease = false)
@@ -54,13 +58,16 @@ public static class WotVersionResolver
         ArgumentNullException.ThrowIfNull(resources);
         ArgumentNullException.ThrowIfNull(reference);
         ArgumentException.ThrowIfNullOrWhiteSpace(origin);
-        ValidatePin(pin);
         if (reference.IsDocumentLocal)
         {
             return ResolveLocal(reference, origin, document, pin);
         }
 
         var resource = FindResource(resources, reference.Target);
+        if (pin is not null && !IsValidPin(pin.VersionId, pin.Digest))
+        {
+            throw new WotVersionException("invalid-pin");
+        }
         WotVersionSnapshot selected;
 
         if (pin?.Digest is not null)
@@ -71,7 +78,7 @@ public static class WotVersionResolver
                 throw new WotVersionException("pin-mismatch");
             }
 
-            selected = Highest(matches);
+            selected = matches.Count == 1 ? matches[0] : Highest(matches);
         }
         else if (pin?.VersionId is not null)
         {
@@ -199,12 +206,21 @@ public static class WotVersionResolver
         return new(assigned, origin, defaultVersionId);
     }
 
-    private static WotResourceSnapshot FindResource(IEnumerable<WotResourceSnapshot> resources, string target) =>
-        resources.FirstOrDefault(resource => string.Equals(resource.WotId, target, StringComparison.Ordinal))
-        ?? throw new WotVersionException("not-found");
+    private static WotResourceSnapshot FindResource(IEnumerable<WotResourceSnapshot> resources, string target)
+    {
+        WotResourceSnapshot? selected = null;
+        foreach (var resource in resources)
+        {
+            if (!string.Equals(resource.WotId, target, StringComparison.Ordinal)) { continue; }
+            if (selected is not null) { throw new WotVersionException("ambiguous-resource"); }
+            selected = resource;
+        }
+        return selected ?? throw new WotVersionException("not-found");
+    }
 
     internal static WotSemanticVersion? GetFloor(WotReferenceRequest reference, WotDocumentVersionContext? document)
     {
+        if (document?.TypeLinks.Count > 1) { throw new WotVersionException("invalid-type-link"); }
         var expectedTerm = IsTdReference(reference.Kind) ? "td:minVersion" : "tm:minVersion";
         if (reference.FloorTerm is not null &&
             (reference.MinimumVersion is null || reference.FloorTerm != "uav:minVersion" &&
@@ -221,11 +237,6 @@ public static class WotVersionResolver
             if (matches.Length != 1 || !string.Equals(matches[0].MinimumVersion, floor, StringComparison.Ordinal))
             {
                 throw new ArgumentException("A type reference must project exactly one matching TD type link.", nameof(reference));
-            }
-
-            if (document.ModelVersion is not null && document.TypeLinks.Count > 1 && document.TypeLinks.Any(link => link.MinimumVersion is null))
-            {
-                throw new WotVersionException("ambiguous-floor");
             }
 
             foreach (var link in document.TypeLinks)
@@ -297,18 +308,13 @@ public static class WotVersionResolver
         return highest;
     }
 
-    private static void ValidatePin(WotVersionPin? pin)
-    {
-        if (pin?.Digest is not null && pin.VersionId is not null)
-        {
-            throw new ArgumentException("A resolution request may have only one pin.", nameof(pin));
-        }
-    }
+    internal static bool IsValidPin(string? versionId, string? digest) =>
+        versionId is not null ? digest is null && IsCoreVersionId(versionId) :
+            digest is { Length: 71 } && digest.StartsWith("sha256:", StringComparison.Ordinal) &&
+            digest.AsSpan(7).IndexOfAnyExcept(s_hexDigits) < 0;
 
-    private static bool IsCoreVersionId(string value) => value.Length is > 0 and <= 128 &&
-        (char.IsAsciiLetterOrDigit(value[0]) || value[0] == '_') &&
-        value.All(static character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or '~' or ':' or '@' or '-') &&
-        value is not ("null" or "request");
+    private static bool IsCoreVersionId(string value) =>
+        RegistryId.IsValid(value) && value is not ("null" or "request");
 
     private static bool IsGeneratedId(string value)
     {

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
@@ -10,11 +11,78 @@ namespace XRegistry.Models;
 
 public static partial class RegistryDomainRules
 {
-    private static readonly RegistryModel PropertyScalars = RegistryModel.Compile(RegistryJson.Parse("""
-        {"attributes":{"values":{"type":"object","attributes":{
-          "timestamp":{"type":"timestamp"},"uri":{"type":"uri"},"uriabsolute":{"type":"uriabsolute"}
-        }}}}
-        """));
+    private static readonly Dictionary<string, RegistryValueType> PropertyTypes =
+        Enum.GetValues<RegistryValueType>().ToDictionary(ModelTypes.Name, StringComparer.Ordinal);
+
+    private readonly record struct MessageProperty(JsonElement Declaration, string Section, string Name, string Path)
+    {
+        internal bool CloudEvent => Section == "envelopemetadata";
+        internal bool ArrayItem => Section is "headers" or "query" or "user_properties";
+        internal bool FixedTemplate => Section is "query" or "user_properties";
+
+        internal string DefaultType => Section switch
+        {
+            "envelopemetadata" when Name is "source" or "dataschema" => "uritemplate",
+            "envelopemetadata" when Name == "time" => "timestamp",
+            "properties" when Name == "user-id" => "binary",
+            "properties" when Name is "to" or "reply-to" or "reply-to-group-id" => "stringtemplate",
+            "properties" when Name is "absolute-expiry-time" or "creation-time" => "timestamp",
+            "properties" when Name == "group-sequence" => "integer",
+            "query" or "user_properties" => "stringtemplate",
+            _ => "string",
+        };
+
+        internal bool Required => CloudEvent && Name is "specversion" or "id" or "source" or "type";
+
+        internal JsonNode Node(JsonObject root)
+        {
+            var section = CloudEvent ? root[Section] : root["protocoloptions"]![Section];
+            return ArrayItem ? section![int.Parse(Name, CultureInfo.InvariantCulture)]! : section![Name]!;
+        }
+    }
+
+    // Core deletes null object attributes, but a null member inside a declaration is never a deletion.
+    internal static void PrepareMessageWrite(JsonObject metadata, CancellationToken cancellationToken)
+    {
+        if (Selected("envelope", "CloudEvents/1.0") && metadata["envelopemetadata"] is JsonObject envelope)
+        {
+            RemoveClearedDeclarations(envelope);
+        }
+        if (metadata["protocoloptions"] is not JsonObject options) { return; }
+        if (Selected("protocol", "AMQP/1.0") && options["properties"] is JsonObject properties)
+        {
+            RemoveClearedDeclarations(properties);
+        }
+        if (Selected("protocol", "HTTP") && options["query"] is JsonArray query)
+        {
+            for (var index = 0; index < query.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (query[index] is not JsonObject declaration) { continue; }
+                foreach (var member in declaration)
+                {
+                    if (member.Value is null)
+                    {
+                        throw Invalid("Query declaration members must not be null.",
+                            At("/protocoloptions/query/" + index.ToString(CultureInfo.InvariantCulture), member.Key));
+                    }
+                }
+            }
+        }
+
+        bool Selected(string name, string expected) =>
+            metadata[name] is JsonValue value && value.TryGetValue<string>(out var selected) &&
+            string.Equals(selected, expected, StringComparison.OrdinalIgnoreCase);
+
+        void RemoveClearedDeclarations(JsonObject declarations)
+        {
+            foreach (var name in declarations.Where(static pair => pair.Value is null).Select(static pair => pair.Key).ToArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                declarations.Remove(name);
+            }
+        }
+    }
 
     /// <summary>Applies the Message domain's declaration defaults without interpreting opaque schema contents or acquiring references.</summary>
     public static RegistryJson CompleteMessageMetadata(RegistryJson metadata, RegistryJsonLimits? limits = null,
@@ -26,263 +94,227 @@ public static partial class RegistryDomainRules
         var bounded = RegistryJson.FromElement(metadata.RootElement, limits);
         ValidateMessageMetadata(bounded.RootElement, cancellationToken);
         var result = JsonNode.Parse(bounded.RootElement.GetRawText())!.AsObject();
-        foreach (var (declaration, path) in PropertyDeclarations(bounded.RootElement))
+        foreach (var property in PropertyDeclarations(bounded.RootElement))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            JsonNode node = result;
-            foreach (var token in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+            var node = property.Node(result);
+            if (!property.FixedTemplate) { node["type"] ??= property.DefaultType; }
+            node["required"] ??= property.Required;
+            if (property.CloudEvent && !property.Declaration.TryGetProperty("value", out _))
             {
-                node = node is JsonArray array
-                    ? array[int.Parse(token, System.Globalization.CultureInfo.InvariantCulture)]!
-                    : node[token.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal)]!;
-            }
-            var name = path[(path.LastIndexOf('/') + 1)..];
-            node["type"] ??= DefaultPropertyType(bounded.RootElement, path, name);
-            node["required"] ??= path.StartsWith("/envelopemetadata/", StringComparison.Ordinal) && name is "specversion" or "id" or "source" or "type";
-            if (path == "/envelopemetadata/specversion" && !declaration.TryGetProperty("value", out _)) { node["value"] = "1.0"; }
-            if (path == "/envelopemetadata/time" && !declaration.TryGetProperty("value", out _)) { node["value"] = "0000-01-01T00:00:00Z"; }
-        }
-        if (SelectorIs(bounded.RootElement, "protocol", "HTTP") &&
-            result["protocoloptions"] is JsonObject httpOptions && httpOptions["query"] is JsonArray query)
-        {
-            foreach (var parameter in query)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (parameter is JsonObject declaration)
-                {
-                    declaration["required"] ??= false;
-                }
+                if (property.Name == "specversion") { node["value"] = "1.0"; }
+                if (property.Name == "time") { node["value"] = "0000-01-01T00:00:00Z"; }
             }
         }
         return RegistryJson.Create(writer => result.WriteTo(writer), limits);
     }
 
-    private static IEnumerable<(JsonElement Declaration, string Path)> PropertyDeclarations(JsonElement message)
+    private static IEnumerable<MessageProperty> PropertyDeclarations(JsonElement message)
     {
-        if (SelectorIs(message, "envelope", "CloudEvents/1.0") && message.TryGetProperty("envelopemetadata", out var envelope))
+        if (SelectorIs(message, "envelope", "CloudEvents/1.0") && TryObject(message, "envelopemetadata", out var envelope))
         {
-            if (envelope.ValueKind != JsonValueKind.Object) { throw Invalid("Envelope declarations must be an object.", "/envelopemetadata"); }
             foreach (var property in envelope.EnumerateObject())
             {
                 if (property.Name.Length == 0 || property.Name.Any(static c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c)))
                 {
                     throw Invalid("CloudEvents attribute names must be lowercase alphanumeric.", At("/envelopemetadata", property.Name));
                 }
-                yield return (property.Value, At("/envelopemetadata", property.Name));
+                yield return new(property.Value, "envelopemetadata", property.Name, At("/envelopemetadata", property.Name));
             }
         }
         if (!TryObject(message, "protocoloptions", out var options)) { yield break; }
-        if (!SelectorIs(message, "protocol", "AMQP/1.0"))
+        var protocol = AsciiCase.ToUpper(OptionalText(message, "protocol", "/protocol"));
+        string[] sections = protocol switch
         {
-            foreach (var header in HeaderDeclarations(message, options)) { yield return header; }
-            yield break;
-        }
-        foreach (var name in new[] { "properties", "application-properties", "message-annotations", "delivery-annotations", "footer" })
+            "AMQP/1.0" => ["properties", "application-properties", "message-annotations", "delivery-annotations", "footer"],
+            "MQTT/5.0" => ["user_properties"],
+            "HTTP" => ["headers", "query"],
+            "KAFKA" or "NATS" => ["headers"],
+            _ => []
+        };
+        foreach (var section in sections)
         {
-            if (!options.TryGetProperty(name, out var map)) { continue; }
-            var path = "/protocoloptions/" + name;
-            if (map.ValueKind != JsonValueKind.Object) { throw Invalid("AMQP property declarations must form an object.", path); }
-            foreach (var property in map.EnumerateObject())
+            if (!options.TryGetProperty(section, out var collection) ||
+                section == "query" && collection.ValueKind == JsonValueKind.Null) { continue; }
+            var path = "/protocoloptions/" + section;
+            if (protocol != "AMQP/1.0")
             {
-                if (name != "properties" && !Symbol(property.Name))
+                if (collection.ValueKind != JsonValueKind.Array) { throw Invalid("This property collection must be an array.", path); }
+                var index = 0;
+                foreach (var item in collection.EnumerateArray())
                 {
-                    throw Invalid("AMQP property names must be symbols.", At(path, property.Name));
+                    var name = (index++).ToString(CultureInfo.InvariantCulture);
+                    yield return new(item, section, name, At(path, name));
                 }
-                if (name == "properties" && property.Name is not ("message-id" or "user-id" or "to" or "subject" or "reply-to" or
-                    "correlation-id" or "content-type" or "content-encoding" or "absolute-expiry-time" or "group-id" or
-                    "group-sequence" or "reply-to-group-id"))
+                continue;
+            }
+            if (collection.ValueKind != JsonValueKind.Object) { throw Invalid("AMQP property declarations must form an object.", path); }
+            foreach (var property in collection.EnumerateObject())
+            {
+                if (section is "message-annotations" or "delivery-annotations" or "footer" &&
+                    property.Name.Any(static c => !char.IsAscii(c)))
+                {
+                    throw Invalid("AMQP annotation keys must be ASCII symbols.", At(path, property.Name));
+                }
+                if (section == "properties" && property.Name is not ("message-id" or "user-id" or "to" or "subject" or "reply-to" or
+                    "correlation-id" or "content-type" or "content-encoding" or "absolute-expiry-time" or "creation-time" or
+                    "group-id" or "group-sequence" or "reply-to-group-id"))
                 {
                     throw Invalid("Unknown fixed AMQP property.", At(path, property.Name));
                 }
-                yield return (property.Value, At(path, property.Name));
+                yield return new(property.Value, section, property.Name, At(path, property.Name));
             }
         }
     }
 
     private static void ValidateMessageProperties(JsonElement message, CancellationToken cancellationToken)
     {
-        foreach (var (declaration, path) in PropertyDeclarations(message))
+        foreach (var property in PropertyDeclarations(message))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var (declaration, section, name, path) = property;
             if (declaration.ValueKind != JsonValueKind.Object) { throw Invalid("A property declaration must be an object.", path); }
-            var cloud = path.StartsWith("/envelopemetadata/", StringComparison.Ordinal);
-            var header = !cloud && !SelectorIs(message, "protocol", "AMQP/1.0");
             foreach (var field in declaration.EnumerateObject())
             {
-                if (field.Name is not ("description" or "required" or "specurl" or "type" or "value") &&
-                    !(header && field.Name == "name"))
+                if (field.Value.ValueKind == JsonValueKind.Null && !(field.Name == "value" && section == "application-properties"))
+                {
+                    throw Invalid("Only an AMQP application property value can be literal null.", At(path, field.Name));
+                }
+                if (field.Name is not ("description" or "required" or "specurl" or "value") &&
+                    !(field.Name == "type" && !property.FixedTemplate) && !(property.ArrayItem && field.Name == "name"))
                 {
                     throw Invalid("Unknown property declaration member.", At(path, field.Name));
                 }
-                if (field.Name is "description" or "type" or "specurl" && field.Value.ValueKind != JsonValueKind.String)
-                {
-                    throw Invalid("This property declaration member must be a string.", At(path, field.Name));
-                }
             }
             _ = OptionalText(declaration, "description", At(path, "description"));
-            if (declaration.TryGetProperty("required", out var required) && required.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            if (declaration.TryGetProperty("specurl", out var specification))
             {
-                throw Invalid("The required declaration must be boolean.", At(path, "required"));
+                Scalar("uri", specification, At(path, "specurl"), cancellationToken);
             }
-            var name = path[(path.LastIndexOf('/') + 1)..];
-            var type = OptionalText(declaration, "type", At(path, "type")) ?? DefaultPropertyType(message, path, name);
-            if (type is not ("any" or "binary" or "boolean" or "duration" or "integer" or "number" or "string" or
-                "symbol" or "timestamp" or "uri" or "uritemplate" or "ulong" or "uuid" or "stringified integer"))
+            if (declaration.TryGetProperty("required", out var required) &&
+                (required.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+                 property.Required && required.ValueKind == JsonValueKind.False))
             {
-                throw Invalid("Unknown Message property type.", At(path, "type"));
+                throw Invalid("The required flag must be boolean and cannot relax a mandatory attribute.", At(path, "required"));
             }
-            if (header)
+            if (property.ArrayItem)
             {
-                if (!declaration.TryGetProperty("name", out var headerName) || headerName.ValueKind != JsonValueKind.String ||
-                    headerName.GetString() is not { Length: > 0 })
-                {
-                    throw Invalid("A header declaration requires a nonempty name.", At(path, "name"));
-                }
-                ValidatePropertyValue(headerName, "string", At(path, "name"), true, false, false, cancellationToken);
-                if (type is not ("any" or "string" or "symbol" or "uri" or "uritemplate" or "stringified integer" or
-                    "timestamp" or "duration" or "uuid") && !(type == "binary" && SelectorIs(message, "protocol", "KAFKA")))
-                {
-                    throw Invalid("A header type must refine the protocol's native string or byte value.", At(path, "type"));
-                }
+                var atName = At(path, "name");
+                var headerName = OptionalText(declaration, "name", atName) ?? throw Invalid("A declaration needs a name.", atName);
+                ValidatePropertyText(headerName, atName, cancellationToken);
+                if (section == "headers" && SelectorIs(message, "protocol", "HTTP")) { ValidateHttpToken(headerName, atName); }
+                else { _ = TemplateLiteral(headerName, atName, true); }
             }
-            if (cloud && name is "specversion" or "id" or "source" or "type" && required.ValueKind == JsonValueKind.False)
+            var type = OptionalText(declaration, "type", At(path, "type")) ?? property.DefaultType;
+            if (!AllowedPropertyType(property, type, SelectorIs(message, "protocol", "KAFKA")))
             {
-                throw Invalid("A mandatory CloudEvents attribute cannot be optional.", At(path, "required"));
+                throw Invalid("This type is not permitted for the property.", At(path, "type"));
             }
-            if (cloud && name == "specversion" && type != "string")
-            {
-                throw Invalid("CloudEvents specversion must be a string.", At(path, "type"));
-            }
-            if (cloud && name == "time" && type != "timestamp")
-            {
-                throw Invalid("CloudEvents time must retain its timestamp type.", At(path, "type"));
-            }
-            if (cloud && name is "id" or "type" or "subject" or "source" or "dataschema" or "datacontenttype" &&
-                type is not ("string" or "uri" or "uritemplate" or "symbol" or "stringified integer"))
-            {
-                throw Invalid("A CloudEvents string attribute can only be refined by a string-valued type.", At(path, "type"));
-            }
-            if (!cloud && path.StartsWith("/protocoloptions/properties/", StringComparison.Ordinal))
-            {
-                var expected = DefaultPropertyType(message, path, name);
-                var valid = name == "message-id" ? type is "ulong" or "uuid" or "binary" or "string" or "uritemplate" :
-                    expected is "string" or "symbol" or "uritemplate" ? type is "string" or "symbol" or "uri" or "uritemplate" :
-                    type == expected;
-                if (!valid) { throw Invalid("The declared type contradicts the fixed AMQP property.", At(path, "type")); }
-            }
-            if (!declaration.TryGetProperty("value", out var value)) { continue; }
+            if (!declaration.TryGetProperty("value", out var value) || value.ValueKind == JsonValueKind.Null) { continue; }
             var at = At(path, "value");
-            if (header)
-            {
-                if (SelectorIs(message, "protocol", "KAFKA") && type == "any" && value.ValueKind == JsonValueKind.Null) { continue; }
-                if (value.ValueKind != JsonValueKind.String)
-                {
-                    throw Invalid("A header literal must retain its native string or encoded-byte representation.", at);
-                }
-                ValidatePropertyValue(value, type == "any" ? "string" : type, at, true, false, false, cancellationToken);
-                continue;
-            }
-            if (cloud && name == "specversion" && (value.ValueKind != JsonValueKind.String || value.GetString() != "1.0"))
+            if (property.CloudEvent && name == "specversion" && (value.ValueKind != JsonValueKind.String || value.GetString() != "1.0"))
             {
                 throw Invalid("CloudEvents specversion must be 1.0.", at);
             }
-            if (cloud && name is "id" or "source" or "type" or "subject" or "dataschema" &&
+            if (property.CloudEvent && name is "id" or "source" or "type" or "subject" or "dataschema" &&
                 value.ValueKind == JsonValueKind.String && value.GetString()!.Length == 0)
             {
                 throw Invalid("The declared CloudEvents context attribute value must not be empty.", at);
             }
-            ValidatePropertyValue(value, type, at, !cloud, name is "content-type" or "content-encoding",
-                path == "/protocoloptions/properties/group-sequence", cancellationToken);
+            ValidatePropertyValue(property, value, type, at, cancellationToken);
         }
     }
 
-    private static IEnumerable<(JsonElement Declaration, string Path)> HeaderDeclarations(JsonElement message, JsonElement options)
+    private static bool AllowedPropertyType(MessageProperty property, string type, bool kafka)
     {
-        var map = SelectorIs(message, "protocol", "KAFKA");
-        var field = SelectorIs(message, "protocol", "MQTT/5.0") ? "user_properties" :
-            map || SelectorIs(message, "protocol", "HTTP") || SelectorIs(message, "protocol", "NATS") ? "headers" : null;
-        if (field is null || !options.TryGetProperty(field, out var headers)) { yield break; }
-        var path = "/protocoloptions/" + field;
-        if (headers.ValueKind != (map ? JsonValueKind.Object : JsonValueKind.Array))
+        if (property.Section == "properties")
         {
-            throw Invalid("Header declarations must retain their protocol's map or array shape.", path);
-        }
-        if (map)
-        {
-            foreach (var property in headers.EnumerateObject()) { yield return (property.Value, At(path, property.Name)); }
-        }
-        else
-        {
-            var index = 0;
-            foreach (var item in headers.EnumerateArray())
+            return property.Name switch
             {
-                yield return (item, At(path, (index++).ToString(System.Globalization.CultureInfo.InvariantCulture)));
-            }
+                "message-id" => type is "ulong" or "uuid" or "binary" or "string" or "stringtemplate",
+                "user-id" or "correlation-id" => type is "binary" or "string" or "stringtemplate",
+                "content-encoding" or "absolute-expiry-time" or "creation-time" or "group-sequence" => type == property.DefaultType,
+                _ => type is "string" or "stringtemplate"
+            };
         }
+        if (!PropertyTypes.TryGetValue(type, out var kind))
+        {
+            return type == "number" && !property.CloudEvent && !property.ArrayItem;
+        }
+        if (property.CloudEvent)
+        {
+            return property.Name switch
+            {
+                "specversion" => type == "string",
+                "time" => type == "timestamp",
+                "id" => type is "string" or "stringtemplate",
+                "source" or "dataschema" => type is "string" or "uri" or "uriabsolute" or "uritemplate",
+                "type" or "subject" or "datacontenttype" => IsTextProperty(type),
+                _ => true
+            };
+        }
+        if (property.ArrayItem) { return IsTextProperty(type) || type == "any" || kafka && type == "binary"; }
+        return property.Section != "application-properties" || kind is not (RegistryValueType.Array or RegistryValueType.Object or RegistryValueType.Map);
     }
 
-    private static string DefaultPropertyType(JsonElement message, string path, string name) =>
-        path.StartsWith("/envelopemetadata/", StringComparison.Ordinal) ? name switch
-        {
-            "source" or "dataschema" => "uritemplate",
-            "time" => "timestamp",
-            _ => "string",
-        } : SelectorIs(message, "protocol", "AMQP/1.0") && path.StartsWith("/protocoloptions/properties/", StringComparison.Ordinal)
-            ? name switch
-            {
-                "user-id" => "binary",
-                "to" or "reply-to" or "reply-to-group-id" => "uritemplate",
-                "absolute-expiry-time" => "timestamp",
-                "group-sequence" => "integer",
-                "content-type" or "content-encoding" => "symbol",
-                _ => "string",
-            } : "string";
+    private static bool IsTextProperty(string type) => type is "string" or "stringtemplate" or "uri" or "uriabsolute" or
+        "urirelative" or "uritemplate" or "url" or "urlabsolute" or "urlrelative" or "timestamp" or "xid" or "xidtype";
 
-    private static void ValidatePropertyValue(JsonElement value, string type, string path, bool amqp, bool mediaSymbol,
-        bool unsignedSequence, CancellationToken cancellationToken)
+    private static void ValidatePropertyValue(MessageProperty property, JsonElement value, string type, string path,
+        CancellationToken cancellationToken)
     {
-        if (type == "any") { return; }
         var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         var valid = type switch
         {
-            "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
-            "integer" => IntegerRange(value, unsignedSequence ? 0 : int.MinValue, unsignedSequence ? uint.MaxValue : int.MaxValue),
+            "any" when property.ArrayItem => text is not null,
+            "any" when property.Section == "application-properties" => value.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object),
+            "any" => true,
+            "array" => value.ValueKind == JsonValueKind.Array && ValidArray(value, cancellationToken),
+            "object" or "map" => value.ValueKind == JsonValueKind.Object,
+            "integer" when property.Section == "properties" => IntegerRange(value, 0, uint.MaxValue),
+            "integer" when property.CloudEvent => IntegerRange(value, int.MinValue, int.MaxValue),
             "ulong" => IntegerRange(value, 0, ulong.MaxValue),
-            "number" => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number),
-            "binary" => text is not null && Base64(text),
+            "number" => value.ValueKind == JsonValueKind.Number,
             "uuid" => text is not null && Guid.TryParseExact(text, "D", out _),
-            "stringified integer" => text is not null && text.Length != 0 &&
-                (text[0] == '-' ? text.Length > 1 && text.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0 :
-                    text.AsSpan().IndexOfAnyExceptInRange('0', '9') < 0),
-            "duration" => text is not null && Duration(text),
-            _ => text is not null,
+            "timestamp" when text == "0000-01-01T00:00:00Z" => true,
+            "url" or "urlabsolute" when text?.StartsWith("urn:", StringComparison.OrdinalIgnoreCase) == true => false,
+            _ => ScalarValues.Matches(PropertyTypes[type], value)
         };
         if (!valid) { throw Invalid("The literal value does not match its Message property type.", path); }
         if (text is null) { return; }
-        if (type is "string" or "symbol" or "uri" or "uritemplate")
+        ValidatePropertyText(text, path, cancellationToken);
+        var literal = type is "stringtemplate" or "uritemplate" ? TemplateLiteral(text, path, true) : text;
+        if (property.Section == "headers" && type == "string") { _ = TemplateLiteral(text, path, false); }
+        if (property.CloudEvent && property.Name is "source" or "dataschema" &&
+            (!UriSyntax.IsReference(literal, out var absolute) || property.Name == "dataschema" && !absolute && literal == text))
         {
-            foreach (var rune in text.EnumerateRunes())
+            throw Invalid("CloudEvents source must be a URI reference and dataschema must be absolute.", path);
+        }
+    }
+
+    private static bool ValidArray(JsonElement value, CancellationToken cancellationToken)
+    {
+        JsonValueKind? kind = null;
+        foreach (var item in value.EnumerateArray())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var current = item.ValueKind == JsonValueKind.False ? JsonValueKind.True : item.ValueKind;
+            if (current == JsonValueKind.Null || kind is not null && current != kind) { return false; }
+            kind = current;
+        }
+        return true;
+    }
+
+    private static void ValidatePropertyText(string text, string path, CancellationToken cancellationToken)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (rune.Value < 0x20 || rune.Value is >= 0x7f and <= 0x9f or >= 0xfdd0 and <= 0xfdef ||
+                (rune.Value & 0xffff) >= 0xfffe)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (rune.Value < 0x20 || rune.Value is >= 0x7f and <= 0x9f or >= 0xfdd0 and <= 0xfdef ||
-                    (rune.Value & 0xffff) >= 0xfffe)
-                {
-                    throw Invalid("The property string contains a forbidden control or Unicode noncharacter.", path);
-                }
+                throw Invalid("The property string contains a forbidden control or Unicode noncharacter.", path);
             }
-        }
-        var literal = TemplateLiteral(text, path, type == "uritemplate" || amqp && type is "uri" or "symbol");
-        if (type == "symbol" && !(amqp && mediaSymbol) && !Symbol(literal))
-        {
-            throw Invalid("A symbol contains only alphanumeric characters and underscores.", path);
-        }
-        if (type == "uri")
-        {
-            Scalar("uriabsolute", RegistryJson.Create(writer => writer.WriteStringValue(amqp ? literal : text)).RootElement, path, cancellationToken);
-        }
-        if (type == "timestamp" && text != "0000-01-01T00:00:00Z")
-        {
-            Scalar("timestamp", value, path, cancellationToken);
         }
     }
 
@@ -297,62 +329,10 @@ public static partial class RegistryDomainRules
 
     private static void Scalar(string type, JsonElement value, string path, CancellationToken cancellationToken)
     {
-        try
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!ScalarValues.Matches(PropertyTypes[type], value))
         {
-            RegistryMetadataValidator.Validate(RegistryJson.Create(writer =>
-            {
-                writer.WriteStartObject();
-                writer.WritePropertyName(type);
-                value.WriteTo(writer);
-                writer.WriteEndObject();
-            }), PropertyScalars.Attributes["values"].Attributes, cancellationToken: cancellationToken);
+            throw Invalid("The declared property value has invalid " + type + " syntax.", path);
         }
-        catch (RegistryException exception)
-        {
-            throw new RegistryException(new("invalid_attribute", path, "The declared property value has invalid " + type + " syntax."), exception);
-        }
-    }
-
-    private static bool Symbol(string text) => text.Length != 0 && text.All(static c => char.IsAsciiLetterOrDigit(c) || c == '_');
-
-    private static bool Base64(string text)
-    {
-        try { return Convert.ToBase64String(Convert.FromBase64String(text)) == text; }
-        catch (FormatException) { return false; }
-    }
-
-    private static bool Duration(string text)
-    {
-        var value = text.AsSpan();
-        if (value.StartsWith("-")) { value = value[1..]; }
-        if (value.Length < 2 || value[0] != 'P') { return false; }
-        var time = false;
-        var units = 0;
-        var previous = -1;
-        for (var index = 1; index < value.Length;)
-        {
-            if (value[index] == 'T')
-            {
-                if (time || ++index == value.Length) { return false; }
-                time = true;
-                previous = -1;
-                continue;
-            }
-            var start = index;
-            while (index < value.Length && char.IsAsciiDigit(value[index])) { index++; }
-            if (index == start) { return false; }
-            if (index < value.Length && value[index] == '.')
-            {
-                var fraction = ++index;
-                while (index < value.Length && char.IsAsciiDigit(value[index])) { index++; }
-                if (index == fraction || index >= value.Length || value[index] != 'S' || !time) { return false; }
-            }
-            if (index == value.Length) { return false; }
-            var unit = (time ? "HMS" : "YMD").IndexOf(value[index++], StringComparison.Ordinal);
-            if (unit < 0 || unit <= previous) { return false; }
-            previous = unit;
-            units++;
-        }
-        return units != 0;
     }
 }

@@ -111,7 +111,7 @@ public sealed class PublicationPackage
                 PublicationJson.RequireProperty(value, "reference", path));
             if (!references.Add(PublicationReferenceComparer.GetReferenceIdentityKey(reference)))
             {
-                throw PublicationJson.Error("duplicate_reference", path + "/reference",
+                throw PublicationJson.Error("invalid_package", path + "/reference",
                     "A package cannot contain equivalent Version references more than once.");
             }
 

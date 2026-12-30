@@ -25,14 +25,14 @@ public sealed class RegistryBinaryHttpEventSink(HttpClient client, Uri receiver)
             throw new InvalidDataException("A committed event batch must contain at least one structured CloudEvent.");
         }
         RegistryChangeEvent.ValidateBinaryReceiver(_receiver);
-        var prepared = new List<RegistryChangeEvent.PreparedBinaryEvent>(events.GetArrayLength());
+        var prepared = new List<RegistryChangeEvent.StructuredEvent>(events.GetArrayLength());
         var identities = new HashSet<(string Source, string Id)>();
-        var subjects = new HashSet<(string Source, string Subject, bool IsDeprecation)>();
+        var subjects = new Dictionary<(string Source, string Subject, bool IsDeprecation), RegistryEventAction>();
         var interactionTimes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var item in events.EnumerateArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var entry = RegistryChangeEvent.PrepareBinaryEvent(item, batch.CorrelationId);
+            var entry = RegistryChangeEvent.ReadStructuredEvent(item, batch.CorrelationId);
             if (entry.InteractionTime is { } interactionTime &&
                 !interactionTimes.TryAdd(entry.Source, interactionTime) &&
                 ScalarValues.CompareTimestamps(interactionTimes[entry.Source], interactionTime) != 0)
@@ -44,9 +44,15 @@ public sealed class RegistryBinaryHttpEventSink(HttpClient client, Uri receiver)
             {
                 throw new InvalidDataException("The committed batch repeats a CloudEvent source and ID.");
             }
-            if (!subjects.Add((entry.Source, entry.CanonicalSubject, entry.IsDeprecation)))
+            var key = (entry.Source, entry.CanonicalSubject, entry.Action == RegistryEventAction.Deprecated);
+            if (!subjects.TryAdd(key, entry.Action))
             {
-                throw new InvalidDataException("The committed batch repeats a lifecycle or deprecation event for one entity.");
+                if (entry.Entity != RegistryEventEntity.Version || entry.Action != RegistryEventAction.Deleted ||
+                    subjects[key] != RegistryEventAction.Created)
+                {
+                    throw new InvalidDataException("The committed batch repeats a lifecycle or deprecation event for one entity.");
+                }
+                subjects[key] = RegistryEventAction.Deleted;
             }
             prepared.Add(entry);
         }

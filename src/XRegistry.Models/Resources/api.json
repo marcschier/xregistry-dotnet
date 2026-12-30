@@ -16,6 +16,11 @@
           "type": "any"
         }
       },
+      "constraints": {
+        "apis.format": {
+          "equals": "format"
+        }
+      },
       "resources": {
         "apis": {
           "singular": "api",
@@ -40,6 +45,7 @@
               "name": "format",
               "type": "string",
               "required": true,
+              "matchversions": true,
               "description": "The API document format identifier."
             },
             "*": {

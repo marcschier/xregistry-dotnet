@@ -165,7 +165,7 @@ public sealed class PublicationOpenRecord
             !string.Equals(Completeness, manifest.Completeness, StringComparison.Ordinal) ||
             !PublicationReferenceComparer.DescriptorsEqual(Registry, manifest.Registry))
         {
-            throw PublicationJson.Error("open_context_mismatch", "",
+            throw PublicationJson.Error("inconsistent_snapshot", "",
                 "The open record's scope, Registry descriptor or completeness does not match the manifest.");
         }
     }
@@ -176,7 +176,7 @@ public sealed class PublicationOpenRecord
         ArgumentNullException.ThrowIfNull(head);
         if (!PublicationReferenceComparer.DescriptorsEqual(Snapshot, head))
         {
-            throw PublicationJson.Error("open_head_mismatch", "",
+            throw PublicationJson.Error("inconsistent_snapshot", "",
                 "The open record's snapshot must equal the selected channel head.");
         }
     }

@@ -17,7 +17,7 @@ internal static class GitBindingErrors
             GitFailure.UnsupportedIndirection or GitFailure.UnsupportedFormat => FederationErrorCode.UnsupportedOperation,
             GitFailure.LimitExceeded => FederationErrorCode.LimitExceeded,
             GitFailure.IntegrityMismatch => FederationErrorCode.IntegrityError,
-            GitFailure.RemoteFatal => FederationErrorCode.Unavailable,
+            GitFailure.RemoteFatal or GitFailure.SelectionUnavailable => FederationErrorCode.Unavailable,
             _ => FederationErrorCode.InvalidPackage
         };
         return new FederationException(code, message, innerException: exception);

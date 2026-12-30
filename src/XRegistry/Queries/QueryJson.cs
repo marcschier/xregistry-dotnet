@@ -28,7 +28,7 @@ internal static class QueryJson
 
     internal static string Key(RegistryPath path)
     {
-        var key = path.GroupType is null ? path.Kind == RegistryPathKind.Export ? "/" : path.EscapedPath : "/" + path.GroupType;
+        var key = path.GroupType is null ? path.Kind == RegistryPathKind.Export ? "/" : path.PathWithoutView : "/" + path.GroupType;
         if (path.GroupId is not null)
         {
             key += "/" + Uri.EscapeDataString(path.GroupId.Value);

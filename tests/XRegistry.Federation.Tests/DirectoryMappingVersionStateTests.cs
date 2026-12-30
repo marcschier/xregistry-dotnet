@@ -696,8 +696,9 @@ public class DirectoryMappingVersionStateTests
 
     [Test]
     [Arguments("OpenAPI/3.1", true)]
-    [Arguments("openapi/3.1", false)]
-    public async Task DirectoryNonApiFormatMatchVersionsUsesOrdinalEquality(string second, bool accepted)
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    public async Task DirectoryNonApiFormatMatchVersionsIgnoresCase(string second, bool accepted)
     {
         var tree = DirectoryFormatTree("document", "api", "OpenAPI/3.1", second, true, matchFormat: true);
         await using var mapping = await DirectoryMapping.OpenAsync(tree);

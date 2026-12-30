@@ -377,7 +377,7 @@ interface contract and cannot verify that a custom backend honors it.
 
 Without this interface, the adapter rejects Document-form PUT and POST before
 executing the backend and omits Document-form write methods from `Allow` and
-`Access-Control-Allow-Methods`. PATCH on a Document route requires `$details`
+`Access-Control-Allow-Methods`. PATCH on a Document route requires a view suffix
 regardless of the backend. Reads and metadata-body routes remain available
 according to the backend's route description.
 
@@ -476,20 +476,32 @@ hosts needing that distinction must also apply request-level authorization.
 | Meta entities | GET, HEAD, OPTIONS, PUT, PATCH; no DELETE |
 | Version entities | GET, HEAD, OPTIONS, PUT, PATCH, DELETE |
 
-PATCH on a document-bearing Resource/Version requires `$details`; metadata-only
-types accept it with or without the suffix and never emit the suffix. OPTIONS
-and 405 responses report the applicable Allow list. A Resource or Version
-Document response uses the same `xRegistry-self` as its metadata view and
-includes an attachment `Content-Disposition` with the decoded Resource ID as
-the `filename`. On a 201 response, `Location` identifies the created entity's
-`self`. A POST to a Resource returns `200 OK` without `Location` when it creates
-or updates a Version, unless it returns 303 for an external Document. A
-Resource, Version or Meta mutation that creates Versions identifies the last
-created Version that survives retention in `Content-Location`. If no new
-Version survives, the header is omitted. For document-bearing types
-these identities use `$details`. A 303 response instead uses `Location` for
-the authorized external Document URL with its authored spelling. The HTTP
-binding rejects relative redirects when it has no trusted request URI.
+Select one view by appending `$details`, `$doc` or `$bare` to an entity or
+collection path. At the Registry root use `/$details`, `/$doc` or `/$bare`.
+`$details` selects metadata instead of a Resource or Version Document. Where
+the default response is already metadata, `$details` is redundant and the
+server omits it from `self`. `$doc` uses response-local JSON Pointers for
+included targets and omits duplicate default Version attributes. `$bare`
+keeps client-managed attributes and extensions, including inside inlined
+collections. Only the outer entity's pruned scalar attributes appear in HTTP
+headers. Query parameters named `doc` and `bare` do not select a view.
+
+A write with a view suffix accepts metadata even when the response omits
+fields. PATCH on a document-bearing Resource or Version requires a suffix.
+OPTIONS and 405 responses report the applicable Allow list. On a raw Document
+response `xRegistry-self` identifies the unsuffixed route, `xRegistry-detailsurl`
+identifies its metadata and `xRegistry-documenturl` identifies the Document.
+For a locally stored Document the last URL equals `xRegistry-self`. The
+attachment `Content-Disposition` uses the decoded Resource ID as `filename`.
+
+An entity PUT or PATCH that creates the entity returns 201 with its location.
+A POST to a Resource's Document URL that creates a Version also returns 201
+with the Version's URL. An external Document write returns an empty body with
+both `xRegistry-<RESOURCE>url` and `xRegistry-documenturl`. Only a read redirects
+to the authorized external URI. The HTTP binding rejects relative redirects
+when it has no trusted request URI. `Content-Location` identifies the new
+Version for a single-Version operation, not for a collection or a Resource
+metadata PUT or PATCH, even when the request supplies just one Version.
 When a metadata write embeds a Thing Description or Thing Model without a
 `contenttype`, the Document defaults to `application/td+json` or
 `application/tm+json`, respectively, not the metadata envelope's media type.
@@ -569,6 +581,18 @@ Core validates declared/wildcard metadata; the engine enforces Group constraints
 instance constraint narrowing, cross-Version matching, and existing-data
 compliance on model changes.
 
+When `maxversions` is 1 the server applies the configured Version order to
+all candidates before pruning. The current default has no exemption. The
+survivor becomes the default, even if the write just created the pruned
+Version. In that case both `created` and `deleted` events describe the
+short-lived Version. The `created` event uses its epoch before pruning.
+
+Two constraint keys that parse to the same collection and sequence of
+attribute names cannot coexist, even if one uses bracket notation. A Group
+instance can narrow a model constraint using an equivalent spelling. The
+server preserves the supplied spelling. `equals` treats wildcards and
+escapes in a Group value literally.
+
 System `name`, `format`, `documentation` and `icon` values cannot be empty.
 Ordinary empty descriptions and model-admitted extension strings remain
 allowed. Scalar metadata counts the attribute name plus its decoded UTF-8 value
@@ -620,7 +644,7 @@ global persistence record enumerator are not used. Reverse lookup is a bounded
 scan of relevant constrained collections, not a claimed constant-time
 persistent reverse index. Existing operation/working-set limits still apply.
 
-Supported flags are `binary`, `collections`, `doc`, `epoch`, `filter`, `ignore`,
+Supported flags are `binary`, `collections`, `epoch`, `filter`, `ignore`,
 `inline`, `setdefaultversionid`, `sort`, and `specversion`. `limit` is also
 offered for this server's pagination feature. Capability updates add `limit`
 to `flags` when `pagination` is true and remove it when `pagination` is false.
@@ -648,7 +672,7 @@ the batch's Version IDs rather than the order of the submitted map. For
 `modifiedat` retention, metadata uses the default after pruning; compatibility
 checks can still inspect the pre-pruning ancestors.
 `/export` still applies
-its implicit `doc&inline=*,capabilities,modelsource` projection when explicit
+its implicit `/$doc?inline=*,capabilities,modelsource` projection when explicit
 use of those flags is disabled. Only an enabled explicit `inline` overrides the
 export default. An enabled bare or empty `inline` means `*`, so it includes the
 hierarchy but not configuration unless configuration paths are also named.
@@ -798,7 +822,7 @@ ValueTask<RegistryPath> ResolvePathAsync(RegistryAction action,
 
 The HTTP adapter calls it before model-aware request decoding. It translates
 only the reserved short path, validates the resulting canonical model route,
-and enforces the normal caller policy. `$details` and query flags have the
+and enforces the normal caller policy. View indicators and query flags have the
 same meaning as on the canonical route. Short URLs always use trusted PublicRoot,
 contain no dollar sign, and never replace canonical self/xid/Location metadata.
 Short URLs can be longer than the Registry root or an already short entity path;
@@ -937,11 +961,12 @@ literal characters. Missing/null checks, empty-string equality, boolean
 case-sensitive literals, the two inequality spellings and relative comparisons
 follow Core. Numeric comparison uses exact significand/exponent arithmetic,
 without floating-point conversion or expansion of huge powers. Timestamps are
-normalized through Core before comparison. Filter matches, wildcard matches and
-sort compare strings case-insensitively with the en-US collation that Core
-recommends. Hosts without en-US culture data, such as native
-invariant-globalization hosts, use the invariant culture's case-insensitive
-comparison instead. Equality/inequality string wildcards support
+normalized through Core before comparison. In HTTP, separate AND expressions
+with literal commas and encode a comma inside an expression as `%2C`.
+String equality uses Unicode 17 Default Case Folding without normalization.
+Wildcard syntax is identified before folding. Equal folded strings tie when
+sorting; unequal strings remain distinct even if collation equates them.
+Equality/inequality string wildcards support
 escaped literal `\*`. Relative comparisons with wildcards or null are rejected.
 Binary equality and inequality require canonical Base64 and compare bytes
 without case folding. Binary attributes do not support wildcards, relative
@@ -1048,7 +1073,7 @@ It does not authorize a separate Resource or Meta query.
 The shared fact builder constructs default-Version Resource attributes,
 separate Meta, `isdefault`, API self/xid, modeled collection counts/URLs,
 default-Version URLs and conditional JSON/string/base64 Document facts. Facts
-are independent of response `doc`, `binary`, `inline`, short-path routing and
+are independent of response `$doc`, `$bare`, `binary`, `inline`, short-path routing and
 paging. Arbitrary domain URL strings and Document contents are not traversed
 as Registry navigation. A scalar comparison against a runtime complex value
 fails as `bad_filter`, including heterogeneous Document projections; it does
@@ -1568,8 +1593,8 @@ deleted/created/updated precedence. Deprecation and model events are produced
 without inventing a standardized watch transport.
 `RegistryChangeEvent.CreateBinaryHttpRequest` prepares an unsent CloudEvents
 HTTP POST. Its JSON body matches the structured event's `data`; the context
-is carried in percent-encoded `ce-` headers, including `ce-xregtxid` and
-`ce-xregcorrelationid` when the structured event includes the latter.
+is carried in percent-encoded `ce-` headers. `ce-xregtxid` identifies the
+same interaction as `xRegistry-txid` in the HTTP response.
 The caller controls delivery and receiver authorization.
 `RegistryEventBatch.CreateBinaryHttpRequest` prepares the same representation
 from a committed outbox batch, including after an engine reopen. It refuses
@@ -1697,7 +1722,7 @@ metadata as `model_compliance_error`.
 
 HTTP errors whose specification subject is `request_path` retain the incoming
 escaped path, including `PathBase` and the configured mount, but exclude the
-query. Core XID subjects and `details_required` remain Registry-relative.
+query. Core XID subjects and `view_required` remain Registry-relative.
 The distinction is attached to the error definition rather than blanket
 prefixing every diagnostic.
 
@@ -1709,7 +1734,9 @@ The following distinctions are intentional corrections:
 | Unknown modeled Group/Resource type | `unknown_group_type` / `unknown_resource_type`, 400 |
 | Unsupported administrative API path | HTTP `api_not_found`, 404 |
 | Unsupported method on a supported route | `action_not_supported`, 405 with the applicable Allow list |
-| PATCH to a document view | HTTP `details_required`, 405 |
+| PATCH to an unsuffixed Document URL | HTTP `view_required`, 405 |
+| Unsupported view indicator | Core `bad_view`, 400 |
+| Multiple view indicators | Core `bad_request`, 400 |
 | Disabled available-metadata category | `not_available`, 400 with that capability category as subject |
 | Readonly entity/Meta/backend | `readonly`, 400; backend writes reject before storage access |
 | Response cannot fit the bounded result | Core `too_large`, **406**, not 413 |

@@ -298,7 +298,7 @@ public sealed class MqttPublishPacketTests
 
     [Test]
     [Arguments("200")]
-    [Arguments("204")]
+    [Arguments("503")]
     public async Task RequesterUsesFreshCorrelationAndNeverTreatsPubAckAsAnApplicationReply(string status)
     {
         using var broker = new RequesterBroker(status);
@@ -309,7 +309,7 @@ public sealed class MqttPublishPacketTests
         {
             var result = await client.RequestAsync("request/topic", request, 10, new(), new(),
                 verifiedResourceType: null, CancellationToken.None);
-            await Assert.That(result.MrpcStatus).IsEqualTo(status);
+            await Assert.That(result.Status).IsEqualTo(status);
             if (status == "200")
             {
                 await Assert.That(result.Reply!.Result.GetProperty("value").GetProperty("name").GetString()).IsEqualTo("selected");
@@ -328,12 +328,12 @@ public sealed class MqttPublishPacketTests
     [Test]
     public async Task BrokerSessionAcknowledgesAndReportsAnOversizedAuthorizedRequest()
     {
-        var incoming = Frame(RequestProperties(), """{"operation":"entity","target":"/gs/g"}"""u8.ToArray());
+        var incoming = Frame(RequestProperties(), "{}"u8.ToArray(), topic: "request/topic/read/gs/g");
         using var broker = new FragmentedStream([
             .. Convert.FromHexString("2003000000900400010001"),
             .. incoming, .. MqttPubAckPacket.EncodeSuccess(2)]);
         var session = await MqttShortReadSession.OpenAsync(broker, "xreg1", "request/topic", 30, 4096, 4096,
-            16, CancellationToken.None);
+            16, CancellationToken.None, serveRegistry: true);
         var source = new TestSource();
         await session.ProcessNextAsync(5, new() { MaxBytes = 1 }, new(),
             (topic, _) => ValueTask.FromResult(topic == "reply/topic"), source, _ => "local", CancellationToken.None);
@@ -353,13 +353,13 @@ public sealed class MqttPublishPacketTests
     [Arguments(true)]
     public async Task KeepaliveDefersInterleavedDeliveryAndRejectsNonemptyPingResponse(bool malformed)
     {
-        var incoming = Frame(RequestProperties(), """{"operation":"entity","target":"/gs/g"}"""u8.ToArray());
+        var incoming = Frame(RequestProperties(), """{"flags":{"doc":true}}"""u8.ToArray(), topic: "request/topic/read/gs/g");
         var pingResponse = malformed ? Convert.FromHexString("D00100") : Convert.FromHexString("D000");
         using var broker = new FragmentedStream([
             .. Convert.FromHexString("2003000000"), .. Convert.FromHexString("900400010001"),
             .. incoming, .. pingResponse, .. MqttPubAckPacket.EncodeSuccess(2)]);
         var session = await MqttShortReadSession.OpenAsync(broker, "xreg1", "request/topic", 30, 4096, 4096,
-            16, CancellationToken.None);
+            16, CancellationToken.None, serveRegistry: true);
         var source = new TestSource();
         ValueTask<MqttShortReadExchange> Process() => session.ProcessNextAsync(5, new(), new(),
             (topic, _) => ValueTask.FromResult(topic == "reply/topic"), source, _ => "local", CancellationToken.None);
@@ -401,8 +401,8 @@ public sealed class MqttPublishPacketTests
     public async Task BrokerSessionDefersEarlyDeliveryAndWaitsForItsReplyAck(string acknowledgement)
     {
         var properties = RequestProperties();
-        var incoming = Frame(properties, """{"operation":"entity","target":"/gs/g"}"""u8.ToArray());
-        var second = Frame(properties, """{"operation":"entity","target":"/gs/g"}"""u8.ToArray(), 44);
+        var incoming = Frame(properties, """{"flags":{"doc":true}}"""u8.ToArray(), topic: "request/topic/read/gs/g");
+        var second = Frame(properties, """{"flags":{"doc":true}}"""u8.ToArray(), 44, "request/topic/read/gs/g");
         var firstAck = acknowledgement switch
         {
             "accepted" => MqttPubAckPacket.EncodeSuccess(2),
@@ -415,7 +415,7 @@ public sealed class MqttPublishPacketTests
             .. second, .. firstAck,
             .. MqttPubAckPacket.EncodeSuccess(3)]);
         var session = await MqttShortReadSession.OpenAsync(broker, "xreg1", "request/topic", 30, 4096, 4096,
-            16, CancellationToken.None);
+            16, CancellationToken.None, serveRegistry: true);
         await Assert.That(broker.Writes.Select(frame => frame[0]).SequenceEqual(new byte[] { 0x10, 0x82 })).IsTrue();
         var source = new TestSource();
         ValueTask<MqttShortReadExchange> Process() => session.ProcessNextAsync(5, new(), new(),
@@ -441,7 +441,7 @@ public sealed class MqttPublishPacketTests
         var publish = MqttPublishPacket.Decode(broker.Writes[3], 4096, 2);
         await Assert.That(publish.PacketIdentifier).IsEqualTo((ushort?)2);
         await Assert.That(publish.Properties.Topic).IsEqualTo("reply/topic");
-        await Assert.That(publish.Properties.UserProperties.Single(property => property.Key == "mrpc-status").Value)
+        await Assert.That(publish.Properties.UserProperties.Single(property => property.Key == "__stat").Value)
             .IsEqualTo("200");
     }
 
@@ -477,9 +477,9 @@ public sealed class MqttPublishPacketTests
                     epoch = snapshot.Find(xid)!.Metadata.RootElement.GetProperty("attributes").GetProperty("epoch").GetRawText();
                 }
                 var payload = Encoding.UTF8.GetBytes($$$"""
-                    {"operation":"update","target":"{{{xid}}}","body":{"epoch":{{{epoch}}},"name":"committed"}}
+                    {"body":{"epoch":{{{epoch}}},"name":"committed"}}
                     """);
-                incoming = Frame(RequestProperties(), payload);
+                incoming = Frame(RequestProperties(), payload, topic: "request/topic/update" + xid);
                 using var broker = OpenBroker(incoming, rejected ? Convert.FromHexString("400400028700") : []);
                 var session = await OpenSessionAsync(broker);
                 var failure = await Assert.That(async () => await ProcessAsync(session, engine)).Throws<FederationException>();
@@ -516,7 +516,7 @@ public sealed class MqttPublishPacketTests
             new([.. Convert.FromHexString("2003000000900400010001"), .. incoming, .. ack]);
 
         static ValueTask<MqttShortReadSession> OpenSessionAsync(FragmentedStream broker) =>
-            MqttShortReadSession.OpenAsync(broker, "xreg1", "request/topic", 30, 4096, 4096, 16, CancellationToken.None);
+            MqttShortReadSession.OpenAsync(broker, "xreg1", "request/topic", 30, 4096, 4096, 16, CancellationToken.None, serveRegistry: true);
 
         ValueTask<MqttShortReadExchange> ProcessAsync(MqttShortReadSession session, RegistryEngine engine) =>
             session.ProcessNextAsync(5, new(), new(), (topic, _) => ValueTask.FromResult(topic == "reply/topic"),
@@ -530,8 +530,8 @@ public sealed class MqttPublishPacketTests
         static async Task<JsonElement> PublishedBodyAsync(FragmentedStream broker)
         {
             await Assert.That(broker.Writes.Count).IsEqualTo(4);
-            var publication = MqttPublishPacket.Decode(broker.Writes[3], 4096, 2);
-            await Assert.That(publication.Properties.UserProperties.Single(property => property.Key == "mrpc-status").Value)
+            var publication = MqttPublishPacket.Decode(broker.Writes[3], 4096, 3);
+            await Assert.That(publication.Properties.UserProperties.Single(property => property.Key == "__stat").Value)
                 .IsEqualTo("200");
             return RegistryJson.Parse(publication.Payload.Span).RootElement;
         }
@@ -576,7 +576,7 @@ public sealed class MqttPublishPacketTests
     [Test]
     [Arguments("200", true)]
     [Arguments("400", false)]
-    [Arguments("204", false)]
+    [Arguments("503", false)]
     public async Task ReplyEncodingPreservesCorrelationAndChecksTheExactPacketBound(string status, bool application)
     {
         var correlation = Convert.FromHexString("00112233445546778899AABBCCDDEEFF");
@@ -605,6 +605,7 @@ public sealed class MqttPublishPacketTests
 
     [Test]
     [Arguments("200", false)]
+    [Arguments("204", false)]
     [Arguments("400", true)]
     [Arguments("201", true)]
     public async Task ReplyEncodingCannotConfuseApplicationResultsWithEnvelopeErrors(string status, bool withPayload)
@@ -693,15 +694,15 @@ public sealed class MqttPublishPacketTests
         Text(properties, "reply/topic");
         properties.AddRange([0x09, 0, 16, 0, 1, 2, 3, 4, 5, 0x46, 7, 0x88, 9, 10, 11, 12, 13, 14, 15]);
         properties.AddRange([0x0b, 1, 0x0b, 2, 0x26]);
-        Text(properties, "mrpc-version");
-        Text(properties, "mrpc/1.0");
+        Text(properties, "__protVer");
+        Text(properties, "1.0");
         return [.. properties];
     }
 
-    private static byte[] Frame(byte[] properties, byte[] payload, byte packetIdentifier = 42)
+    private static byte[] Frame(byte[] properties, byte[] payload, byte packetIdentifier = 42, string topic = "request/topic")
     {
         var remaining = new List<byte>();
-        Text(remaining, "request/topic");
+        Text(remaining, topic);
         remaining.AddRange([0, packetIdentifier]);
         VariableInteger(remaining, properties.Length);
         remaining.AddRange(properties);
@@ -847,7 +848,7 @@ public sealed class MqttPublishPacketTests
                     break;
                 case 0x32:
                     var request = MqttPublishPacket.Decode(buffer.ToArray(), 4096, 16);
-                    if (MqttEnvelope.ValidateRequest(request.Properties, "request/topic") != MqttEnvelopeDisposition.Admitted)
+                    if (MqttEnvelope.ValidateRequest(request.Properties, "request/topic/read/gs/g") != MqttEnvelopeDisposition.Admitted)
                     {
                         throw new InvalidDataException("A broker-observed request did not satisfy its envelope contract.");
                     }

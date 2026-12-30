@@ -29,7 +29,7 @@ public class EndpointTemplateExamplesTests
     public async Task MqttTemplateExampleProducesTheDocumentedSharedFilter()
     {
         var authored = RegistryJson.Parse("""
-            {"usage":["subscriber","consumer"],"protocol":"MQTT",
+            {"usage":["subscriber","consumer"],"protocol":"MQTT/5.0",
              "protocoloptions":{"endpoints":[{"uri":"mqtts://broker.example"}],
               "topicfilter":"{tenant}/orders/+","sharedsubscriptiongroup":"{group}"}}
             """);

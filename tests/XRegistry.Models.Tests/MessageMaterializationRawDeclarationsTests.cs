@@ -11,17 +11,18 @@ namespace XRegistry.Models.Tests;
 public class MessageMaterializationRawDeclarationsTests
 {
     [Test]
-    [Arguments("HTTP", "headers", false)]
-    [Arguments("NATS", "headers", false)]
-    [Arguments("MQTT/5.0", "user_properties", false)]
-    [Arguments("KAFKA", "headers", true)]
+    [Arguments("HTTP", "headers")]
+    [Arguments("HTTP", "query")]
+    [Arguments("NATS", "headers")]
+    [Arguments("MQTT/5.0", "user_properties")]
+    [Arguments("KAFKA", "headers")]
     public async Task ProtocolHeaderSpecificationUrisUseTheSameDomainSyntaxChecks(
-        string protocol, string field, bool map)
+        string protocol, string field)
     {
         foreach (var reference in new[] { "../specs/header", "urn:example:header", "bad uri", "specs/%xz" })
         {
             var declaration = new JsonObject { ["name"] = "X-Test", ["specurl"] = reference };
-            var headers = map ? (JsonNode)new JsonObject { ["example"] = declaration } : new JsonArray(declaration);
+            var headers = new JsonArray(declaration);
             var input = RegistryJson.Parse(new JsonObject
             {
                 ["protocol"] = protocol,
@@ -31,13 +32,13 @@ public class MessageMaterializationRawDeclarationsTests
             {
                 var error = await Assert.That(() => RegistryDomainRules.CompleteMessageMetadata(input)).Throws<RegistryException>();
                 await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
-                await Assert.That(error.Diagnostic.Path).IsEqualTo("/protocoloptions/" + field + (map ? "/example" : "/0") + "/specurl");
+                await Assert.That(error.Diagnostic.Path).IsEqualTo("/protocoloptions/" + field + "/0/specurl");
             }
             else
             {
                 var completed = RegistryDomainRules.CompleteMessageMetadata(input);
                 var values = completed.RootElement.GetProperty("protocoloptions").GetProperty(field);
-                var property = map ? values.GetProperty("example") : values[0];
+                var property = values[0];
                 await Assert.That(property.GetProperty("specurl").GetString()).IsEqualTo(reference);
                 await Assert.That(property.GetProperty("name").GetString()).IsEqualTo("X-Test");
             }
@@ -131,20 +132,12 @@ public class MessageMaterializationRawDeclarationsTests
     }
 
     [Test]
-    [Arguments("envelopemetadata", false)]
-    [Arguments("envelopemetadata", true)]
     [Arguments("application-properties", false)]
     [Arguments("application-properties", true)]
-    [Arguments("message-annotations", false)]
-    [Arguments("message-annotations", true)]
-    [Arguments("delivery-annotations", false)]
-    [Arguments("delivery-annotations", true)]
-    [Arguments("footer", false)]
-    [Arguments("footer", true)]
     public async Task ModeledAnyDoesNotEraseLiteralNullOrInventAnAbsentValue(string section, bool opaque)
     {
         var metadata = Metadata(section, """
-            {"literal":{"type":"any","value":null},"unconstrained":{"type":"any"}}
+            {"literal":{"type":"boolean","value":null},"unconstrained":{"type":"boolean"}}
             """);
         var definition = new MessageDefinition(metadata, new Uri("https://registry.example/message"),
             model: Model(section, opaque, defaults: true));
@@ -155,7 +148,7 @@ public class MessageMaterializationRawDeclarationsTests
         await Assert.That(declarations.GetProperty("literal").TryGetProperty("value", out var value)).IsTrue();
         await Assert.That(value.ValueKind).IsEqualTo(JsonValueKind.Null);
         await Assert.That(declarations.GetProperty("unconstrained").TryGetProperty("value", out _)).IsFalse();
-        await Assert.That(declarations.GetProperty("literal").GetProperty("type").GetString()).IsEqualTo("any");
+        await Assert.That(declarations.GetProperty("literal").GetProperty("type").GetString()).IsEqualTo("boolean");
         await Assert.That(declarations.GetProperty("literal").GetProperty("required").GetBoolean()).IsFalse();
         await Assert.That(Declarations(definition.Metadata.RootElement, section).GetProperty("literal")
             .TryGetProperty("required", out _)).IsFalse();
@@ -179,7 +172,10 @@ public class MessageMaterializationRawDeclarationsTests
 
     [Test]
     [Arguments("envelopemetadata", """{"type":"boolean","value":null}""", "value")]
-    [Arguments("application-properties", """{"type":"boolean","value":null}""", "value")]
+    [Arguments("envelopemetadata", """{"type":"any","value":null}""", "value")]
+    [Arguments("message-annotations", """{"type":"any","value":null}""", "value")]
+    [Arguments("delivery-annotations", """{"type":"any","value":null}""", "value")]
+    [Arguments("footer", """{"type":"any","value":null}""", "value")]
     [Arguments("envelopemetadata", """{"type":null,"value":"literal"}""", "type")]
     [Arguments("application-properties", """{"type":null,"value":"literal"}""", "type")]
     [Arguments("envelopemetadata", """{"required":null,"value":"literal"}""", "required")]
@@ -195,7 +191,6 @@ public class MessageMaterializationRawDeclarationsTests
     }
 
     [Test]
-    [Arguments("envelopemetadata")]
     [Arguments("application-properties")]
     public async Task InheritedLiteralNullSurvivesAChildOverlayWithoutAValue(string section)
     {
@@ -218,7 +213,6 @@ public class MessageMaterializationRawDeclarationsTests
     }
 
     [Test]
-    [Arguments("envelopemetadata")]
     [Arguments("application-properties")]
     public async Task ChildLiteralNullOverridesAnInheritedValueWithoutDeletingTheConstraint(string section)
     {
@@ -246,7 +240,7 @@ public class MessageMaterializationRawDeclarationsTests
             """), new Uri("https://registry.example/message"), model: Model("properties", opaque: true, defaults: false)));
         var properties = Declarations(result.Metadata.RootElement, "properties");
         await Assert.That(properties.GetProperty("user-id").GetProperty("type").GetString()).IsEqualTo("binary");
-        await Assert.That(properties.GetProperty("to").GetProperty("type").GetString()).IsEqualTo("uritemplate");
+        await Assert.That(properties.GetProperty("to").GetProperty("type").GetString()).IsEqualTo("stringtemplate");
         await Assert.That(properties.GetProperty("absolute-expiry-time").GetProperty("type").GetString()).IsEqualTo("timestamp");
         await Assert.That(properties.GetProperty("group-sequence").GetProperty("type").GetString()).IsEqualTo("integer");
         foreach (var property in properties.EnumerateObject())

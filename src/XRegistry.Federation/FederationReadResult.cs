@@ -69,6 +69,8 @@ public sealed class FederationReadResult
 
     /// <summary>The exact selected entity, collection, or Version (including the selected default Version).</summary>
     public string SelectedXid { get; }
+    /// <summary>The exact supplying XID in the selected source context, independent of any consumer-facing projection.</summary>
+    public string OriginXid => SelectedXid;
     /// <summary>The retained source, revision, and root-byte evidence.</summary>
     public NativeRegistryContext Context { get; }
     /// <summary>A detached metadata envelope, or Undefined for a document result.</summary>

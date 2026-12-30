@@ -3,6 +3,7 @@
 
 using System.Collections.Frozen;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace XRegistry;
 
@@ -13,6 +14,33 @@ internal static class SystemAttributes
 
     internal static bool RequiresNonEmptyString(RegistryAttributeDefinition definition) =>
         definition.IsSystemDefined && definition.Name is "name" or "format" or "documentation" or "icon";
+
+    internal static void PruneBare(RegistryModel model, RegistryPath path, JsonObject entity, JsonObject? removed)
+    {
+        var group = path.GroupType is null ? null : model.Groups[path.GroupType];
+        var resource = path.ResourceType is null ? null : group!.Resources[path.ResourceType];
+        var attributes = path.Kind switch
+        {
+            RegistryPathKind.Registry => model.Attributes,
+            RegistryPathKind.Group => group!.Attributes,
+            RegistryPathKind.Meta => resource!.MetaAttributes,
+            _ => resource!.Attributes
+        };
+        foreach (var (name, value) in entity.ToArray())
+        {
+            var definition = attributes.GetValueOrDefault(name);
+            if (path.Kind == RegistryPathKind.Resource) { definition ??= resource!.ResourceAttributes.GetValueOrDefault(name); }
+            if (definition is not { IsSystemDefined: true, IsCollection: false } ||
+                name is "compatibility" or "contenttype" or "description" or "documentation" or "format" or
+                    "icon" or "labels" or "name" or "capabilities" or "meta" or "model" or "modelsource" ||
+                definition.IsDocument && definition.Type != RegistryValueType.Uri)
+            {
+                continue;
+            }
+            entity.Remove(name);
+            if (removed is not null && value is JsonValue) { removed[name] = value; }
+        }
+    }
 
     internal static Dictionary<string, RegistryAttributeDefinition> Registry()
     {
@@ -66,7 +94,8 @@ internal static class SystemAttributes
         if (hasDocument)
         {
             Add(result, Attribute(singular, RegistryValueType.Any) with { IsDocument = true });
-            Add(result, Attribute(singular + "url", RegistryValueType.Url) with { IsDocument = true });
+            Add(result, Attribute(singular + "url", RegistryValueType.Uri) with { IsDocument = true });
+            Add(result, Attribute("documenturl", RegistryValueType.Uri, readOnly: true));
             Add(result, Attribute(singular + "base64", RegistryValueType.String) with { IsDocument = true });
         }
 

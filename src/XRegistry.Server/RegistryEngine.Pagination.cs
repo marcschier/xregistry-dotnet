@@ -14,7 +14,7 @@ public sealed partial class RegistryEngine
         RequestFlags flags, CancellationToken cancellationToken)
     {
         using var budget = new QueryBudget(_options.QueryLimits, _options.TimeProvider, cancellationToken);
-        var found = _queryCursors.Find(flags.Cursor!, ServerJson.Key(operation.Path), PublicRoot.AbsoluteUri.TrimEnd('/'),
+        var found = _queryCursors.Find(flags.Cursor!, ServerJson.Key(operation.Path) + operation.Path.ViewSuffix, PublicRoot.AbsoluteUri.TrimEnd('/'),
             QueryBinding.Caller(context.Caller, budget));
         if (found.Cursor.CheckCapabilities)
         {
@@ -60,7 +60,7 @@ public sealed partial class RegistryEngine
         {
             var flags = RequestFlags.Parse(new(action, path) { Parameters = parameters }, Limits);
             using var budget = new QueryBudget(_options.QueryLimits, _options.TimeProvider, cancellationToken);
-            var page = _queryCursors.Find(flags.Cursor!, ServerJson.Key(path), PublicRoot.AbsoluteUri.TrimEnd('/'),
+            var page = _queryCursors.Find(flags.Cursor!, ServerJson.Key(path) + path.ViewSuffix, PublicRoot.AbsoluteUri.TrimEnd('/'),
                 QueryBinding.Caller(context.Caller, budget));
             return new(path, page.Cursor.ModelRevision, null, [RegistryAction.Read, RegistryAction.Head]);
         }
@@ -162,7 +162,7 @@ public sealed partial class RegistryEngine
                 };
             }
 
-            var candidate = new PreparedQueryCursor(ServerJson.Key(path), _engine.PublicRoot.AbsoluteUri.TrimEnd('/'),
+            var candidate = new PreparedQueryCursor(ServerJson.Key(path) + path.ViewSuffix, _engine.PublicRoot.AbsoluteUri.TrimEnd('/'),
                 ModelRevision(_snapshot), QueryBinding.Caller(_context.Caller, QueryWork),
                 QueryBinding.Query(_operation.Parameters, _flags.FilterGroups,
                     _operation.InlinePaths.Count == 0 ? [] : _flags.Inline, QueryWork),

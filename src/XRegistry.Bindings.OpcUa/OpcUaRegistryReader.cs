@@ -265,6 +265,11 @@ public sealed class OpcUaRegistryReader
             : browsed;
         var bindingDomainSelections = new Dictionary<OpcUaReference, bool>();
         var fixedNames = new HashSet<string>(StringComparer.Ordinal);
+        if (owner != ModelPropertyOwner.Registry)
+        {
+            fixedNames.Add(identifierName);
+            if (owner == ModelPropertyOwner.Version) { fixedNames.Add("versionid"); }
+        }
         foreach (var reference in references)
         {
             if (FixedAttributeName(reference, owner, identifierName, mayProjectResourceUrl) is { } name &&
@@ -612,7 +617,7 @@ public sealed class OpcUaRegistryReader
         {
             entity[CoreName(pair.Key)] = JsonNode.Parse(pair.Value.Value.GetRawText());
         }
-        foreach (var name in new[] { "Name", "Description", "Documentation" })
+        foreach (var name in new[] { "Name", "Description", "Documentation", "RegistryUri" })
         {
             if (!components.TryGetValue(name, out var matches))
             {
@@ -624,6 +629,10 @@ public sealed class OpcUaRegistryReader
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     $"The Registry's optional {name} Property is not a String.");
+            }
+            if (name == "RegistryUri")
+            {
+                _ = FederationSyntax.RegistryIdentity(value.Value.GetString());
             }
             entity[CoreName(name)] = JsonNode.Parse(value.Value.GetRawText());
         }
@@ -640,7 +649,7 @@ public sealed class OpcUaRegistryReader
         string groupId, NodeId groupType, CancellationToken cancellationToken = default)
         => ReadGroupPropertiesAsync(registryRoot, groupCollection, groupId, groupType, null, cancellationToken);
 
-    /// <summary>Reads one Group from the direct layout or a mapped GroupCollectionType view.</summary>
+    /// <summary>Reads one Group from a mapped GroupCollectionType folder, or a supplied collection node.</summary>
     public async ValueTask<JsonElement> ReadGroupPropertiesAsync(NodeId registryRoot, string groupCollection,
         string groupId, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
     {
@@ -652,7 +661,7 @@ public sealed class OpcUaRegistryReader
             cancellationToken).ConfigureAwait(false);
         var group = Unique(groups.Where(candidate =>
                 string.Equals(candidate.BrowseName.Name, groupId, StringComparison.Ordinal)).ToArray(), groupId);
-        return await ReadGroupEntityAsync(group, groupCollection, groupId, groupCollectionType is not null,
+        return await ReadGroupEntityAsync(group, groupCollection, groupId,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -661,7 +670,7 @@ public sealed class OpcUaRegistryReader
         string groupId, NodeId groupType, CancellationToken cancellationToken = default)
         => ResolveGroupNodeAsync(registryRoot, groupCollection, groupId, groupType, null, cancellationToken);
 
-    /// <summary>Resolves one Group from the direct layout or a mapped GroupCollectionType view.</summary>
+    /// <summary>Resolves one Group from a mapped GroupCollectionType folder, or a supplied collection node.</summary>
     public async ValueTask<NodeId> ResolveGroupNodeAsync(NodeId registryRoot, string groupCollection,
         string groupId, NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
     {
@@ -674,17 +683,17 @@ public sealed class OpcUaRegistryReader
             cancellationToken).ConfigureAwait(false);
         var group = Unique(groups.Where(candidate =>
                 string.Equals(candidate.BrowseName.Name, groupId, StringComparison.Ordinal)).ToArray(), groupId);
-        _ = await ReadGroupEntityAsync(group, groupCollection, groupId, groupCollectionType is not null,
+        _ = await ReadGroupEntityAsync(group, groupCollection, groupId,
             cancellationToken).ConfigureAwait(false);
         return group.Target;
     }
 
-    /// <summary>Reads all direct Group instances of one model-declared GroupType.</summary>
+    /// <summary>Reads the Group instances of one model-declared GroupType in a selected collection.</summary>
     public ValueTask<JsonElement> ReadGroupCollectionAsync(NodeId registryRoot, string groupCollection,
         NodeId groupType, CancellationToken cancellationToken = default)
         => ReadGroupCollectionAsync(registryRoot, groupCollection, groupType, null, cancellationToken);
 
-    /// <summary>Reads Groups from the direct layout or a mapped GroupCollectionType view.</summary>
+    /// <summary>Reads Groups from a mapped GroupCollectionType folder, or a supplied collection node.</summary>
     public async ValueTask<JsonElement> ReadGroupCollectionAsync(NodeId registryRoot, string groupCollection,
         NodeId groupType, NodeId? groupCollectionType, CancellationToken cancellationToken = default)
     {
@@ -704,8 +713,8 @@ public sealed class OpcUaRegistryReader
                     "The Group collection contains an empty or duplicate GroupId.");
             }
             _ = new FederationReadRequest(FederationOperation.Entity, GroupXid(groupCollection, groupId));
-            var entity = await ReadGroupEntityAsync(group, groupCollection, groupId,
-                groupCollectionType is not null, cancellationToken).ConfigureAwait(false);
+            var entity = await ReadGroupEntityAsync(group, groupCollection, groupId, cancellationToken)
+                .ConfigureAwait(false);
             collection.Add(JsonNode.Parse(entity.GetRawText()));
         }
         return RegistryJson.Parse(collection.ToJsonString()).RootElement;
@@ -783,16 +792,10 @@ public sealed class OpcUaRegistryReader
         ValidateMappedPropertyNames(references, definition.MetaAttributes, ModelPropertyOwner.ResourceMeta,
             definition.Singular + "id", "Resource Meta");
         var properties = await ReadPropertyValuesAsync(references,
-            ["ResourceId", "Xid", "MetaEpoch", "MetaCreatedAt", "MetaModifiedAt", "MetaName", "MetaDescription",
+            ["Xid", "MetaEpoch", "MetaCreatedAt", "MetaModifiedAt", "MetaName", "MetaDescription",
                 "MetaDocumentation", "MetaXref", "MetaDefaultVersionSticky", "MetaReadonly",
                 "MetaCompatibility", "MetaDeprecated", "VersionId"],
             cancellationToken).ConfigureAwait(false);
-        if (!TryReadUaString(properties, "ResourceId", out var actualResourceId) ||
-            actualResourceId != resourceId)
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The logical Resource ResourceId Property does not match the selected Resource.");
-        }
         if (properties.TryGetValue("Xid", out var xid) &&
             (xid.BuiltInType != BuiltInType.String || xid.Value.ValueKind != JsonValueKind.String ||
              xid.Value.GetString() != resourceXid))
@@ -1050,7 +1053,7 @@ public sealed class OpcUaRegistryReader
             GroupXidFromParent(groupXid, resourceCollection, resourceId, versionId));
     }
 
-    /// <summary>Reads default resources identified by matching ResourceId and BrowseName values.</summary>
+    /// <summary>Reads logical Resources identified by the qualified BrowseNames in their collection.</summary>
     public async ValueTask<JsonElement> ReadResourceCollectionAsync(NodeId groupNode, string groupXid,
         string resourceCollection, NodeId resourceType, CancellationToken cancellationToken = default)
     {
@@ -1069,18 +1072,6 @@ public sealed class OpcUaRegistryReader
             {
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     "A ResourceType child has an empty BrowseName.");
-            }
-            var idValues = await ReadPropertyValuesAsync(resource.Target, ["ResourceId"], cancellationToken)
-                .ConfigureAwait(false);
-            if (!idValues.TryGetValue("ResourceId", out var idValue) ||
-                idValue.BuiltInType != BuiltInType.String || idValue.Value.ValueKind != JsonValueKind.String)
-            {
-                throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "A ResourceType child has no valid ResourceId Property.");
-            }
-            if (!string.Equals(idValue.Value.GetString(), resourceId, StringComparison.Ordinal))
-            {
-                continue;
             }
             if (!identifiers.Add(resourceId))
             {
@@ -1207,7 +1198,12 @@ public sealed class OpcUaRegistryReader
                 throw new FederationException(FederationErrorCode.NotFound,
                     "The metadata Resource has no observed VersionId to select.");
             }
-            projected = BuildEntityProperties(properties, "ResourceId", definition.Singular + "id", resourceId,
+            if (!TryReadUaString(properties, "ResourceId", out var observedId) || observedId != resourceId)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "The MetadataResourceType ResourceId does not match its BrowseName.");
+            }
+            projected = BuildEntityProperties(properties, definition.Singular + "id", resourceId,
                 resourceXid,
                 ["Name", "Description", "Documentation"]);
         }, cancellationToken).ConfigureAwait(false);
@@ -1305,6 +1301,7 @@ public sealed class OpcUaRegistryReader
         var versionIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var resource in resources)
         {
+            CheckVersionType(logicalResource, resource);
             var browseName = resource.BrowseName.Name;
             if (string.IsNullOrEmpty(browseName))
             {
@@ -1510,26 +1507,29 @@ public sealed class OpcUaRegistryReader
         }
         var entityName = versionId is null ? "Resource" : "Version";
         ValidateMappedPropertyNames(references, definition.Attributes, owner, definition.Singular + "id", entityName);
-        var properties = await ReadPropertyValuesAsync(references,
-            ["ResourceId", "VersionId", "Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name",
-                "Description", "Documentation", "Format", "ContentType", "ResourceUrl"],
-            cancellationToken).ConfigureAwait(false);
-        var entity = BuildEntityProperties(properties, "ResourceId", definition.Singular + "id", resourceId, resourceXid,
+        List<string> propertyNames = ["Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name", "Description", "Documentation",
+            "Format", "ContentType", "ResourceUrl"];
+        if (versionId is null)
+        {
+            propertyNames.Add("VersionId");
+        }
+        var properties = await ReadPropertyValuesAsync(references, propertyNames, cancellationToken).ConfigureAwait(false);
+        var entity = BuildEntityProperties(properties, definition.Singular + "id", resourceId, resourceXid,
             ["Name", "Description", "Documentation", "VersionId", "Format", "ContentType"]);
         var entityObject = JsonNode.Parse(entity.GetRawText())!.AsObject();
-        if (properties.TryGetValue("VersionId", out var actualVersion) &&
-            (actualVersion.BuiltInType != BuiltInType.String ||
-             actualVersion.Value.ValueKind != JsonValueKind.String ||
-             string.IsNullOrEmpty(actualVersion.Value.GetString())) ||
-            versionId is not null && (!properties.TryGetValue("VersionId", out actualVersion) ||
-                actualVersion.Value.GetString() != versionId))
+        if (versionId is not null)
+        {
+            entityObject["versionid"] = resource.BrowseName.Name;
+        }
+        var observedVersion = entityObject["versionid"]?.GetValue<string>();
+        if (observedVersion is { Length: 0 })
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The ResourceType VersionId does not match the selected resource or version.");
+                "The logical Resource VersionId is not a nonempty String.");
         }
         if (observesDefault && versionId is null)
         {
-            capturedDefault = actualVersion?.Value.GetString();
+            capturedDefault = observedVersion;
         }
         if (observesDefault && capturedDefault is not null)
         {
@@ -1556,7 +1556,7 @@ public sealed class OpcUaRegistryReader
             }
             var text = value.Value.GetString()!;
             var context = new OpcUaResourceUrlContext(groupXid, resourceCollection, resourceId,
-                actualVersion?.Value.GetString(), versionId is null, text);
+                observedVersion, versionId is null, text);
             var mapping = resourceUrlMapping?.Invoke(context) ??
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "No caller mapping interprets the selected ResourceUrl.");
@@ -1713,14 +1713,8 @@ public sealed class OpcUaRegistryReader
             identifierName, [identifierName, "xid"], cancellationToken: cancellationToken).ConfigureAwait(false);
         ValidateMappedPropertyNames(identity.Mapped, null, ModelPropertyOwner.LogicalResource,
             identifierName, "Logical Resource");
-        var identityProperties = await ReadPropertyValuesAsync(identity.Mapped, ["ResourceId", "Xid"],
+        var identityProperties = await ReadPropertyValuesAsync(identity.Mapped, ["Xid"],
             cancellationToken).ConfigureAwait(false);
-        if (!TryReadUaString(identityProperties, "ResourceId", out var observedId) ||
-            !string.Equals(observedId, resourceId, StringComparison.Ordinal))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The logical Resource ResourceId Property does not match the selected Resource.");
-        }
         var resourceXid = GroupXidFromParent(groupXid, resourceCollection, resourceId, null);
         if (identityProperties.TryGetValue("Xid", out var xid) &&
             (xid.BuiltInType != BuiltInType.String || xid.Value.ValueKind != JsonValueKind.String ||
@@ -1882,7 +1876,18 @@ public sealed class OpcUaRegistryReader
             .ConfigureAwait(false);
         var selected = await FindTypedChildAsync(versions.Target, versionId, resourceType, cancellationToken)
             .ConfigureAwait(false);
+        CheckVersionType(logicalResource, selected);
         return (logicalResource, selected);
+    }
+
+    private static void CheckVersionType(OpcUaReference logicalResource, OpcUaReference version)
+    {
+        if (logicalResource.TypeDefinition != version.TypeDefinition ||
+            logicalResource.BrowseName.NamespaceIndex != version.BrowseName.NamespaceIndex)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The exact Version and its logical Resource must share a concrete ResourceType and identifier namespace.");
+        }
     }
 
     private async ValueTask<OpcUaReference> FindVersionsContainerAsync(NodeId logicalResource,
@@ -1898,6 +1903,7 @@ public sealed class OpcUaRegistryReader
     {
         var candidates = references
             .Where(reference => reference.NodeClass == NodeClass.Object &&
+                reference.ReferenceType == ReferenceTypeIds.HasComponent &&
                 string.Equals(reference.BrowseName.Name, "Versions", StringComparison.Ordinal))
             .ToArray();
         var versions = Unique(candidates, "Versions");
@@ -1919,77 +1925,88 @@ public sealed class OpcUaRegistryReader
             throw new ArgumentException("GroupCollectionType NodeId must be non-null.",
                 nameof(groupCollectionType));
         }
-        var budget = new BrowseBudget(maxReferences, maxBrowsePages);
-        var candidates = await BrowseAllCoreAsync(registryRoot, cancellationToken, budget).ConfigureAwait(false);
-        if (groupCollectionType is { } collectionType)
+        var candidates = groupCollectionType is { } collectionType
+            ? (await FindCollectionAsync(registryRoot, groupCollection, collectionType, cancellationToken)
+                .ConfigureAwait(false)).Children
+            : await BrowseAllAsync(registryRoot, cancellationToken).ConfigureAwait(false);
+        return await SelectEntriesAsync(candidates, groupType, cancellationToken, groupCollectionType?.NamespaceIndex)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves a ResourceCollectionType folder by its exact model key rather than its BrowseName.</summary>
+    public async ValueTask<NodeId> ResolveResourceCollectionNodeAsync(NodeId groupNode, string groupXid,
+        string resourceCollection, NodeId resourceCollectionType, CancellationToken cancellationToken = default)
+    {
+        EnsureSpecVersionValidated();
+        _ = RequireResourceDefinition(groupXid, resourceCollection);
+        if (resourceCollectionType.IsNull)
         {
-            var collections = new List<OpcUaReference>();
-            IReadOnlyList<OpcUaReference>? collectionChildren = null;
-            foreach (var candidate in candidates.Where(reference => reference.NodeClass == NodeClass.Object))
-            {
-                if (candidate.TypeDefinition is not { } actualType ||
-                    !await session.IsTypeOrSubtypeAsync(actualType, collectionType, cancellationToken)
-                        .ConfigureAwait(false))
-                {
-                    continue;
-                }
-                var children = await BrowseAllCoreAsync(candidate.Target, cancellationToken, budget)
-                    .ConfigureAwait(false);
-                var matchingProperties = children.Where(reference => reference.NodeClass == NodeClass.Variable &&
-                    reference.BrowseName.Name == "CollectionName").ToArray();
-                var mapped = await FilterPropertyVariablesAsync(matchingProperties, cancellationToken)
-                    .ConfigureAwait(false);
-                var properties = await ReadPropertyValuesAsync(mapped, ["CollectionName"], cancellationToken)
-                    .ConfigureAwait(false);
-                if (!TryReadUaString(properties, "CollectionName", out var name) || string.IsNullOrEmpty(name))
-                {
-                    throw new FederationException(FederationErrorCode.InvalidPackage,
-                        "A GroupCollectionType view must have a non-empty String CollectionName.");
-                }
-                if (string.Equals(name, groupCollection, StringComparison.Ordinal))
-                {
-                    collections.Add(candidate);
-                    collectionChildren = children;
-                }
-            }
-            _ = Unique(collections, $"Group collection '{groupCollection}'");
-            candidates = collectionChildren!;
+            throw new ArgumentException("ResourceCollectionType NodeId must be non-null.", nameof(resourceCollectionType));
         }
-        var matches = new List<OpcUaReference>();
+        return (await FindCollectionAsync(groupNode, resourceCollection, resourceCollectionType, cancellationToken)
+            .ConfigureAwait(false)).Node;
+    }
+
+    private async ValueTask<(NodeId Node, IReadOnlyList<OpcUaReference> Children)> FindCollectionAsync(
+        NodeId owner, string collection, NodeId collectionType, CancellationToken cancellationToken)
+    {
+        var budget = new BrowseBudget(maxReferences, maxBrowsePages);
+        var candidates = await BrowseAllCoreAsync(owner, cancellationToken, budget).ConfigureAwait(false);
+        var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        var collections = new List<OpcUaReference>();
+        IReadOnlyList<OpcUaReference>? collectionChildren = null;
         foreach (var candidate in candidates.Where(reference => reference.NodeClass == NodeClass.Object))
         {
-            if (candidate.TypeDefinition is { } actualType &&
-                await session.IsTypeOrSubtypeAsync(actualType, groupType, cancellationToken).ConfigureAwait(false))
+            if (candidate.TypeDefinition is not { } actualType ||
+                !await session.IsTypeOrSubtypeAsync(actualType, collectionType, cancellationToken)
+                    .ConfigureAwait(false))
             {
-                matches.Add(candidate);
+                continue;
+            }
+            if (string.IsNullOrEmpty(candidate.BrowseName.Name) || candidate.BrowseName.NamespaceIndex == 0 ||
+                string.IsNullOrEmpty(namespaces.GetString(candidate.BrowseName.NamespaceIndex)))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "The collection folder requires a qualified BrowseName in the Session NamespaceArray.");
+            }
+            var children = await BrowseAllCoreAsync(candidate.Target, cancellationToken, budget)
+                .ConfigureAwait(false);
+            var matchingProperties = children.Where(reference => reference.NodeClass == NodeClass.Variable &&
+                reference.BrowseName.Name == "CollectionName" &&
+                reference.BrowseName.NamespaceIndex == collectionType.NamespaceIndex).ToArray();
+            var mapped = await FilterPropertyVariablesAsync(matchingProperties, cancellationToken)
+                .ConfigureAwait(false);
+            var properties = await ReadPropertyValuesAsync(mapped, ["CollectionName"], cancellationToken)
+                .ConfigureAwait(false);
+            if (!TryReadUaString(properties, "CollectionName", out var name) || string.IsNullOrEmpty(name))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "A collection folder must have a non-empty String CollectionName.");
+            }
+            if (string.Equals(name, collection, StringComparison.Ordinal))
+            {
+                collections.Add(candidate);
+                collectionChildren = children;
             }
         }
-        return matches;
+        return (Unique(collections, $"Collection '{collection}'").Target, collectionChildren!);
     }
 
     private async ValueTask<JsonElement> ReadGroupEntityAsync(OpcUaReference group, string groupCollection,
-        string groupId, bool requireCollectionName, CancellationToken cancellationToken)
+        string groupId, CancellationToken cancellationToken)
     {
         var definition = RequireGroupDefinition(groupCollection);
         var expectedXid = GroupXid(groupCollection, groupId);
         var selection = await BrowseEntityReferencesAsync(group.Target, definition.Attributes,
-            ModelPropertyOwner.Group, definition.Singular + "id", additionalPropertyNames: ["CollectionName"],
+            ModelPropertyOwner.Group, definition.Singular + "id",
             cancellationToken: cancellationToken).ConfigureAwait(false);
         var references = selection.Mapped;
         ValidateMappedPropertyNames(references, definition.Attributes, ModelPropertyOwner.Group,
             definition.Singular + "id", "Group");
         var properties = await ReadPropertyValuesAsync(references,
-            ["GroupId", "Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name", "Description", "Documentation",
-                "CollectionName"],
+            ["Xid", "Epoch", "CreatedAt", "ModifiedAt", "Name", "Description", "Documentation"],
             cancellationToken).ConfigureAwait(false);
-        if ((requireCollectionName || properties.ContainsKey("CollectionName")) &&
-            (!TryReadUaString(properties, "CollectionName", out var name) ||
-                !string.Equals(name, groupCollection, StringComparison.Ordinal)))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The Group CollectionName is missing, invalid or does not match its selected collection.");
-        }
-        var entity = JsonNode.Parse(BuildEntityProperties(properties, "GroupId", definition.Singular + "id",
+        var entity = JsonNode.Parse(BuildEntityProperties(properties, definition.Singular + "id",
             groupId, expectedXid,
             ["Name", "Description", "Documentation"]).GetRawText())!.AsObject();
         await AddModelledPropertiesAsync(group.Target, selection, entity,
@@ -2314,16 +2331,6 @@ public sealed class OpcUaRegistryReader
         return Unique(matches, name).Target;
     }
 
-    private async ValueTask<Dictionary<string, OpcUaJsonValue>> ReadPropertyValuesAsync(NodeId entity,
-        IReadOnlyCollection<string> propertyNames, CancellationToken cancellationToken)
-    {
-        var references = (await BrowseAllAsync(entity, cancellationToken).ConfigureAwait(false))
-            .Where(reference => reference.NodeClass == NodeClass.Variable && reference.BrowseName.Name is { } name &&
-                propertyNames.Contains(name, StringComparer.Ordinal)).ToArray();
-        var mapped = await FilterPropertyVariablesAsync(references, cancellationToken).ConfigureAwait(false);
-        return await ReadPropertyValuesAsync(mapped, propertyNames, cancellationToken).ConfigureAwait(false);
-    }
-
     private async ValueTask<Dictionary<string, OpcUaJsonValue>> ReadPropertyValuesAsync(
         IReadOnlyList<OpcUaReference> references, IReadOnlyCollection<string> propertyNames,
         CancellationToken cancellationToken)
@@ -2617,6 +2624,12 @@ public sealed class OpcUaRegistryReader
                   owner is ModelPropertyOwner.LogicalResource or ModelPropertyOwner.Version))
             {
                 var candidate = ModelAttributeName(browseName, owner);
+                if (owner != ModelPropertyOwner.Registry &&
+                    (candidate == identifierName || owner == ModelPropertyOwner.Version && candidate == "versionid"))
+                {
+                    throw new FederationException(FederationErrorCode.Ambiguous,
+                        $"The {entityName} Property '{browseName}' conflicts with a BrowseName identifier.");
+                }
                 if (candidate is not null &&
                     (fixedNames.Contains(candidate) || declarations?.ContainsKey(candidate) == true))
                 {
@@ -2681,6 +2694,7 @@ public sealed class OpcUaRegistryReader
         return name switch
         {
             "RegistryId" when owner == ModelPropertyOwner.Registry => identifierName,
+            "RegistryUri" when owner == ModelPropertyOwner.Registry => "registryuri",
             "SpecVersion" when owner == ModelPropertyOwner.Registry => "specversion",
             "GroupId" when owner == ModelPropertyOwner.Group => identifierName,
             "ResourceId" when owner is ModelPropertyOwner.LogicalResource or ModelPropertyOwner.Version =>
@@ -2892,12 +2906,42 @@ public sealed class OpcUaRegistryReader
         CancellationToken cancellationToken)
     {
         var references = await BrowseAllAsync(parent, cancellationToken).ConfigureAwait(false);
+        return await SelectEntriesAsync(references, expectedType, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<IReadOnlyList<OpcUaReference>> SelectEntriesAsync(IReadOnlyList<OpcUaReference> references,
+        NodeId expectedType, CancellationToken cancellationToken, ushort? identifierNamespace = null)
+    {
         var matches = new List<OpcUaReference>();
+        var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        if (identifierNamespace is null)
+        {
+            foreach (var property in references.Where(static reference => reference.NodeClass == NodeClass.Variable &&
+                reference.ReferenceType == ReferenceTypeIds.HasProperty && reference.BrowseName.Name == "CollectionName"))
+            {
+                if (identifierNamespace is { } prior && prior != property.BrowseName.NamespaceIndex)
+                {
+                    throw new FederationException(FederationErrorCode.Ambiguous,
+                        "The collection has conflicting CollectionName namespaces.");
+                }
+                identifierNamespace = property.BrowseName.NamespaceIndex;
+            }
+        }
         foreach (var reference in references.Where(reference => reference.NodeClass == NodeClass.Object))
         {
-            if (reference.TypeDefinition is { } actualType &&
+            if (reference.ReferenceType == ReferenceTypeIds.Organizes && reference.TypeDefinition is { } actualType &&
                 await session.IsTypeOrSubtypeAsync(actualType, expectedType, cancellationToken).ConfigureAwait(false))
             {
+                if (reference.BrowseName.NamespaceIndex == 0 ||
+                    string.IsNullOrEmpty(namespaces.GetString(reference.BrowseName.NamespaceIndex)))
+                {
+                    throw new FederationException(FederationErrorCode.InvalidPackage,
+                        "An entry identifier requires a qualified BrowseName in the Session NamespaceArray.");
+                }
+                if (identifierNamespace is { } expected && reference.BrowseName.NamespaceIndex != expected)
+                {
+                    continue;
+                }
                 matches.Add(reference);
             }
         }
@@ -2905,19 +2949,10 @@ public sealed class OpcUaRegistryReader
     }
 
     private static JsonElement BuildEntityProperties(Dictionary<string, OpcUaJsonValue> properties,
-        string identifierProperty, string identifierName, string expectedIdentifier, string expectedXid,
+        string identifierName, string expectedIdentifier, string expectedXid,
         IReadOnlyCollection<string> optionalStringProperties)
     {
-        if (!properties.TryGetValue(identifierProperty, out var identifier) ||
-            identifier.BuiltInType != BuiltInType.String ||
-            identifier.Value.ValueKind != JsonValueKind.String ||
-            identifier.Value.GetString() != expectedIdentifier)
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                $"The entity's {identifierProperty} Property does not match the selected entity.");
-        }
-
-        var entity = new JsonObject { [identifierName] = JsonNode.Parse(identifier.Value.GetRawText()) };
+        var entity = new JsonObject { [identifierName] = expectedIdentifier };
         if (properties.TryGetValue("Xid", out var xid))
         {
             if (xid.BuiltInType != BuiltInType.String ||

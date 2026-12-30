@@ -164,7 +164,7 @@ public class PublicationPackageTests
         var error = await Assert.That(() => PublicationPackage.Create(fixture.Context, mappings))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected duplicate mapping rejection.");
 
-        await Assert.That(error.Code).IsEqualTo("duplicate_reference");
+        await Assert.That(error.Code).IsEqualTo("invalid_package");
         await Assert.That(error.Path).IsEqualTo("/objects/3/reference");
         await Assert.That(fixture.Package.Objects.Count).IsEqualTo(3);
 
@@ -178,7 +178,7 @@ public class PublicationPackageTests
         var raw = Encoding.UTF8.GetBytes(wire.ToJsonString());
 
         var parseError = await Assert.That(() => PublicationPackage.Parse(raw)).Throws<PublicationException>();
-        await Assert.That(parseError!.Code).IsEqualTo("duplicate_reference");
+        await Assert.That(parseError!.Code).IsEqualTo("invalid_package");
         await Assert.That(parseError.Path).IsEqualTo("/objects/3/reference");
     }
 
@@ -821,7 +821,7 @@ public class PublicationPackageTests
                     new(reference with { Registry = new PublicationRegistryAccess("http",
                         "https://publisher.example.test", new Dictionary<string, string>()) }, "another.bin")]))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected duplicate reference rejection.");
-        await Assert.That(duplicateError.Code).IsEqualTo("duplicate_reference");
+        await Assert.That(duplicateError.Code).IsEqualTo("invalid_package");
     }
 
     [Test]

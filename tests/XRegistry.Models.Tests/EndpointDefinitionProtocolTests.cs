@@ -17,20 +17,9 @@ public class EndpointDefinitionProtocolTests
     [Arguments("hTtP/2")]
     [Arguments("HTTP/3")]
     [Arguments("HTTP/4")]
-    public async Task UnassignedHttpEndpointVersionsRemainExtensionsWithoutHttpDefaults(string protocol)
-    {
-        const string options = """{"method":"two words","endpoints":[{"uri":"ftp://extension.example.test/events"}]}""";
-        var result = EndpointDefinition.Materialize(Input(protocol, options));
-        await Assert.That(result.Protocol).IsEqualTo(protocol);
-        await Assert.That(result.Authored.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
-        await Assert.That(result.Resolved.RootElement.GetProperty("protocoloptions").GetRawText()).IsEqualTo(options);
-        await Assert.That(result.GetProtocolOption("apikeyin").ValueKind).IsEqualTo(JsonValueKind.Undefined);
-        await Assert.That(result.GetProtocolOption("plainscheme").ValueKind).IsEqualTo(JsonValueKind.Undefined);
-        await Assert.That(result.DeferredChecks.Any(check =>
-            check.Code == "protocol_contract" && check.Path == "/protocol")).IsTrue();
-        var unspecified = EndpointDefinition.Materialize(Input(protocol, "{}"));
-        await Assert.That(unspecified.GetProtocolOption("method").ValueKind).IsEqualTo(JsonValueKind.Undefined);
-    }
+    [Arguments("amqp")]
+    [Arguments("mqtt")]
+    public Task PredefinedProtocolsUseOnlyTheirAssignedIdentifiers(string protocol) => Rejects(Input(protocol, "{}"), "/protocol");
 
     [Test]
     [Arguments("HTTP")]
@@ -109,20 +98,20 @@ public class EndpointDefinitionProtocolTests
     [Arguments("HTTP", """{"query":{"a":3}}""", "/protocoloptions/query/a")]
     [Arguments("HTTP", """{"apikeyin":"cookie"}""", "/protocoloptions/apikeyin")]
     [Arguments("HTTP", """{"plainscheme":"bearer"}""", "/protocoloptions/plainscheme")]
-    [Arguments("AMQP", """{"durable":"false"}""", "/protocoloptions/durable")]
-    [Arguments("AMQP", """{"timeout":-1}""", "/protocoloptions/timeout")]
-    [Arguments("AMQP", """{"timeout":0.1}""", "/protocoloptions/timeout")]
-    [Arguments("AMQP", """{"link-properties":{"x":false}}""", "/protocoloptions/link-properties/x")]
-    [Arguments("AMQP", """{"connection-capabilities":["ok",1]}""", "/protocoloptions/connection-capabilities/1")]
-    [Arguments("AMQP", """{"distribution-mode":"MOVE"}""", "/protocoloptions/distribution-mode")]
-    [Arguments("AMQP", """{"terminus-durability":"durable"}""", "/protocoloptions/terminus-durability")]
-    [Arguments("AMQP", """{"expiry-policy":"sometimes"}""", "/protocoloptions/expiry-policy")]
-    [Arguments("AMQP", """{"sender-settle-mode":"first"}""", "/protocoloptions/sender-settle-mode")]
-    [Arguments("AMQP", """{"receiver-settle-mode":"mixed"}""", "/protocoloptions/receiver-settle-mode")]
-    [Arguments("MQTT", """{"qos":3}""", "/protocoloptions/qos")]
-    [Arguments("MQTT", """{"qos":1.0000000000000000000000000001}""", "/protocoloptions/qos")]
-    [Arguments("MQTT", """{"sessionexpiryinterval":4294967296}""", "/protocoloptions/sessionexpiryinterval")]
-    [Arguments("MQTT", """{"retainhandling":-1}""", "/protocoloptions/retainhandling")]
+    [Arguments("AMQP/1.0", """{"durable":"false"}""", "/protocoloptions/durable")]
+    [Arguments("AMQP/1.0", """{"timeout":-1}""", "/protocoloptions/timeout")]
+    [Arguments("AMQP/1.0", """{"timeout":0.1}""", "/protocoloptions/timeout")]
+    [Arguments("AMQP/1.0", """{"link-properties":{"x":false}}""", "/protocoloptions/link-properties/x")]
+    [Arguments("AMQP/1.0", """{"connection-capabilities":["ok",1]}""", "/protocoloptions/connection-capabilities/1")]
+    [Arguments("AMQP/1.0", """{"distribution-mode":"MOVE"}""", "/protocoloptions/distribution-mode")]
+    [Arguments("AMQP/1.0", """{"terminus-durability":"durable"}""", "/protocoloptions/terminus-durability")]
+    [Arguments("AMQP/1.0", """{"expiry-policy":"sometimes"}""", "/protocoloptions/expiry-policy")]
+    [Arguments("AMQP/1.0", """{"sender-settle-mode":"first"}""", "/protocoloptions/sender-settle-mode")]
+    [Arguments("AMQP/1.0", """{"receiver-settle-mode":"mixed"}""", "/protocoloptions/receiver-settle-mode")]
+    [Arguments("MQTT/5.0", """{"qos":3}""", "/protocoloptions/qos")]
+    [Arguments("MQTT/5.0", """{"qos":1.0000000000000000000000000001}""", "/protocoloptions/qos")]
+    [Arguments("MQTT/5.0", """{"sessionexpiryinterval":4294967296}""", "/protocoloptions/sessionexpiryinterval")]
+    [Arguments("MQTT/5.0", """{"retainhandling":-1}""", "/protocoloptions/retainhandling")]
     [Arguments("MQTT/3.1.1", """{"cleansession":"true"}""", "/protocoloptions/cleansession")]
     [Arguments("KAFKA", """{"acks":2}""", "/protocoloptions/acks")]
     [Arguments("KAFKA", """{"acks":-2}""", "/protocoloptions/acks")]
@@ -140,9 +129,9 @@ public class EndpointDefinitionProtocolTests
         var arguments = RegistryJson.Parse("""{"mode":"copy","qos":"1","flag":"false"}""");
         var valid = EndpointDefinition.Materialize(Input("AMQP/1.0", """{"distribution-mode":"{mode}"}"""), arguments);
         await Assert.That(valid.GetProtocolOption("distribution-mode").GetString()).IsEqualTo("copy");
-        await Rejects(Input("MQTT", """{"qos":"{qos}"}"""), "/protocoloptions/qos", arguments);
-        await Rejects(Input("AMQP", """{"durable":"{flag}"}"""), "/protocoloptions/durable", arguments);
-        await Rejects(Input("AMQP", """{"distribution-mode":"{mode}"}"""), "/protocoloptions/distribution-mode",
+        await Rejects(Input("MQTT/5.0", """{"qos":"{qos}"}"""), "/protocoloptions/qos", arguments);
+        await Rejects(Input("AMQP/1.0", """{"durable":"{flag}"}"""), "/protocoloptions/durable", arguments);
+        await Rejects(Input("AMQP/1.0", """{"distribution-mode":"{mode}"}"""), "/protocoloptions/distribution-mode",
             RegistryJson.Parse("""{"mode":"invalid"}"""));
     }
 
@@ -158,11 +147,11 @@ public class EndpointDefinitionProtocolTests
         await Assert.That(http.Resolved.RootElement.GetProperty("protocoloptions").GetRawText()).IsEqualTo("{}");
         await Assert.That(http.GetProtocolOption("unspecified").ValueKind).IsEqualTo(JsonValueKind.Undefined);
 
-        var amqp = EndpointDefinition.Materialize(Input("AMQP", "{}"));
+        var amqp = EndpointDefinition.Materialize(Input("AMQP/1.0", "{}"));
         await Assert.That(amqp.Protocol).IsEqualTo("AMQP/1.0");
         await Assert.That(amqp.GetProtocolOption("durable").GetBoolean()).IsFalse();
         await Assert.That(amqp.GetProtocolOption("distribution-mode").GetString()).IsEqualTo("move");
-        var mqtt = EndpointDefinition.Materialize(Input("MQTT", """{"deployed":false}"""));
+        var mqtt = EndpointDefinition.Materialize(Input("MQTT/5.0", """{"deployed":false}"""));
         await Assert.That(mqtt.Protocol).IsEqualTo("MQTT/5.0");
         await Assert.That(mqtt.GetProtocolOption("qos").GetInt32()).IsEqualTo(0);
         await Assert.That(mqtt.GetProtocolOption("retain").GetBoolean()).IsFalse();

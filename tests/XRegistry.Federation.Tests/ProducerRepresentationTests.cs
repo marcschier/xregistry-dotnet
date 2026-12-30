@@ -123,8 +123,8 @@ public class ProducerRepresentationTests
             ["Entity:/dirs/g/files/alias", "Entity:/dirs/g/files/target", "Entity:/dirs/g/files/target/meta",
              "Collection:/dirs/g/files/target/versions", "Entity:/dirs/g", "Entity:/dirs/g/files/alias/meta"], StringComparer.Ordinal);
 
-        var doc = await view.ReadAsync(RegistryPath.Parse("/dirs/g/files/alias$details"),
-            new ProducerViewOptions { DocumentView = true, Inline = ["meta"] });
+        var doc = await view.ReadAsync(RegistryPath.Parse("/dirs/g/files/alias$doc"),
+            new ProducerViewOptions { Inline = ["meta"] });
         await Assert.That(doc.Metadata.EnumerateObject().Select(static member => member.Name))
             .IsEquivalentTo(["fileid", "self", "xid", "metaurl", "meta"], StringComparer.Ordinal);
         await Assert.That(doc.Metadata.GetProperty("fileid").GetString()).IsEqualTo("alias");
@@ -148,18 +148,19 @@ public class ProducerRepresentationTests
         var source = new AliasSource();
         await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.example/registry"),
             "view", [source.Registration()]);
-        var path = RegistryPath.Parse("/dirs/g/files/target$details");
-        var shallow = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = doc });
+        var path = RegistryPath.Parse("/dirs/g/files/target" + (doc ? "$doc" : "$details"));
+        var shallow = await view.ReadAsync(path);
         const string resource = "/dirs/g/files/target";
         const string origin = "https://view.example/registry";
         string[] navigation = ["fileid", "self", "xid", "metaurl", "versionsurl", "versionscount"];
         string[] expected = doc ? navigation :
-            [.. navigation, "versionid", "epoch", "name", "isdefault", "createdat", "modifiedat", "ancestorid"];
+            [.. navigation, "versionid", "epoch", "name", "isdefault", "createdat", "modifiedat", "ancestorid", "documenturl"];
         await Assert.That(shallow.Metadata.EnumerateObject().Select(static member => member.Name))
             .IsEquivalentTo(expected, StringComparer.Ordinal);
         await Assert.That(shallow.Metadata.GetProperty("self").GetString()).IsEqualTo(doc ? "#" : origin + resource + "$details");
         await Assert.That(shallow.Metadata.GetProperty("xid").GetString()).IsEqualTo(resource);
-        await Assert.That(shallow.Metadata.GetProperty("versionsurl").GetString()).IsEqualTo(origin + resource + "/versions");
+        await Assert.That(shallow.Metadata.GetProperty("versionsurl").GetString())
+            .IsEqualTo(origin + resource + (doc ? "/versions$doc" : "/versions"));
         await Assert.That(shallow.Metadata.GetProperty("versionscount").GetUInt64()).IsEqualTo(1UL);
         if (!doc)
         {
@@ -167,7 +168,7 @@ public class ProducerRepresentationTests
             await Assert.That(shallow.Metadata.GetProperty("name").GetString()).IsEqualTo("Target Version");
         }
 
-        var inlined = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = doc, Inline = ["meta"] });
+        var inlined = await view.ReadAsync(path, new ProducerViewOptions { Inline = ["meta"] });
         await Assert.That(inlined.Metadata.GetProperty("metaurl").GetString()).IsEqualTo(doc ? "#/meta" : origin + resource + "/meta");
         var meta = inlined.Metadata.GetProperty("meta");
         await Assert.That(meta.GetProperty("xid").GetString()).IsEqualTo("/dirs/g/files/target/meta");
@@ -182,8 +183,7 @@ public class ProducerRepresentationTests
         var source = new AliasSource { Dangling = true };
         await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.example/registry"),
             "view", [source.Registration()]);
-        var result = await view.ReadAsync(RegistryPath.Parse("/dirs/g/files/alias$details"),
-            new ProducerViewOptions { DocumentView = doc });
+        var result = await view.ReadAsync(RegistryPath.Parse("/dirs/g/files/alias" + (doc ? "$doc" : "$details")));
         await Assert.That(result.Metadata.EnumerateObject().Select(static property => property.Name).ToArray())
             .IsEquivalentTo(["fileid", "self", "xid", "metaurl", "meta"], StringComparer.Ordinal);
         var meta = result.Metadata.GetProperty("meta");
@@ -245,7 +245,7 @@ public class ProducerRepresentationTests
                 "view", [source.Registration()]);
             await view.ReadAsync(RegistryPath.Parse("/"));
         }).Throws<FederationException>();
-        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(source.Requests).IsEmpty();
         await Assert.That(source.Closes).IsEqualTo(1);
     }
@@ -262,7 +262,7 @@ public class ProducerRepresentationTests
         await Assert.That(api.Metadata.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
         await Assert.That(api.Metadata.GetProperty("formatvalidatedreason").GetString()).IsEqualTo("Captured format was not checked.");
         await Assert.That(api.Metadata.GetProperty("compatibilityvalidatedreason").GetString()).IsEqualTo("Captured compatibility was not checked.");
-        var doc = await view.ReadAsync(path, new ProducerViewOptions { DocumentView = true });
+        var doc = await view.ReadAsync(RegistryPath.Parse(path.PathWithoutView + "$doc"));
         await Assert.That(doc.Metadata.TryGetProperty("formatvalidated", out _)).IsFalse();
         await Assert.That(doc.Metadata.TryGetProperty("formatvalidatedreason", out _)).IsFalse();
         await Assert.That(doc.Metadata.TryGetProperty("compatibilityvalidated", out _)).IsFalse();

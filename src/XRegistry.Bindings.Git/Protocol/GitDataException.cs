@@ -22,7 +22,9 @@ public enum GitFailure
     UnresolvedDeltaBase,
     /// <summary>A required pinned object is absent from the supplied object set.</summary>
     MissingObject,
-    /// <summary>A requested ref, initial commit, or byte-exact tree path is unavailable.</summary>
+    /// <summary>An object needed to establish the initial commit pin could not be obtained.</summary>
+    SelectionUnavailable,
+    /// <summary>A requested ref or byte-exact tree path is confirmed absent.</summary>
     PathNotFound,
     /// <summary>A visited symbolic link is prohibited.</summary>
     PolicyDenied,

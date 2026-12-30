@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using XRegistry.Models;
 
 namespace XRegistry.Federation;
@@ -9,6 +10,8 @@ internal enum MqttEnvelopeDisposition
 {
     Discard,
     Invalid,
+    UnsupportedVersion,
+    UnsupportedContent,
     Admitted
 }
 
@@ -20,38 +23,71 @@ internal readonly record struct MqttPublishProperties(
 
 internal static class MqttEnvelope
 {
-    internal static MqttEnvelopeDisposition ValidateRequest(MqttPublishProperties request, string requestTopic)
+    internal static MqttEnvelopeDisposition ValidateRequest(MqttPublishProperties request, string requestTopic,
+        bool empty = false)
     {
-        if (Discard(request) || !string.Equals(request.Topic, requestTopic, StringComparison.Ordinal))
+        if (request.Retain || request.Topic != requestTopic || request.ResponseTopic is not { } response ||
+            !CatalogBindingSyntax.IsMqttTopicName(response) || response == request.Topic || request.CorrelationData.Length != 16)
         {
             return MqttEnvelopeDisposition.Discard;
         }
-        if (request.ResponseTopic is not { } response || !CatalogBindingSyntax.IsMqttTopicName(response) ||
-            string.Equals(response, request.Topic, StringComparison.Ordinal) || request.CorrelationData.Length != 16)
+        if (request.MessageExpiryInterval is not > 0 || empty != (request.ContentType is null) ||
+            empty != (request.PayloadFormatIndicator is null))
         {
-            return MqttEnvelopeDisposition.Discard;
+            return MqttEnvelopeDisposition.Invalid;
         }
-        return IsUuidV4(request.CorrelationData.Span) && request.MessageExpiryInterval is > 0 &&
-            request.ContentType == "application/json" && request.PayloadFormatIndicator == 1 &&
-            ValidateUserProperties(request.UserProperties, reply: false, out _)
-            ? MqttEnvelopeDisposition.Admitted
-            : MqttEnvelopeDisposition.Invalid;
+        string? version = null;
+        foreach (var (name, value) in request.UserProperties)
+        {
+            if (name is "__stat" or "xregtxid" || name == "__protVer" && version is not null)
+            {
+                return MqttEnvelopeDisposition.Invalid;
+            }
+            if (name == "__protVer") { version = value; }
+        }
+        if (version is null) { return MqttEnvelopeDisposition.Invalid; }
+        if (version != "1.0") { return MqttEnvelopeDisposition.UnsupportedVersion; }
+        return empty || request.ContentType == "application/json" && request.PayloadFormatIndicator == 1
+            ? MqttEnvelopeDisposition.Admitted : MqttEnvelopeDisposition.UnsupportedContent;
     }
 
     internal static bool TryValidateReply(MqttPublishProperties reply, string responseTopic,
         ReadOnlySpan<byte> correlation, int payloadLength, out string? status)
     {
         status = null;
-        if (Discard(reply) || !string.Equals(reply.Topic, responseTopic, StringComparison.Ordinal) ||
-            !IsUuidV4(correlation) || !reply.CorrelationData.Span.SequenceEqual(correlation) ||
-            reply.ResponseTopic is not null || reply.MessageExpiryInterval is not > 0 ||
-            !ValidateUserProperties(reply.UserProperties, reply: true, out var replyStatus))
+        if (reply.Retain || reply.Topic != responseTopic || correlation.Length != 16 ||
+            !reply.CorrelationData.Span.SequenceEqual(correlation) ||
+            reply.ResponseTopic is not null || reply.MessageExpiryInterval == 0)
+        {
+            return false;
+        }
+        string? replyStatus = null;
+        string? version = null;
+        var hasTransaction = false;
+        foreach (var (name, value) in reply.UserProperties)
+        {
+            switch (name)
+            {
+                case "__stat" when replyStatus is null:
+                    replyStatus = value;
+                    break;
+                case "__protVer":
+                    version = version is null ? value : "";
+                    break;
+                case "xregtxid" when !hasTransaction && value.Length != 0:
+                    hasTransaction = true;
+                    break;
+                case "__stat" or "xregtxid":
+                    return false;
+            }
+        }
+        if (replyStatus is not ("200" or "204" or "400" or "408" or "415" or "500" or "503" or "505"))
         {
             return false;
         }
         if (replyStatus == "200"
-            ? payloadLength <= 0 || reply.ContentType != "application/json" || reply.PayloadFormatIndicator != 1
-            : payloadLength != 0 || reply.ContentType is not null || reply.PayloadFormatIndicator is not null)
+            ? version != "1.0" || payloadLength <= 0 || reply.ContentType != "application/json" || reply.PayloadFormatIndicator != 1
+            : hasTransaction || payloadLength != 0 || reply.ContentType is not null || reply.PayloadFormatIndicator is not null)
         {
             return false;
         }
@@ -59,50 +95,16 @@ internal static class MqttEnvelope
         return true;
     }
 
-    private static bool Discard(MqttPublishProperties publish) =>
-        publish.QualityOfService != 1 || publish.Retain ||
-        publish.UserProperties.Any(static item => item.Key == "mrpc-chunk");
-
-    private static bool IsUuidV4(ReadOnlySpan<byte> bytes) =>
-        bytes.Length == 16 && (bytes[6] & 0xf0) == 0x40 && (bytes[8] & 0xc0) == 0x80;
-
-    private static bool ValidateUserProperties(IReadOnlyList<KeyValuePair<string, string>> properties,
-        bool reply, out string? status)
+    internal static void ValidateTransaction(MqttPublishPacket reply, RegistryJsonLimits limits)
     {
-        status = null;
-        string? version = null;
-        string? applicationError = null;
-        var diagnostics = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var property in properties)
+        var id = reply.Properties.UserProperties.FirstOrDefault(static property => property.Key == "xregtxid").Value;
+        if (id is null) { return; }
+        var root = RegistryJson.Parse(reply.Payload.Span, limits).RootElement;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error) &&
+            error.ValueKind == JsonValueKind.Object && error.TryGetProperty("txid", out var transaction) &&
+            (transaction.ValueKind != JsonValueKind.String || transaction.GetString() != id))
         {
-            if (!CatalogBindingSyntax.IsMqttString(property.Key) || !CatalogBindingSyntax.IsMqttString(property.Value))
-            {
-                return false;
-            }
-            switch (property.Key)
-            {
-                case "mrpc-version" when version is null:
-                    version = property.Value;
-                    break;
-                case "mrpc-status" when reply && status is null:
-                    status = property.Value;
-                    break;
-                case "mrpc-application-error" when reply && applicationError is null:
-                    applicationError = property.Value;
-                    break;
-                case "mrpc-status-message" or "mrpc-property-name" or "mrpc-property-value"
-                    when reply && diagnostics.Add(property.Key):
-                    break;
-                case "mrpc-version" or "mrpc-status" or "mrpc-application-error" or
-                    "mrpc-status-message" or "mrpc-property-name" or "mrpc-property-value":
-                    return false;
-            }
+            throw new RegistryException(new("invalid_package", "/error/txid", "The MQTT transaction identifiers differ."));
         }
-        if (version != "mrpc/1.0" || reply && status is not ("200" or "204" or "400" or "408" or "415" or "500" or "503" or "505"))
-        {
-            return false;
-        }
-        return (diagnostics.Count == 0 || status is not ("200" or "204")) &&
-            (applicationError is null || status == "500" && applicationError is "true" or "false");
     }
 }

@@ -199,7 +199,7 @@ public sealed class BuiltInRegistryResourceValidator : IRegistryResourceValidato
         var choices = new CapabilityChoices(context.Limits.Json.MaxNodes, context.Limits.MaxWorkingSetBytes, workLimit,
             cancellationToken);
         var compatibility = context.Resource.ValidateCompatibility ? Text(context.Meta.RootElement, "compatibility") : null;
-        var enabledCompatibility = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var enabledCompatibility = new Dictionary<string, bool>(RegistryCaseFolding.CapabilityComparer);
         bool CompatibilityFor(string format)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -529,7 +529,7 @@ public sealed class BuiltInRegistryResourceValidator : IRegistryResourceValidato
         internal bool Contains(IReadOnlySet<string> choices, string value)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (choices is FrozenSet<string> frozen && ReferenceEquals(frozen.Comparer, StringComparer.OrdinalIgnoreCase))
+            if (choices is FrozenSet<string> frozen && ReferenceEquals(frozen.Comparer, RegistryCaseFolding.CapabilityComparer))
             {
                 return frozen.Contains(value);
             }
@@ -538,7 +538,7 @@ public sealed class BuiltInRegistryResourceValidator : IRegistryResourceValidato
                 return existing.Contains(value);
             }
 
-            var normalized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var normalized = new HashSet<string>(RegistryCaseFolding.CapabilityComparer);
             foreach (var choice in choices)
             {
                 cancellationToken.ThrowIfCancellationRequested();

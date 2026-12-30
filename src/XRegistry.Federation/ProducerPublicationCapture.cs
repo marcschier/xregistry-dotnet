@@ -101,6 +101,12 @@ public sealed partial class ProducerRegistryView
                 _budget.CheckObjectBytes(originBytes);
                 _budget.ReserveObject(originBytes);
                 _ = FederationJson.AbsoluteUri(origin.Registry);
+                if (result.DocumentSelection.Source.Context.RegistryUri is { } reported &&
+                    !string.Equals(reported, origin.Registry, StringComparison.Ordinal))
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The original Registry does not match the supplying Registry's reported identity.");
+                }
                 _ = FederationJson.AbsoluteUri(origin.Base);
                 if (FederationSyntax.Xid(origin.VersionXid).Length != 6)
                 {

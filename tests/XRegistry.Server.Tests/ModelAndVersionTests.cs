@@ -13,6 +13,37 @@ namespace XRegistry.Server.Tests;
 public class ModelAndVersionTests
 {
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BackdatedSingleVersionWritesMayPruneTheirOwnResponse(bool post)
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{
+              "singular":"note","hasdocument":false,"versionmode":"createdat","maxversions":1,"singleversionroot":true
+            }}}}}
+            """;
+        const string resource = "/teams/g/notes/n";
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model, store);
+        await Send(engine, RegistryAction.Replace, resource + "/versions/foo", """{"createdat":"2026-12-12T00:00:00Z"}""");
+        var result = await Send(engine, post ? RegistryAction.Post : RegistryAction.Replace,
+            post ? resource : resource + "/versions/bar", """{"versionid":"bar","createdat":"2000-01-01T00:00:00Z"}""");
+        await Assert.That(result.Kind).IsEqualTo(RegistryResultKind.NoContent);
+        await Assert.That(result.ContentLocation).IsNull();
+        await Assert.That(result.Location).IsNull();
+
+        engine = Create(model, store);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, resource + "/versions/bar"), "not_found");
+        var retained = (await Send(engine, RegistryAction.Read, resource + "/versions")).Metadata!.RootElement.EnumerateObject().Single();
+        await Assert.That(retained.Name).IsEqualTo("foo");
+        await Assert.That(retained.Value.GetProperty("ancestorid").GetString()).IsEqualTo("foo");
+        await Assert.That(retained.Value.GetProperty("isdefault").GetBoolean()).IsTrue();
+        var meta = (await Send(engine, RegistryAction.Read, resource + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("foo");
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsFalse();
+    }
+
+    [Test]
     [Arguments("1.0.0", "2.0.0")]
     [Arguments("3.0.0", "3.0.0")]
     public async Task SingleVersionRetentionKeepsTheNewestSemanticVersion(string incoming, string survivor)
@@ -2648,7 +2679,7 @@ public class ModelAndVersionTests
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
 
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/apigroups/g",
-            """{"format":"GraphQL/September2025"}"""), "invalid_attribute");
+            """{"format":"GraphQL/September2025"}"""), "constraint_failure");
 
         using var after = await persistence.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
@@ -2672,7 +2703,7 @@ public class ModelAndVersionTests
         await Send(engine, RegistryAction.Replace, "/apigroups/g", """{"format":"GraphQL/September2025"}""");
         await Send(engine, RegistryAction.Replace, "/apigroups/g/apis/graphql$details", GraphQlApiDocument);
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/apigroups/g/apis/thrift$details",
-            ThriftApiDocument), "invalid_attribute");
+            ThriftApiDocument), "constraint_failure");
         await ExpectCode(() => Send(engine, RegistryAction.Read, "/apigroups/g/apis/thrift"), "not_found");
 
         await Send(engine, RegistryAction.Patch, "/apigroups/g", """{"format":null}""");
@@ -2704,7 +2735,7 @@ public class ModelAndVersionTests
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
 
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/apigroups/restricted",
-            """{"format":"Thrift"}"""), "invalid_attribute");
+            """{"format":"Thrift"}"""), "constraint_failure");
 
         using var after = await persistence.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
@@ -2759,12 +2790,11 @@ public class ModelAndVersionTests
     }
 
     [Test]
-    [Arguments("OpenAPI/3.1", true, true)]
-    [Arguments("openapi/3.1", true, false)]
-    [Arguments("OpenAPI/3.0", false, false)]
-    [Arguments("AsyncAPI/3.1", false, false)]
-    public async Task ApiSuccessorModelExposesDifferingVersionFormatComparisons(
-        string secondFormat, bool apiEqual, bool coreEqual)
+    [Arguments("OpenAPI/3.1", true)]
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    [Arguments("AsyncAPI/3.1", false)]
+    public async Task ApiSuccessorModelAndCoreAgreeOnVersionFormats(string secondFormat, bool equal)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Conformance", "Successors", "pr715-e86c3b4c",
             "workingdrafts", "models", "api", "model.json");
@@ -2776,9 +2806,9 @@ public class ModelAndVersionTests
         var second = System.Text.Json.Nodes.JsonValue.Create(secondFormat);
         await Assert.That(group.Constraints.ContainsKey("apis.format")).IsTrue();
         await Assert.That(resource.Attributes["format"].MatchVersions).IsTrue();
-        await Assert.That(RegistryMetadataValidator.ApiVersionFormatsEqual(first, second)).IsEqualTo(apiEqual);
+        await Assert.That(RegistryMetadataValidator.ApiVersionFormatsEqual(first, second)).IsEqualTo(equal);
         await Assert.That(RegistryMetadataValidator.MatchVersionsEqual(resource, ["format"],
-            RegistryValueType.String, first, second)).IsEqualTo(coreEqual);
+            RegistryValueType.String, first, second)).IsEqualTo(equal);
     }
 
     [Test]
@@ -2788,7 +2818,9 @@ public class ModelAndVersionTests
     [Arguments(false, "alpha", null, true)]
     [Arguments(true, null, null, true)]
     [Arguments(true, "alpha", "alpha", true)]
-    [Arguments(true, "alpha", "ALPHA", false)]
+    [Arguments(true, "alpha", "ALPHA", true)]
+    [Arguments(true, "Straße", "STRASSE", true)]
+    [Arguments(true, "é", "e\u0301", false)]
     [Arguments(true, "alpha", "beta", false)]
     public async Task ApiNamedResourceOutsideApiGroupUsesOnlyModelVersionMatching(
         bool matchVersions, string? firstFormat, string? secondFormat, bool accepted)
@@ -2832,7 +2864,7 @@ public class ModelAndVersionTests
     [Test]
     [Arguments("apigroup")]
     [Arguments("set")]
-    public async Task GroupFormatEqualsConstraintUsesCoreCaseSensitiveComparison(string groupSingular)
+    public async Task GroupFormatEqualsConstraintIgnoresCaseButPreservesSpelling(string groupSingular)
     {
         const string model = """
             {"groups":{"teams":{"singular":"GROUP","attributes":{"format":"string"},
@@ -2844,13 +2876,15 @@ public class ModelAndVersionTests
         await Send(engine, RegistryAction.Replace, "/teams/g", """{"format":"OpenAPI/3.1"}""");
         await Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v1",
             """{"format":"OpenAPI/3.1"}""");
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v2",
-            """{"format":"openapi/3.1"}"""), "constraint_failure");
+        await Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v2",
+            """{"format":"openapi/3.1"}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/teams/g/schemas/a/versions/v3",
+            """{"format":"openapi/3.0"}"""), "constraint_failure");
 
         var versions = (await Send(engine, RegistryAction.Read, "/teams/g/schemas/a/versions")).Metadata!.RootElement;
-        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(1);
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
         await Assert.That(versions.GetProperty("v1").GetProperty("format").GetString()).IsEqualTo("OpenAPI/3.1");
-        await Assert.That(versions.TryGetProperty("v2", out _)).IsFalse();
+        await Assert.That(versions.GetProperty("v2").GetProperty("format").GetString()).IsEqualTo("openapi/3.1");
     }
 
     [Test]

@@ -238,7 +238,7 @@ public class FilePublicationReadBindingTests
         var root = FileIntegrationFixture.CreateDirectory();
         try
         {
-            const string model = """{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"document"}}}}}""";
+            const string model = """{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"artifact"}}}}}""";
             const string captured = $$"""{"registryid":"captured","model":{{model}},"description":"retained"}""";
             var fixture = await OciPublicationFixture.CreateAsync((_, reference) => Access(root, "oci-layout", reference), captured);
             await StoreOciPublicationLayout(root, fixture);

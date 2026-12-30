@@ -30,14 +30,15 @@ public sealed record RegistryQueryRequest
         PublicRootIdentity = rootIdentity.TrimEnd('/');
     }
 
-    /// <summary>Gets the entity or direct collection target; $details does not change logical query facts.</summary>
+    /// <summary>Gets the entity or direct collection target; view indicators do not change logical query facts.</summary>
     public RegistryPath Path { get; }
     /// <summary>Gets the trusted root used only for generated navigation facts and collection links.</summary>
     public Uri PublicRoot { get; }
     internal string PublicRootIdentity { get; }
     /// <summary>Gets ordered filter parameter values: commas AND expressions; separate values OR branches.</summary>
     public IReadOnlyList<string> Filters { get; init; } = [];
-    internal IReadOnlyList<IReadOnlyList<string>> FilterGroups { get; init; } = [];
+    /// <summary>Gets OR branches of decoded AND expressions. Literal commas are data. Do not combine with Filters.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> FilterGroups { get; init; } = [];
     /// <summary>Gets the one scalar sort path with optional =asc or =desc, without URI encoding.</summary>
     public string? Sort { get; init; }
     /// <summary>Gets whether a collection without an explicit sort uses ID ascending, as required for paging.</summary>

@@ -113,9 +113,11 @@ public class WotIncrementalVersionAllocatorTests
         await Assert.That(generated.Origin).IsEqualTo("generated");
         await Assert.That(authored.VersionId).IsEqualTo(maximum);
         await Assert.That(authored.Origin).IsEqualTo("authored");
+        var exhausted = await Assert.That(() => WotIncrementalVersionAllocator.Assign(maximum, null))
+            .Throws<RegistryException>();
+        await Assert.That(exhausted!.Diagnostic.Code).IsEqualTo("version-exhausted");
         foreach (var operation in new Func<WotIncrementalVersionAssignment>[]
         {
-            () => WotIncrementalVersionAllocator.Assign(maximum, null),
             () => WotIncrementalVersionAllocator.Assign(null, "1" + maximum),
             () => WotIncrementalVersionAllocator.Assign(null, null, "1" + maximum)
         })

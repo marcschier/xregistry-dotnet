@@ -323,14 +323,14 @@ public class OciContextTests
     }
 
     [Test]
-    [Arguments("bytes", 53_021, false)]
-    [Arguments("bytes", 53_020, true)]
+    [Arguments("bytes", 23_084, false)]
+    [Arguments("bytes", 23_083, true)]
     [Arguments("objects", 5, false)]
     [Arguments("objects", 4, true)]
     [Arguments("requests", 5, false)]
     [Arguments("requests", 4, true)]
-    [Arguments("object-size", 50_423, false)]
-    [Arguments("object-size", 50_422, true)]
+    [Arguments("object-size", 65_536, false)]
+    [Arguments("object-size", 65_535, true)]
     public async Task BootstrapBudgetsHaveInclusiveExactLimits(string bound, int limit, bool exceeds)
     {
         var budget = new FederationReadBudget(new(
@@ -339,6 +339,17 @@ public class OciContextTests
             maxRequests: bound == "requests" ? limit : 4096,
             maxObjects: bound == "objects" ? limit : 4096));
         var tree = MemoryLayout.Load();
+        var expectedBytes = 23_084L;
+        if (bound == "object-size")
+        {
+            // Make the measured wire object larger than the interpreted model's JSON.
+            var index = tree.Files["index.json"];
+            var padded = new byte[65_536];
+            index.CopyTo(padded, 0);
+            padded.AsSpan(index.Length).Fill((byte)' ');
+            tree.Files["index.json"] = padded;
+            expectedBytes += padded.Length - index.Length;
+        }
         if (exceeds)
         {
             await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree, "offline", budget).AsTask(), FederationErrorCode.LimitExceeded);
@@ -346,7 +357,7 @@ public class OciContextTests
         else
         {
             await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline", budget);
-            await Assert.That(budget.BytesRead).IsEqualTo(53_021L);
+            await Assert.That(budget.BytesRead).IsEqualTo(expectedBytes);
             await Assert.That(budget.Requests).IsEqualTo(5L);
             await Assert.That(budget.ObjectsRead).IsEqualTo(5L);
         }

@@ -11,7 +11,7 @@ public sealed partial class XRegistryHttpClient
 {
     /// <summary>Streams one Document with model-aware metadata headers in a single PUT or POST.</summary>
     /// <param name="method">PUT or POST, as supported by the addressed Resource or Version.</param>
-    /// <param name="path">A Registry-relative Document path, not a collection, Meta entity or $details view.</param>
+    /// <param name="path">A Registry-relative Document path without a view indicator, not a collection or Meta entity.</param>
     /// <param name="document">The readable caller-owned stream; it is never disposed or replayed.</param>
     /// <param name="metadata">The requested metadata changes, including optional contenttype; omitted attributes remain absent.</param>
     /// <param name="resource">The explicit effective Resource definition for this path.</param>
@@ -41,7 +41,7 @@ public sealed partial class XRegistryHttpClient
         var uri = BuildUri(path, query);
         var target = RegistryPath.Parse(path.StartsWith('/') ? path : "/" + path);
         if (method != HttpMethod.Put && method != HttpMethod.Post || !resource.HasDocument ||
-            target.IsDetails || target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) ||
+            target.HasView || target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) ||
             target.ResourceType != resource.Plural)
         {
             throw new ArgumentException("Model-aware Document headers require a PUT or POST to the matching Document representation.", nameof(path));

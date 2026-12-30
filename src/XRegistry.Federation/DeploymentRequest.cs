@@ -187,7 +187,7 @@ internal abstract record DeploymentRequest
         {
             throw new RegistryException(new("invalid_request", "/target", "An exact Version XID is required."), exception);
         }
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw Invalid("An exact Version XID is required.", "/target");
         }

@@ -31,10 +31,10 @@ public class RegistryCompletionHttpTests
         await Assert.That(capabilities.GetProperty("available").GetProperty("capabilities").GetProperty("mutable").GetBoolean()).IsTrue();
         using var root = await host.Client.GetAsync("/registry");
         var rootShort = RegistryJson.Parse(await root.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("shortself").GetString()!;
-        using var invalidRootDetails = await host.Client.GetAsync(new Uri(rootShort).AbsolutePath + "$details");
-        await Assert.That(invalidRootDetails.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
-        await Assert.That(RegistryJson.Parse(await invalidRootDetails.Content.ReadAsByteArrayAsync()).RootElement
-            .GetProperty("code").GetString()).IsEqualTo("bad_details");
+        using var rootDetails = await host.Client.GetAsync(new Uri(rootShort).AbsolutePath + "$details");
+        await Assert.That(rootDetails.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(RegistryJson.Parse(await rootDetails.Content.ReadAsByteArrayAsync()).RootElement
+            .GetProperty("self").GetString()).IsEqualTo("https://public.example/registry");
         using var request = new HttpRequestMessage(HttpMethod.Put, "/registry/teams/g/files/f") { Content = new ByteArrayContent([0, 255, 123, 0]) };
         request.Headers.Host = "attacker.invalid";
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
@@ -73,7 +73,7 @@ public class RegistryCompletionHttpTests
         var body = RegistryJson.Parse(await details.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(body.GetProperty("self").GetString()).IsEqualTo("https://public.example/registry/teams/g/notes/n");
         await Assert.That(body.GetProperty("documentation").GetString()).IsEqualTo("https://public.example/registry/teams/g/notes/n");
-        using var document = await host.Client.GetAsync(new Uri(shortUrl).AbsolutePath + "?doc&inline=*");
+        using var document = await host.Client.GetAsync(new Uri(shortUrl).AbsolutePath + "$doc?inline=*");
         var doc = RegistryJson.Parse(await document.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(doc.TryGetProperty("shortself", out _)).IsFalse();
         await Assert.That(doc.GetProperty("meta").TryGetProperty("shortself", out _)).IsFalse();

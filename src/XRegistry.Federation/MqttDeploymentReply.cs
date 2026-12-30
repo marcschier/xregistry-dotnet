@@ -25,5 +25,6 @@ internal static class MqttDeploymentReply
         reply.QualityOfService == 1 && !reply.Retain && correlation.Length == 16 &&
         reply.CorrelationData.Span.SequenceEqual(correlation) &&
         reply.MessageExpiryInterval is { } expiry && expiry > 0 && expiry <= remainingExpiry &&
-        reply.ContentType == "application/json" && reply.PayloadFormatIndicator == 1;
+        reply.ContentType == "application/json" && reply.PayloadFormatIndicator == 1 &&
+        !reply.UserProperties.Any(static property => property.Key is "__protVer" or "__stat" or "xregtxid");
 }

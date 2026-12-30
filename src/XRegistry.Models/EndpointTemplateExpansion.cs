@@ -178,7 +178,12 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
                 throw Error("invalid_template_arguments", path, "A Level-1 variable must have a string value.");
             }
             CountOccurrence(path);
-            if (!_encoded.TryGetValue(name, out var encoded))
+            string? encoded;
+            if (protocol is "MQTT/3.1.1" or "MQTT/5.0" && path == "/protocoloptions/topic")
+            {
+                encoded = argument.GetString()!;
+            }
+            else if (!_encoded.TryGetValue(name, out encoded))
             {
                 var text = argument.GetString()!;
                 var bytes = 0L;
@@ -199,11 +204,12 @@ internal sealed class EndpointTemplateExpansion(EndpointTemplateOptions options,
                 encoded = Uri.EscapeDataString(text);
                 _encoded.Add(name, encoded);
             }
-            if (encoded.Length > options.MaxExpansionBytes - _expansionBytes)
+            var encodedBytes = Encoding.UTF8.GetByteCount(encoded);
+            if (encodedBytes > options.MaxExpansionBytes - _expansionBytes)
             {
                 throw Error("template_expansion_byte_limit", path, "Substitutions exceed their aggregate byte budget.");
             }
-            _expansionBytes += encoded.Length;
+            _expansionBytes += encodedBytes;
             if (result is not null)
             {
                 Append(result, encoded, path, ref resultBytes);

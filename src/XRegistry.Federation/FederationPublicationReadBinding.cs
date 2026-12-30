@@ -35,7 +35,7 @@ public abstract class FederationPublicationReadBinding : IPublicationReadBinding
         ArgumentNullException.ThrowIfNull(channelResource);
         cancellationToken.ThrowIfCancellationRequested();
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
@@ -61,7 +61,7 @@ public abstract class FederationPublicationReadBinding : IPublicationReadBinding
         ArgumentNullException.ThrowIfNull(version);
         cancellationToken.ThrowIfCancellationRequested();
         var path = RegistryPath.Parse(version);
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "A publication document requires an exact Version XID.");

@@ -66,12 +66,31 @@ public class MessageMaterializationTraversalTests
                 throw new InvalidOperationException("A local reference escaped its Registry context.");
             }
             return ValueTask.FromResult(MessageDefinitionSourceResult.Found(
-                new(RegistryJson.Parse("""{"description":"inherited"}"""), request.TargetUri,
+                new(RegistryJson.Parse("""{"description":"local","messageid":"base","datacontenttype":"application/xml"}"""), request.TargetUri,
                     original.RegistryRoot, model)));
         });
         await Assert.That(calls).IsEqualTo(1);
-        await Assert.That(result.Metadata.RootElement.GetProperty("description").GetString()).IsEqualTo("inherited");
+        await Assert.That(result.Metadata.RootElement.TryGetProperty("description", out _)).IsFalse();
+        await Assert.That(result.Metadata.RootElement.TryGetProperty("messageid", out _)).IsFalse();
+        await Assert.That(result.Constraints.RepresentationContentType).IsEqualTo("application/xml");
         await Assert.That(result.Metadata.RootElement.GetProperty("basemessage").GetString()).IsEqualTo(reference);
+    }
+
+    [Test]
+    [Arguments("""{"messageid":"borrowed","meta":{"xref":"/messagegroups/g/messages/unavailable"}}""")]
+    [Arguments("""{"messageid":"borrowed","xref":"/messagegroups/g/messages/unavailable","xid":"/messagegroups/g/messages/borrowed"}""")]
+    public async Task UnresolvedCrossReferenceIsNotAnEmptyBase(string metadata)
+    {
+        var original = new MessageDefinition(RegistryJson.Parse("""
+            {"basemessage":"https://registry.example/borrowed","envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{}}}
+            """), new Uri("https://registry.example/child"));
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(original, (request, _) =>
+            ValueTask.FromResult(MessageDefinitionSourceResult.Found(new(RegistryJson.Parse(metadata), request.TargetUri))));
+        await Assert.That(result.IsComplete).IsFalse();
+        await Assert.That(result.UnresolvedStatus).IsEqualTo(MessageDefinitionSourceStatus.Unavailable);
+        await Assert.That(result.Definitions.Count).IsEqualTo(1);
+        await Assert.That(result.Constraints.EnvelopeMetadata.GetProperty("subject").GetProperty("required").GetBoolean()).IsFalse();
+        await Assert.That(result.Metadata.RootElement.TryGetProperty("meta", out _)).IsFalse();
     }
 
     [Test]

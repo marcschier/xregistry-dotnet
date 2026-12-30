@@ -81,8 +81,8 @@ public class CapturedRegistryReadSourceTests
         if (operation != "acquire")
         {
             var descriptor = RegistryJson.Parse("""
-                {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","entries":{
-                  "geometry":{"class":"usdasset","url":"https://assets.example.test/root.usda","primpath":"/Scene"}}}
+                {"xid":"/descriptorgroups/site/descriptors/scene/versions/1","descriptorid":"scene","versionid":"1","usdasset":{
+                  "geometry":{"url":"https://assets.example.test/root.usda","primpath":"/Scene"}}}
                 """);
             var stage = new PublicationOpenUsdStage(() =>
             {
@@ -95,7 +95,7 @@ public class CapturedRegistryReadSourceTests
                 {
                     if (revoke && operation == "compose") { allowRoot = false; }
                     return ValueTask.FromResult<IDescriptorOpenUsdStage?>(stage);
-                });
+                }, namedEntry: "geometry");
             if (revoke)
             {
                 var failure = await Assert.That(async () => await Resolve()).Throws<FederationException>();
@@ -285,7 +285,8 @@ public class CapturedRegistryReadSourceTests
             WotCloudEventSourceQuery.ParseSource(WotCloudEventSourceQuery.EncodeSource("urn:test:events",
                 thingId, first.Version.VersionId!.Value)));
         var envelope = await WotRegistryResolver.PrepareStructuredCloudEventAsync(originalView,
-            "urn:test:events", "#/properties/level/maximum", "reading-1", "example.level.v1", RegistryJson.Parse("5"));
+            "urn:test:events", "#/properties/level/maximum", "reading-1", "example.level.v1",
+            "https://views.example.test/descriptorgroups/events/descriptors/pump/versions/1", RegistryJson.Parse("5"));
         var wire = RegistryJson.Parse(envelope.RootElement.GetRawText()).RootElement;
         var identical = await Publish(initial);
         await Assert.That(identical.Published).IsFalse();
@@ -359,7 +360,7 @@ public class CapturedRegistryReadSourceTests
         await Assert.That(latest.Version.VersionId!.Value).IsEqualTo(latestId);
         var retained = await CapturePublished(first.Version, republished.Version, latest.Version);
         var original = await WotRegistryResolver.AcquireCloudEventSubjectAsync(retained, collection,
-            WotCloudEventSourceQuery.ParseSource(wire.GetProperty("source").GetString()!),
+            WotCloudEventSourceQuery.ParseSource(WotCloudEventSourceQuery.EncodeSource("urn:test:events", thingId, firstId)),
             wire.GetProperty("subject").GetString()!);
         var selectedDefault = await WotRegistryResolver.AcquireCloudEventSubjectAsync(retained, collection,
             WotCloudEventSourceQuery.ParseSource(WotCloudEventSourceQuery.EncodeSource("urn:test:events", thingId)),
@@ -6012,15 +6013,16 @@ public class CapturedRegistryReadSourceTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task CapturedDescriptionValidationRechecksEarlierLinkedModels(bool revoke)
+    public async Task CapturedDescriptionValidationRechecksItsLinkedModelAfterReadingTheBase(bool revoke)
     {
         const string firstBase = "https://example.test/relocated/first.json";
         const string secondBase = "https://example.test/relocated/second.json";
         var (entry, _) = await DependencyGraphFixture(first: """{"level":{"type":"number"}}""", description: true,
-            configureFirst: root => root["links"] = new JsonArray(Link(firstBase), Link(secondBase)));
+            configureFirst: root => root["links"] = new JsonArray(Link(firstBase)));
         var first = JsonNode.Parse(await Bytes(InventoryDocument("""{"level":{"type":"number"}}""", "[]")))!;
         first["id"] = Fixture.WotId;
         first["version"] = new JsonObject { ["model"] = "1.0.0" };
+        first["links"] = new JsonArray(new JsonObject { ["rel"] = "tm:extends", ["href"] = secondBase });
         var firstBytes = Encoding.UTF8.GetBytes(first.ToJsonString());
         var publication = new PublicationFixture(new Fixture(), manifest =>
         {
@@ -8290,8 +8292,8 @@ public class CapturedRegistryReadSourceTests
         var graph = await WotRegistryResolver.CaptureDependencyGraphAsync(
             [entry], new Dictionary<Uri, FederationDocument>(), identities);
         var failure = await Assert.That(async () => await WotRegistryResolver.OverlayGraphThingModelReferenceAsync(
-            graph, graph.Entries.Single(), "/properties/sample", "tm:ref")).Throws<FederationException>();
-        await Assert.That(failure!.Message).Contains("explicit JSON Pointer fragment");
+            graph, graph.Entries.Single(), "/properties/sample", "tm:ref")).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid-fragment");
     }
 
     [Test]
@@ -13089,22 +13091,12 @@ public class CapturedRegistryReadSourceTests
             ("1.0.0", "/links/0", "type", "urn:graph:2", "2.0.0"),
             ("1.0.0", "/links/1", "type", "urn:graph:3", "3.0.0")).ToJsonString()));
         var contexts = new Dictionary<Uri, FederationDocument>();
-        if (allExplicit)
+        var failure = await Assert.That(async () =>
         {
-            var graph = await closure.ValidateCapturedBindingsAsync([entry], contexts, identities);
-            await Assert.That(graph.Edges.Count).IsEqualTo(2);
-            await Assert.That(graph.Edges.Select(edge => edge.Reference.SourcePointer)
-                .SequenceEqual(["/links/0", "/links/1"])).IsTrue();
-        }
-        else
-        {
-            var failure = await Assert.That(async () =>
-            {
-                _ = await closure.ValidateCapturedBindingsAsync([entry], contexts, identities);
-            }).Throws<RegistryException>() ?? throw new InvalidOperationException("Expected ambiguous type-link floors to reject.");
-            await Assert.That(failure.Diagnostic.Code).IsEqualTo("ambiguous-floor");
-            await Assert.That(failure.Diagnostic.Path).IsEqualTo("/links/0");
-        }
+            _ = await closure.ValidateCapturedBindingsAsync([entry], contexts, identities);
+        }).Throws<RegistryException>() ?? throw new InvalidOperationException("Expected duplicate type links to reject.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-type-link");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/links/0");
     }
 
     [Test]
@@ -16525,8 +16517,9 @@ public class CapturedRegistryReadSourceTests
     [Arguments(false, null, null, null, "compatibility-required")]
     [Arguments(false, "relative", null, null, "invalid-line")]
     [Arguments(false, "urn:test:line:a", "\"1.0.0\"", null, "invalid-version")]
+    [Arguments(false, "urn:test:line:a", "\"42\"", null, "invalid-floor", "tm:minVersion")]
     public async Task IncrementalCapturedDependencyUsesExplicitLineAndNumericFloor(
-        bool sticky, string? line, string? floor, string? expectedVersion, string? expectedError)
+        bool sticky, string? line, string? floor, string? expectedVersion, string? expectedError, string term = "uav:minVersion")
     {
         var fixture = IncrementalFixture();
         fixture.SetDefault(sticky ? "41" : "45", sticky);
@@ -16538,7 +16531,7 @@ public class CapturedRegistryReadSourceTests
         authored["uav:compatibilityLine"] = "urn:never:inherit";
         var occurrence = authored["properties"]!["a"]!;
         if (line is not null) { occurrence["uav:compatibilityLine"] = line; }
-        if (floor is not null) { occurrence["uav:minVersion"] = JsonNode.Parse(floor); }
+        if (floor is not null) { occurrence[term] = JsonNode.Parse(floor); }
         owner.Documents[Fixture.Resource + "/versions/1.0.0"] = new(Encoding.UTF8.GetBytes(authored.ToJsonString()));
         var source = owner.Open();
         var containing = await WotRegistryResolver.ResolveAsync(source, Fixture.Collection,
@@ -16576,7 +16569,7 @@ public class CapturedRegistryReadSourceTests
     [Arguments(true, null)]
     [Arguments(false, "42")]
     [Arguments(true, "42")]
-    public async Task MixedTypeLinkRequirementsApplyImplicitRulesOnlyToSemVerTargets(bool additionalSemVer, string? numericFloor)
+    public async Task MixedTypeLinkTargetsStillViolateTheSingleLinkLimit(bool additionalSemVer, string? numericFloor)
     {
         var semVer = new Fixture().Open();
         var incremental = IncrementalFixture().Open(context: new("incremental", "urn:test:incremental", "captured", true));
@@ -16601,30 +16594,12 @@ public class CapturedRegistryReadSourceTests
         var contexts = new Dictionary<Uri, FederationDocument>();
         var dependencies = (await WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync(document, uri,
             WotReferenceTargetKind.ThingDescription, contexts, index)).Dependencies;
-        var numeric = await WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(document, uri,
-            WotReferenceTargetKind.ThingDescription, dependencies[1], contexts, index);
-        await Assert.That(numeric.MinimumVersion).IsEqualTo(numericFloor);
-        await Assert.That(numeric.ReferencingThingDescriptionModelVersion).IsNull();
-        await Assert.That(numeric.CompatibilityLine).IsEqualTo("urn:test:line:a");
-        foreach (var dependency in dependencies.Where(item => item.Reference.Href == "urn:inventory:tm"))
+        await Assert.That(dependencies.Count).IsEqualTo(additionalSemVer ? 3 : 2);
+        foreach (var dependency in dependencies)
         {
-            if (additionalSemVer)
-            {
-                var failure = await Assert.That(async () => await WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(
-                    document, uri, WotReferenceTargetKind.ThingDescription, dependency, contexts, index))
-                    .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected SemVer-subset ambiguity.");
-                await Assert.That(failure.Diagnostic.Code).IsEqualTo("ambiguous-floor");
-            }
-            else
-            {
-                var request = await WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(document, uri,
-                    WotReferenceTargetKind.ThingDescription, dependency, contexts, index);
-                await Assert.That(request.ThingModelTypeLinkCount).IsEqualTo(1);
-                await Assert.That(request.ReferencingThingDescriptionModelVersion).IsEqualTo("1.5.0");
-                await Assert.That(request.AllThingModelTypeLinksHaveMinimumVersion).IsFalse();
-                await Assert.That(WotVersionResolver.SelectVersionId(new(Fixture.WotId, WotReferenceTargetKind.ThingModel,
-                    "1.0.0", false, [new("1.0.0", "", ""), new("2.0.0", "", "")]), request)).IsEqualTo("2.0.0");
-            }
+            var failure = await Assert.That(async () => await WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(
+                document, uri, WotReferenceTargetKind.ThingDescription, dependency, contexts, index)).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid-type-link");
         }
     }
 
@@ -16665,7 +16640,7 @@ public class CapturedRegistryReadSourceTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task MixedTypeLinkRequirementsRejectUnknownOtherProfileBeforeFloorAmbiguity(bool unavailable)
+    public async Task MultipleTypeLinksAreRejectedWithoutReadingAnUnrelatedTargetProfile(bool unavailable)
     {
         var fixture = IncrementalFixture();
         var model = JsonNode.Parse(fixture.Model.Source.RootElement.GetRawText())!;
@@ -16695,8 +16670,8 @@ public class CapturedRegistryReadSourceTests
             WotReferenceTargetKind.ThingDescription, contexts, index)).Dependencies[0];
         var failure = await Assert.That(async () => await WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(document,
             uri, WotReferenceTargetKind.ThingDescription, dependency, contexts, index)).Throws<RegistryException>() ??
-            throw new InvalidOperationException("Expected discovery of every type link's captured profile.");
-        await Assert.That(failure.Diagnostic.Code).IsEqualTo("unknown-profile");
+            throw new InvalidOperationException("Expected duplicate type links to reject before evaluating their floors.");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-type-link");
         await Assert.That(other.Reads).IsEqualTo(0);
     }
 
@@ -16929,6 +16904,14 @@ public class CapturedRegistryReadSourceTests
             "1.0.0", true, [new("1.0.0", "", ""), new("1.2.0", "", "")]);
         for (var index = 0; index < count; index++)
         {
+            if (count > 1)
+            {
+                var duplicate = await Assert.That(async () => await WotJsonLdBaseResolver.ReadSemVerReferenceRequirementsAsync(
+                    document, uri, WotReferenceTargetKind.ThingDescription, inventory.Dependencies[index], contexts))
+                    .Throws<RegistryException>();
+                await Assert.That(duplicate!.Diagnostic.Code).IsEqualTo("invalid-type-link");
+                continue;
+            }
             var hasFloor = index == 1 && secondHasFloor;
             var request = await WotJsonLdBaseResolver.ReadSemVerReferenceRequirementsAsync(document, uri,
                 WotReferenceTargetKind.ThingDescription, inventory.Dependencies[index], contexts);
@@ -17117,6 +17100,14 @@ public class CapturedRegistryReadSourceTests
         await Assert.That(inventory.Dependencies.Count).IsEqualTo(links);
         for (var index = 0; index < links; index++)
         {
+            if (links > 1)
+            {
+                var duplicate = await Assert.That(async () => await WotJsonLdBaseResolver.ReadSemVerReferenceRequirementsAsync(document,
+                    uri, WotReferenceTargetKind.ThingDescription, inventory.Dependencies[index], new Dictionary<Uri, FederationDocument>()))
+                    .Throws<RegistryException>();
+                await Assert.That(duplicate!.Diagnostic.Code).IsEqualTo("invalid-type-link");
+                continue;
+            }
             var request = await WotJsonLdBaseResolver.ReadSemVerReferenceRequirementsAsync(document, uri,
                 WotReferenceTargetKind.ThingDescription, inventory.Dependencies[index], new Dictionary<Uri, FederationDocument>());
             var explicitFloor = index == 0 ? "1.0.0" : "1.7.0";
@@ -17160,7 +17151,7 @@ public class CapturedRegistryReadSourceTests
             var failure = await Assert.That(async () => await WotJsonLdBaseResolver.ReadSemVerReferenceRequirementsAsync(document,
                 uri, WotReferenceTargetKind.ThingDescription, dependency, new Dictionary<Uri, FederationDocument>()))
                 .Throws<RegistryException>() ?? throw new InvalidOperationException("Expected whole-document type-link floor ambiguity.");
-            await Assert.That(failure.Diagnostic.Code).IsEqualTo("ambiguous-floor");
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-type-link");
         }
     }
 
@@ -17935,6 +17926,7 @@ public class CapturedRegistryReadSourceTests
     public async Task PublicationCaptureCompilesRetainedModelSourceAndLocalIncludesWithoutCallerModel()
     {
         var fixture = new Fixture();
+        fixture.Root.Remove("wotversionprofile");
         fixture.Root["modelsource"]!["attributes"] = JsonNode.Parse("""
             {"first":{"type":"string"},"second":{"$include":"#/attributes/first"}}
             """);
@@ -18153,6 +18145,7 @@ public class CapturedRegistryReadSourceTests
     public async Task OfflinePublicationReconstructsLocalModelAndResourceSharingWhenModelIsSupplied()
     {
         var fixture = new Fixture();
+        fixture.Root.Remove("wotversionprofile");
         fixture.Root["modelsource"]!["attributes"] = JsonNode.Parse("""
             {"first":{"type":"string"},"second":{"$include":"#/attributes/first"}}
             """);
@@ -19139,7 +19132,7 @@ public class CapturedRegistryReadSourceTests
 
     [Test]
     [Arguments("string", "\"one\"", "\"one\"", true)]
-    [Arguments("string", "\"one\"", "\"ONE\"", false)]
+    [Arguments("string", "\"one\"", "\"ONE\"", true)]
     [Arguments("string", "\"one\"", "missing", false)]
     [Arguments("boolean", "true", "true", true)]
     [Arguments("boolean", "true", "false", false)]
@@ -20875,6 +20868,7 @@ public class CapturedRegistryReadSourceTests
         };
         var attributes = JsonNode.Parse(json)!.AsObject();
         if (kind == "version") { attributes["wotid"] = "uri"; }
+        if (kind == "registry") { fixture.Root.Remove("wotversionprofile"); }
         definition[kind == "meta" ? "metaattributes" : "attributes"] = attributes;
         fixture.Model = RegistryModel.Compile(RegistryJson.Parse(model.ToJsonString()));
     }
@@ -21646,7 +21640,7 @@ public class CapturedRegistryReadSourceTests
     [Arguments("""[1e1000,{"n":-0}]""", """[1.000e1000,{"n":0.0}]""")]
     [Arguments("\"hello\"", "\"he\\u006clo\"")]
     [Arguments("true", "true")]
-    [Arguments("null", "null")]
+    [Arguments("\"null\"", "\"null\"")]
     public async Task CapturedInlineJsonPreservesExactDocumentsWhileComparingValues(string inlineJson, string documentJson)
     {
         var fixture = new Fixture();
@@ -21671,6 +21665,8 @@ public class CapturedRegistryReadSourceTests
     [Arguments("[1,2]", "[2,1]")]
     [Arguments("1e1000", "1e1001")]
     [Arguments("true", "false")]
+    [Arguments("null", "null")]
+    [Arguments("null", " null\n")]
     [Arguments("null", "false")]
     [Arguments("null", "")]
     [Arguments("""{"a":1}""", """{"a":1,"a":1}""")]
@@ -22335,7 +22331,7 @@ public class CapturedRegistryReadSourceTests
     [Test]
     [Arguments("absent")]
     [Arguments("inline")]
-    [Arguments("inline-null")]
+    [Arguments("base64-null")]
     [Arguments("base64")]
     [Arguments("base64-whitespace")]
     [Arguments("base64-empty")]
@@ -22348,8 +22344,8 @@ public class CapturedRegistryReadSourceTests
         switch (representation)
         {
             case "inline": version["thingmodel"] = JsonNode.Parse(bytes); break;
-            case "inline-null":
-                version["thingmodel"] = null;
+            case "base64-null":
+                version["thingmodelbase64"] = "bnVsbA==";
                 bytes = Encoding.UTF8.GetBytes("null");
                 break;
             case "base64": version["thingmodelbase64"] = Convert.ToBase64String(bytes); break;
@@ -22948,7 +22944,9 @@ public class CapturedRegistryReadSourceTests
         internal static readonly byte[] First = Encoding.UTF8.GetBytes(" {\"id\":\"urn:test:device:v1\",\"version\":{\"model\":\"1.0.0\"},\"properties\":{\"a\":{\"type\":\"number\"}}}\r\n");
         internal static readonly byte[] Second = Encoding.UTF8.GetBytes("{\"id\":\"urn:test:device:v1\",\"version\":{\"model\":\"2.0.0\"}}\n");
         internal RegistryModel Model { get; set; } = RegistryModel.Compile(RegistryJson.Parse("""
-            {"groups":{"sets":{"singular":"set","resources":{"things":{"singular":"thingmodel","versionmode":"semver",
+            {"attributes":{"wotversionprofile":{"type":"string","required":true,"readonly":true,
+              "strict":true,"enum":["semver"],"default":"semver"}},
+             "groups":{"sets":{"singular":"set","resources":{"things":{"singular":"thingmodel","versionmode":"semver",
               "singleversionroot":true,"attributes":{"wotid":"uri"}}}}}}
             """));
         internal JsonObject Root { get; }
@@ -22963,6 +22961,7 @@ public class CapturedRegistryReadSourceTests
             Root = new()
             {
                 ["registryid"] = "captured",
+                ["wotversionprofile"] = "semver",
                 ["specversion"] = "1.0-rc4",
                 ["xid"] = "/",
                 ["self"] = "#",
@@ -23178,8 +23177,9 @@ public class CapturedRegistryReadSourceTests
 
     [Test]
     [Arguments("OpenAPI/3.1", true)]
-    [Arguments("openapi/3.1", false)]
-    public async Task CapturedNonApiFormatMatchVersionsUsesOrdinalEquality(string second, bool accepted)
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    public async Task CapturedNonApiFormatMatchVersionsIgnoresCase(string second, bool accepted)
     {
         var fixture = CapturedFormatFixture("set", "api", "OpenAPI/3.1", second, true, matchFormat: true);
         if (!accepted)
@@ -23198,8 +23198,9 @@ public class CapturedRegistryReadSourceTests
 
     [Test]
     [Arguments("prod", true)]
-    [Arguments("PROD", false)]
-    public async Task CapturedApiOtherAttributeMatchVersionsRemainsOrdinal(string second, bool accepted)
+    [Arguments("PROD", true)]
+    [Arguments("staging", false)]
+    public async Task CapturedApiOtherStringAttributesMatchVersionsIgnoringCase(string second, bool accepted)
     {
         var fixture = CapturedFormatFixture("apigroup", "api", "OpenAPI/3.1", "OpenAPI/3.1", true);
         var definition = fixture.Root["modelsource"]!["groups"]!["sets"]!["resources"]!["things"]!;
@@ -23217,7 +23218,7 @@ public class CapturedRegistryReadSourceTests
 
         var result = await fixture.Open().ReadAsync(new(FederationOperation.Collection, Fixture.Resource + "/versions"));
         await Assert.That(result.Metadata.GetProperty("entities").GetProperty("2.0.0").GetProperty("stable").GetString())
-            .IsEqualTo("prod");
+            .IsEqualTo(second);
         await Assert.That(result.Metadata.GetProperty("entities").GetProperty("1.0.0").GetProperty("format").GetString())
             .IsEqualTo("OpenAPI/3.1");
     }

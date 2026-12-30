@@ -18,6 +18,52 @@ public static partial class RegistryDomainRules
     public static void ValidateDescriptorMetadata(JsonElement metadata, CancellationToken cancellationToken = default) =>
         ValidateDescriptor(metadata, null, cancellationToken);
 
+    /// <summary>Validates the optional bundle extension's entry map before acquiring linked documents.</summary>
+    public static void ValidateDescriptorBundleMetadata(JsonElement metadata, CancellationToken cancellationToken = default)
+    {
+        ValidateDescriptorMetadata(metadata, cancellationToken);
+        ValidateBundleExtension(metadata, null, cancellationToken);
+    }
+
+    private static void ValidateBundleExtension(JsonElement metadata, RegistryJsonLimits? limits, CancellationToken token)
+    {
+        if (metadata.TryGetProperty("entries", out var entries))
+        {
+            ValidateDescriptorLinks("entries", entries, limits, token);
+        }
+        if (metadata.TryGetProperty("bundleurl", out var bundleUrl) && !IsDescriptorHttpUrl(bundleUrl))
+        {
+            throw Invalid("A Descriptor bundle URL must be an absolute HTTP(S) URL without a fragment.", "/bundleurl");
+        }
+    }
+
+    /// <summary>Rechecks a catalog filter hit against an exact decoded entity URI without normalization.</summary>
+    public static bool MatchesDescriptorEntity(JsonElement metadata, string entityId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entityId);
+        ValidateDescriptorMetadata(metadata, cancellationToken);
+        return metadata.TryGetProperty("entityid", out var value) && value.ValueKind == JsonValueKind.String &&
+            value.ValueEquals(entityId);
+    }
+
+    /// <summary>Checks the exact asset URL across the named asset map. A hit does not identify the entity.</summary>
+    public static bool MatchesDescriptorAssetUrl(JsonElement metadata, string assetUrl,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(assetUrl);
+        ValidateDescriptorMetadata(metadata, cancellationToken);
+        if (metadata.TryGetProperty("usdasset", out var assets) && assets.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var asset in assets.EnumerateObject())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (asset.Value.GetProperty("url").ValueEquals(assetUrl)) { return true; }
+            }
+        }
+        return false;
+    }
+
     /// <summary>Checks a complete Descriptor bundle and the root affordances selected by its WoT entries.</summary>
     /// <remarks>The byte limit applies to each embedded document after decoding Base64 when present.
     /// JSON structure limits apply to both embedded JSON values and byte-preserving JSON documents.
@@ -30,6 +76,7 @@ public static partial class RegistryDomainRules
         limits ??= new RegistryJsonLimits();
         limits.Validate();
         ValidateDescriptor(bundle.RootElement, limits, cancellationToken);
+        ValidateBundleExtension(bundle.RootElement, limits, cancellationToken);
     }
 
     private static void ValidateDescriptor(JsonElement metadata, RegistryJsonLimits? bundleLimits,
@@ -37,53 +84,85 @@ public static partial class RegistryDomainRules
     {
         cancellationToken.ThrowIfCancellationRequested();
         RequireMetadataObject(metadata);
-        if (metadata.TryGetProperty("entityid", out var identity) &&
+        if (metadata.TryGetProperty("entityid", out var identity) && identity.ValueKind != JsonValueKind.Null &&
             !IsDescriptorUri(identity, allowFragment: false))
         {
             throw Invalid("A Descriptor entityid must be an absolute URI without a fragment.", "/entityid");
         }
 
-        if (metadata.TryGetProperty("entitytype", out var type) &&
+        if (metadata.TryGetProperty("entitytype", out var type) && type.ValueKind != JsonValueKind.Null &&
             (identity.ValueKind != JsonValueKind.String || !IsDescriptorUri(type, allowFragment: true)))
         {
             throw Invalid("A Descriptor entitytype must be an absolute URI and requires entityid.", "/entitytype");
         }
-        if (!metadata.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Object)
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in metadata.EnumerateObject())
         {
-            throw Invalid("A Descriptor must contain an entries map.", "/entries");
+            cancellationToken.ThrowIfCancellationRequested();
+            var path = "/" + property.Name;
+            if (property.Name.Length == 0 || !names.Add(property.Name))
+            {
+                throw Invalid("Descriptor properties require nonempty, unique names.", path);
+            }
+            if (property.Value.ValueKind == JsonValueKind.Null) { continue; }
+            switch (property.Name)
+            {
+                case "endpoint" or "message":
+                    if (!IsDescriptorHttpUrl(property.Value))
+                    {
+                        throw Invalid("A Descriptor link requires an absolute, fragment-free HTTP(S) URL.", path);
+                    }
+                    break;
+                case "opcua":
+                    if (property.Value.ValueKind != JsonValueKind.Object)
+                    {
+                        throw Invalid("The OPC UA Descriptor property must be an object.", path);
+                    }
+                    ValidateDescriptorOpcUaWriter(property.Value, path);
+                    break;
+                case "schema" when bundleLimits is not null:
+                case "thingdescription" or "thingmodel" or "usdasset":
+                    ValidateDescriptorLinks(property.Name, property.Value, bundleLimits, cancellationToken);
+                    break;
+            }
+        }
+    }
+
+    private static void ValidateDescriptorLinks(string propertyName, JsonElement entries,
+        RegistryJsonLimits? bundleLimits, CancellationToken cancellationToken)
+    {
+        if (entries.ValueKind != JsonValueKind.Object)
+        {
+            throw Invalid("A Descriptor link map must be an object.", "/" + propertyName);
         }
         var entryNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in entries.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = "/entries/" + entry.Name.Replace("~", "~0", StringComparison.Ordinal)
+            var path = "/" + propertyName + "/" + entry.Name.Replace("~", "~0", StringComparison.Ordinal)
                 .Replace("/", "~1", StringComparison.Ordinal);
-            if (!RegistryNames.IsAttribute(entry.Name, extended: true) || !entryNames.Add(entry.Name))
+            if (entry.Name.Length == 0 || !entryNames.Add(entry.Name) ||
+                propertyName == "entries" && !RegistryNames.IsAttribute(entry.Name, extended: true))
             {
-                throw Invalid("Descriptor entry names must be valid, unique Core map keys.", path);
+                throw Invalid("Descriptor link names must be nonempty and unique.", path);
             }
-            if (entry.Value.ValueKind != JsonValueKind.Object ||
-                !entry.Value.TryGetProperty("class", out var entryClass) || entryClass.ValueKind != JsonValueKind.String)
+            if (entry.Value.ValueKind != JsonValueKind.Object)
             {
-                throw Invalid("A Descriptor entry requires a string class.", path + "/class");
+                throw Invalid("A Descriptor link entry must be an object.", path);
             }
-            var className = entryClass.GetString()!;
-            var length = 0;
-            foreach (var _ in className.EnumerateRunes())
+            var kind = propertyName;
+            if (propertyName == "entries")
             {
-                if (++length > 63) { break; }
-            }
-            if (length is < 1 or > 63)
-            {
-                throw Invalid("A Descriptor entry class must contain 1 to 63 characters.", path + "/class");
+                if (!entry.Value.TryGetProperty("class", out var entryClass) || entryClass.ValueKind != JsonValueKind.String ||
+                    entryClass.GetString() is not { Length: > 0 } className || className.EnumerateRunes().Take(64).Count() > 63)
+                {
+                    throw Invalid("A Descriptor bundle entry class must contain 1 to 63 characters.", path + "/class");
+                }
+                kind = className;
             }
             var hasUrl = entry.Value.TryGetProperty("url", out var url);
-            if (hasUrl && className == "opcuawriter")
-            {
-                throw Invalid("An OPC UA writer Descriptor entry must omit its url.", path + "/url");
-            }
-            if (hasUrl ? !IsDescriptorHttpUrl(url) :
-                className is "schema" or "endpoint" or "thingdescription" or "thingmodel" or "usdasset")
+            if (hasUrl ? kind == "opcuawriter" || !IsDescriptorHttpUrl(url) :
+                kind is "schema" or "endpoint" or "thingdescription" or "thingmodel" or "usdasset")
             {
                 throw Invalid("A linked Descriptor entry requires an absolute HTTP(S) URL without a fragment.", path + "/url");
             }
@@ -96,7 +175,7 @@ public static partial class RegistryDomainRules
             {
                 throw Invalid("A linked entry in a Descriptor bundle requires a document.", path + "/document");
             }
-            if (className is "thingdescription" or "thingmodel")
+            if (kind is "thingdescription" or "thingmodel")
             {
                 if (entry.Value.TryGetProperty("affordanceselector", out var selector) &&
                     (selector.ValueKind != JsonValueKind.String || !IsAffordanceSelector(selector.GetString()!)))
@@ -107,29 +186,24 @@ public static partial class RegistryDomainRules
                 {
                     throw Invalid("A WoT Descriptor plan URL must be an absolute HTTP(S) URL without a fragment.", path + "/planurl");
                 }
-                if (className == "thingmodel" && entry.Value.TryGetProperty("type", out var eventType) &&
+                if (kind == "thingmodel" && entry.Value.TryGetProperty("type", out var eventType) &&
                     (eventType.ValueKind != JsonValueKind.String || !IsDescriptorWotEventType(eventType.GetString()!)))
                 {
                     throw Invalid("A Thing Model event binding requires a valid WoT event type.", path + "/type");
                 }
             }
-            else if (className == "usdasset")
+            else if (kind == "usdasset")
             {
                 ValidateDescriptorUsdEntry(entry.Value, path, cancellationToken);
             }
-            else if (className == "opcuawriter")
+            else if (kind == "opcuawriter")
             {
                 ValidateDescriptorOpcUaWriter(entry.Value, path);
             }
             if (hasDocument && bundleLimits is not null)
             {
-                ValidateDescriptorBundleDocument(entry.Value, className, document, path, bundleLimits, cancellationToken);
+                ValidateDescriptorBundleDocument(entry.Value, kind, document, path, bundleLimits, cancellationToken);
             }
-        }
-
-        if (metadata.TryGetProperty("bundleurl", out var bundleUrl) && !IsDescriptorHttpUrl(bundleUrl))
-        {
-            throw Invalid("A Descriptor bundle URL must be an absolute HTTP(S) URL without a fragment.", "/bundleurl");
         }
     }
 
@@ -222,8 +296,13 @@ public static partial class RegistryDomainRules
 
     /// <summary>Checks that a linked WoT entry selects an existing root affordance in the retrieved JSON.</summary>
     /// <remarks>Does not retrieve the document, expand JSON-LD or establish full TD/TM conformance.</remarks>
-    public static void ValidateDescriptorAffordance(JsonElement entry, JsonElement document) =>
+    public static void ValidateDescriptorAffordance(JsonElement entry, JsonElement document)
+    {
+        RequireMetadataObject(entry);
+        if (entry.TryGetProperty("class", out var kind) && kind.ValueKind == JsonValueKind.String &&
+            kind.GetString() is not ("thingdescription" or "thingmodel")) { return; }
         _ = SelectDescriptorAffordance(entry, document, "");
+    }
 
     /// <summary>Returns the linked WoT entry's selected root declaration, or null when it has no selector.</summary>
     public static JsonElement? SelectDescriptorAffordance(JsonElement entry, JsonElement document) =>
@@ -232,14 +311,6 @@ public static partial class RegistryDomainRules
     private static JsonElement? SelectDescriptorAffordance(JsonElement entry, JsonElement document, string path)
     {
         RequireMetadataObject(entry);
-        if (!entry.TryGetProperty("class", out var entryClass) || entryClass.ValueKind != JsonValueKind.String)
-        {
-            throw Invalid("A Descriptor entry requires a string class.", path + "/class");
-        }
-        if (entryClass.GetString() is not ("thingdescription" or "thingmodel"))
-        {
-            return null;
-        }
         if (document.ValueKind != JsonValueKind.Object)
         {
             throw Invalid("A linked WoT Descriptor entry requires a JSON object.", path + "/document");

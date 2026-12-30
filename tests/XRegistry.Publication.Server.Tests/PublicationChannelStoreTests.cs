@@ -1393,6 +1393,21 @@ public class PublicationChannelStoreTests
     }
 
     [Test]
+    public async Task MissingEpochCannotReplaceAnExistingHead()
+    {
+        var fixture = CreateFixture();
+        var store = new PublicationChannelStore(new InMemoryRegistryPersistence(), StoreRegistry);
+        var first = await store.PublishAsync(Channel, fixture.ManifestBytes, fixture.Objects, 0);
+        var failure = await Assert.That(async () => await store.PublishAsync(Channel, fixture.ManifestBytes, fixture.Objects))
+            .Throws<PublicationException>();
+        await Assert.That(failure!.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Path).IsEqualTo("/epoch");
+        var retained = await store.OpenChannelAsync(Channel);
+        await Assert.That(retained.Channel!.Epoch).IsEqualTo(first.Channel!.Epoch);
+        await Assert.That(retained.Snapshot.Digest).IsEqualTo(first.Snapshot.Digest);
+    }
+
+    [Test]
     public async Task ScopeCannotChangeAfterChannelCreation()
     {
         var fixture = CreateFixture();
@@ -1407,7 +1422,8 @@ public class PublicationChannelStoreTests
             })
             .Throws<PublicationException>()
             ?? throw new InvalidOperationException("Expected immutable-scope rejection.");
-        await Assert.That(error.Code).IsEqualTo("scope_immutable");
+        await Assert.That(error.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(error.Path).IsEqualTo("/head");
 
         var opened = await store.OpenChannelAsync(Channel);
         await Assert.That(opened.Scope).IsEqualTo("urn:example:release");
@@ -1724,7 +1740,7 @@ public class PublicationChannelStoreTests
             RegistryId = "publication-test",
             PublicRoot = new Uri(StoreRegistry.Endpoint),
             Model = RegistryModel.Compile(RegistryJson.Parse(
-                """{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"document","maxversions":1}}}}}"""))
+                """{"groups":{"sets":{"singular":"set","resources":{"documents":{"singular":"artifact","maxversions":1}}}}}"""))
         };
         var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
             [new Claim(ClaimTypes.NameIdentifier, "publisher")], "test")));

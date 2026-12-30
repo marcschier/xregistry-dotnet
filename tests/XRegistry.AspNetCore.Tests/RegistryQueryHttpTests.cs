@@ -309,7 +309,7 @@ public class RegistryQueryHttpTests
         await using var host = await QueryHost.Start();
         await host.Seed();
         using var response = await host.Client.GetAsync(
-            "/registry/things?filter=rank%3E1%2Cactive%3Dfalse&filter=name%3DbEtA&filter=name%3DAlpha");
+            "/registry/things?filter=rank%3E1,active%3Dfalse&filter=name%3DbEtA&filter=name%3DAlpha");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Ids(await response.Content.ReadAsByteArrayAsync())).IsEqualTo("a,b");
         await Assert.That(response.Headers.GetValues("xRegistry-count").Single()).IsEqualTo("2");
@@ -357,7 +357,7 @@ public class RegistryQueryHttpTests
     {
         await using var host = await QueryHost.Start();
         await host.Seed();
-        using var first = await host.Client.GetAsync("/registry/things?limit=1&doc&inline=*");
+        using var first = await host.Client.GetAsync("/registry/things$doc?limit=1&inline=*");
         var firstMetadata = RegistryJson.Parse(await first.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(firstMetadata.GetProperty("a").GetProperty("self").GetString()).IsEqualTo("#/a");
         var next = Links(first)["next"].Target;

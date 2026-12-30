@@ -172,7 +172,7 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         await AuthorizeRequestAsync(operation.Action, operation.Path, context, cancellationToken).ConfigureAwait(false);
         if (operation.MetadataHeaders is not null &&
             (operation.Metadata is not null || operation.Action is not (RegistryAction.Replace or RegistryAction.Post) ||
-             operation.Path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || operation.Path.IsDetails))
+             operation.Path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || operation.Path.HasView))
         {
             throw ServerErrors.Create("bad_request", operation.Path.EscapedPath,
                 "Metadata headers are exclusive with metadata bodies and require a Document-form Resource or Version write.");
@@ -218,8 +218,8 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             {
                 var detailsRequired = operation.Action == RegistryAction.Patch && operation.Path.ResourceType is not null &&
                     operation.Path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
-                    !operation.Path.IsDetails && model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType].HasDocument;
-                throw ServerErrors.With(detailsRequired ? "details_required" : "action_not_supported", ServerJson.Key(operation.Path),
+                    !operation.Path.HasView && model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType].HasDocument;
+                throw ServerErrors.With(detailsRequired ? "view_required" : "action_not_supported", ServerJson.Key(operation.Path),
                     detailsRequired ? "PATCH requires the metadata view for document-bearing entities." : "This action is not supported on this route.",
                     ("action", ActionName(operation.Action)));
             }
@@ -496,7 +496,7 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         }
 
         if (path.ResourceType is { } type && model.Groups[path.GroupType!].Resources[type].HasDocument &&
-            path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.IsDetails)
+            path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && !path.HasView)
         {
             actions.Remove(RegistryAction.Patch);
         }

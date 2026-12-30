@@ -98,8 +98,8 @@ Unknown parameters can remain catalog data, including in built-in profiles;
 they do not waive known required parameters. Selecting a built-in profile with
 unknown parameters still reports `unsupported_operation`, without stripping
 parameters or trying a fallback. An `mqtt` profile requires a TLS broker
-locator (`mqtts://host[:port]`) and a concrete `requesttopic`. Selection retains
-the topic as supplied, without percent decoding. This validates advertisement
+locator (`mqtts://host[:port]`) and a concrete `topicbase`. Selection retains
+the topic base as supplied, without percent decoding. This validates advertisement
 syntax only; it does not provide an MQTT transport.
 Internal short-read validation checks the delivered MQTT envelope, authorizes
 the reply topic before dispatch, and keeps origin data separate from Core
@@ -122,7 +122,12 @@ exceeds the JSON byte, nesting, or value-count limit gets a `200` reply with
 The internal MQTT 5 handshake runs over a caller-authenticated stream. It
 advertises an inbound packet bound and validates CONNACK before accepting
 the broker's outbound packet limit, receive maximum, and keepalive.
-Subscription framing uses literal topics and requires a matching SUBACK
+The action and target are part of the request topic, for example
+`<topicbase>/read/teams/g` or `<topicbase>/document/read/teams/g/files/f`.
+A service uses `<topicbase>/<service>/<action>`. An empty request carries
+neither Content Type nor Payload Format Indicator. A nonempty request carries
+UTF-8 JSON arguments, not a second copy of the operation and target.
+Subscription framing requires a matching SUBACK
 that grants QoS 1.
 The internal short-read session ties these steps together over a
 caller-authenticated stream. It defers a single early QoS 1 delivery until
@@ -177,14 +182,14 @@ separately from Resource and Version creation links.
 `ReplaceVersionDocumentAsync` sends one replace at the exact Version's
 document address, with a separate Document object and optional metadata.
 `ReplaceVersionDocumentWithFlagsAsync`, `ReplaceResourceDocumentWithFlagsAsync`,
-and `ProcessResourceDocumentWithFlagsAsync` accept native `view: "document"`
+and `UpsertResourceDocumentWithFlagsAsync` accept native `view: "document"`
 requests with applicable flags. `doc: true` projects only the reply's
 `metadata`; the separate `document` member still carries the bytes or URL.
-`ProcessResourceMetadataAsync` and `ProcessResourceDocumentAsync` send one
-`process` request at a Resource's selected address. They check that the
+`UpsertResourceMetadataAsync` and `UpsertResourceDocumentAsync` send one
+`upsert` request at a Resource's selected address. They check that the
 reply's Version belongs to that Resource and matches any supplied Version ID.
-Use `ProcessResourceMetadataWithFlagsAsync` to supply a native metadata
-`process` request with applicable flags. With `doc: true`, the returned
+Use `UpsertResourceMetadataWithFlagsAsync` to supply a native metadata
+`upsert` request with applicable flags. With `doc: true`, the returned
 Version has `self: "#"`, and any creation link still identifies that Version.
 `ReplaceResourceMetadataAsync`, `UpdateResourceMetadataAsync`,
 `ReplaceResourceDocumentAsync`, and `DeleteResourceAsync` send one native
@@ -363,10 +368,10 @@ The native, short, and inlined enabled capability objects omit unsupported
 MQTT flags and disable HTTP-only short links. Pagination is advertised only
 when both the host route and Core pagination are enabled. These projections
 do not change the persisted or HTTP capabilities.
-`EnableGroupMutations` serves Group `replace`, `update`, `process`, and
+`EnableGroupMutations` serves Group `replace`, `update`, `upsert`, and
 `delete`; `EnableRegistryMutations` separately serves `replace`, `update`,
-and `process` at `/`. Both require the corresponding native read routes.
-Owner `process` replies contain only the processed collection members.
+and `upsert` at `/`. Both require the corresponding native read routes.
+Owner `upsert` replies contain only the processed collection members.
 Registry-root writes do not enable capability or model-source writes.
 `EnableModelSourceMutation` separately enables `replace` on the
 `modelsource` service. Core checks authorization and validates the model.
@@ -378,20 +383,20 @@ configuration, not a private MQTT copy. Replace resets omitted capabilities
 to Core defaults; update replaces only the supplied top-level capabilities.
 The host rejects settings it cannot serve and checks the projected reply
 before committing.
-`EnableCollectionMutations` serves `process`, `update`, and `delete` on
+`EnableCollectionMutations` serves `upsert`, `update`, and `delete` on
 typed Group, Resource, and Version collections. Processing and updating
 return only the submitted members. A delete body can select members and
 provide an `epoch` for each; a mismatched epoch rejects the entire batch.
 Native mutations accept enabled `ignore`, `setdefaultversionid`, and
 `specversion` flags where Core permits them. Each `ignore` array entry
-must name one value. A Resource `process` request can use
+must name one value. A Resource `upsert` request can use
 `setdefaultversionid: "request"` to make its newly created Version the
 sticky default.
 Mutation requests also accept applicable Core response flags, including
 `inline` and `binary`. Sorted collection mutation replies include `order`
 for the processed members.
-With Resource reads enabled, `MqttVersionDeletion.EnableResourceProcess`
-also serves unflagged `process` in each supported Resource view. Core
+With Resource reads enabled, `MqttVersionDeletion.EnableResourceUpsert`
+also serves unflagged `upsert` in each supported Resource view. Core
 selects or allocates the Version. A newly created Version has a
 `contentlocation` that points to its readable MQTT metadata address;
 updating an existing Version does not add a creation link.
@@ -554,7 +559,7 @@ update's metadata remains in place. Document replacement and readback verify
 that an empty Base64 value is present zero-byte content. An exact-Version
 delete carries its epoch in `flags`, not in a body. The fixture verifies that a
 stale delete fails and a successful delete leaves the Version absent.
-The fixture also reads a Version assigned by a Resource `process` request
+The fixture also reads a Version assigned by a Resource `upsert` request
 using the returned native `contentlocation`.
 In the reverse direction, an independent Python requester checks all five
 short reads, the three native root reads, and a native Document read from the
@@ -1650,7 +1655,7 @@ NodeId. A decoded namespace URI must be absolute, and its spelling is
 preserved when matching the Session's `NamespaceArray`.
 Optional Application and Transport Profile URIs must be absolute
 and cannot contain credentials.
-MQTT references must name a TLS broker and a concrete `requesttopic`.
+MQTT references must name a TLS broker and a concrete `topicbase`.
 Validating a reference does not open a broker connection.
 `MqttPublicationReadBinding` can use a caller-authorized native reader for
 that exact broker and topic. Supply a model independently verified for
@@ -2296,16 +2301,16 @@ containing collection keys exactly, including case. The same rule applies to
 alias identity. The Registry must include `registryid`.
 
 For a document-bearing Version, at most one inline, Base64 or external URL
-representation can be supplied. An inline JSON `null` is a Document value;
-null Base64 and URL fields do not supply a representation. The reader checks Base64 syntax
+representation can be supplied. The reader rejects an inline JSON `null`;
+use Base64 for those bytes or an empty Document. Null Base64 and URL fields
+do not supply a representation. The reader checks Base64 syntax
 before acquiring associated Documents. When an associated Document is present,
 its exact bytes must match the decoded Base64 value. An empty Base64 string
 represents empty bytes. Inline JSON is compared by value, ignoring object member
 order and numeric spelling but retaining array order. Inline text is compared
 using its declared charset, or UTF-8 when no charset is declared. Unsupported
 or ambiguous charsets report an unsupported operation when text interpretation
-is needed. JSON comparison accepts UTF-8 bytes. An inline JSON `null` cannot be
-distinguished from an absent representation. Neither an inline value nor a URL
+is needed. JSON comparison accepts UTF-8 bytes. Neither an inline value nor a URL
 replaces a missing association, and the original Document bytes are retained.
 When a version access policy is configured, the reader checks every
 association before opening any Document payload. It checks access again
@@ -2489,7 +2494,7 @@ Version, but its `xid` and Resource identifier identify the alias.
 When the captured Registry retains `model` or `modelsource`, the host compares
 the corresponding model endpoint and any inlined copy with the retained
 JSON. Object member order does not matter; an empty Model Source stays empty.
-For `/export` and its equivalent root query `?doc&inline=*,capabilities,modelsource`,
+For `/export` and its equivalent root view `/$doc?inline=*,capabilities,modelsource`,
 the host also checks the Registry ID and, when an effective
 Model is retained or can be compiled from the retained Model Source without
 external includes, the case-sensitive Group, Resource, and Version membership

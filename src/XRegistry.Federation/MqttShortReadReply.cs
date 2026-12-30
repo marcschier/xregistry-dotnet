@@ -169,7 +169,7 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
     }
 
     private static bool MatchesMetadataTarget(RegistryPath selected, RegistryPath target) =>
-        selected.Kind == target.Kind && !selected.IsDetails &&
+        selected.Kind == target.Kind && !selected.HasView &&
         selected.GroupType == target.GroupType && selected.GroupId == target.GroupId &&
         selected.ResourceType == target.ResourceType && selected.ResourceId == target.ResourceId &&
         selected.VersionId == target.VersionId;
@@ -186,7 +186,8 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
     {
         Object(error);
         var code = Text(error, "code");
-        if (code.All(char.IsAsciiDigit) ||
+        if (code.All(char.IsAsciiDigit) || error.TryGetProperty("txid", out var txid) &&
+            (txid.ValueKind != JsonValueKind.String || txid.GetString()!.Length == 0) ||
             error.TryGetProperty("message", out var message) && message.ValueKind != JsonValueKind.String)
         {
             throw Invalid("An MQTT error must have a named code and an optional string message.");
@@ -196,11 +197,13 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
     internal static RegistryPath Origin(JsonElement origin)
     {
         Object(origin);
-        if (origin.EnumerateObject().Any(static member => member.Name is not ("source" or "selectedxid" or "revision" or "catalog")))
+        if (origin.EnumerateObject().Any(static member => member.Name is not ("source" or "selectedxid" or "revision" or "registryuri" or "catalog")))
         {
             throw Invalid("The MQTT origin has an unexpected member.");
         }
         _ = Text(origin, "source");
+        try { _ = FederationSyntax.RegistryIdentity(origin); }
+        catch (FederationException) { throw Invalid("The MQTT origin Registry identity is invalid."); }
         var selected = Xid(origin);
         var revision = Field(origin, "revision");
         if (revision.ValueKind != JsonValueKind.Null &&
@@ -230,7 +233,7 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
         {
             throw new RegistryException(new("invalid_package", "/selectedxid", "The MQTT origin XID is invalid."), exception);
         }
-        if (path.IsDetails || path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.GroupCollection or
+        if (path.HasView || path.Kind is not (RegistryPathKind.Registry or RegistryPathKind.GroupCollection or
             RegistryPathKind.Group or RegistryPathKind.ResourceCollection or RegistryPathKind.Resource or
             RegistryPathKind.Meta or RegistryPathKind.VersionCollection or RegistryPathKind.Version))
         {

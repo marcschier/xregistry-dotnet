@@ -20,7 +20,7 @@ complete xRegistry conformance.
 | WoT containing-revision resolution | `XRegistry.Federation.WotRegistryResolver.ResolveLocalAsync` | Resolves a parsed local reference against an already acquired `WotResolvedDocument`. Uses its retained bytes and kind. SemVer floors check the authored version; incremental requirements check the captured revision number and line. It cannot select another Registry Version. |
 | WoT JSON Pointer selection | `XRegistry.Federation.WotRegistryResolver.SelectFragmentAsync` | Applies an RFC 6901 URI-fragment pointer to the acquired document after Version or local-revision selection. Returns the selected JSON value with the containing document's full-byte digest and origin. |
 | CloudEvents WoT source | `XRegistry.Models.WotCloudEventSourceQuery.ParseSource` and `EncodeSource` | Reads or writes the standardized parameters in an absolute or relative source URI-reference. The encoder keeps the path, any additional query parameters, and the fragment as authored. Use `Parse` and `Encode` for raw queries. These helpers do not select a TD or establish a resolved view. |
-| CloudEvents WoT producer addressing | `XRegistry.Federation.WotRegistryResolver.PrepareCloudEventAddressAsync` | Creates `source` with the exact selected Version and checks that `subject` identifies a value in those bytes. Supply a publication Version that already contains the resolved Thing Description. The helper does not publish the view or determine the event payload contract. |
+| CloudEvents WoT producer addressing | `XRegistry.Federation.WotRegistryResolver.PrepareCloudEventAddressAsync` | Supplies `source`, `subject` and a fragment-free `describedby` URL. The Descriptor identifies the resolved Thing Description and optional affordance. The helper does not publish the view or determine the event payload contract. |
 | CloudEvents WoT structured JSON | `XRegistry.Federation.WotRegistryResolver.PrepareStructuredCloudEventAsync` | Prepares an `application/cloudevents+json` envelope with the checked address, a caller-assigned ID, and a versioned payload type. An optional `dataschema` must be an absolute URI. The helper does not fetch it or use it to assign the type. A null argument omits `data`; a JSON null document emits explicit null. |
 | CloudEvents WoT payload-contract revisions | `XRegistry.Models.RegistryDomainRules.FingerprintDescriptorWotPayloadContract` and `AssignDescriptorWotEventType` | Hash a JSON declaration of the payload contract, then reuse a known type or assign the next revision. Declare the envelope and members, including their types, optionality, and meaning. Leave out event values and Thing Description Versions. Append new fingerprints atomically before sending. |
 | CloudEvents WoT retained revisions | `XRegistry.Publication.Server.WotPayloadContractRevisionStore.AssignAsync` | Commits a new type revision before returning it, or returns the existing revision for the same declared contract. Reuse the same durable persistence for one publisher's namespace. Each type family can retain up to 2,048 revisions. If a commit outcome is unknown, repeat the same assignment to reconcile it before sending. |
@@ -43,7 +43,7 @@ concurrency conflict instead of writing or reusing a Version under the new model
 Before reusing a Version, the server verifies its stored bytes. If they differ,
 it reports an integrity error without publishing a replacement.
 | CloudEvents WoT subject selection | `XRegistry.Federation.WotRegistryResolver.AcquireCloudEventSubjectAsync` | Selects the exact `wotversion` or captured Core default in one authorized TD Resource collection, then applies the subject pointer to that Version's Document bytes. The selected Version must contain the published resolved TD view; this method does not compose authored sources or resolve live dependencies. Both operations share one finite read budget. |
-| Structured CloudEvents input | `XRegistry.Federation.WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync` | Checks the CloudEvents version, ID, revisioned WoT type, source query, and subject pointer syntax before reading the caller-authorized Registry collection. It does not open the event's source URI or validate the payload contract. |
+| Structured CloudEvents input | `XRegistry.Federation.WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync` | Checks the CloudEvent routing attributes and calls the authorized reader for `describedby` and the selected Thing Description. Neither `source` nor `subject` substitutes for the Descriptor. |
 | WoT incremental assignment calculation | `XRegistry.Models.WotIncrementalVersionAllocator.Assign` | Calculates a new integer revision from explicit durable high-water state. It does not publish, persist a counter, activate an incremental endpoint or implement compatibility-line selection. |
 | WoT incremental publication | `XRegistry.Models.WotRegistryProfiles.Compile(WotVersionProfile.Incremental)` with `RegistryEngine` | Provisions a separate fixed-profile model. Publication commits the counter with Documents, metadata and Core state; revision bytes and compatibility lines cannot change. |
 | Generic operation dispatch | `RegistryEngine.ExecuteAsync(RegistryOperation, RegistryOperationContext, CancellationToken)` in `XRegistry.Server` | The engine owns model, lifecycle, versions, validation and atomic change preparation. |
@@ -2882,15 +2882,15 @@ default-Version attributes. The reader currently rejects Version validation
 statuses and their reasons. Core explicitly removes the statuses, but whether it
 also removes the reasons remains unclear. The retained bytes are not changed.
 
-For document-bearing Versions, an inline `<RESOURCE>` value, including JSON
-`null`, cannot coexist with a non-null `<RESOURCE>base64` or `<RESOURCE>url`.
+For document-bearing Versions, an inline `<RESOURCE>` value cannot coexist
+with a non-null `<RESOURCE>base64` or `<RESOURCE>url`. Captured Versions must
+use Base64 for an empty Document or one whose JSON value is `null`.
 Base64 must decode and match the exact bytes of any associated Document. An empty Base64
 string represents empty bytes. Inline JSON is compared by value: object member
 order and numeric spelling can differ, but array order cannot. Inline text uses
 the declared charset, or UTF-8 when none is declared. An unsupported or
 ambiguous charset reports an unsupported operation when text interpretation is
-needed. JSON comparison accepts UTF-8 bytes, and inline JSON `null` is
-indistinguishable from an absent representation. Neither inline values nor URLs
+needed. JSON comparison accepts UTF-8 bytes. Neither inline values nor URLs
 replace missing Document associations, and the original bytes are retained.
 
 The `available` capability must include `capabilities`, `entities` and `model`.

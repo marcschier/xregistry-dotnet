@@ -153,7 +153,7 @@ public sealed class PublicationReadClient
         manifest.ValidateSnapshotDescriptor(metadata.Head);
         if (!string.Equals(metadata.Scope, manifest.Scope, StringComparison.Ordinal))
         {
-            throw PublicationJson.Error("channel_manifest_mismatch", "/scope",
+            throw PublicationJson.Error("inconsistent_snapshot", "/scope",
                 "The selected channel scope does not match its retained manifest.");
         }
 
@@ -609,7 +609,7 @@ public sealed class PublicationReadClient
     private static void ValidateChannelResource(string channelResource)
     {
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw PublicationJson.Error("invalid_channel_resource", "/channel/reference/resource",

@@ -87,7 +87,7 @@ public class RegistryModelMutationSemanticsTests
                 : new[] { "epoch", "modifiedat", "capabilities" };
             await Assert.That(changed).IsEquivalentTo(expectedChanges, StringComparer.Ordinal);
             await Assert.That(events.All(item =>
-                item.GetProperty("xregcorrelationid").GetString() == result.CorrelationId)).IsTrue();
+                item.GetProperty("xregtxid").GetString() == result.CorrelationId)).IsTrue();
         }
 
         var restarted = Clocked(store, clock);
@@ -195,7 +195,7 @@ public class RegistryModelMutationSemanticsTests
         await Assert.That(changed).Contains("capabilities", StringComparer.Ordinal);
         await Assert.That(changed).Contains("model", StringComparer.Ordinal);
         await Assert.That(changed).Contains("gs", StringComparer.Ordinal);
-        await Assert.That(events.All(item => item.GetProperty("xregcorrelationid").GetString() == result.CorrelationId)).IsTrue();
+        await Assert.That(events.All(item => item.GetProperty("xregtxid").GetString() == result.CorrelationId)).IsTrue();
     }
 
     [Test]

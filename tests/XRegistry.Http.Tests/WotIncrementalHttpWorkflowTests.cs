@@ -286,7 +286,7 @@ public class WotIncrementalHttpWorkflowTests
             await Assert.That(problem.RootElement.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
             await Assert.That(changed.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
             await Assert.That(problem.RootElement.GetProperty("args").GetProperty("name").GetString())
-                .IsEqualTo(description ? "thingdescription" : "thingmodel");
+                .IsEqualTo(change == "different" ? "wotid" : description ? "thingdescription" : "thingmodel");
         }
         using (var invalid = await UploadAsync(client, description, Generated, "relative", HttpMethod.Post))
         {
@@ -393,8 +393,7 @@ public class WotIncrementalHttpWorkflowTests
         string? line, string id, HttpMethod method)
     {
         using var response = await UploadAsync(client, description, document, line, method);
-        await Assert.That(response.StatusCode).IsEqualTo(
-            method == HttpMethod.Post ? HttpStatusCode.OK : HttpStatusCode.Created);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
         var metadata = response.ReadHeaderMetadata(Definition(description));
         await Assert.That(metadata.RootElement.GetProperty("versionid").GetString()).IsEqualTo(id);
         await Assert.That(metadata.RootElement.GetProperty("wotid").GetString()).IsEqualTo(Identity);
@@ -409,7 +408,7 @@ public class WotIncrementalHttpWorkflowTests
         string document, string? line, HttpMethod method, string suffix = "", string? versionId = null)
     {
         using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(document));
-        var values = new JsonObject { ["contenttype"] = "application/json" };
+        var values = new JsonObject { ["contenttype"] = "application/json", ["wotid"] = Identity };
         if (line is not null) { values["compatibilityline"] = line; }
         if (versionId is not null) { values["versionid"] = versionId; }
         var metadata = RegistryJson.Parse(values.ToJsonString());
@@ -426,7 +425,7 @@ public class WotIncrementalHttpWorkflowTests
             {
                 var path = context.Request.Path.Value!;
                 if (context.Request.Method == "GET" && path.Contains("/versions/", StringComparison.Ordinal) &&
-                    !path.EndsWith("$details", StringComparison.Ordinal))
+                    !path.Contains('$', StringComparison.Ordinal))
                 {
                     documents.Enqueue(path);
                 }

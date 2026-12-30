@@ -18,7 +18,7 @@ A Message Resource type is a Resource type whose `modelcompatiblewith` is
 `https://xregistry.io/xreg/domains/message/specs/model.json`. The materializer
 resolves one such type for a definition from its `Model`, or from the built-in
 Message model when `Model` is absent. A `Path` must identify a Resource or
-Version of a Message Resource type. Any other path, including a `$details` path
+Version of a Message Resource type. Any other path, including one with a view suffix
 or a Version path with the ID `null` or `request`, fails with
 `invalid_attribute`. Without `Path`, the model must declare exactly one Message
 Resource type, and a type that other Groups import counts once. A model with no
@@ -126,7 +126,7 @@ Values that model completion adds take the authored definition. Inferred
 `specversion`, `id`, `type`, `source` and `time` declarations take the source
 of `envelope`. An inferred CloudEvents `dataschema` value takes the source of
 `dataschemauri`, and an inferred `datacontenttype` value takes the source of
-`dataschemaformat`. A pointer that completion removed has no entry.
+the Message's `datacontenttype`. A pointer that completion removed has no entry.
 
 For a complete chain, the authored definition's Message type validates the
 composed metadata once, after every overlay. No base is validated against a
@@ -147,9 +147,9 @@ is still absent or null fails with `invalid_attribute`. An optional nested null
 is omitted. An optional top-level null without a default stays in the result
 as an overlay value. A null item in a modeled array or map fails with
 `invalid_attribute`, even when the item type is `any`. A value of type `any` is
-copied unchanged, including any null inside it. An incomplete chain skips
-completion and returns the merged overlays without defaults, inference or
-validation.
+copied unchanged, including any null inside it. An incomplete chain applies
+declaration defaults to the available overlays without claiming that the
+complete definition has been validated.
 
 Model completion validates property declarations but cannot change them.
 Before validation, the materializer uses the domain rules to complete the
@@ -157,8 +157,8 @@ declaration containers that the effective selectors choose. An `envelope` of
 `CloudEvents/1.0` selects the `envelopemetadata` object. A `protocol` selects
 containers inside the `protocoloptions` object. `AMQP/1.0` selects the
 `properties`, `application-properties`, `message-annotations`,
-`delivery-annotations` and `footer` objects. `KAFKA` selects the `headers`
-object, `HTTP` and `NATS` select the `headers` array, and `MQTT/5.0` selects
+`delivery-annotations` and `footer` objects. `KAFKA`, `HTTP` and `NATS` select
+the `headers` array, `HTTP` also selects `query`, and `MQTT/5.0` selects
 the `user_properties` array. An absent or null selector takes its model
 default, and the comparison ignores case. Other values, such as `MQTT`,
 `MQTT/3.1.1` and `HTTP/1.1`, select no declarations. A selected container
@@ -167,23 +167,20 @@ with another JSON shape, including null, fails with `invalid_attribute`.
 The completed containers replace the model-completed ones before and after
 validation. A caller's model therefore applies no defaults inside a
 declaration, and an absent `value` stays absent. The domain rules supply the
-`type` and `required` defaults instead. A literal null `value` survives only
-where the domain rules accept it, such as an `any` CloudEvents extension
-attribute or an `any` KAFKA header, and it keeps its source. Any other literal
+`type` and `required` defaults instead. Only an AMQP `application-properties`
+declaration can constrain a property to literal null. Any other literal
 null `value` fails with `invalid_attribute` at its own `/value` pointer.
 Declaration errors from the domain rules surface before caller-model errors.
 The full cross-aspect checks run after model completion.
 
 Composed definitions must satisfy schema-format dependencies, schema locator
 exclusions, selected protocol rules, literal property types and same-plane
-content-type agreement. Changing a selector does not silently erase inherited
-options. Contradictory composed declarations fail rather than being repaired
-by dropping constraints. W15 in
-[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
-that Message define this merge and an explicit result for an incomplete base
-chain. The recorded design decision would reset selector-specific options when
-a selector changes. The implementation keeps inherited options until Message
-defines that reset.
+content-type agreement. A change of `protocol` discards inherited
+`protocoloptions`. A change of `envelope` discards inherited `envelopemetadata`
+and `envelopeoptions`. Neither change resets the other selector. An omitted
+selector inherits the previous value. A case-only change does not reset it.
+Core identity and management fields and the base's own `basemessage` reference
+do not become part of the derived definition.
 
 `Constraints` exposes envelope, protocol and payload views. An explicit protocol
 has precedence over the envelope's implicit bindings. Envelope-only definitions
@@ -196,30 +193,19 @@ materializer adds an empty declaration for each missing `specversion`, `id`,
 The `specversion`, `id`, `type` and `source` declarations become required. A
 `specversion` without a `value` gets `1.0`, and a `time` without a `value` gets
 the `0000-01-01T00:00:00Z` sentinel. Declaring `required: false` for
-`specversion`, `id`, `type` or `source` fails with `invalid_attribute`. The
-Message specification states this `required` rule only for `id`, `type` and
-`source`. The implementation also applies it to `specversion`, which
-CloudEvents requires in every event. W50 in
-[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
-adding `specversion` to the attributes that Message makes implicitly required.
+`specversion`, `id`, `type` or `source` fails with `invalid_attribute`.
 
-Inference never replaces an authored `value`. When it infers a value, it adds
-the declaration if that is missing. A string `dataschemauri` becomes the
-`value` of the CloudEvents `dataschema` declaration unchanged. When
-`dataschemauri` is present, an authored `value` in that declaration must equal
-it exactly, or materialization fails with `invalid_attribute`. A value that
-contains `{` is a URI template and is not compared. An inline schema in the
-top-level `dataschema` attribute has no independently established URI, so the
-materializer records a `message_schema_uri` obligation instead of inventing
-one. If the `datacontenttype` declaration has no `value` and `dataschemaformat`
-is a string, the materializer calls `PayloadContentTypeResolver` first. If the
-resolver is unset or returns null, a format that starts with `JSONSchema/`,
-ignoring case, maps to `application/json`. Any other format records a
-`message_payload_content_type` obligation. Inferred values are validated like
-authored values. W16 in
-[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes
-that Message permit only deterministic inference and otherwise require an
-explicit value or report an unresolved outcome.
+Inference never replaces an authored `value`. A resolvable `dataschemauri`
+supplies the CloudEvents `dataschema` URI, preserving the fragment that
+selects the schema object. Registry-root-relative references use the declaring
+Registry. If both references are explicit, they must identify the same object.
+An inline schema or `dataschemaxid` alone does not supply a URI. An unresolved
+schema template or missing base can leave a `message_schema_uri` obligation.
+
+In binary mode the Message's `datacontenttype` describes the event data and
+can supply a missing CloudEvents content type. Neither `dataschemaformat`
+nor a structured envelope's media type supplies it. A required, unresolved
+content type leaves a `message_payload_content_type` obligation.
 
 `IsComplete` describes base-chain availability, not proof of schema identity,
 schema validity, transport support, endpoint reachability or discharged

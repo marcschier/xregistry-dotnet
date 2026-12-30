@@ -31,9 +31,7 @@ public class OciDocumentTests
             "blobs/sha256/47a8404dd5bb287e70354f4aa0f7bf250e4fefe66a72cf2ac5475a802fd45968")).IsFalse();
         await Assert.That(string.Join(",", tree.Reads.Select(p => p.Replace("blobs/sha256/", "", StringComparison.Ordinal))))
             .IsEqualTo("oci-layout,index.json," +
-                "c937f902c54ca9c63e510bab3b4ec07ec3775ad338ac030ac93d916a736efba6," +
-                "8b12b7aede7c57cede44697e325f2936960583fa02ef734194a493749872df06," +
-                "bbb8431c731d4be5db0dda92683801758a2dc25a2fc7e9908630eccdcd4d5adf," +
+                OciBootstrapTests.Offline[7..] + "," + GraphFixture.RegistryManifest + "," + GraphFixture.RegistryConfig + "," +
                 "eebb063319204754b9460f9a59f70e5a188108910f4d311b4bca6b5def0c2754," +
                 "7321cbe88ee2dca9c70fb3f4020cb6811676547a5f688befdc6f7e153a4b91c6," +
                 "792822629fffa09fc45efd1281aadb88d502d9cfd596407be3fcd16a4f729030," +

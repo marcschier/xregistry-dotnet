@@ -88,6 +88,10 @@ public class ProducerRegistryGraphCaptureTests
         await Assert.That(groups.GetProperty("h").GetProperty("rs").TryGetProperty("other", out _)).IsTrue();
         await Assert.That(captured.Origins.Select(origin => origin.Name))
             .IsEquivalentTo(["first", "second"], StringComparer.Ordinal);
+        await Assert.That(captured.MemberOrigins["/gs/g"].Name).IsEqualTo("first");
+        await Assert.That(captured.MemberOrigins["/gs/g/rs/shared"].Name).IsEqualTo("first");
+        await Assert.That(captured.MemberOrigins["/gs/g/rs/beta/versions/v1"].Name).IsEqualTo("second");
+        await Assert.That(captured.MemberOrigins["/gs/h"].Name).IsEqualTo("second");
         await Assert.That(first.Reads.Concat(second.Reads)
             .Any(read => read.Operation == FederationOperation.Document)).IsFalse();
     }
@@ -195,6 +199,23 @@ public class ProducerRegistryGraphCaptureTests
 
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(second.Opens).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("g", "ITEM", "/gs/g/rs/item/versions/v1")]
+    [Arguments("G", "other", "/gs/g/rs/missing$details")]
+    [Arguments("G", "other", "/gs/g/rs")]
+    public async Task ExactProducerReadsCheckCompetingSiblingsBeforeContent(string group, string id, string path)
+    {
+        var first = Source("first");
+        first.AddGroup("g");
+        first.AddResource("g", "item", Versions("v1"));
+        var second = Source("second");
+        second.AddGroup(group);
+        second.AddResource(group, id, Versions("v1"));
+        await using var view = View(first, second);
+        await Check.Error(() => view.ReadAsync(RegistryPath.Parse(path)).AsTask(), FederationErrorCode.Ambiguous);
+        await Assert.That(first.Reads.Concat(second.Reads).Any(r => r.Operation == FederationOperation.Document)).IsFalse();
     }
 
     [Test]

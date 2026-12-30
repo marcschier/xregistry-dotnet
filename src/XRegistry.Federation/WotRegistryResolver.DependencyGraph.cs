@@ -3287,7 +3287,7 @@ public static partial class WotRegistryResolver
         }
         if (requiredOperator == "tm:ref" && matched.Target.Fragment is null)
         {
-            throw FederationJson.Invalid("A Thing Model import requires an explicit JSON Pointer fragment.");
+            throw InvalidFragment("A Thing Model import requires an explicit JSON Pointer fragment.");
         }
         foreach (var selector in source.Inventory.ProjectionSelectors)
         {

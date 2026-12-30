@@ -219,19 +219,17 @@ public static class DescriptorOpenUsdAssociations
         ArgumentNullException.ThrowIfNull(metadata);
         FederationJson.CountWork(metadata.RootElement, budget, cancellationToken);
         RegistryDomainRules.ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
-        JsonProperty? selected = null;
-        foreach (var entry in metadata.RootElement.GetProperty("entries").EnumerateObject())
+        if (!metadata.RootElement.TryGetProperty("usdasset", out var assets) || assets.ValueKind != JsonValueKind.Object)
+        {
+            throw FederationJson.Invalid("The Descriptor has no usdasset map.");
+        }
+        foreach (var entry in assets.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
             budget.ChargeWork();
-            if ((namedEntry is not null && entry.Name != namedEntry) || entry.Value.GetProperty("class").GetString() != "usdasset")
-            {
-                continue;
-            }
-            if (selected is not null) { throw FederationJson.Invalid("Select one OpenUSD asset entry by exact name."); }
-            selected = entry;
+            if (entry.Name == namedEntry) { return entry; }
         }
-        return selected ?? throw FederationJson.Invalid("The selected OpenUSD asset entry is missing or has the wrong class.");
+        throw FederationJson.Invalid("Select an OpenUSD asset by its exact agreed name; there is no default.");
     }
 
     private static bool ContainsField(JsonElement value, string pointer, FederationReadBudget budget, CancellationToken token)

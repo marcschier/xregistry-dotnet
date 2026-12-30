@@ -381,12 +381,14 @@ public class FileOciLayoutPublicationTests
     }
 
     [Test]
-    public async Task FreshLayoutPublishesExactBytesAndDurableReference()
+    [Arguments(null)]
+    [Arguments("urn:example:registry:ExactCase")]
+    public async Task FreshLayoutPublishesExactBytesAndDurableReference(string? registryUri)
     {
         var root = FileIntegrationFixture.CreateDirectory();
         try
         {
-            var package = await FileIntegrationFixture.Package();
+            var package = await FileIntegrationFixture.Package(registryUri: registryUri);
             var stages = new List<FileOciLayoutPublicationStage>();
             var result = await FileOciLayout.PublishAsync(package, FileIntegrationFixture.Uri(root.FullName), "release",
                 options: new()
@@ -403,6 +405,7 @@ public class FileOciLayoutPublicationTests
                     },
                 });
             await Assert.That(result.Context.Revision).IsEqualTo(package.RootDigest);
+            await Assert.That(result.Context.RegistryUri).IsEqualTo(registryUri);
             await Assert.That(result.Context.Source).IsEqualTo(FileIntegrationFixture.Uri(root.FullName).AbsoluteUri);
             await Assert.That(result.Context.RequestedRevision).IsEqualTo("release");
             await Assert.That(result.Context.FileOrigin!.Layout).IsEqualTo("oci-layout");

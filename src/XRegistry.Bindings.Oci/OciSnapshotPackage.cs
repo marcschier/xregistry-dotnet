@@ -37,12 +37,16 @@ public sealed class OciSnapshotObject
 /// <summary>A fully validated immutable producer graph, ready for explicit publication or safe layout composition.</summary>
 public sealed class OciSnapshotPackage
 {
-    internal OciSnapshotPackage(OciSnapshotObject root, OciSnapshotObject[] objects, OciValidationResult validation)
+    internal OciSnapshotPackage(OciSnapshotObject root, OciSnapshotObject[] objects, OciValidationResult validation,
+        string? registryUri)
     {
         Root = root;
         Objects = Array.AsReadOnly(objects);
         Validation = validation;
+        RegistryUri = registryUri;
     }
+    /// <summary>The exact logical identity disclosed by the validated Registry root, if present.</summary>
+    public string? RegistryUri { get; }
     /// <summary>The selected Registry root object.</summary>
     public OciSnapshotObject Root { get; }
     /// <summary>The exact selected Registry root digest.</summary>

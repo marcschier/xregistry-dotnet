@@ -1,6 +1,12 @@
 # Releasing xRegistry .NET
 
-The source version is `0.2.0-alpha.1`. This minor release adds `net11.0`
+The source version is `0.2.0-alpha.2`. It targets the
+[merged specifications and open proposals](spec-feedback.md#current-composition)
+captured on December 30, 2026. HTTP clients select metadata views with
+`$details`, `$doc` or `$bare` path suffixes. The updated wire contracts and
+working-draft models do not preserve compatibility with earlier alphas.
+
+The `0.2.0-alpha.1` release added `net11.0`
 alongside the existing targets and includes the changes from the untagged
 `0.1.2-alpha.5`. It updates the .NET SDK
 (`10.0.404` to `11.0.101`), TUnit (`1.85.0` to `1.96.0`),

@@ -143,6 +143,9 @@ public sealed class RegistryOperationContext
     /// <summary>Gets an optional trusted encoder for unqualified metadata navigation in the response.</summary>
     /// <remarks>Does not change external Document references, creation results, or query-bearing collection links.</remarks>
     public Func<RegistryPath, string>? EncodeReadNavigation { get; init; }
+
+    /// <summary>Encodes local document navigation when the binding uses a separate document route, as MQTT does.</summary>
+    public Func<RegistryPath, string>? EncodeDocumentNavigation { get; init; }
     /// <summary>Gets an optional trusted response projection of enabled or offered capabilities for the binding.</summary>
     /// <remarks>The Boolean is true for offered capabilities. This does not change validation or persisted capabilities.</remarks>
     public Func<RegistryJson, bool, RegistryJson>? ProjectReadCapabilities { get; init; }
@@ -243,6 +246,8 @@ public sealed class RegistryResult
     public RegistryPath Path { get; }
     /// <summary>Gets owned metadata; in Document mode it supplies the scalar header projection.</summary>
     public RegistryJson? Metadata { get; }
+    /// <summary>Gets the scalar management attributes removed from a top-level Bare View entity.</summary>
+    public RegistryJson? PrunedMetadata { get; init; }
     /// <summary>Gets owned Document bytes, or null for a metadata representation.</summary>
     public RegistryDocument? Document { get; internal init; }
     /// <summary>Gets the exact Version that supplied the Document bytes or redirect, including through an alias.</summary>

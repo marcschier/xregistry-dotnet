@@ -14,12 +14,12 @@ public static partial class RegistryDomainRules
     {
         var declared = OptionalText(message, "datacontenttype", "/datacontenttype");
         var baseline = declared is null ? null : ParseContentType(declared, "/datacontenttype");
-        foreach (var (value, path, samePlane) in ContentTypeDeclarations(message))
+        foreach (var (value, path, samePlane, template) in ContentTypeDeclarations(message))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var literal = TemplateLiteral(value, path, false);
-            var parsed = ParseContentType(literal, path);
-            if (!samePlane || literal != value)
+            if (template && TemplateLiteral(value, path, false) != value) { continue; }
+            var parsed = ParseContentType(value, path);
+            if (!samePlane)
             {
                 continue;
             }
@@ -31,7 +31,7 @@ public static partial class RegistryDomainRules
         }
     }
 
-    private static IEnumerable<(string Value, string Path, bool SamePlane)> ContentTypeDeclarations(JsonElement message)
+    private static IEnumerable<(string Value, string Path, bool SamePlane, bool Template)> ContentTypeDeclarations(JsonElement message)
     {
         if (SelectorIs(message, "envelope", "CloudEvents/1.0") &&
             TryObject(message, "envelopeoptions", out var structuredOptions) &&
@@ -39,7 +39,7 @@ public static partial class RegistryDomainRules
             structuredMode.ValueKind == JsonValueKind.String && structuredMode.GetString() == "structured" &&
             OptionalText(structuredOptions, "format", "/envelopeoptions/format") is { } structuredFormat)
         {
-            yield return (structuredFormat, "/envelopeoptions/format", true);
+            yield return (structuredFormat, "/envelopeoptions/format", true, false);
         }
         if (SelectorIs(message, "envelope", "CloudEvents/1.0") &&
             TryObject(message, "envelopemetadata", out var envelope) &&
@@ -49,13 +49,15 @@ public static partial class RegistryDomainRules
             var binary = TryObject(message, "envelopeoptions", out var envelopeOptions) &&
                 envelopeOptions.TryGetProperty("mode", out var mode) && mode.ValueKind == JsonValueKind.String &&
                 mode.GetString() == "binary";
-            yield return (contentType, "/envelopemetadata/datacontenttype/value", binary);
+            yield return (contentType, "/envelopemetadata/datacontenttype/value", binary,
+                SelectorIs(declaration, "type", "stringtemplate") || SelectorIs(declaration, "type", "uritemplate"));
         }
         if (!TryObject(message, "protocoloptions", out var options))
         {
             yield break;
         }
-        if ((SelectorIs(message, "protocol", "HTTP") || SelectorIs(message, "protocol", "NATS")) &&
+        if ((SelectorIs(message, "protocol", "HTTP") || SelectorIs(message, "protocol", "NATS") ||
+            SelectorIs(message, "protocol", "KAFKA")) &&
             options.TryGetProperty("headers", out var headers) && headers.ValueKind == JsonValueKind.Array)
         {
             var index = 0;
@@ -65,7 +67,7 @@ public static partial class RegistryDomainRules
                 if (header.ValueKind == JsonValueKind.Object && SelectorIs(header, "name", "content-type") &&
                     OptionalText(header, "value", path) is { } value)
                 {
-                    yield return (value, path, true);
+                    yield return (value, path, true, true);
                 }
                 index++;
             }
@@ -75,25 +77,12 @@ public static partial class RegistryDomainRules
             TryObject(properties, "content-type", out var property) &&
             OptionalText(property, "value", "/protocoloptions/properties/content-type/value") is { } amqp)
         {
-            yield return (amqp, "/protocoloptions/properties/content-type/value", true);
+            yield return (amqp, "/protocoloptions/properties/content-type/value", true, SelectorIs(property, "type", "stringtemplate"));
         }
         else if (SelectorIs(message, "protocol", "MQTT/5.0") &&
             OptionalText(options, "content_type", "/protocoloptions/content_type") is { } mqtt)
         {
-            yield return (mqtt, "/protocoloptions/content_type", true);
-        }
-        else if (SelectorIs(message, "protocol", "KAFKA") && TryObject(options, "headers", out var kafkaHeaders))
-        {
-            foreach (var header in kafkaHeaders.EnumerateObject())
-            {
-                var path = At("/protocoloptions/headers", header.Name) + "/value";
-                if (string.Equals(header.Name, "content-type", StringComparison.OrdinalIgnoreCase) &&
-                    header.Value.ValueKind == JsonValueKind.Object &&
-                    OptionalText(header.Value, "value", path) is { } value)
-                {
-                    yield return (value, path, true);
-                }
-            }
+            yield return (mqtt, "/protocoloptions/content_type", true, true);
         }
     }
 

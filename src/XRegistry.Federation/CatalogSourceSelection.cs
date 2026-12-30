@@ -99,8 +99,26 @@ public static class CatalogSourceSelection
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "Catalog acquisition must establish the described Registry's effective model.");
             }
+            var expected = description.RegistryUri ?? selection.ExpectedRegistryUri;
+            var reported = context.RegistryUri;
+            if (expected is not null && reported is null && !context.RootIdentityChecked)
+            {
+                budget.ChargeRequest();
+                var root = await source.ReadAsync(new(FederationOperation.Entity, "/"), cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (root.Context != context || root.SelectedXid != "/")
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The identity read did not use the selected Registry root.");
+                }
+                var entity = root.Metadata;
+                FederationJson.RequireObject(entity);
+                reported = FederationSyntax.RegistryIdentity(entity.TryGetProperty("entity", out var nested) ? nested : entity);
+            }
+            var verified = context with { RegistryUri = reported };
+            verified.CheckIdentity(expected);
             var origin = new FederationCatalogOrigin(catalogContext, descriptionVersionXid, advertisement);
-            var wrapped = new SelectedSource(source, context, model, origin);
+            var wrapped = new SelectedSource(source, context, model, verified with { CatalogOrigin = origin });
             var result = new FederationSourceLease(wrapped, lease.DisposeAsync, lease.CredentialStamp);
             transferred = true;
             return result;
@@ -139,7 +157,8 @@ public static class CatalogSourceSelection
         {
             return advertisement.Endpoint == actual;
         }
-        var expectedUri = FederationJson.AbsoluteUri(advertisement.Endpoint);
+        var expectedUri = FederationJson.AbsoluteUri(advertisement.Name == "file"
+            ? Models.RegistryDomainRules.CatalogUriSyntaxText(advertisement.Endpoint) : advertisement.Endpoint);
         var actualUri = FederationJson.AbsoluteUri(actual);
         if (actualUri.Query.Length != 0 || actualUri.Fragment.Length != 0)
         {
@@ -165,11 +184,11 @@ public static class CatalogSourceSelection
         private readonly FederationResolutionOwner _owner;
 
         internal SelectedSource(IFederationReadSource source, NativeRegistryContext sourceContext, RegistryModel model,
-            FederationCatalogOrigin origin)
+            NativeRegistryContext selected)
         {
             _source = source;
             _sourceContext = sourceContext;
-            _context = sourceContext with { CatalogOrigin = origin };
+            _context = selected;
             _model = model;
             _owner = FederationCapabilities.GetResolutionOwner(source.Capabilities);
             CheckContext();
@@ -184,6 +203,7 @@ public static class CatalogSourceSelection
             ArgumentNullException.ThrowIfNull(request);
             cancellationToken.ThrowIfCancellationRequested();
             CheckContext();
+            _context.CheckIdentity(request.ExpectedRegistryUri);
             var result = await _source.ReadAsync(request, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             CheckContext();

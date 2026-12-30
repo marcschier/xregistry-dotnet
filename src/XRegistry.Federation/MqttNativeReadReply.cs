@@ -68,7 +68,7 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
         }
         var document = ParseDocumentValue(value, verifiedAddress?.Resource, out var metadata);
         MqttShortReadReply.ValidateMetadataIdentity(metadata, request.Target);
-        if (document is not null && selectedOrigin is not null)
+        if (selectedOrigin is not null)
         {
             MqttShortReadReply.ValidateDocumentOrigin(selectedOrigin, request.Target.VersionId);
         }

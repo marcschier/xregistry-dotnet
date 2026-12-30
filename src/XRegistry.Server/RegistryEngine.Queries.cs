@@ -110,9 +110,15 @@ public sealed partial class RegistryEngine
 
         private string CollectionUrl(string collectionKey, int count)
         {
-            return _querySelection is null || _context.EncodeReadNavigation is not null
-                ? NavigationUrl(collectionKey)
-                : _querySelection.CollectionUrl(RegistryPath.Parse(collectionKey), count);
+            if (_querySelection is null || _context.EncodeReadNavigation is not null)
+            {
+                return EntityUrl(collectionKey);
+            }
+
+            var link = _querySelection.CollectionUrl(RegistryPath.Parse(collectionKey), count);
+            if (_operation.Path.View is not (RegistryView.Document or RegistryView.Bare)) { return link; }
+            var query = link.IndexOf('?');
+            return link.Insert(query < 0 ? link.Length : query, _operation.Path.ViewSuffix);
         }
 
         private static RegistryPath LogicalChild(RegistryPath collection, Entity entity) =>

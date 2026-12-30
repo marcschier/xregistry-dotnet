@@ -110,7 +110,6 @@ public class OpenUsdCollisionResolutionTests
     [Test]
     [Arguments("caf\u00e9/x", "caf.x", "caf.x.2aac9a7e")]
     [Arguments("caf%C3%A9/x", "caf.x", "caf.x.a136b4af")]
-    [Arguments("pkg.usdz[tex/a.png]", "pkg.usdz-tex.a.png", "pkg.usdz-tex.a.png.9cf45f74")]
     [Arguments("https://example.test/a?rev=1", "test.example.a", "test.example.a.a8427da8")]
     [Arguments("a%252Fb", "a-2Fb", "a-2Fb.4bcfe892")]
     public async Task ForwardProbesPreserveExactSourceHashAndOnePassDecoding(string source, string candidate, string fallback)
@@ -125,6 +124,44 @@ public class OpenUsdCollisionResolutionTests
         await Assert.That(string.Join(",", probes)).IsEqualTo(candidate + "," + fallback);
         await Assert.That(result.AssetIdentifier).IsEqualTo(source);
         await Assert.That(result.ResourceId).IsEqualTo(fallback);
+    }
+
+    [Test]
+    public async Task FileRelativeAndSearchPathsUseDifferentAnchors()
+    {
+        const string layer = "east/assembly.usda";
+        await Assert.That(OpenUsdIdentifiers.ResolveAssetIdentifier("./pump.usda", layer,
+            (_, _) => throw new InvalidOperationException(), 64)).IsEqualTo("east/pump.usda");
+        await Assert.That(OpenUsdIdentifiers.ResolveAssetIdentifier("pump.usda", layer,
+            (path, _) => path, 64)).IsEqualTo("pump.usda");
+        await Assert.That(() => OpenUsdIdentifiers.ResolveAssetIdentifier("pump.usda", layer,
+            (_, _) => null, 64)).Throws<KeyNotFoundException>();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task MemberLookupChecksPackageDefaultVersionBeforeSeparateMember(bool packageExists)
+    {
+        var probes = new List<string>();
+        const string member = "pkg.usdz[tex/a.png]";
+        var result = await OpenUsdResolution.ResolveAsync(member, (id, _, _) =>
+        {
+            probes.Add(id);
+            if (id == "pkg.usdz" && packageExists)
+            {
+                return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Encoding.UTF8.GetBytes("""
+                    {"usdassetid":"pkg.usdz","meta":{"defaultversionid":"1"},
+                     "versions":{"1":{"assetidentifier":"pkg.usdz"},"2":{"assetidentifier":"other"}}}
+                    """));
+            }
+            if (id == "pkg.usdz-tex.a.png.9cf45f74") { return ValueTask.FromResult<ReadOnlyMemory<byte>?>(Metadata(id, member)); }
+            return ValueTask.FromResult<ReadOnlyMemory<byte>?>(null);
+        }, new(128, 512));
+        await Assert.That(result.RequestedIdentifier).IsEqualTo(member);
+        await Assert.That(result.AssetIdentifier).IsEqualTo(packageExists ? "pkg.usdz" : member);
+        await Assert.That(probes.Count).IsEqualTo(packageExists ? 1 : 4);
+        await Assert.That(probes[0]).IsEqualTo("pkg.usdz");
     }
 
     [Test]

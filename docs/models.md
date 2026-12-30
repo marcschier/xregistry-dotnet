@@ -6,7 +6,7 @@ For an application-specific worked example, start with
 `XRegistry.Models` embeds seven model sources from the pinned specification
 baseline and explicit [source corrections](spec-feedback.md): Core, Endpoint,
 Message, Schema, CloudEvents, Registry-of-Registries, and OpenUSD. It also
-embeds separately pinned working-draft API, Publication, WoT, and Media Endpoint models.
+embeds separately pinned API, Publication, WoT, Descriptor and Media Endpoint models.
 Model-source loading does not require a filesystem, network connection, or
 domain runtime.
 
@@ -26,12 +26,12 @@ source intentionally retains its relative `$includes`; a model compiler needs
 an explicitly configured resolver. Loading a source does not claim to enforce
 model, lifecycle, format, compatibility, or application-protocol behavior.
 
-The packaged API source comes from PR #571 at `b6a3e152`. For format
-comparison, it follows the case-insensitive rule in the prose of
-[xregistry/spec#715](https://github.com/xregistry/spec/pull/715). The pinned
-#715 model uses Core `equals` and `matchversions` for that comparison.
-The packaged source instead delegates Group and Version format comparison to
-the API domain rules; it does not change Core equality for other models.
+The packaged API source comes from
+[xregistry/spec#715](https://github.com/xregistry/spec/pull/715) at `e86c3b4c`.
+Its `equals` constraint applies when the Group declares `format`. The
+`matchversions` rule compares the complete format across all Versions of an
+API Resource, ignoring case. Different language versions require separate
+Resources.
 
 `BuiltInRegistryModels.Compile(kind)` compiles an effective core model using only
 the explicitly packaged model-source resolver. It resolves relative model
@@ -48,7 +48,10 @@ metadata without retrieving linked documents.
 Enable `RegistryEngineOptions.ProtectPublishedDescriptors` for a Registry
 whose committed Descriptor Versions are published for use. It prevents
 reassigning a published Resource URL or changing a published Version's
-entity type or entries. History uses the configured metadata depth limit,
+processing properties. Descriptor properties such as `endpoint`, `message`,
+`thingdescription`, `thingmodel`, `opcua` and `usdasset` appear directly on
+the Version. `entitytype` requires an `entityid`; an `entityid` cannot
+contain a fragment. History uses the configured metadata depth limit,
 is committed atomically with the metadata, and survives deletion.
 Enable protection before exposing the Registry and
 keep it enabled across restarts; it cannot recover earlier deleted history.
@@ -61,10 +64,10 @@ A Descriptor cross-reference written under this policy retains its target
 Resource path. Deleting the alias does not permit retargeting it or replacing
 it with a local Version. The original target can still publish new Versions
 for the same entity.
-ASP.NET hosts can enable bundle negotiation at the ordinary Descriptor URL
+For the separate `entries` extension, ASP.NET hosts can enable bundle negotiation
 with `RegistryHttpOptions.DescriptorBundleReader`. Set
 `AuthorizeDescriptorResponse` to check the selected route's Core properties and
-inline entries before serving API-view metadata, `?doc` metadata, or a bundle.
+inline entries before serving API-view metadata, `$doc` metadata, or a bundle.
 For a bundle, the adapter checks again after assembling linked content and
 supplies the exact representation as `AssembledBundle`. A denial returns 403 without
 returning the representation or its ETag. The Core engine also checks
@@ -677,10 +680,11 @@ SPEC-008 aligns Message declaration names and shapes with the domain prose:
 `basemessage`, HTTP `status`, NATS `reply-to`, optional AMQP `subject`, and
 Endpoint Group-target references. SPEC-008 also replaced the merged HTTP
 `query` array with a string map. The packaged Message model now restores the
-merged array of objects with `name` and `value` members to follow
-[xregistry/spec#774](https://github.com/xregistry/spec/pull/774). Its SPEC-021
-correction record is not yet captured. The standalone Endpoint and Message
-models use the corrected source bytes directly. The Media include uses the
+array of objects with `name` and `value` members. The selected protocol
+definitions use `stringtemplate` for text such as HTTP status and MQTT topic,
+`key_binary` for a binary Kafka key, and `correlation_data_binary` for MQTT.
+The domain validator processes native declaration objects before their JSON
+kinds or literal nulls can be lost. The Media include uses the
 corrected Group target as described above. No compatibility alias bypasses
 validation. W20 in
 [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) proposes

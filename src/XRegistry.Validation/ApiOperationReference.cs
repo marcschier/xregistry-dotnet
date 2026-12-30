@@ -208,7 +208,7 @@ public sealed class ApiOperationReference
     private static StringBuilder DocumentViewReferencePrefix(RegistryPath apiEntity)
     {
         ArgumentNullException.ThrowIfNull(apiEntity);
-        if (apiEntity.IsDetails || apiEntity.GroupType != "apigroups" ||
+        if (apiEntity.HasView || apiEntity.GroupType != "apigroups" ||
             apiEntity.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
         {
             throw new ArgumentException("The entity path must identify an API Resource or Version.", nameof(apiEntity));
@@ -298,7 +298,7 @@ public sealed class ApiOperationReference
             {
                 throw new FormatException("The entity reference is not a valid Core XID.", exception);
             }
-            if (path.IsDetails || path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
+            if (path.HasView || path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
             {
                 throw Invalid("The entity reference must identify a Resource or Version.");
             }

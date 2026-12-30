@@ -29,7 +29,7 @@ public class BridgePagingTests
         };
         await using var app = await BridgeFixture.StartAsync([source.Registration()], options);
         using var client = BridgeFixture.Client(app);
-        using var first = await client.GetAsync("/registry/dirs/g/files?limit=1&sort=fileid%3Ddesc&doc&inline=versions");
+        using var first = await client.GetAsync("/registry/dirs/g/files$doc?limit=1&sort=fileid%3Ddesc&inline=versions");
         await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var metadata = await BridgeFixture.Json(first);
         await Assert.That(string.Join(",", metadata.EnumerateObject().Select(property => property.Name))).IsEqualTo("c");
@@ -80,7 +80,7 @@ public class BridgePagingTests
         await Assert.That(otherCaller.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         await Assert.That((await BridgeFixture.Json(otherCaller)).GetProperty("code").GetString()).IsEqualTo("bad_cursor");
         user = "first";
-        using var changedView = await client.GetAsync(next.PathAndQuery + "&doc");
+        using var changedView = await client.GetAsync(next.AbsolutePath + "$doc" + next.Query);
         await Assert.That(changedView.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         using var addedUnknown = await client.GetAsync(next.PathAndQuery + "&native=oci");
         await Assert.That(addedUnknown.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
@@ -606,7 +606,7 @@ public class BridgePagingTests
         });
         using var client = BridgeFixture.Client(app);
         var names = new List<string>();
-        string? target = "/registry/dirs/g/files?doc&inline=meta,versions&limit=10";
+        string? target = "/registry/dirs/g/files$doc?inline=meta,versions&limit=10";
         var pageCount = 0;
         for (; target is not null && pageCount <= 7; pageCount++)
         {

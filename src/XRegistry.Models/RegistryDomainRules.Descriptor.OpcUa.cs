@@ -260,7 +260,7 @@ public static partial class RegistryDomainRules
     {
         CheckCloudEventInteger(eventMajorVersion, "/opcuametadatamajorversion");
         CheckCloudEventInteger(eventMinorVersion, "/opcuametadataminorversion");
-        var (writerName, writer) = SelectOpcUaWriterEntry(metadata, namedWriterEntry, cancellationToken);
+        var (_, writer) = SelectOpcUaWriterEntry(metadata, namedWriterEntry, cancellationToken);
         var schema = SelectDescriptorPayloadSchema(metadata.RootElement, dataschema, namedSchemaEntry, required: false, cancellationToken);
         if (schema is null) { return null; }
         Check("opcuametadatamajorversion", eventMajorVersion);
@@ -276,7 +276,7 @@ public static partial class RegistryDomainRules
             if (writer.ValueKind == JsonValueKind.Object && writer.TryGetProperty(field, out _))
             {
                 throw Invalid("An OPC UA event with a payload schema must omit metadata versions from its selected writer entry.",
-                    "/entries/" + writerName!.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal) + "/" + field);
+                    "/opcua/" + field);
             }
         }
     }
@@ -286,26 +286,15 @@ public static partial class RegistryDomainRules
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ValidateDescriptorMetadata(metadata.RootElement, cancellationToken);
-        var entries = metadata.RootElement.GetProperty("entries");
-        if (namedEntry is not null)
+        if (namedEntry is not null and not "opcua")
         {
-            if (entries.TryGetProperty(namedEntry, out var named) && IsWriter(named)) { return (namedEntry, named); }
-            throw Invalid("The named OPC UA writer entry is missing or has the wrong class.", "/entries");
+            throw Invalid("OPC UA metadata is supplied by the single opcua property.", "/opcua");
         }
-        (string? Name, JsonElement Entry) selection = default;
-        foreach (var entry in entries.EnumerateObject())
+        if (metadata.RootElement.TryGetProperty("opcua", out var writer) && writer.ValueKind == JsonValueKind.Object)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (!IsWriter(entry.Value)) { continue; }
-            if (selection.Name is not null)
-            {
-                throw Invalid("More than one OPC UA writer entry matches; select one by name.", "/entries");
-            }
-            selection = (entry.Name, entry.Value);
+            return ("opcua", writer);
         }
-        return selection;
-
-        static bool IsWriter(JsonElement entry) => entry.GetProperty("class").GetString() == "opcuawriter";
+        return namedEntry is null ? default : throw Invalid("The Descriptor has no opcua property.", "/opcua");
     }
 
     private static void ValidateIdentity(DescriptorOpcUaWriterIdentity? identity, string path)

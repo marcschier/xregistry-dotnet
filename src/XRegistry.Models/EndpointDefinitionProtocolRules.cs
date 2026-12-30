@@ -111,7 +111,7 @@ internal static partial class EndpointDefinitionSemantics
                 throw new RegistryException(new("invalid_attribute", "/protocoloptions/willmessage",
                     "The Will message must be a Message Resource or Version XID."), exception);
             }
-            if (reference.IsDetails || reference.ResourceType != "messages" ||
+            if (reference.HasView || reference.ResourceType != "messages" ||
                 reference.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
             {
                 throw Invalid("/protocoloptions/willmessage", "The Will message must be a Message Resource or Version XID.");

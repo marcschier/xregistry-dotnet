@@ -8,7 +8,7 @@ public sealed class MessageDefinition
 {
     /// <summary>Creates a definition without accessing its location or deriving authority from its metadata.</summary>
     public MessageDefinition(RegistryJson metadata, Uri location, Uri? registryRoot = null, RegistryModel? model = null,
-        RegistryPath? path = null)
+        RegistryPath? path = null, RegistryJson? groupMetadata = null)
     {
         ArgumentNullException.ThrowIfNull(metadata);
         ArgumentNullException.ThrowIfNull(location);
@@ -17,6 +17,7 @@ public sealed class MessageDefinition
         RegistryRoot = registryRoot;
         Model = model;
         Path = path;
+        GroupMetadata = groupMetadata;
     }
 
     /// <summary>The independently owned original metadata, not a borrowed JsonDocument.</summary>
@@ -29,4 +30,6 @@ public sealed class MessageDefinition
     public RegistryModel? Model { get; }
     /// <summary>The caller-established Resource/Version path when its model contains multiple distinct Message types.</summary>
     public RegistryPath? Path { get; }
+    /// <summary>Optional owning Message Group or Endpoint metadata whose selectors constrain the effective definition.</summary>
+    public RegistryJson? GroupMetadata { get; }
 }

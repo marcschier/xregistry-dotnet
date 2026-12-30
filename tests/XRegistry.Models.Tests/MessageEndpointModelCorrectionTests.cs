@@ -45,9 +45,8 @@ public class MessageEndpointModelCorrectionTests
     [Arguments("""{"foo":"bar"}""", "/protocoloptions/query")]
     [Arguments("{}", "/protocoloptions/query")]
     [Arguments("\"foo=bar\"", "/protocoloptions/query")]
-    [Arguments("""["foo"]""", "/protocoloptions/query/0")]
     [Arguments("[null]", "/protocoloptions/query/0")]
-    public async Task CompiledHttpQueryDeclarationsRejectMapsScalarsAndUntypedItems(string query, string path)
+    public async Task CompiledHttpQueryDeclarationsRejectMapsScalarsAndNullItems(string query, string path)
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.Message);
         var failure = await Assert.That(() => RegistryMetadataValidator.Validate(
@@ -58,6 +57,18 @@ public class MessageEndpointModelCorrectionTests
 
         await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_attribute");
         await Assert.That(failure.Diagnostic.Path).IsEqualTo(path);
+    }
+
+    [Test]
+    public async Task QueryItemShapeIsCheckedAtTheMessageDeclarationBoundary()
+    {
+        var model = BuiltInRegistryModels.Compile(RegistryModelKind.Message);
+        var validated = RegistryMetadataValidator.Validate(
+            RegistryJson.Parse("""{"protocol":"HTTP","protocoloptions":{"query":["text"]}}"""),
+            model.Groups["messagegroups"].Resources["messages"].Attributes,
+            new() { Mode = RegistryMetadataMode.ClientInput, Model = model });
+        var error = await Assert.That(() => RegistryDomainRules.CompleteMessageMetadata(validated.Metadata)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/protocoloptions/query/0");
     }
 
     [Test]

@@ -52,10 +52,8 @@ public sealed class WotResolvedFragment
     public JsonElement Value { get; }
 }
 
-/// <summary>CloudEvents addressing attributes for the WoT source-query profile.</summary>
-/// <param name="Source">The source URI-reference with an exact publication Version.</param>
-/// <param name="Subject">The RFC 6901 URI-fragment pointer into that Version's published view.</param>
-public sealed record WotCloudEventAddress(string Source, string Subject);
+/// <summary>CloudEvents addressing attributes. Only the Descriptor selects the WoT document.</summary>
+public sealed record WotCloudEventAddress(string Source, string Subject, string DescribedBy);
 
 /// <summary>Resolves parsed profile-aware WoT references through a selected native source or retained revision.</summary>
 public static partial class WotRegistryResolver
@@ -347,6 +345,10 @@ public static partial class WotRegistryResolver
         };
         var resolved = await ResolveLocalAsync(containingRevision, localRequest, readBudget, cancellationToken)
             .ConfigureAwait(false);
+        if (request.TargetKind == WotReferenceTargetKind.ThingModel && !reference.Contains('#', StringComparison.Ordinal))
+        {
+            throw InvalidFragment("A tm:ref must include a JSON Pointer fragment.");
+        }
         return await SelectFragmentAsync(resolved, target.Fragment ?? "#", readBudget, cancellationToken)
             .ConfigureAwait(false);
     }
@@ -933,15 +935,14 @@ public static partial class WotRegistryResolver
             .ConfigureAwait(false);
     }
 
-    /// <summary>Acquires the TD source selected by decoded CloudEvents WoT query parameters.</summary>
+    /// <summary>Acquires a TD directly by an explicit Registry lookup query.</summary>
     /// <remarks>
-    /// The caller validates the complete source URI-reference and authorizes one Group Resource
-    /// collection. An explicit wotversion selects exactly that Version; otherwise selection uses
+    /// This lookup does not correlate an event. Use AcquireStructuredCloudEventSubjectAsync for
+    /// describedby-based event selection. An explicit wotversion selects exactly that Version; otherwise selection uses
     /// the captured Core default, including a sticky or prerelease default. Missing selections
     /// report not-found, without ordinary WoT floor selection or fallback. A same-type local alias
     /// can select its target's Version; unresolvable aliases do not match. The result contains the
-    /// selected Version's bytes without composition. The caller must select a published resolved view
-    /// when applying a CloudEvents subject.
+    /// selected Version's bytes without composition.
     /// </remarks>
     public static ValueTask<WotResolvedDocument> AcquireCloudEventSourceAsync(IFederationReadSource source,
         string resourceCollection, WotCloudEventSourceQuery query,
@@ -960,10 +961,9 @@ public static partial class WotRegistryResolver
             useCoreDefaultSelection: true).RunAsync();
     }
 
-    /// <summary>Selects a CloudEvents subject from the resolved TD stored at the selected publication Version.</summary>
+    /// <summary>Selects a caller-supplied pointer in an explicitly queried TD.</summary>
     /// <remarks>
-    /// The selected Version must contain the published resolved TD view under the CloudEvents WoT profile.
-    /// This method does not compose authored sources or resolve live dependencies. The source and pointer
+    /// This method does not interpret an event subject, compose sources or resolve live dependencies. The query and pointer
     /// selection share one finite read budget.
     /// </remarks>
     public static async ValueTask<WotResolvedFragment> AcquireCloudEventSubjectAsync(
@@ -979,68 +979,58 @@ public static partial class WotRegistryResolver
         return await SelectFragmentAsync(document, subject, readBudget, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Selects a WoT subject from the published TD Version identified by a CloudEvents 1.0 JSON envelope.</summary>
-    /// <remarks>The caller supplies the authorized source and collection; the event's source URI
-    /// is decoded but never dereferenced. This validates the routing attributes, not the payload
-    /// or its contract. The selected Version must contain the published resolved TD view.</remarks>
-    public static async ValueTask<WotResolvedFragment> AcquireStructuredCloudEventSubjectAsync(
-        IFederationReadSource source, string resourceCollection, RegistryJson cloudEvent,
-        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    /// <summary>Reads the resolved TD and optional affordance selected by a CloudEvent's describedby Descriptor.</summary>
+    /// <remarks>The reader authorizes both reads. Neither source nor subject supplies a fallback.</remarks>
+    public static ValueTask<DescriptorThingDescriptionCorrelation> AcquireStructuredCloudEventSubjectAsync(
+        RegistryJson cloudEvent, DescriptorCorrelationReader reader, string? namedEntry = null,
+        RegistryJsonLimits? limits = null, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(cloudEvent);
+        ArgumentNullException.ThrowIfNull(reader);
         cancellationToken.ThrowIfCancellationRequested();
-        var readBudget = budget ?? new();
         var root = cloudEvent.RootElement;
-        var length = Encoding.UTF8.GetByteCount(root.GetRawText());
-        readBudget.CheckObjectBytes(length);
-        readBudget.ChargeBytes(length);
-        readBudget.ChargeWork(1L + length);
-
         if (FederationJson.String(root, "specversion") != "1.0" ||
             !IsCloudEventId(FederationJson.String(root, "id")) ||
+            !UriSyntax.IsReference(FederationJson.String(root, "source"), out _) ||
+            root.TryGetProperty("subject", out var subject) &&
+                (subject.ValueKind != JsonValueKind.String || !IsCloudEventId(subject.GetString()!)) ||
             !RegistryDomainRules.IsDescriptorWotEventType(FederationJson.String(root, "type")))
         {
-            throw FederationJson.Invalid("The CloudEvent requires version 1.0, a valid ID and a revisioned WoT type.");
+            throw FederationJson.Invalid("The CloudEvent requires valid routing attributes and a revisioned WoT type.");
         }
-        var query = WotCloudEventSourceQuery.ParseSource(FederationJson.String(root, "source"));
-        var subject = FederationJson.String(root, "subject");
-        if (subject[0] != '#')
-        {
-            throw FederationJson.Invalid("The WoT CloudEvent subject must be a URI-fragment JSON Pointer.");
-        }
-        var tokens = ParseFragmentTokens(subject, readBudget, cancellationToken);
-        var document = await AcquireCloudEventSourceAsync(source, resourceCollection, query, readBudget, cancellationToken)
-            .ConfigureAwait(false);
-        return await SelectFragmentTokensAsync(document, tokens, readBudget, cancellationToken).ConfigureAwait(false);
+        return DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(FederationJson.String(root, "describedby"),
+            reader, namedEntry, limits: limits, allowBundleEntries: false, cancellationToken: cancellationToken);
     }
 
     /// <summary>Prepares CloudEvents addressing attributes from an exact published Thing Description view.</summary>
     /// <remarks>
-    /// The caller must supply a Version that already contains the resolved view, not its authored
-    /// source. This method checks the subject against those bytes and uses the selected Version
-    /// rather than the current default. It neither publishes the view nor determines the payload type.
+    /// The caller publishes the Descriptor and verifies its exact resolved TD link separately.
+    /// The source and subject retain their CloudEvents meanings and are not rewritten.
     /// </remarks>
-    public static async ValueTask<WotCloudEventAddress> PrepareCloudEventAddressAsync(
-        WotResolvedDocument publishedView, string sourceUri, string subject,
+    public static ValueTask<WotCloudEventAddress> PrepareCloudEventAddressAsync(
+        WotResolvedDocument publishedView, string sourceUri, string subject, string describedBy,
         FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(publishedView);
         ArgumentNullException.ThrowIfNull(sourceUri);
         ArgumentNullException.ThrowIfNull(subject);
+        ArgumentNullException.ThrowIfNull(describedBy);
         cancellationToken.ThrowIfCancellationRequested();
         if (publishedView.Kind != WotReferenceTargetKind.ThingDescription)
         {
             throw new ArgumentException("CloudEvents addressing requires a published Thing Description view.", nameof(publishedView));
         }
 
-        var source = WotCloudEventSourceQuery.EncodeSource(sourceUri, publishedView.Version.WotId,
-            publishedView.Version.VersionId);
         var readBudget = budget ?? new();
-        readBudget.CheckObjectBytes(source.Length);
-        readBudget.ChargeBytes(source.Length);
-        _ = await SelectFragmentAsync(publishedView, subject, readBudget, cancellationToken).ConfigureAwait(false);
-        return new(source, subject);
+        var length = (long)sourceUri.Length + subject.Length + describedBy.Length;
+        readBudget.CheckObjectBytes(length);
+        readBudget.ChargeBytes(length);
+        if (sourceUri.Length == 0 || !UriSyntax.IsReference(sourceUri, out _) || !IsCloudEventId(subject))
+        {
+            throw FederationJson.Invalid("A WoT event requires a source URI-reference and a valid subject.");
+        }
+        _ = DescriptorBundleAcquirer.ReadDescribedByUrl(describedBy);
+        return ValueTask.FromResult(new WotCloudEventAddress(sourceUri, subject, describedBy));
     }
 
     /// <summary>Prepares a CloudEvents 1.0 structured JSON envelope for an exact published WoT view.</summary>
@@ -1052,7 +1042,7 @@ public static partial class WotRegistryResolver
     /// assign or track contract revisions.
     /// </remarks>
     public static async ValueTask<RegistryJson> PrepareStructuredCloudEventAsync(
-        WotResolvedDocument publishedView, string sourceUri, string subject, string id, string type,
+        WotResolvedDocument publishedView, string sourceUri, string subject, string id, string type, string describedBy,
         RegistryJson? data = null, string? dataSchema = null, FederationReadBudget? budget = null,
         CancellationToken cancellationToken = default)
     {
@@ -1076,7 +1066,7 @@ public static partial class WotRegistryResolver
             throw new RegistryException(new("invalid-event-schema", "/dataschema", "The CloudEvent data schema must be an absolute URI."));
         }
 
-        var address = await PrepareCloudEventAddressAsync(publishedView, sourceUri, subject, readBudget, cancellationToken)
+        var address = await PrepareCloudEventAddressAsync(publishedView, sourceUri, subject, describedBy, readBudget, cancellationToken)
             .ConfigureAwait(false);
         if (data is not null)
         {
@@ -1092,6 +1082,7 @@ public static partial class WotRegistryResolver
                 writer.WriteString("type", type);
                 writer.WriteString("source", address.Source);
                 writer.WriteString("subject", address.Subject);
+                writer.WriteString("describedby", address.DescribedBy);
                 if (dataSchema is not null) { writer.WriteString("dataschema", dataSchema); }
                 if (data is not null)
                 {
@@ -1182,6 +1173,11 @@ public static partial class WotRegistryResolver
                 }
             }
             try { _profile = WotRegistryProfiles.Read(_model); }
+            catch (RegistryException exception) when (exception.Diagnostic.Code == "unknown-profile" &&
+                (request.VersionIdPin is not null || request.DigestPin is not null))
+            {
+                _profile = WotVersionProfile.Unknown;
+            }
             catch (RegistryException exception)
             {
                 throw new FederationException(FederationErrorCode.UnsupportedVersion,
@@ -1195,9 +1191,9 @@ public static partial class WotRegistryResolver
             };
             if (!_model.Groups.TryGetValue(collection.Parts[0], out var group) ||
                 !group.Resources.TryGetValue(collection.Parts[2], out var resource) ||
-                resource.Singular != singular || !resource.HasDocument ||
-                resource.VersionMode != (_profile == WotVersionProfile.Incremental ? "manual" : "semver") ||
-                _profile == WotVersionProfile.Incremental && resource.SingleVersionRoot)
+                resource.Singular != singular || !resource.HasDocument || !resource.Attributes.ContainsKey("wotid") ||
+                _profile == WotVersionProfile.SemVer && (resource.VersionMode != "semver" || !resource.SingleVersionRoot) ||
+                _profile == WotVersionProfile.Incremental && (resource.VersionMode != "manual" || resource.SingleVersionRoot))
             {
                 throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "The selected collection is not a captured WoT Resource type with matching profile controls.");
@@ -1300,7 +1296,7 @@ public static partial class WotRegistryResolver
                     if (resourceXid is not null)
                     {
                         throw new FederationException(FederationErrorCode.Ambiguous,
-                            "Several Resources in the selected Group have the requested WoT identity.");
+                            "Several Resources in the selected Group have the requested WoT identity.", "ambiguous-resource");
                     }
                 }
                 else
@@ -1334,12 +1330,13 @@ public static partial class WotRegistryResolver
             if (ambiguous)
             {
                 throw new FederationException(FederationErrorCode.Ambiguous,
-                    "Several trusted Resources with the requested WoT identity have equal preference.");
+                    "Several trusted Resources with the requested WoT identity have equal preference.", "ambiguous-resource");
             }
             if (resourceXid is null)
             {
                 throw new RegistryException(new("not-found", "", "No WoT Resource matches in the selected Group."));
             }
+            WotVersionResolver.ValidateReplayPin(_request);
 
             var resolvedResourceXid = selectedResourceXid ??
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot,

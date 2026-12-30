@@ -129,6 +129,13 @@ public class WotResolutionVectorTests
             error = exception.Code;
         }
 
+        if (root.TryGetProperty("document", out var referring) && referring.TryGetProperty("typeLinks", out var links) &&
+            links.GetArrayLength() > 1 && !root.TryGetProperty("pin", out _))
+        {
+            // The retained vectors predate the single type-link limit.
+            await Assert.That(error).IsEqualTo("invalid-type-link");
+            return;
+        }
         if (expect.TryGetProperty("error", out var expectedError))
         {
             await Assert.That(error).IsEqualTo(expectedError.GetString());
@@ -286,19 +293,34 @@ public class WotResolutionVectorTests
     [Arguments("td-ref")]
     public async Task TdCaretExcludesNextMajorPrereleaseEvenWithOptIn(string kind)
     {
+        var digest = "sha256:" + new string('f', 64);
         WotResourceSnapshot[] resources = [new("thing", false, "2.0.0-rc.1",
-            [new("1.2.0", "authored", "in-range"), new("2.0.0-rc.1", "authored", "next-major")])];
+            [new("1.2.0", "authored", "in-range"), new("2.0.0-rc.1", "authored", digest)])];
         var reference = new WotReferenceRequest(kind, "thing", "1.2.0");
         var selected = WotVersionResolver.Resolve(resources, reference, Origin, allowPrerelease: true);
         await Assert.That(selected.VersionId).IsEqualTo("1.2.0");
         await Assert.That(selected.ContentDigest).IsEqualTo("in-range");
         resources[0] = resources[0] with { DefaultVersionSticky = true, DefaultVersionId = "1.2.0" };
-        foreach (var pin in new[] { new WotVersionPin(VersionId: "2.0.0-rc.1"), new WotVersionPin(Digest: "next-major") })
+        foreach (var pin in new[] { new WotVersionPin(VersionId: "2.0.0-rc.1"), new WotVersionPin(Digest: digest) })
         {
             var pinned = WotVersionResolver.Resolve(resources, reference, Origin, pin: pin);
             await Assert.That(pinned.VersionId).IsEqualTo("2.0.0-rc.1");
-            await Assert.That(pinned.ContentDigest).IsEqualTo("next-major");
+            await Assert.That(pinned.ContentDigest).IsEqualTo(digest);
         }
+    }
+
+    [Test]
+    public async Task AmbiguousExactResourceMatchesPrecedePinValidation()
+    {
+        var resource = new WotResourceSnapshot("urn:example:Pump", false, "1.0.0", [new("1.0.0", "authored", "bytes")]);
+        var reference = new WotReferenceRequest("extends", resource.WotId);
+        var duplicate = await Assert.That(() => WotVersionResolver.Resolve([resource, resource], reference,
+            Origin, pin: new(VersionId: "request"))).Throws<WotVersionException>();
+        await Assert.That(duplicate!.Code).IsEqualTo("ambiguous-resource");
+        var different = resource with { WotId = "urn:example:pump" };
+        var invalid = await Assert.That(() => WotVersionResolver.Resolve([different, resource], reference,
+            Origin, pin: new(VersionId: "request"))).Throws<WotVersionException>();
+        await Assert.That(invalid!.Code).IsEqualTo("invalid-pin");
     }
 
     [Test]
@@ -308,7 +330,7 @@ public class WotResolutionVectorTests
     public async Task TdReferencesDoNotDeriveImplicitModelFloors(string kind)
     {
         WotResourceSnapshot[] resources = [new("thing", false, "2.1.0", [new("2.1.0", "authored", "selected")])];
-        var context = new WotDocumentVersionContext("not-semver", [new("model-a"), new("model-b")]);
+        var context = new WotDocumentVersionContext("not-semver", [new("model-a")]);
         var selected = WotVersionResolver.Resolve(resources, new(kind, "thing"), Origin, context);
         await Assert.That(selected).IsEqualTo(new WotResolutionResult("thing", "2.1.0", "selected", Origin));
     }

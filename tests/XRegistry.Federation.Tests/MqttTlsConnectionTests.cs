@@ -27,7 +27,7 @@ public sealed class MqttTlsConnectionTests
     public async Task PublicationBindingCannotSubstituteTheConfiguredBrokerOrTopic(string endpoint, string topic)
     {
         var access = new PublicationRegistryAccess("mqtt", endpoint,
-            new Dictionary<string, string> { ["requesttopic"] = topic });
+            new Dictionary<string, string> { ["topicbase"] = topic });
         var reader = new MqttRegistryReader(new Uri("mqtts://broker.example:8883"), "request/topic", "reply/topic");
         var model = RegistryModel.Compile(RegistryJson.Parse("{}"));
         var failure = await Assert.That(() => new MqttPublicationReadBinding(access, reader, model)).Throws<FederationException>();
@@ -203,14 +203,15 @@ public sealed class MqttTlsConnectionTests
                     await stream.WriteAsync(Convert.FromHexString("900400010001"), timeout.Token);
                     var requestFrame = await MqttPacketStream.ReadAsync(stream, 4096, timeout.Token);
                     var publish = MqttPublishPacket.Decode(requestFrame!, 4096, 8);
-                    if (MqttEnvelope.ValidateRequest(publish.Properties, "request/topic") != MqttEnvelopeDisposition.Admitted)
+                    if (MqttEnvelope.ValidateRequest(publish.Properties, publish.Properties.Topic) != MqttEnvelopeDisposition.Admitted)
                     {
                         throw new InvalidDataException("Expected a conforming requester envelope.");
                     }
+                    var routed = MqttNativeRequest.Decode("request/topic", publish.Properties.Topic, publish.Payload.Span, new());
                     await stream.WriteAsync(MqttPubAckPacket.EncodeSuccess(publish.PacketIdentifier!.Value), timeout.Token);
                     if (scenario.StartsWith("native-delete", StringComparison.Ordinal))
                     {
-                        var deletion = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var deletion = routed;
                         if (deletion.Operation != "delete" || deletion.Body.ValueKind != JsonValueKind.Undefined ||
                             deletion.Flags.GetProperty("epoch").GetRawText() != "18446744073709551616" ||
                             scenario == "native-delete-stale" &&
@@ -222,7 +223,7 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-write", StringComparison.Ordinal))
                     {
-                        var mutation = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var mutation = routed;
                         var correctFlags = scenario == "native-write-doc"
                             ? mutation.Flags.ValueKind == JsonValueKind.Object &&
                                 mutation.Flags.EnumerateObject().Count() == 1 &&
@@ -239,7 +240,7 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-document-write", StringComparison.Ordinal))
                     {
-                        var mutation = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var mutation = routed;
                         var document = mutation.Body.GetProperty("document");
                         if (mutation.Operation != "replace" || !mutation.DocumentView ||
                             mutation.AuthoredTarget != "/gs/g/rs/r/versions/v1" ||
@@ -255,11 +256,11 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-process", StringComparison.Ordinal))
                     {
-                        var mutation = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var mutation = routed;
                         var documentView = scenario == "native-process-document";
                         var projected = scenario == "native-process-projected";
                         var metadata = documentView ? mutation.Body.GetProperty("metadata") : mutation.Body;
-                        if (mutation.Operation != "process" || mutation.AuthoredTarget != "/gs/g/rs/r" ||
+                        if (mutation.Operation != "upsert" || mutation.AuthoredTarget != "/gs/g/rs/r" ||
                             mutation.DocumentView != documentView || metadata.GetProperty("name").GetString() != "process" ||
                             (documentView ? metadata.GetProperty("versionid").GetString() != "v1" ||
                                 mutation.Body.GetProperty("document").GetProperty("base64").GetString() != "/wAK"
@@ -273,7 +274,7 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-resource", StringComparison.Ordinal))
                     {
-                        var mutation = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var mutation = routed;
                         var operation = scenario switch
                         {
                             "native-resource-delete" or "native-resource-no-reply" => "delete",
@@ -296,7 +297,8 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-container", StringComparison.Ordinal))
                     {
-                        if (!publish.Payload.Span.SequenceEqual(ContainerRequest(scenario)))
+                        var expected = MqttNativeRequest.Encode("request/topic", ContainerRequest(scenario), new());
+                        if (publish.Properties.Topic != expected.Topic || !publish.Payload.Span.SequenceEqual(expected.Payload))
                         {
                             throw new InvalidDataException("Expected the exact native container mutation.");
                         }
@@ -304,7 +306,7 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-modelsource", StringComparison.Ordinal))
                     {
-                        var mutation = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var mutation = routed;
                         if (mutation is not { Operation: "replace", Surface: "modelsource", AuthoredTarget: "/" } ||
                             !mutation.Body.GetProperty("groups").TryGetProperty("entries", out _) ||
                             scenario == "native-modelsource-replace" &&
@@ -316,7 +318,7 @@ public sealed class MqttTlsConnectionTests
                     }
                     if (scenario.StartsWith("native-capabilities", StringComparison.Ordinal))
                     {
-                        var mutation = MqttNativeRequest.Parse(publish.Payload.Span, new());
+                        var mutation = routed;
                         if (mutation is not { Surface: "capabilities", AuthoredTarget: "/" } ||
                             mutation.Operation != (scenario == "native-capabilities-replace" ? "replace" : "update") ||
                             mutation.Body.GetProperty("flags")[0].GetString() != "doc" ||
@@ -337,7 +339,8 @@ public sealed class MqttTlsConnectionTests
                 {
                     await stream.WriteAsync(Convert.FromHexString("2003000000"), timeout.Token);
                     var subscription = await MqttPacketStream.ReadAsync(stream, 4096, timeout.Token);
-                    if (!subscription.AsSpan().SequenceEqual(MqttSubscribePacket.Encode("request/topic", 1, 4096)))
+                    if (!subscription.AsSpan().SequenceEqual(MqttSubscribePacket.Encode("request/topic", 1, 4096,
+                        serveRegistry: scenario == "serve-denied")))
                     {
                         throw new InvalidDataException("The scripted broker did not receive the exact subscription.");
                     }
@@ -475,7 +478,7 @@ public sealed class MqttTlsConnectionTests
             else
             {
                 var deletion = await Delete();
-                await Assert.That(deletion.MrpcStatus).IsEqualTo("200");
+                await Assert.That(deletion.Status).IsEqualTo("200");
                 await Assert.That(deletion.ConfirmedDeleted).IsEqualTo(scenario == "native-delete");
                 if (scenario == "native-delete-stale")
                 {
@@ -506,7 +509,7 @@ public sealed class MqttTlsConnectionTests
             else
             {
                 var outcome = await Write();
-                await Assert.That(outcome.MrpcStatus).IsEqualTo(scenario == "native-write-non200" ? "500" : "200");
+                await Assert.That(outcome.Status).IsEqualTo(scenario == "native-write-non200" ? "500" : "200");
                 if (scenario == "native-write-non200")
                 {
                     await Assert.That(outcome.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
@@ -551,7 +554,7 @@ public sealed class MqttTlsConnectionTests
             else
             {
                 var outcome = await Write();
-                await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+                await Assert.That(outcome.Status).IsEqualTo("200");
                 var value = outcome.Result.GetProperty("value");
                 await Assert.That(value.GetProperty("metadata").GetProperty("xid").GetString()).IsEqualTo(xid);
                 if (url)
@@ -578,15 +581,15 @@ public sealed class MqttTlsConnectionTests
             var doc = scenario == "native-process-document";
             var metadata = RegistryJson.Parse(doc || scenario == "native-process-wrong-version"
                 ? """{"name":"process","versionid":"v1"}""" : """{"name":"process"}""");
-            ValueTask<MqttResourceProcessOutcome> Process() => scenario switch
+            ValueTask<MqttResourceUpsertOutcome> Process() => scenario switch
             {
-                "native-process-document" => reader.ProcessResourceDocumentWithFlagsAsync(RegistryJson.Parse("""
-                    {"operation":"process","target":"/gs/g/rs/r","view":"document","flags":{"doc":true,"setdefaultversionid":"request"},"body":{"document":{"base64":"/wAK"},"metadata":{"name":"process","versionid":"v1"}}}
+                "native-process-document" => reader.UpsertResourceDocumentWithFlagsAsync(RegistryJson.Parse("""
+                    {"operation":"upsert","target":"/gs/g/rs/r","view":"document","flags":{"doc":true,"setdefaultversionid":"request"},"body":{"document":{"base64":"/wAK"},"metadata":{"name":"process","versionid":"v1"}}}
                     """), certificate, token),
-                "native-process-projected" => reader.ProcessResourceMetadataWithFlagsAsync(RegistryJson.Parse("""
-                    {"operation":"process","target":"/gs/g/rs/r","flags":{"doc":true,"setdefaultversionid":"request"},"body":{"name":"process","versionid":"v1"}}
+                "native-process-projected" => reader.UpsertResourceMetadataWithFlagsAsync(RegistryJson.Parse("""
+                    {"operation":"upsert","target":"/gs/g/rs/r","flags":{"doc":true,"setdefaultversionid":"request"},"body":{"name":"process","versionid":"v1"}}
                     """), certificate, token),
-                _ => reader.ProcessResourceMetadataAsync(target, metadata, certificate, token)
+                _ => reader.UpsertResourceMetadataAsync(target, metadata, certificate, token)
             };
             if (scenario is "native-process-no-reply" or "native-process-wrong-version")
             {
@@ -596,11 +599,11 @@ public sealed class MqttTlsConnectionTests
             else
             {
                 var outcome = await Process();
-                await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+                await Assert.That(outcome.Status).IsEqualTo("200");
                 var value = outcome.Result.GetProperty("value");
                 var returned = doc ? value.GetProperty("metadata") : value;
                 await Assert.That(returned.GetProperty("versionid").GetString()).IsEqualTo("v1");
-                await Assert.That(outcome.Result.TryGetProperty("location", out _)).IsFalse();
+                await Assert.That(outcome.Result.TryGetProperty("location", out _)).IsEqualTo(!doc);
                 await Assert.That(outcome.Result.TryGetProperty("contentlocation", out _)).IsEqualTo(!doc);
                 if (doc || scenario == "native-process-projected")
                 {
@@ -644,7 +647,7 @@ public sealed class MqttTlsConnectionTests
             else
             {
                 var outcome = await Mutate();
-                await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+                await Assert.That(outcome.Status).IsEqualTo("200");
                 var value = outcome.Result.GetProperty("value");
                 if (scenario == "native-resource-delete")
                 {
@@ -687,7 +690,7 @@ public sealed class MqttTlsConnectionTests
             else
             {
                 var outcome = await Mutate();
-                await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+                await Assert.That(outcome.Status).IsEqualTo("200");
                 if (scenario == "native-container-group")
                 {
                     await Assert.That(outcome.Result.GetProperty("value").GetProperty("rs").EnumerateObject().Any()).IsFalse();
@@ -718,7 +721,7 @@ public sealed class MqttTlsConnectionTests
             if (scenario == "native-modelsource-replace")
             {
                 var outcome = await Replace();
-                await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+                await Assert.That(outcome.Status).IsEqualTo("200");
                 await Assert.That(outcome.Result.GetProperty("value").GetRawText()).IsEqualTo(source.RootElement.GetRawText());
             }
             else
@@ -737,7 +740,7 @@ public sealed class MqttTlsConnectionTests
                 : await reader.MutateRegistryServiceWithFlagsAsync(RegistryJson.Parse("""
                     {"operation":"update","target":"/","surface":"capabilities","flags":{"specversion":"1.0-rc4"},"body":{"flags":["doc"]}}
                     """), certificate, token);
-            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            await Assert.That(outcome.Status).IsEqualTo("200");
             await Assert.That(outcome.Result.GetProperty("value").GetProperty("flags")[0].GetString()).IsEqualTo("doc");
         }
         else if (scenario.StartsWith("native-publication-", StringComparison.Ordinal))
@@ -748,7 +751,7 @@ public sealed class MqttTlsConnectionTests
                     "objects":{"singular":"object","hasdocument":true}}}}}
                 """));
             var access = new PublicationRegistryAccess("mqtt", endpoint.OriginalString,
-                new Dictionary<string, string> { ["requesttopic"] = "request/topic" });
+                new Dictionary<string, string> { ["topicbase"] = "request/topic" });
             var reader = new MqttRegistryReader(endpoint, "request/topic", "reply/topic", TimeSpan.FromSeconds(10),
                 maxPacketBytes: 4096);
             await using var binding = new MqttPublicationReadBinding(access, reader, model, certificate);
@@ -770,7 +773,7 @@ public sealed class MqttTlsConnectionTests
             {
                 var failure = await Assert.That(async () =>
                     await binding.OpenVersionDocumentAsync("/publications/team/objects/item/versions/v1", token)).Throws<FederationException>();
-                await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+                await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
             }
         }
         else if (scenario is "native-options" or "native-url")
@@ -781,7 +784,7 @@ public sealed class MqttTlsConnectionTests
                 ? """{"operation":"options","target":"/","surface":"model"}"""
                 : """{"operation":"read","target":"/gs/g/rs/r/versions/v1","view":"document"}""");
             var result = await reader.ReadNativeAsync(request, trustRoot: certificate, cancellationToken: token);
-            await Assert.That(result.MrpcStatus).IsEqualTo("200");
+            await Assert.That(result.Status).IsEqualTo("200");
             await Assert.That(result.Document).IsNull();
             var value = result.Result.GetProperty("value");
             if (scenario == "native-options")
@@ -850,8 +853,8 @@ public sealed class MqttTlsConnectionTests
             }
             else
             {
-                var rejection = await Assert.That(async () => await Read()).Throws<RegistryException>();
-                await Assert.That(rejection!.Message).Contains("applicable Resource type has not been established");
+                var rejection = await Assert.That(async () => await Read()).Throws<FederationException>();
+                await Assert.That(rejection!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
             }
             await Assert.That(verificationCalls).IsEqualTo(1);
         }
@@ -869,7 +872,7 @@ public sealed class MqttTlsConnectionTests
             };
             var outcome = await reader.ReadAsync(RegistryJson.Parse("""{"operation":"entity","target":"/gs/g"}"""),
                 certificate, token);
-            await Assert.That(outcome.MrpcStatus).IsEqualTo("200");
+            await Assert.That(outcome.Status).IsEqualTo("200");
             await Assert.That(outcome.Result.GetProperty("value").GetProperty("name").GetString()).IsEqualTo("selected");
             await Assert.That(checkedOrigins.SequenceEqual([("/gs/g", null)])).IsTrue();
         }
@@ -971,8 +974,8 @@ public sealed class MqttTlsConnectionTests
             """{"operation":"replace","target":"/gs/a","flags":{"collections":true},"body":{"name":"first"}}"""u8,
         "native-container-delete-no-reply" => """{"operation":"delete","target":"/gs","body":{"a":{"epoch":3}}}"""u8,
         "native-container-projected" or "native-container-wrong-pointer" =>
-            """{"operation":"process","target":"/gs","flags":{"doc":true},"body":{"a":{"name":"first"}}}"""u8,
-        _ => """{"operation":"process","target":"/gs","body":{"a":{"name":"first"}}}"""u8
+            """{"operation":"upsert","target":"/gs","flags":{"doc":true},"body":{"a":{"name":"first"}}}"""u8,
+        _ => """{"operation":"upsert","target":"/gs","body":{"a":{"name":"first"}}}"""u8
     };
 
     private static ReadOnlySpan<byte> ReplyFor(string scenario) => scenario switch
@@ -1000,77 +1003,77 @@ public sealed class MqttTlsConnectionTests
             """u8,
         "native-delete-stale" => """{"error":{"code":"mismatched_epoch"}}"""u8,
         "native-write-replace" => """
-            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"},"location":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1","contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"},"location":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1","contentlocation":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}
             """u8,
         "native-write-update" => """
-            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}}
+            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}}
             """u8,
         "native-write-doc" => """{"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"#"}}}"""u8,
         "native-write-bad-reply" => """
-            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/other"}}}
+            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/other"}}}
             """u8,
         "native-write-stale" => """{"error":{"code":"mismatched_epoch"}}"""u8,
         "native-write-non200" => [],
         "native-document-write-bytes" => """
-            {"result":{"value":{"document":{"base64":"/wAK","contenttype":"application/octet-stream"},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}}}
+            {"result":{"value":{"document":{"base64":"/wAK","contenttype":"application/octet-stream"},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}}}
             """u8,
         "native-document-write-url" => """
-            {"result":{"value":{"document":{"url":"https://documents.example/%7easset","contenttype":"text/plain"},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"#"}},"contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+            {"result":{"value":{"document":{"url":"https://documents.example/%7easset","contenttype":"text/plain"},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"#"}},"contentlocation":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}
             """u8,
         "native-document-write-malformed" => """
-            {"result":{"value":{"document":{"base64":"AB=="},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}}}
+            {"result":{"value":{"document":{"base64":"AB=="},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}}}
             """u8,
         "native-process-metadata" => """
-            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"},"contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"},"location":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1","contentlocation":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}
             """u8,
         "native-process-projected" => """
-            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"#"},"contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+            {"result":{"value":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"#"},"location":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1","contentlocation":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}
             """u8,
         "native-process-document" => """
             {"result":{"value":{"document":{"base64":"/wAK"},"metadata":{"versionid":"v1","xid":"/gs/g/rs/r/versions/v1","self":"#"}}}}
             """u8,
         "native-process-wrong-version" => """
-            {"result":{"value":{"versionid":"v2","xid":"/gs/g/rs/r/versions/v2","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v2"}}}
+            {"result":{"value":{"versionid":"v2","xid":"/gs/g/rs/r/versions/v2","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v2"}}}
             """u8,
         "native-resource-replace" => """
-            {"result":{"value":{"xid":"/gs/g/rs/r","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r"},"location":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r","contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+            {"result":{"value":{"xid":"/gs/g/rs/r","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r"},"location":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r","contentlocation":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}
             """u8,
         "native-resource-update" => """
-            {"result":{"value":{"xid":"/gs/g/rs/r","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r"}}}
+            {"result":{"value":{"xid":"/gs/g/rs/r","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r"}}}
             """u8,
         "native-resource-projected" => """
             {"result":{"value":{"xid":"/gs/g/rs/r","self":"#"},
-              "location":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r",
-              "contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+              "location":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r",
+              "contentlocation":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/versions/v1"}}
             """u8,
         "native-resource-document" => """
             {"result":{"value":{"document":{"base64":"/wAK"},"metadata":{"xid":"/gs/g/rs/r","self":"#"}}}}
             """u8,
         "native-resource-delete" => """{"result":{"value":null}}"""u8,
         "native-container-process" => """
-            {"result":{"value":{"a":{"xid":"/gs/a","self":"mqtts://broker.example.test/request%2Ftopic/gs/a"}},"order":["a"]}}
+            {"result":{"value":{"a":{"xid":"/gs/a","self":"mqtts://broker.example.test/request/topic/read/gs/a"}},"order":["a"]}}
             """u8,
         "native-container-projected" => """{"result":{"value":{"a":{"xid":"/gs/a","self":"#/a"}}}}"""u8,
         "native-container-wrong-pointer" => """{"result":{"value":{"a":{"xid":"/gs/a","self":"#/gs/a"}}}}"""u8,
         "native-container-extra-member" => """
-            {"result":{"value":{"b":{"xid":"/gs/b","self":"mqtts://broker.example.test/request%2Ftopic/gs/b"}}}}
+            {"result":{"value":{"b":{"xid":"/gs/b","self":"mqtts://broker.example.test/request/topic/read/gs/b"}}}}
             """u8,
         "native-container-group" => """
-            {"result":{"value":{"rs":{}},"location":"mqtts://broker.example.test/request%2Ftopic/gs/a"}}
+            {"result":{"value":{"rs":{}},"location":"mqtts://broker.example.test/request/topic/read/gs/a"}}
             """u8,
         "native-container-wrong-location" => """
-            {"result":{"value":{"rs":{}},"location":"mqtts://broker.example.test/request%2Ftopic/gs/b"}}
+            {"result":{"value":{"rs":{}},"location":"mqtts://broker.example.test/request/topic/read/gs/b"}}
             """u8,
         "native-modelsource-replace" => """{"result":{"value":{"groups":{"entries":{"singular":"entry"}}}}}"""u8,
         "native-capabilities-replace" or "native-capabilities-update" => """{"result":{"value":{"flags":["doc"]}}}"""u8,
         "native-modelsource-bad-reply" => """
-            {"result":{"value":{"groups":{"entries":{"singular":"entry"}}},"location":"mqtts://broker.example.test/request%2Ftopic/"}}
+            {"result":{"value":{"groups":{"entries":{"singular":"entry"}}},"location":"mqtts://broker.example.test/request/topic/read/"}}
             """u8,
         "native-resource-meta-replace" => """
-            {"result":{"value":{"xid":"/gs/g/rs/r/meta","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/meta"},"location":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/meta","contentlocation":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/versions/v1"}}
+            {"result":{"value":{"xid":"/gs/g/rs/r/meta","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/meta"},"location":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/meta"}}
             """u8,
         "native-resource-meta-update" => """
-            {"result":{"value":{"xid":"/gs/g/rs/r/meta","self":"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r/meta"}}}
+            {"result":{"value":{"xid":"/gs/g/rs/r/meta","self":"mqtts://broker.example.test/request/topic/read/gs/g/rs/r/meta"}}}
             """u8,
         "requester" => EntityReply,
         _ => DocumentReply
@@ -1080,11 +1083,11 @@ public sealed class MqttTlsConnectionTests
         {"result":{"value":{"name":"selected"},"origin":{"source":"local","selectedxid":"/gs/g","revision":null}}}
         """u8;
     private static ReadOnlySpan<byte> DocumentReply => """
-        {"result":{"value":{"base64":"AP8=","contenttype":"application/octet-stream"},"origin":{"source":"local","selectedxid":"/gs/g/rs/r/versions/v1","revision":null}}}
+        {"result":{"value":{"document":{"base64":"AP8=","contenttype":"application/octet-stream"},"metadata":{"versionid":"v1"}},"origin":{"source":"local","selectedxid":"/gs/g/rs/r/versions/v1","revision":null}}}
         """u8;
 
-    private static byte[] DeniedDelivery() => MqttPublishPacket.EncodeRequest("request/topic", "denied/topic", 42, 5,
-        """{"operation":"entity","target":"/gs/g"}"""u8, 4096).Frame;
+    private static byte[] DeniedDelivery() => MqttPublishPacket.EncodeRequest("request/topic/read/gs/g", "denied/topic", 42, 5,
+        "{}"u8, 4096).Frame;
 
     private sealed class NoReadSource : IFederationReadSource
     {
@@ -1175,16 +1178,19 @@ public sealed class MqttTlsConnectionTests
                                 assert packet(wire) == (b"\x82", b"\x00\x01\x00" + text(b"reply/topic") + b"\x21")
                                 tls.sendall(bytes.fromhex("900400010001"))
                                 header, request = packet(wire)
-                                topic = text(b"request/topic")
-                                assert header == b"\x32" and request.startswith(topic)
+                                topic = request[:2 + int.from_bytes(request[:2], "big")]
+                                assert header == b"\x32" and topic[2:].startswith(b"request/topic/")
+                                route = topic[2 + len(b"request/topic/"):]
                                 identifier = request[len(topic):len(topic) + 2]
                                 properties = request[len(topic) + 3:]
                                 assert properties[:1] == b"\x02" and properties[5:8] == b"\x09\x00\x10"
                                 correlation = properties[8:24]
+                                assert text(b"__protVer") + text(b"1.0") in properties
+                                assert b'"operation"' not in request and b'"target"' not in request
                                 tls.sendall(b"\x40\x02" + identifier)
                                 result = b'{"result":{"value":{"name":"selected"},"origin":{"source":"local","selectedxid":"/gs/g","revision":null}}}'
                                 if sys.argv[3].startswith("native-delete"):
-                                    assert b'"operation":"delete"' in request and b'"epoch":18446744073709551616' in request
+                                    assert route == b"delete/gs/g/rs/r/versions/v1" and b'"epoch":18446744073709551616' in request
                                     assert b'"body"' not in request
                                     if sys.argv[3] == "native-delete-stale":
                                         assert b'"specversion":"1.0-rc4"' in request
@@ -1195,12 +1201,12 @@ public sealed class MqttTlsConnectionTests
                                     if sys.argv[3] == "native-delete-catalog-contradiction":
                                         result = b'{"result":{"value":null,"origin":{"source":"local","selectedxid":"/gs/g/rs/r/versions/v1","revision":null}}}'
                                 elif sys.argv[3] == "native-options":
-                                    assert b'"operation":"options"' in request and b'"surface":"model"' in request
+                                    assert route == b"model/options"
                                     result = b'{"result":{"value":{"operations":["read","options"]}}}'
                                 elif sys.argv[3].startswith("native-write"):
                                     operation = b"replace" if sys.argv[3] == "native-write-replace" else b"update"
                                     xid = b"/gs/g/rs/r/versions/v1"
-                                    assert b'"operation":"' + operation + b'"' in request and b'"target":"' + xid + b'"' in request
+                                    assert route == operation + xid
                                     assert b'"body":{"epoch":3,"name":"updated"}' in request
                                     if sys.argv[3] == "native-write-doc":
                                         assert b'"flags":{"doc":true}' in request
@@ -1209,7 +1215,7 @@ public sealed class MqttTlsConnectionTests
                                     if sys.argv[3] == "native-write-no-reply":
                                         print("connect")
                                         sys.exit(0)
-                                    address = b"mqtts://broker.example.test/request%2Ftopic" + xid
+                                    address = b"mqtts://broker.example.test/request/topic/read" + xid
                                     if sys.argv[3] == "native-write-bad-reply":
                                         address = address[:-2] + b"other"
                                     links = b',"location":"' + address + b'","contentlocation":"' + address + b'"' if operation == b"replace" else b""
@@ -1221,8 +1227,7 @@ public sealed class MqttTlsConnectionTests
                                         result = b""
                                 elif sys.argv[3].startswith("native-document-write"):
                                     xid = b"/gs/g/rs/r/versions/v1"
-                                    assert b'"operation":"replace"' in request and b'"target":"' + xid + b'"' in request
-                                    assert b'"view":"document"' in request and b'"metadata":{"epoch":3}' in request
+                                    assert route == b"document/replace" + xid and b'"metadata":{"epoch":3}' in request
                                     external = sys.argv[3] == "native-document-write-url"
                                     assert (b'"url":"https://documents.example/%7easset"' if external else b'"base64":"/wAK"') in request
                                     if external:
@@ -1230,7 +1235,7 @@ public sealed class MqttTlsConnectionTests
                                     if sys.argv[3] == "native-document-write-no-reply":
                                         print("connect")
                                         sys.exit(0)
-                                    address = b"mqtts://broker.example.test/request%2Ftopic" + xid
+                                    address = b"mqtts://broker.example.test/request/topic/read" + xid
                                     document = b'{"url":"https://documents.example/%7easset","contenttype":"text/plain"}' if external else b'{"base64":"/wAK","contenttype":"application/octet-stream"}'
                                     if sys.argv[3] == "native-document-write-malformed":
                                         document = b'{"base64":"AB=="}'
@@ -1238,13 +1243,13 @@ public sealed class MqttTlsConnectionTests
                                     self_address = b"#" if external else address
                                     result = b'{"result":{"value":{"document":' + document + b',"metadata":{"versionid":"v1","xid":"' + xid + b'","self":"' + self_address + b'"}}' + link + b'}}'
                                 elif sys.argv[3].startswith("native-process"):
-                                    assert b'"operation":"process"' in request and b'"target":"/gs/g/rs/r"' in request
+                                    assert route in (b"upsert/gs/g/rs/r", b"document/upsert/gs/g/rs/r")
                                     assert b'"name":"process"' in request
                                     has_document = sys.argv[3] == "native-process-document"
                                     wrong_version = sys.argv[3] == "native-process-wrong-version"
                                     projected = sys.argv[3] == "native-process-projected"
                                     if has_document:
-                                        assert b'"view":"document"' in request and b'"base64":"/wAK"' in request
+                                        assert route.startswith(b"document/") and b'"base64":"/wAK"' in request
                                     assert (b'"versionid":"v1"' in request) == (has_document or wrong_version or projected)
                                     if projected or has_document:
                                         assert b'"doc":true' in request and b'"setdefaultversionid":"request"' in request
@@ -1253,17 +1258,17 @@ public sealed class MqttTlsConnectionTests
                                         sys.exit(0)
                                     version = b"v2" if wrong_version else b"v1"
                                     xid = b"/gs/g/rs/r/versions/" + version
-                                    address = b"mqtts://broker.example.test/request%2Ftopic" + xid
+                                    address = b"mqtts://broker.example.test/request/topic/read" + xid
                                     self_address = b"#" if projected or has_document else address
                                     metadata = b'{"versionid":"' + version + b'","xid":"' + xid + b'","self":"' + self_address + b'"}'
                                     value = b'{"document":{"base64":"/wAK"},"metadata":' + metadata + b'}' if has_document else metadata
-                                    link = b',"contentlocation":"' + address + b'"' if not has_document and not wrong_version else b""
+                                    link = b',"location":"' + address + b'","contentlocation":"' + address + b'"' if not has_document and not wrong_version else b""
                                     result = b'{"result":{"value":' + value + link + b'}}'
                                 elif sys.argv[3].startswith("native-resource"):
                                     scenario = sys.argv[3]
                                     operation = b"delete" if scenario in ("native-resource-delete", "native-resource-no-reply") else b"update" if scenario in ("native-resource-update", "native-resource-meta-update") else b"replace"
                                     xid = b"/gs/g/rs/r/meta" if scenario.startswith("native-resource-meta") else b"/gs/g/rs/r"
-                                    assert b'"operation":"' + operation + b'"' in request and b'"target":"' + xid + b'"' in request
+                                    assert route == (b"document/" if scenario == "native-resource-document" else b"") + operation + xid
                                     if operation == b"delete":
                                         assert b'"epoch":3' in request and b'"body"' not in request
                                         if scenario == "native-resource-delete":
@@ -1273,82 +1278,83 @@ public sealed class MqttTlsConnectionTests
                                             sys.exit(0)
                                         result = b'{"result":{"value":null}}'
                                     else:
-                                        resource_address = b"mqtts://broker.example.test/request%2Ftopic/gs/g/rs/r"
-                                        address = b"mqtts://broker.example.test/request%2Ftopic" + xid
+                                        resource_address = b"mqtts://broker.example.test/request/topic/read/gs/g/rs/r"
+                                        address = b"mqtts://broker.example.test/request/topic/read" + xid
                                         self_link = b"#" if scenario in ("native-resource-projected", "native-resource-document") else address
                                         metadata = b'{"xid":"' + xid + b'","self":"' + self_link + b'"}'
                                         value = metadata
                                         if scenario == "native-resource-document":
-                                            assert b'"view":"document"' in request and b'"document":{"base64":"/wAK"}' in request
+                                            assert b'"document":{"base64":"/wAK"}' in request
                                             value = b'{"document":{"base64":"/wAK"},"metadata":' + metadata + b'}'
                                         else:
                                             assert b'"body":{"name":"resource"}' in request
                                         if scenario in ("native-resource-projected", "native-resource-document"):
                                             assert b'"flags":{"doc":true}' in request
-                                        links = b',"location":"' + address + b'","contentlocation":"' + resource_address + b'/versions/v1"' if scenario in ("native-resource-replace", "native-resource-meta-replace", "native-resource-projected") else b""
+                                        links = b',"location":"' + address + b'","contentlocation":"' + resource_address + b'/versions/v1"' if scenario in ("native-resource-replace", "native-resource-projected") else b""
+                                        if scenario == "native-resource-meta-replace":
+                                            links = b',"location":"' + address + b'"'
                                         result = b'{"result":{"value":' + value + links + b'}}'
                                 elif sys.argv[3].startswith("native-publication-"):
-                                    assert b'"operation":"read"' in request
                                     if sys.argv[3] == "native-publication-channel":
-                                        assert b'"target":"/publications/team/channels/stable/meta"' in request and b'"view"' not in request
+                                        assert route == b"read/publications/team/channels/stable/meta"
                                         result = b'{"result":{"value":{"xid":"/publications/team/channels/stable/meta","scope":"urn:example:release","epoch":7,"head":{"reference":{"registry":{"binding":"http","endpoint":"https://publisher.example/"},"version":"/publications/team/objects/item/versions/v1"},"digest":"sha256:' + b'a'*64 + b'","size":2}}}}'
                                     else:
-                                        assert b'"target":"/publications/team/objects/item/versions/v1"' in request and b'"view":"document"' in request
+                                        assert route == b"document/read/publications/team/objects/item/versions/v1"
                                         document = b'{"base64":"AP8="}' if sys.argv[3] == "native-publication-document" else b'{"url":"https://external.example.test/data"}'
                                         result = b'{"result":{"value":{"document":' + document + b',"metadata":{"versionid":"v1","xid":"/publications/team/objects/item/versions/v1"}}}}'
                                 elif sys.argv[3] == "native-url":
-                                    assert b'"operation":"read"' in request and b'"view":"document"' in request
+                                    assert route == b"document/read/gs/g/rs/r/versions/v1"
                                     result = b'{"result":{"value":{"document":{"url":"https://external.example.test/data"},"metadata":{"versionid":"v1"}}}}'
                                 elif sys.argv[3].startswith("native-container"):
                                     scenario = sys.argv[3]
                                     if scenario == "native-container-delete-no-reply":
-                                        assert b'{"operation":"delete","target":"/gs","body":{"a":{"epoch":3}}}' in request
+                                        assert route == b"delete/gs" and b'{"body":{"a":{"epoch":3}}}' in request
                                         print("connect")
                                         sys.exit(0)
                                     if scenario in ("native-container-group", "native-container-wrong-location"):
-                                        assert b'{"operation":"replace","target":"/gs/a","flags":{"collections":true},"body":{"name":"first"}}' in request
+                                        assert route == b"replace/gs/a" and b'{"flags":{"collections":true},"body":{"name":"first"}}' in request
                                         group = b"b" if scenario == "native-container-wrong-location" else b"a"
-                                        result = b'{"result":{"value":{"rs":{}},"location":"mqtts://broker.example.test/request%2Ftopic/gs/' + group + b'"}}'
+                                        result = b'{"result":{"value":{"rs":{}},"location":"mqtts://broker.example.test/request/topic/read/gs/' + group + b'"}}'
                                     else:
-                                        assert b'"operation":"process","target":"/gs"' in request and b'"body":{"a":{"name":"first"}}' in request
+                                        assert route == b"upsert/gs" and b'"body":{"a":{"name":"first"}}' in request
                                         projected = scenario in ("native-container-projected", "native-container-wrong-pointer")
                                         assert (b'"flags":{"doc":true}' in request) == projected
                                         member = b"b" if scenario == "native-container-extra-member" else b"a"
-                                        self_link = b"#/gs/a" if scenario == "native-container-wrong-pointer" else b"#/a" if projected else b"mqtts://broker.example.test/request%2Ftopic/gs/" + member
+                                        self_link = b"#/gs/a" if scenario == "native-container-wrong-pointer" else b"#/a" if projected else b"mqtts://broker.example.test/request/topic/read/gs/" + member
                                         result = b'{"result":{"value":{"' + member + b'":{"xid":"/gs/' + member + b'","self":"' + self_link + b'"}}}}'
                                 elif sys.argv[3].startswith("native-modelsource"):
-                                    assert b'"operation":"replace","target":"/","surface":"modelsource"' in request
+                                    assert route == b"modelsource/replace"
                                     assert b'"body":{"groups":{"entries":{"singular":"entry"}}}' in request
                                     if sys.argv[3] == "native-modelsource-replace":
                                         assert b'"specversion":"1.0-rc4"' in request
                                     if sys.argv[3] == "native-modelsource-no-reply":
                                         print("connect")
                                         sys.exit(0)
-                                    location = b',"location":"mqtts://broker.example.test/request%2Ftopic/"' if sys.argv[3] == "native-modelsource-bad-reply" else b""
+                                    location = b',"location":"mqtts://broker.example.test/request/topic/read/"' if sys.argv[3] == "native-modelsource-bad-reply" else b""
                                     result = b'{"result":{"value":{"groups":{"entries":{"singular":"entry"}}}' + location + b'}}'
                                 elif sys.argv[3].startswith("native-capabilities"):
                                     operation = b"replace" if sys.argv[3] == "native-capabilities-replace" else b"update"
                                     if operation == b"update":
                                         assert b'"specversion":"1.0-rc4"' in request
-                                    assert b'"operation":"' + operation + b'","target":"/","surface":"capabilities"' in request
+                                    assert route == b"capabilities/" + operation
                                     assert b'"body":{"flags":["doc"]}' in request
                                     result = b'{"result":{"value":{"flags":["doc"]}}}'
                                 elif sys.argv[3] in ("native-empty-page", "native-invalid-page-offset"):
-                                    assert b'"operation":"read"' in request and b'"page":{"limit":2}' in request
+                                    assert route == b"read/gs/g/rs" and b'"page":{"limit":2}' in request
                                     offset = b'0' if sys.argv[3] == "native-empty-page" else b'1'
                                     result = b'{"result":{"value":{},"order":[],"page":{"links":[{"rel":"next","cursor":"opaque","offset":' + offset + b',"count":1}]}}}'
                                 elif sys.argv[3] in ("native-page", "native-invalid-order"):
-                                    assert b'"operation":"read"' in request and b'"page":{"limit":2}' in request
+                                    assert route == b"read/gs/g/rs" and b'"page":{"limit":2}' in request
                                     order = b'["b","a"]' if sys.argv[3] == "native-page" else b'["b","b"]'
                                     result = b'{"result":{"value":{"a":{},"b":{}},"order":' + order + b',"page":{"links":[{"rel":"next","cursor":"opaque","count":3}]}}}'
                                 elif sys.argv[3] != "requester":
-                                    assert b'"operation":"document"' in request and b'"/gs/g/rs/r/versions/v1"' in request
-                                    result = b'{"result":{"value":{"base64":"AP8=","contenttype":"application/octet-stream"},"origin":{"source":"local","selectedxid":"/gs/g/rs/r/versions/v1","revision":null}}}'
+                                    assert route == b"document/read/gs/g/rs/r/versions/v1"
+                                    result = b'{"result":{"value":{"document":{"base64":"AP8=","contenttype":"application/octet-stream"},"metadata":{"versionid":"v1"}},"origin":{"source":"local","selectedxid":"/gs/g/rs/r/versions/v1","revision":null}}}'
                                 status = b"500" if sys.argv[3] == "native-write-non200" else b"200"
                                 representation = b"\x01\x01\x03" + text(b"application/json") if result else b""
                                 props = (b"\x02\x00\x00\x00\x05\x09" + text(correlation) + representation +
-                                         b"\x26" + text(b"mrpc-version") + text(b"mrpc/1.0") +
-                                         b"\x26" + text(b"mrpc-status") + text(status))
+                                         (b"\x26" + text(b"__protVer") + text(b"1.0") if result else b"") +
+                                         b"\x26" + text(b"__stat") + text(status))
                                 body = text(b"reply/topic") + b"\x00\x2A" + bytes([len(props)]) + props + result
                                 size = len(body)
                                 remaining = bytes([size]) if size < 128 else bytes([(size & 127) | 128, size >> 7])
@@ -1358,7 +1364,8 @@ public sealed class MqttTlsConnectionTests
                             else:
                                 assert header == b"\x10" and connect == bytes.fromhex("00044D5154540502001E08210001270000100000057872656731")
                                 tls.sendall(bytes.fromhex("2003000000"))
-                                subscribe = bytes.fromhex("8213000100000D726571756573742F746F70696321")
+                                topic = b"request/topic/#" if sys.argv[3] == "serve-denied" else b"request/topic"
+                                subscribe = b"\x82" + bytes([6 + len(topic)]) + b"\x00\x01\x00" + text(topic) + b"\x21"
                                 assert wire.read(len(subscribe)) == subscribe
                                 tls.sendall(bytes.fromhex("900400010001"))
                                 if sys.argv[3] == "serve-denied":

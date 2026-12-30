@@ -74,7 +74,13 @@ public static class WotReferenceUriResolver
                 "The URI resolver could not retain the IPv6 scope of the reference authority.");
         }
 
-        return ResolveTarget(resolved, containingUri);
+        var target = ResolveTarget(resolved, containingUri);
+        var exact = Wot.WotReferenceParser.ResolveSpelling(effectiveBaseUri, reference, resolved);
+        return target with
+        {
+            IsDocumentLocal = Wot.WotReferenceParser.WithoutFragment(exact) ==
+                Wot.WotReferenceParser.WithoutFragment(containingDocumentUri.OriginalString)
+        };
     }
 
     /// <summary>Classifies an absolute resolved target against the containing document URI.</summary>
@@ -91,15 +97,14 @@ public static class WotReferenceUriResolver
         }
 
         var absolute = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(resolvedTarget));
-        var containingUri = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(containingDocumentUri));
+        _ = FederationJson.AbsoluteUri(DocumentUriReference.Serialize(containingDocumentUri));
         RequireUnambiguousIpv4Host(resolvedTarget);
         RequireUnambiguousIpv4Host(containingDocumentUri);
         var fragment = absolute.Fragment.Length == 0 ? null : absolute.Fragment;
         var documentUri = FederationJson.WithoutFragment(absolute);
-        containingUri = FederationJson.WithoutFragment(containingUri);
-
         return new(documentUri, fragment,
-            DocumentUriReference.DocumentIdentityComparer.Equals(documentUri, containingUri));
+            Wot.WotReferenceParser.WithoutFragment(resolvedTarget.OriginalString) ==
+            Wot.WotReferenceParser.WithoutFragment(containingDocumentUri.OriginalString));
     }
 
     internal static void RequireUnambiguousIpv4Host(Uri uri) =>

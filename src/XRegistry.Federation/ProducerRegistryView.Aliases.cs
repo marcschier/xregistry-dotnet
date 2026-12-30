@@ -75,7 +75,7 @@ public sealed partial class ProducerRegistryView
         try
         {
             var path = RegistryPath.Parse(RequiredString(meta, "xref"));
-            if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+            if (path.Kind != RegistryPathKind.Resource || path.HasView ||
                 !source.Model!.Groups.TryGetValue(path.GroupType!, out var group) ||
                 !group.Resources.TryGetValue(path.ResourceType!, out var actual) ||
                 !ReferenceEquals(DocumentTreeFormat.Resource(source.Model, FederationSyntax.Xid(owner)), actual))
@@ -286,6 +286,10 @@ public sealed partial class ProducerRegistryView
         value[resource.Singular + "id"] = path.ResourceId!.Value;
         value["xid"] = target;
         value["self"] = Url(target, resource.HasDocument && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version);
+        if (resource.HasDocument && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
+        {
+            value["documenturl"] = value[resource.Singular + "url"]?.DeepClone() ?? Url(target);
+        }
         value.Remove("shortself");
         return value;
     }

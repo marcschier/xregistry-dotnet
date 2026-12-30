@@ -125,7 +125,7 @@ public static class BridgeApplication
                     using var queryBudget = new RegistryQueryBudget(options.QueryLimits, options.TimeProvider, token);
                     var result = presentation.HasQuery
                         ? await view.ReadQueryAsync(new RegistryQueryRequest(path, options.PublicRoot)
-                        { Filters = presentation.Filters, Sort = presentation.Sort, DefaultSortById = presentation.Limit is not null },
+                        { FilterGroups = presentation.Filters, Sort = presentation.Sort, DefaultSortById = presentation.Limit is not null },
                             presentation.View, queryBudget).ConfigureAwait(false)
                         : await view.ReadAsync(path, presentation.View, token).ConfigureAwait(false);
                     response = await PrepareAsync(result, path, view.Resource(path), options, readBudget, presentation.Limit is not null,
@@ -231,9 +231,9 @@ public static class BridgeApplication
             ["X-Bridge-Consistency"] = result.Origins.All(origin => origin.Context.IsImmutable) && result.Origins.Count != 0
                 ? "per-source-pins" : "live-best-effort"
         };
-        if (result.Origins.Count == 1)
+        var origin = result.DocumentSelection?.Source ?? (result.Origins.Count == 1 ? result.Origins[0] : null);
+        if (origin is not null)
         {
-            var origin = result.Origins[0];
             headers["X-Bridge-Binding"] = RegistryHeaderEncoding.Encode(origin.Context.Binding);
             if (origin.Context.Revision is { } revision) { headers["X-Bridge-Revision"] = RegistryHeaderEncoding.Encode(revision); }
             if (origin.Context.RootSha256 is { } hash) { headers["X-Bridge-Root-Sha256"] = hash; }
@@ -244,6 +244,9 @@ public static class BridgeApplication
         if (documentRequested)
         {
             EncodeMetadataHeaders(result.Metadata, resource!, headers, options, readBudget, token);
+            var documentUrl = PublicUrl(options.PublicRoot, path.ToXid());
+            headers["xRegistry-self"] = RegistryHeaderEncoding.Encode(documentUrl, options.MaxHeaderBytes);
+            headers["xRegistry-detailsurl"] = RegistryHeaderEncoding.Encode(documentUrl + "$details", options.MaxHeaderBytes);
             headers["Content-Disposition"] = new ContentDispositionHeaderValue("attachment")
             {
                 FileName = path.ResourceId!.Value
@@ -305,6 +308,14 @@ public static class BridgeApplication
         }
         else
         {
+            if (result.PrunedMetadata.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var member in result.PrunedMetadata.EnumerateObject())
+                {
+                    var text = member.Value.ValueKind == JsonValueKind.String ? member.Value.GetString()! : member.Value.GetRawText();
+                    headers.Add("xRegistry-" + member.Name, RegistryHeaderEncoding.Encode(text, options.MaxHeaderBytes));
+                }
+            }
             headers["Content-Type"] = "application/json; charset=utf-8";
             if (paginated) { body = []; }
             else

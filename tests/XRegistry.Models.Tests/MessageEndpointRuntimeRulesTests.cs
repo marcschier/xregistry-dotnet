@@ -178,13 +178,9 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("hTtP/2")]
     [Arguments("HTTP/3")]
     [Arguments("HTTP/4")]
-    public async Task UnassignedHttpMessageVersionsDoNotAcquireNativeHttpValidation(string protocol)
+    public async Task HttpMessageSelectorsMustNotIncludeAVersion(string protocol)
     {
-        const string options = """{"method":"two words","status":"not a status","query":{"q":false},"headers":{}}""";
-        var completed = RegistryDomainRules.CompleteMessageMetadata(RegistryJson.Parse(
-            $$"""{"protocol":"{{protocol}}","protocoloptions":{{options}}}"""));
-        await Assert.That(completed.RootElement.GetProperty("protocol").GetString()).IsEqualTo(protocol);
-        await Assert.That(completed.RootElement.GetProperty("protocoloptions").GetRawText()).IsEqualTo(options);
+        await Rejects($$$"""{"protocol":"{{{protocol}}}","protocoloptions":{}}""", "/protocol");
     }
 
     [Test]
@@ -203,6 +199,7 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("""{"format":1}""", "/envelopeoptions/format")]
     [Arguments("""{"format":[]}""", "/envelopeoptions/format")]
     [Arguments("""{"format":{}}""", "/envelopeoptions/format")]
+    [Arguments("""{"type":{"value":"example.created"}}""", "/envelopeoptions/type")]
     public async Task CloudEventsOptionsCannotBypassKnownNativeShapes(string options, string path)
     {
         var metadata = RegistryJson.Parse($$"""
@@ -356,16 +353,21 @@ public class MessageEndpointRuntimeRulesTests
     }
 
     [Test]
-    public async Task MessageMqttVersionRuleDoesNotChangeEndpointSelectorAdmission()
+    [Arguments("MQTT")]
+    [Arguments("amqp")]
+    public async Task EndpointSelectorsRequireThePredefinedVersion(string protocol)
     {
-        var endpoint = RegistryJson.Parse("""{"usage":["producer"],"protocol":"MQTT","protocoloptions":{}}""");
-        await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(endpoint.RootElement)).ThrowsNothing();
+        var endpoint = RegistryJson.Parse($$$"""{"usage":["producer"],"protocol":"{{{protocol}}}","protocoloptions":{}}""");
+        var error = await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(endpoint.RootElement)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/protocol");
     }
 
     [Test]
     [Arguments("MQTT")]
     [Arguments("mqtt")]
-    public async Task MessageAndGroupMqttSelectorsRequireTheIncompatibleVersion(string protocol)
+    [Arguments("AMQP")]
+    [Arguments("amqp")]
+    public async Task MessageAndGroupSelectorsRequireThePredefinedVersion(string protocol)
     {
         var metadata = RegistryJson.Parse(new JsonObject
         {
@@ -474,6 +476,8 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("""[{"name":"q","required":"true"}]""", "/protocoloptions/query/0/required")]
     [Arguments("""[{"name":"q","required":0}]""", "/protocoloptions/query/0/required")]
     [Arguments("""[{"name":"q","required":[]}]""", "/protocoloptions/query/0/required")]
+    [Arguments("""[{"name":"q","required":null}]""", "/protocoloptions/query/0/required")]
+    [Arguments("""[{"name":"q","value":null}]""", "/protocoloptions/query/0/value")]
     [Arguments("""[{"name":"q","description":""}]""", "/protocoloptions/query/0/description")]
     [Arguments("""[{"name":"q","description":1}]""", "/protocoloptions/query/0/description")]
     public async Task HttpQueryRequiresNameValueObjectsWithExactMemberDiagnostics(string query, string errorPath)
@@ -490,8 +494,6 @@ public class MessageEndpointRuntimeRulesTests
         """[{"name":"q","value":"","required":false},{"name":"q","value":"orders/{device}","required":true}]""")]
     [Arguments("""[{"name":"{field}","value":"{device}","description":"Device filter"}]""",
         """[{"name":"{field}","value":"{device}","description":"Device filter","required":false}]""")]
-    [Arguments("""[{"name":"a b","required":null}]""", """[{"name":"a b","required":false}]""")]
-    [Arguments("""[{"name":"q","value":null,"required":false}]""", """[{"name":"q","value":null,"required":false}]""")]
     public async Task HttpQueryPreservesRepeatedNamesTemplatesAndCompletesRequiredFlags(string query, string expected)
     {
         var metadata = RegistryJson.Parse("""{"protocol":"HTTP","protocoloptions":{"query":""" + query + "}}");
@@ -623,7 +625,7 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("""{"protocol":"NATS","protocoloptions":{"headers":[{"name":"Content-Type","value":"TEXT/PLAIN; CHARSET=UTF-8"}]}}""")]
     [Arguments("""{"protocol":"AMQP/1.0","protocoloptions":{"properties":{"content-type":{"value":"TEXT/PLAIN; CHARSET=UTF-8"}}}}""")]
     [Arguments("""{"protocol":"MQTT/5.0","protocoloptions":{"content_type":"TEXT/PLAIN; CHARSET=UTF-8"}}""")]
-    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"headers":{"content-type":{"name":"content-type","value":"TEXT/PLAIN; CHARSET=UTF-8"}}}}""")]
+    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"headers":[{"name":"content-type","value":"TEXT/PLAIN; CHARSET=UTF-8"}]}}""")]
     public async Task CharsetComparisonAppliesToEachMessageContentTypeDeclaration(string metadata)
     {
         var node = JsonNode.Parse(metadata)!.AsObject();
@@ -742,6 +744,15 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"method":"two words"}}""", "/protocoloptions/method")]
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"headers":[{"name":"bad name","value":"x"}]}}""", "/protocoloptions/headers/0/name")]
     [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key":"a","key_base64":"YQ=="}}""", "/protocoloptions/key_base64")]
+    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key":"a","key_binary":"YQ=="}}""", "/protocoloptions/key_binary")]
+    [Arguments("""{"protocol":"MQTT/5.0","protocoloptions":{"correlation_data":"a","correlation_data_binary":"YQ=="}}""", "/protocoloptions/correlation_data_binary")]
+    [Arguments("""{"protocol":"MQTT/5.0","protocoloptions":{"user_properties":[{"name":"t","type":"string"}]}}""", "/protocoloptions/user_properties/0/type")]
+    [Arguments("""{"protocol":"MQTT/5.0","protocoloptions":{"user_properties":[{"name":"t","value":"{a.b}"}]}}""", "/protocoloptions/user_properties/0/value")]
+    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"headers":{"a":{"name":"a"}}}}""", "/protocoloptions/headers")]
+    [Arguments("""{"protocol":"AMQP/1.0","protocoloptions":{"properties":{"correlation-id":{"type":"uuid"}}}}""", "/protocoloptions/properties/correlation-id/type")]
+    [Arguments("""{"protocol":"AMQP/1.0","protocoloptions":{"application-properties":{"a":{"type":"url","value":"urn:example:asset"}}}}""", "/protocoloptions/application-properties/a/value")]
+    [Arguments("""{"protocol":"AMQP/1.0","protocoloptions":{"application-properties":{"a":{"type":"uri","value":"/items/{id}"}}}}""", "/protocoloptions/application-properties/a/value")]
+    [Arguments("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{"type":"stringtemplate","value":"{x.y}"}}}""", "/envelopemetadata/subject/value")]
     [Arguments("""{"protocol":"NATS","protocoloptions":{"subject":"{+topic}"}}""", "/protocoloptions/subject")]
     [Arguments("""{"protocol":"NATS","protocoloptions":{"subject":"{topic.part}"}}""", "/protocoloptions/subject")]
     [Arguments("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"source":{"type":"uritemplate","value":"{topic*}"}}}""", "/envelopemetadata/source/value")]
@@ -750,7 +761,10 @@ public class MessageEndpointRuntimeRulesTests
     [Test]
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"method":"MY-METHOD","headers":[{"name":"X-{name}","value":"{value}"}]}}""")]
     [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key":"device-{id}"}}""")]
-    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key_base64":"YQ=="}}""")]
+    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key_binary":"YQ=="}}""")]
+    [Arguments("""{"protocol":"MQTT/5.0","protocoloptions":{"correlation_data":"hello {id}"}}""")]
+    [Arguments("""{"protocol":"AMQP/1.0","protocoloptions":{"properties":{"message-id":{"type":"stringtemplate","value":"id {id}"},"correlation-id":{"type":"binary","value":"AQ=="},"user-id":{"type":"string","value":"abc"}}}}""")]
+    [Arguments("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"subject":{"type":"string","value":"{x.y}"}}}""")]
     [Arguments("""{"protocol":"NATS","protocoloptions":{"subject":"orders.{tenant}.created"}}""")]
     [Arguments("""{"envelope":"CloudEvents/1.0","envelopemetadata":{"source":{"type":"uritemplate","value":"/systems/{id}"}}}""")]
     public async Task MessageProtocolAndTemplateRulesAcceptPermittedConstraints(string metadata)
@@ -766,7 +780,7 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments("""{"datacontenttype":"application/json","protocol":"AMQP/1.0","protocoloptions":{"properties":{"content-type":{"value":"application/xml"}}}}""", "/protocoloptions/properties/content-type/value")]
     [Arguments("""{"datacontenttype":"application/json","protocol":"MQTT/5.0","protocoloptions":{"content_type":"application/xml"}}""", "/protocoloptions/content_type")]
     [Arguments("""{"datacontenttype":"application/json","protocol":"NATS","protocoloptions":{"headers":[{"name":"Content-Type","value":"application/xml"}]}}""", "/protocoloptions/headers/0/value")]
-    [Arguments("""{"datacontenttype":"application/json","protocol":"KAFKA","protocoloptions":{"headers":{"content-type":{"name":"content-type","value":"application/xml"}}}}""", "/protocoloptions/headers/content-type/value")]
+    [Arguments("""{"datacontenttype":"application/json","protocol":"KAFKA","protocoloptions":{"headers":[{"name":"content-type","value":"application/xml"}]}}""", "/protocoloptions/headers/0/value")]
     public Task MessageMediaTypeFailuresIdentifyTheirDeclaration(string metadata, string path) => Rejects(metadata, path);
 
     [Test]
@@ -909,8 +923,8 @@ public class MessageEndpointRuntimeRulesTests
     [Arguments(RegistryModelKind.Endpoint, """{"envelope":"myspec/1.0"}""", """{"envelope":"myspec/1.0.1"}""", true)]
     [Arguments(RegistryModelKind.Endpoint, """{"envelope":"myspec/1.0"}""", """{"envelope":"myspec/1.01"}""", false)]
     [Arguments(RegistryModelKind.Endpoint, """{"envelope":"myspec/1.0"}""", """{"envelope":"myspec"}""", false)]
-    [Arguments(RegistryModelKind.Endpoint, """{"protocol":"AMQP"}""", """{"protocol":"amqp/1.0"}""", true)]
-    [Arguments(RegistryModelKind.Endpoint, """{"protocol":"MQTT"}""", """{"protocol":"MQTT/5.0"}""", true)]
+    [Arguments(RegistryModelKind.Endpoint, """{"protocol":"AMQP"}""", """{"protocol":"amqp/1.0"}""", false)]
+    [Arguments(RegistryModelKind.Endpoint, """{"protocol":"MQTT"}""", """{"protocol":"MQTT/5.0"}""", false)]
     public async Task DomainGroupRelationsRespectSelectorAndPrecisionBoundaries(
         RegistryModelKind kind, string groupMetadata, string messageMetadata, bool valid)
     {

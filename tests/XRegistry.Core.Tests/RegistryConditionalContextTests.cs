@@ -10,6 +10,54 @@ namespace XRegistry.Core.Tests;
 public class RegistryConditionalContextTests
 {
     [Test]
+    [Arguments("KAFKA", "kafka", true)]
+    [Arguments("KAFKA", "Kafka", false)]
+    [Arguments("Kafka", "kafka", false)]
+    [Arguments("KÉ", "ké", true)]
+    [Arguments("ẞ", "ß", true)]
+    [Arguments("ﬅ", "ﬆ", true)]
+    [Arguments("\uA7CE", "\uA7CF", true)]
+    [Arguments("\U00016EA0", "\U00016EBB", true)]
+    [Arguments("ßI", "ßı", false)]
+    [Arguments("éß", "éss", false)]
+    [Arguments("ﬀf", "fﬀ", false)]
+    [Arguments("é", "e\u0301", false)]
+    public async Task ConditionalSelectorsFoldEachCodePointWithoutCrossingTheAsciiBoundary(
+        string selector, string value, bool active)
+    {
+        var definitions = Shape("""
+            {"kind":{"type":"string","ifvalues":{"KEY":{"siblingattributes":{
+              "extra":{"type":"integer","required":true,"default":7}
+            }}}}}
+            """.Replace("KEY", selector, StringComparison.Ordinal));
+        var result = RegistryMetadataValidator.Validate(RegistryJson.Parse($$"""{"kind":"{{value}}"}"""), definitions);
+        await Assert.That(result.Metadata.RootElement.TryGetProperty("extra", out var extra)).IsEqualTo(active);
+        if (active) { await Assert.That(extra.GetInt32()).IsEqualTo(7); }
+    }
+
+    [Test]
+    public async Task ConditionalKeysUseTheSameUnicodeRulesForDuplicatesAndStrictEnums()
+    {
+        var duplicate = TestErrors.Capture(() => Shape("""
+            {"kind":{"type":"string","ifvalues":{"ﬅ":{"siblingattributes":{}},"ﬆ":{"siblingattributes":{}}}}}
+            """));
+        await Assert.That(duplicate.Code).IsEqualTo("model_error");
+        await Assert.That(duplicate.Path).IsEqualTo("/attributes/body/attributes/kind/ifvalues/ﬆ");
+
+        var definitions = Shape("""
+            {"kind":{"type":"string","strict":true,"enum":["K","K","ẞ"],"ifvalues":{
+              "k":{"siblingattributes":{}},"K":{"siblingattributes":{}},"ß":{"siblingattributes":{}}
+            }}}
+            """);
+        await Assert.That(definitions["kind"].IfValues.Keys).IsEquivalentTo(["k", "K", "ß"], StringComparer.Ordinal);
+        var outside = TestErrors.Capture(() => Shape("""
+            {"kind":{"type":"string","strict":true,"enum":["K"],"ifvalues":{"K":{"siblingattributes":{}}}}}
+            """));
+        await Assert.That(outside.Code).IsEqualTo("model_error");
+        await Assert.That(outside.Path).IsEqualTo("/attributes/body/attributes/kind/ifvalues/K");
+    }
+
+    [Test]
     public async Task ClientInputReturnsOnlySubmittedValuesWithRetainedConditionalContext()
     {
         var definitions = Shape("""

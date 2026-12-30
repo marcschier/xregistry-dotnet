@@ -50,8 +50,7 @@ public class ProducerModelCatalogOriginTests
         await using (var view = new ProducerRegistryView(model, root, "view", [registration]))
         {
             var api = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"));
-            var doc = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"),
-                new ProducerViewOptions { DocumentView = true });
+            var doc = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$doc"));
             var document = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1"));
             using var queryBudget = new RegistryQueryBudget();
             var query = await view.ReadQueryAsync(new RegistryQueryRequest(RegistryPath.Parse("/gs/g/rs"), root),

@@ -1332,7 +1332,7 @@ public class HttpTests
     [Arguments(false)]
     [Arguments(true)]
     [Arguments(false, """{"item":1}""", "application/json", false)]
-    [Arguments(false, "null", "application/json", false)]
+    [Arguments(false, "null", "application/json")]
     [Arguments(false, """ { "item": 1 } """, "application/json")]
     [Arguments(false, "\"\\u0061\"", "application/json")]
     [Arguments(false, "\"\u00e9\"", "application/json")]
@@ -1394,6 +1394,7 @@ public class HttpTests
         var representation = item.GetProperty("versions").GetProperty("v2");
         if (expectBase64)
         {
+            await Assert.That(representation.TryGetProperty("item", out _)).IsFalse();
             await Assert.That(representation.GetProperty("itembase64").GetString())
                 .IsEqualTo(Convert.ToBase64String(Encoding.UTF8.GetBytes(content)));
         }
@@ -1432,7 +1433,7 @@ public class HttpTests
         await using var verifiedBytes = verifiedDocument.OpenRead();
         using var verifiedText = new StreamReader(verifiedBytes);
         await Assert.That(await verifiedText.ReadToEndAsync()).IsEqualTo(content);
-        const string equivalentExport = "/?inline=modelsource&doc&inline=capabilities,*";
+        const string equivalentExport = "/$doc?inline=modelsource&inline=capabilities,*";
         using (var equivalent = await host.Client.GetAsync(equivalentExport))
         {
             await Assert.That(equivalent.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -1467,7 +1468,7 @@ public class HttpTests
         }
 
         denyDocument = true;
-        foreach (var path in new[] { "/export", "/?doc&inline=*", version + "$details?inline=item",
+        foreach (var path in new[] { "/export", "/$doc?inline=*", version + "$details?inline=item",
             resource + "/versions?inline=item" })
         {
             using var denied = await host.Client.GetAsync(path);
@@ -1986,11 +1987,12 @@ public class HttpTests
     [Arguments("""{"item":{"x":1},"itembase64":"eyJ4IjoxfQ=="}""", """{"x":1}""", HttpStatusCode.InternalServerError)]
     [Arguments("""{"item":{"x":1}}""", """{"x":1}""", HttpStatusCode.OK)]
     [Arguments("""{"item":{"x":1}}""", """{ "x": 1 }""", HttpStatusCode.InternalServerError)]
-    [Arguments("""{"item":null}""", "null", HttpStatusCode.OK)]
+    [Arguments("""{"item":null}""", "null", HttpStatusCode.InternalServerError)]
+    [Arguments("""{"itembase64":"bnVsbA=="}""", "null", HttpStatusCode.OK)]
     [Arguments("""{"item":null}""", "", HttpStatusCode.InternalServerError)]
     [Arguments("""{"item":null,"itembase64":"bnVsbA=="}""", "null", HttpStatusCode.InternalServerError)]
     [Arguments("""{"item":null}""", "null", HttpStatusCode.InternalServerError, "application/*")]
-    [Arguments("""{"item":null}""", "null", HttpStatusCode.OK, "Application/JSON; charset=UTF-8")]
+    [Arguments("""{"item":null}""", "null", HttpStatusCode.InternalServerError, "Application/JSON; charset=UTF-8")]
     public async Task PublicationCustomExportVerifiesInlineDocumentBytes(
         string inline, string retained, HttpStatusCode expected, string? contentType = null)
     {
@@ -2363,10 +2365,12 @@ public class HttpTests
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
         using var created = await host.Client.SendAsync(request);
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
-        await Assert.That(created.Headers.Location!.AbsoluteUri).IsEqualTo("https://public.example/registry/teams/g/files/f$details");
+        await Assert.That(created.Headers.Location!.AbsoluteUri).IsEqualTo("https://public.example/registry/teams/g/files/f");
         await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://public.example/registry/teams/g/files/f/versions/1$details");
+            .IsEqualTo("https://public.example/registry/teams/g/files/f/versions/1");
         await Assert.That(RegistryHeaderEncoding.Decode(created.Headers.GetValues("xRegistry-self").Single()))
+            .IsEqualTo("https://public.example/registry/teams/g/files/f");
+        await Assert.That(RegistryHeaderEncoding.Decode(created.Headers.GetValues("xRegistry-detailsurl").Single()))
             .IsEqualTo("https://public.example/registry/teams/g/files/f$details");
         await Assert.That(created.Headers.GetValues("Link").Single()).IsEqualTo("<https://public.example/registry>;rel=xregistry-root");
         await Assert.That(created.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo("1");
@@ -2387,7 +2391,7 @@ public class HttpTests
     [Arguments("HEAD", false, "item%3A1%40home", "item:1@home")]
     [Arguments("GET", true, "item%3A1%40home", "item:1@home")]
     [Arguments("HEAD", true, "item%3A1%40home", "item:1@home")]
-    public async Task DocumentSelfMatchesMetadataForResourceAndVersion(
+    public async Task DocumentSelfAndDetailsUrlIdentifyDistinctViews(
         string method, bool exactVersion, string escapedId, string resourceId)
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""
@@ -2433,7 +2437,11 @@ public class HttpTests
         using var request = new HttpRequestMessage(new HttpMethod(method), path);
         using var document = await host.Client.SendAsync(request);
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(RegistryHeaderEncoding.Decode(document.Headers.GetValues("xRegistry-self").Single())).IsEqualTo(self);
+        await Assert.That(RegistryHeaderEncoding.Decode(document.Headers.GetValues("xRegistry-detailsurl").Single())).IsEqualTo(self);
+        var documentUrl = "https://public.example/registry" + path;
+        await Assert.That(entity.GetProperty("documenturl").GetString()).IsEqualTo(documentUrl);
+        await Assert.That(RegistryHeaderEncoding.Decode(document.Headers.GetValues("xRegistry-self").Single())).IsEqualTo(documentUrl);
+        await Assert.That(RegistryHeaderEncoding.Decode(document.Headers.GetValues("xRegistry-documenturl").Single())).IsEqualTo(documentUrl);
         await Assert.That(RegistryHeaderEncoding.Decode(document.Headers.GetValues("xRegistry-fileid").Single()))
             .IsEqualTo(resourceId);
         await Assert.That(RegistryHeaderEncoding.Decode(document.Headers.GetValues("xRegistry-versionid").Single()))
@@ -2462,7 +2470,7 @@ public class HttpTests
         }
         await Assert.That(self).IsEqualTo("https://public.example/registry" + path + "$details");
         await Assert.That(document.Headers.Location).IsNull();
-        await Assert.That(document.Content.Headers.ContentLocation).IsNull();
+        await Assert.That(document.Content.Headers.ContentLocation?.AbsoluteUri).IsEqualTo(exactVersion ? null : documentUrl + "/versions/1");
         await Assert.That(document.Content.Headers.ContentDisposition!.DispositionType).IsEqualTo("attachment");
         await Assert.That(document.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo(resourceId);
         await Assert.That(Convert.ToHexString(await document.Content.ReadAsByteArrayAsync()))
@@ -2591,7 +2599,7 @@ public class HttpTests
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
         using var nativeExport = await host.Client.GetAsync("/export");
-        using var inline = await host.Client.GetAsync("/?doc&inline=*,capabilities,modelsource");
+        using var inline = await host.Client.GetAsync("/$doc?inline=*,capabilities,modelsource");
         await Assert.That(nativeExport.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(inline.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var exportBody = System.Text.Json.Nodes.JsonNode.Parse(await nativeExport.Content.ReadAsStringAsync());
@@ -2639,9 +2647,10 @@ public class HttpTests
         using var metadata = await host.Client.GetAsync("/teams/g/files/f/versions/2$details");
         var self = RegistryJson.Parse(await metadata.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("self").GetString();
         await Assert.That(self).IsEqualTo("https://public.example/registry/teams/g/files/f/versions/2$details");
-        await Assert.That(created.Headers.Location!.AbsoluteUri).IsEqualTo(self);
-        await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri).IsEqualTo(self);
-        await Assert.That(RegistryHeaderEncoding.Decode(created.Headers.GetValues("xRegistry-self").Single())).IsEqualTo(self);
+        const string documentUrl = "https://public.example/registry/teams/g/files/f/versions/2";
+        await Assert.That(created.Headers.Location!.AbsoluteUri).IsEqualTo(documentUrl);
+        await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri).IsEqualTo(documentUrl);
+        await Assert.That(RegistryHeaderEncoding.Decode(created.Headers.GetValues("xRegistry-self").Single())).IsEqualTo(documentUrl);
         await Assert.That(created.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo("f");
 
         using var updated = await host.Client.PutAsync("/teams/g/files/f/versions/2", new ByteArrayContent([3]));
@@ -2656,7 +2665,7 @@ public class HttpTests
     [Arguments(false, false)]
     [Arguments(true, true)]
     [Arguments(false, true)]
-    public async Task PatchContentLocationOnlyNamesAVersionThatSurvivesRetention(bool survives, bool singleVersion)
+    public async Task ResourceMetadataPatchOmitsContentLocationRegardlessOfRetention(bool survives, bool singleVersion)
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""
             {"groups":{"teams":{"singular":"team","resources":{"files":{
@@ -2679,18 +2688,8 @@ public class HttpTests
         using var pruned = await host.Client.GetAsync(versions + "2.0.0$details");
         await Assert.That(pruned.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         using var candidate = await host.Client.GetAsync(versions + earlierInRequest + "$details");
-        if (survives)
-        {
-            candidate.EnsureSuccessStatusCode();
-            var metadata = RegistryJson.Parse(await candidate.Content.ReadAsByteArrayAsync()).RootElement;
-            await Assert.That(patch.Content.Headers.ContentLocation?.AbsoluteUri)
-                .IsEqualTo(metadata.GetProperty("self").GetString());
-        }
-        else
-        {
-            await Assert.That(candidate.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
-            await Assert.That(patch.Content.Headers.ContentLocation).IsNull();
-        }
+        await Assert.That(candidate.StatusCode).IsEqualTo(survives ? HttpStatusCode.OK : HttpStatusCode.NotFound);
+        await Assert.That(patch.Content.Headers.ContentLocation).IsNull();
         using var priorDefault = await host.Client.GetAsync(versions + "9.0.0$details");
         await Assert.That(priorDefault.StatusCode).IsEqualTo(singleVersion && survives ? HttpStatusCode.NotFound : HttpStatusCode.OK);
         using var meta = await host.Client.GetAsync(resource + "/meta");
@@ -2704,7 +2703,7 @@ public class HttpTests
     [Arguments(false, true)]
     [Arguments(true, false)]
     [Arguments(true, true)]
-    public async Task ResourcePostReturnsVersionWithoutCreatedLocation(bool metadata, bool existingResource)
+    public async Task ResourcePostReturnsCreatedLocationOnlyForNewDocumentVersions(bool metadata, bool existingResource)
     {
         await using var host = await TestHost.StartAsync();
         if (existingResource)
@@ -2713,7 +2712,7 @@ public class HttpTests
             await Assert.That(seed.StatusCode).IsEqualTo(HttpStatusCode.Created);
         }
 
-        const string versionSelf = "https://public.example/registry/teams/g/files/f/versions/v3$details";
+        var versionSelf = "https://public.example/registry/teams/g/files/f/versions/v3" + (metadata ? "$details" : "");
         for (var update = 0; update < 2; update++)
         {
             var name = update == 0 ? "first" : "second";
@@ -2727,9 +2726,10 @@ public class HttpTests
             };
             if (!metadata) { post.Headers.TryAddWithoutValidation("xRegistry-versionid", "v3"); }
             using var response = await host.Client.SendAsync(post);
-            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK)
+            var created = !metadata && update == 0;
+            await Assert.That(response.StatusCode).IsEqualTo(created ? HttpStatusCode.Created : HttpStatusCode.OK)
                 .Because(await response.Content.ReadAsStringAsync());
-            await Assert.That(response.Headers.Location).IsNull();
+            await Assert.That(response.Headers.Location?.AbsoluteUri).IsEqualTo(created ? versionSelf : null);
             if (update == 0)
             {
                 await Assert.That(response.Content.Headers.ContentLocation!.AbsoluteUri).IsEqualTo(versionSelf);
@@ -2778,14 +2778,14 @@ public class HttpTests
             Content = metadata ? Json("""{"name":"allocated"}""") : new ByteArrayContent([6])
         };
         using var allocated = await host.Client.SendAsync(idless);
-        await Assert.That(allocated.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(await allocated.Content.ReadAsStringAsync());
+        await Assert.That(allocated.StatusCode).IsEqualTo(metadata ? HttpStatusCode.OK : HttpStatusCode.Created).Because(await allocated.Content.ReadAsStringAsync());
         var allocatedId = metadata
             ? RegistryJson.Parse(await allocated.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("versionid").GetString()!
             : RegistryHeaderEncoding.Decode(allocated.Headers.GetValues("xRegistry-versionid").Single());
         await Assert.That(allocatedId).IsNotEqualTo("v3");
         var allocatedPath = "/teams/g/files/f/versions/" + Uri.EscapeDataString(allocatedId);
         await Assert.That(allocated.Content.Headers.ContentLocation?.AbsoluteUri)
-            .IsEqualTo("https://public.example/registry" + allocatedPath + "$details");
+            .IsEqualTo("https://public.example/registry" + allocatedPath + (metadata ? "$details" : ""));
         using var stored = await host.Client.GetAsync(allocatedPath + (metadata ? "$details" : ""));
         await Assert.That(stored.StatusCode).IsEqualTo(HttpStatusCode.OK);
         if (metadata)
@@ -2825,7 +2825,8 @@ public class HttpTests
         using var response = await host.Client.GetAsync("/");
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
-        await Assert.That(response.Headers.GetValues("xRegistry-xregcorrelationid").Single()).IsEqualTo(wire);
+        await Assert.That(response.Headers.GetValues("xRegistry-txid").Single()).IsEqualTo(wire);
+        await Assert.That(response.Headers.Contains("xRegistry-xregcorrelationid")).IsFalse();
         await Assert.That(RegistryHeaderEncoding.Decode(wire)).IsEqualTo(correlation);
         await Assert.That(backend.Published).IsTrue();
     }
@@ -3019,8 +3020,7 @@ public class HttpTests
         using var created = await host.Client.PutAsync("/teams/g/notes/n", Json("""{"name":"metadata-only"}"""));
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That(created.Headers.Location!.AbsoluteUri).IsEqualTo("https://public.example/registry/teams/g/notes/n");
-        await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://public.example/registry/teams/g/notes/n/versions/1");
+        await Assert.That(created.Content.Headers.ContentLocation).IsNull();
         foreach (var path in new[] { "/teams/g", "/teams/g/notes", "/teams/g/notes/n", "/teams/g/notes/n/meta",
             "/teams/g/notes/n/versions", "/teams/g/notes/n/versions/1" })
         {
@@ -3039,7 +3039,7 @@ public class HttpTests
         using var patch = await host.Client.PatchAsync("/teams/g/files/f", Json("{}"));
         await Assert.That(patch.StatusCode).IsEqualTo(HttpStatusCode.MethodNotAllowed);
         await Assert.That(RegistryJson.Parse(await patch.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("code").GetString())
-            .IsEqualTo("details_required");
+            .IsEqualTo("view_required");
         using var deleteMeta = await host.Client.DeleteAsync("/teams/g/notes/n/meta");
         await Assert.That(deleteMeta.StatusCode).IsEqualTo(HttpStatusCode.MethodNotAllowed);
         var problem = RegistryJson.Parse(await deleteMeta.Content.ReadAsByteArrayAsync()).RootElement;

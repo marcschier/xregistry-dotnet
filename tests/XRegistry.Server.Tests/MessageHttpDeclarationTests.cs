@@ -21,6 +21,8 @@ public class MessageHttpDeclarationTests
     [Arguments("""{"status":"\u0662\u0660\u0660"}""")]
     [Arguments("""{"status":"200","method":"GET"}""")]
     [Arguments("""{"status":"{+status}"}""")]
+    [Arguments("""{"query":[{"name":"foo","required":null}]}""")]
+    [Arguments("""{"query":[{"name":"foo","value":null}]}""")]
     public async Task InvalidResponseDeclarationsCannotPublishOrReplaceValidMessageMetadata(string options)
     {
         var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Message);
@@ -210,7 +212,7 @@ public class MessageHttpDeclarationTests
     [Test]
     [Arguments("NATS", """{"reply-to":"replies.{device}","headers":[{"name":"X-A","value":"hello","specurl":"../header"}]}""", "reply-to", "replies.{device}")]
     [Arguments("MQTT/5.0", """{"correlation_data":"AAH/","content_type":"application/json; charset=utf-8","user_properties":[{"name":"X-A","value":"hello","specurl":"../header"}]}""", "correlation_data", "AAH/")]
-    [Arguments("KAFKA", """{"topic":"orders.{device}","headers":{"entry":{"name":"X-A","value":"hello","specurl":"../header"}}}""", "topic", "orders.{device}")]
+    [Arguments("KAFKA", """{"topic":"orders.{device}","headers":[{"name":"X-A","value":"hello","specurl":"../header"}]}""", "topic", "orders.{device}")]
     public async Task MediaMessageOtherProtocolsUseCorrectedDeclarations(string protocol, string options, string field, string expected)
     {
         var engine = MessageEndpointRuntimeTests.CreateDomain(RegistryModelKind.Media);
@@ -219,7 +221,7 @@ public class MessageHttpDeclarationTests
         var actual = result.Metadata!.RootElement.GetProperty("protocoloptions");
         await Assert.That(actual.GetProperty(field).GetString()).IsEqualTo(expected);
         var headers = actual.GetProperty(protocol == "MQTT/5.0" ? "user_properties" : "headers");
-        var header = protocol == "KAFKA" ? headers.GetProperty("entry") : headers[0];
+        var header = headers[0];
         await Assert.That(header.GetProperty("specurl").GetString()).IsEqualTo("../header");
         if (protocol == "MQTT/5.0")
         {

@@ -167,9 +167,9 @@ public sealed class HttpsDeploymentEndpointTests
             var stage = started.Json.GetProperty("stage").GetString();
             var tooLarge = await Send(HttpMethod.Post, $"/stages/{stage}/chunks?offset=0", Chunk(expected));
             await Assert.That(tooLarge.Status).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
-            var wrongSuffix = await Send(HttpMethod.Post, $"/stages/{stage}/chunks?offset=%30", Chunk(expected[..2]));
+            var wrongSuffix = await Send(HttpMethod.Post, $"/stages/{stage}/chunks?offset=%2530", Chunk(expected[..2]));
             await Assert.That(wrongSuffix.Status).IsEqualTo(HttpStatusCode.BadRequest);
-            await Assert.That((await Send(HttpMethod.Post, $"/stages/{stage}/chunks?offset=0", Chunk(expected[..2])))
+            await Assert.That((await Send(HttpMethod.Post, $"/stages/{stage}/chunks?offset=%30", Chunk(expected[..2])))
                 .Json.GetProperty("nextOffset").GetString()).IsEqualTo("2");
             await Assert.That((await Send(HttpMethod.Post, $"/stages/{stage}/chunks?offset=2", Chunk(expected[2..])))
                 .Json.GetProperty("nextOffset").GetString()).IsEqualTo("3");

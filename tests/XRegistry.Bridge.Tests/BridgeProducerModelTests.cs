@@ -87,7 +87,7 @@ public class BridgeProducerModelTests
         using var document = await client.GetAsync("/registry/dirs/g/files/item/versions/v1");
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Convert.ToHexString(await document.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF0D0A41");
-        using var doc = await client.GetAsync("/registry/dirs/g/files/item/versions/v1?doc");
+        using var doc = await client.GetAsync("/registry/dirs/g/files/item/versions/v1$doc");
         await Assert.That(doc.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(doc)).TryGetProperty("formatvalidated", out _)).IsFalse();
     }

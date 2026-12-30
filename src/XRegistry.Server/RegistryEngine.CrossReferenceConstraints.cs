@@ -11,6 +11,8 @@ public sealed partial class RegistryEngine
 {
     private sealed partial class Request
     {
+        private Dictionary<string, IReadOnlyList<Entity>>? _versionsBeforePruning;
+
         private async ValueTask ValidateCrossReferenceConstraintsAsync()
         {
             if (_resources.Count == 0 && !_modelChanged)
@@ -144,7 +146,7 @@ public sealed partial class RegistryEngine
                                 continue;
                             }
 
-                            var versions = Children(targetKey + "/versions");
+                            var versions = _versionsBeforePruning?.GetValueOrDefault(targetKey) ?? Children(targetKey + "/versions");
                             if (forward && authorizedTargets.Add(targetKey))
                             {
                                 foreach (var version in versions)

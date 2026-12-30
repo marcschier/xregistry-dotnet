@@ -70,6 +70,7 @@ public sealed partial class XRegistryHttpClient : IDisposable
     /// <param name="body">Optional request bytes; an empty value is present, unlike null.</param>
     /// <param name="contentType">The Content-Type for a present body.</param>
     /// <param name="query">Ordered query values; null values are flags and empty values retain the equals sign.</param>
+    /// <param name="filterGroups">Alternative groups of AND expressions. Supply these instead of query entries named filter.</param>
     /// <param name="cancellationToken">Cancellation covering dispatch and response consumption.</param>
     /// <returns>An owned response whose disposal releases the connection and deadline.</returns>
     /// <remarks>
@@ -83,11 +84,12 @@ public sealed partial class XRegistryHttpClient : IDisposable
         ReadOnlyMemory<byte>? body = null,
         string? contentType = null,
         IReadOnlyList<KeyValuePair<string, string?>>? query = null,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null,
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(method);
-        var uri = BuildUri(path, query);
+        var uri = BuildUri(path, query, filterGroups);
         EnsureOrigin(uri);
         if (body is { Length: var length } && length > _options.MaxMetadataBytes)
         {
@@ -117,11 +119,12 @@ public sealed partial class XRegistryHttpClient : IDisposable
     /// <remarks>The caller must select the same path, query, content negotiation, and authorization scope as
     /// the validator. A failed precondition remains an HTTP response. This method does not retry or use a cache.</remarks>
     public async ValueTask<XRegistryHttpResponse> GetIfMatchAsync(string path, string strongEntityTag,
-        IReadOnlyList<KeyValuePair<string, string?>>? query = null, CancellationToken cancellationToken = default)
+        IReadOnlyList<KeyValuePair<string, string?>>? query = null,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var tag = ParseStrongEntityTag(strongEntityTag);
-        var uri = BuildUri(path, query);
+        var uri = BuildUri(path, query, filterGroups);
         EnsureOrigin(uri);
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.IfMatch.Add(tag);
@@ -249,7 +252,8 @@ public sealed partial class XRegistryHttpClient : IDisposable
         }
     }
 
-    private Uri BuildUri(string path, IReadOnlyList<KeyValuePair<string, string?>>? query)
+    private Uri BuildUri(string path, IReadOnlyList<KeyValuePair<string, string?>>? query,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null)
     {
         ArgumentNullException.ThrowIfNull(path);
         if (path.Length > _options.MaxUriLength || path.IndexOfAny(['\\', '?', '#']) >= 0 ||
@@ -287,17 +291,21 @@ public sealed partial class XRegistryHttpClient : IDisposable
 
         var builder = new StringBuilder(_root.AbsoluteUri);
         builder.Append(relative);
+        var parameterCount = query?.Count ?? 0;
+        if (parameterCount > _options.MaxQueryParameters - (filterGroups?.Count ?? 0))
+        {
+            throw new ArgumentException("The request exceeds its query parameter limit.", nameof(query));
+        }
         if (query is not null)
         {
-            if (query.Count > _options.MaxQueryParameters)
-            {
-                throw new ArgumentException("The request exceeds its query parameter limit.", nameof(query));
-            }
-
             for (var index = 0; index < query.Count; index++)
             {
                 var parameter = query[index];
                 ArgumentException.ThrowIfNullOrEmpty(parameter.Key);
+                if (parameter.Key == "filter" && filterGroups is { Count: > 0 })
+                {
+                    throw new ArgumentException("Structured and textual filters cannot be combined.", nameof(filterGroups));
+                }
                 if (parameter.Key.Length > _options.MaxUriLength ||
                     parameter.Value?.Length > _options.MaxUriLength)
                 {
@@ -313,6 +321,29 @@ public sealed partial class XRegistryHttpClient : IDisposable
                 if (builder.Length > _options.MaxUriLength)
                 {
                     throw new ArgumentException("The request exceeds its URI byte budget.", nameof(query));
+                }
+            }
+        }
+
+        if (filterGroups is not null)
+        {
+            foreach (var group in filterGroups)
+            {
+                if (group is null || group.Count == 0)
+                {
+                    throw new ArgumentException("A filter group must contain expressions.", nameof(filterGroups));
+                }
+                builder.Append(parameterCount++ == 0 ? "?filter=" : "&filter=");
+                for (var index = 0; index < group.Count; index++)
+                {
+                    var expression = group[index];
+                    ArgumentException.ThrowIfNullOrEmpty(expression, nameof(filterGroups));
+                    if (index != 0) { builder.Append(','); }
+                    if (expression.Length > _options.MaxUriLength - builder.Length)
+                    {
+                        throw new ArgumentException("A filter exceeds the URI byte budget.", nameof(filterGroups));
+                    }
+                    builder.Append(Uri.EscapeDataString(expression));
                 }
             }
         }

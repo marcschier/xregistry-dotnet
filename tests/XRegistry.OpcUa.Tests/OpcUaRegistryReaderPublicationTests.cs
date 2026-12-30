@@ -452,7 +452,7 @@ public partial class OpcUaRegistryReaderTests
                 [("publications", "channels")] = OpcUaResourceTypeBinding.ForMetadataOnly(channelType),
                 [("publications", "snapshots")] = new(ResourceType, ResourceVersionsType),
                 [("publications", "objects")] = new(ResourceType, ResourceVersionsType)
-            }, AttributesType);
+            }, AttributesType, GroupCollectionType, ResourceCollectionType);
         var source = await OpenSource(session, types);
         foreach (var bytes in new[] { channel, manifest, registry, document })
         {

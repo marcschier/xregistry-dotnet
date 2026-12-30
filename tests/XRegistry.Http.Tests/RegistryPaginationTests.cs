@@ -79,13 +79,13 @@ public class RegistryPaginationTests
         using var client = Client(app);
         var pages = new List<RegistryCollectionPage>();
         await foreach (var page in client.ReadCollectionPagesAsync(
-            "items", [new("limit", "1"), new("filter", "a=1"), new("filter", "b=2")]))
+            "items", [new("limit", "1")], filterGroups: [["a=1", "name=x,y"], ["b=2"]]))
         {
             pages.Add(page);
         }
 
         await Assert.That(targets.Count).IsEqualTo(2);
-        await Assert.That(targets[0]).IsEqualTo("/registry/items?limit=1&filter=a%3D1&filter=b%3D2");
+        await Assert.That(targets[0]).IsEqualTo("/registry/items?limit=1&filter=a%3D1,name%3Dx%2Cy&filter=b%3D2");
         await Assert.That(targets[1]).IsEqualTo("/registry/items?cursor=a%2fb&same=%41+%2B&empty=&flag");
         await Assert.That(pages[0].Records.GetProperty("one").GetProperty("epoch").GetRawText())
             .IsEqualTo("184467440737095516160");

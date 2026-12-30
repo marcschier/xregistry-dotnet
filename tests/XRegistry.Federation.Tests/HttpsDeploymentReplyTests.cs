@@ -18,6 +18,23 @@ public sealed class HttpsDeploymentReplyTests
         new("stage", s_target, DeploymentMode.Create, null, 0, 1024, DateTimeOffset.UnixEpoch);
 
     [Test]
+    public async Task UnavailableInspectionIsNotAnAbsentTargetOnAnyBinding()
+    {
+        var inspect = new DeploymentRequest.InspectTarget(s_target, []);
+        var unavailable = new HttpsDeploymentReply.Error("unavailable", null, null, null);
+        var mqtt = HttpsDeploymentResponse.EncodeMqtt(unavailable, new());
+        await Assert.That(DecodeMqtt(inspect, mqtt)).IsEqualTo(unavailable);
+        await Assert.That(() => DecodeMqtt(s_commit, mqtt)).Throws<RegistryException>();
+        var ua = OpcUaDeploymentReply.Encode(unavailable, new());
+        await Assert.That(ua.StatusCode).IsEqualTo(0x80040000U);
+        await Assert.That(OpcUaDeploymentReply.Decode(inspect, 0, ua.StatusCode, ua.Result, new())).IsEqualTo(unavailable);
+        await Assert.That(HttpsDeploymentReply.DecodeHttpBody(inspect, 503,
+            """{"error":{"code":"unavailable"}}"""u8, new())).IsEqualTo(unavailable);
+        await Assert.That(() => HttpsDeploymentReply.DecodeHttpBody(inspect, 404,
+            """{"error":{"code":"unavailable"}}"""u8, new())).Throws<RegistryException>();
+    }
+
+    [Test]
     public async Task OpcUaDeploymentDistinguishesCallStatusFromItsOperationOutcome()
     {
         var limits = new HttpsDeploymentReply.Limits(1024, 128, 512, 2048, 2, 60, 10);
@@ -128,7 +145,7 @@ public sealed class HttpsDeploymentReplyTests
 
     [Test]
     [Arguments(201, "created", Target, "2", true)]
-    [Arguments(200, "created", Target, "2", false)]
+    [Arguments(200, "created", Target, "2", true)]
     [Arguments(201, "replaced", Target, "2", false)]
     [Arguments(201, "created", "/groups/g/resources/r/versions/v2", "2", false)]
     [Arguments(201, "created", Target, "02", false)]

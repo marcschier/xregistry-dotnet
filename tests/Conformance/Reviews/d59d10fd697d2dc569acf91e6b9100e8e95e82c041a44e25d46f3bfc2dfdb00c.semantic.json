@@ -1,0 +1,16 @@
+[
+  {
+    "path": "tests/Conformance/Successors/pr571-a20aed15/workingdrafts/publication/spec.md",
+    "sha256": "fd9565bf4b09372f8884593712954990a8b6fcd48bb8b38e325fe06b392bd1f4",
+    "lines": [542, 553],
+    "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Publishing a Snapshot",
+    "text": "An authorized publisher MUST read channel Meta and retain scope, head, and epoch before preparing the snapshot. It MUST validate the captured graph and applicable domain requirements and store the necessary Version documents and manifest before conditionally replacing head on the same Meta with the epoch from the initial read."
+  },
+  {
+    "path": "tests/Conformance/Successors/pr571-a20aed15/workingdrafts/publication/spec.md",
+    "sha256": "fd9565bf4b09372f8884593712954990a8b6fcd48bb8b38e325fe06b392bd1f4",
+    "lines": [622, 627],
+    "section": "xRegistry Publications: Channels and Snapshots / Publishing and Opening a Channel / Head Update Rules",
+    "text": "After an ambiguous channel-head update timeout, the publisher MUST read back the head and epoch and reconcile the observed selection before retrying. A matching head confirms the selection, not which request set it."
+  }
+]

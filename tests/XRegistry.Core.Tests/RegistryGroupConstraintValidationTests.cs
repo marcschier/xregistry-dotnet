@@ -34,6 +34,11 @@ public class RegistryGroupConstraintValidationTests
 
     [Test]
     [Arguments("""{"color":"red"}""", """{"expected":"red"}""", true)]
+    [Arguments("""{"color":"Straße"}""", """{"expected":"STRASSE"}""", true)]
+    [Arguments("""{"color":"red"}""", """{"expected":"R*"}""", false)]
+    [Arguments("""{"color":"R*"}""", """{"expected":"r\\*"}""", false)]
+    [Arguments("""{"color":"R\\*"}""", """{"expected":"r\\*"}""", true)]
+    [Arguments("""{"color":"é"}""", """{"expected":"e\u0301"}""", false)]
     [Arguments("""{"color":"blue"}""", """{"expected":"red"}""", false)]
     [Arguments("{}", """{"expected":"red"}""", false)]
     [Arguments("""{"color":"blue"}""", "{}", true)]
@@ -69,6 +74,26 @@ public class RegistryGroupConstraintValidationTests
             RegistryJson.Parse("""{"color":184467440737095516160002}"""), group, group.Resources["rs"], context.RootElement));
         await Assert.That(diagnostic.Code).IsEqualTo("constraint_failure");
         await Assert.That(diagnostic.Path).IsEqualTo("/color");
+    }
+
+    [Test]
+    [Arguments("uriabsolute", "https://example.test/RED", "https://example.test/red", true)]
+    [Arguments("urlrelative", "RED", "red", true)]
+    [Arguments("binary", "AA==", "aA==", false)]
+    public async Task GroupEqualsAppliesFilterEqualityOnlyToCoveredTypes(string type, string actual, string expected, bool matches)
+    {
+        var group = Group("""{"equals":"expected"}""", type);
+        var metadata = RegistryJson.Parse($$"""{"color":"{{actual}}"}""");
+        var owner = RegistryJson.Parse($$"""{"expected":"{{expected}}"}""");
+        void Check() => RegistryMetadataValidator.ValidateGroupConstraints(metadata, group, group.Resources["rs"], owner.RootElement);
+        if (matches)
+        {
+            await Assert.That(Check).ThrowsNothing();
+        }
+        else
+        {
+            await Assert.That(TestErrors.Capture(Check).Code).IsEqualTo("constraint_failure");
+        }
     }
 
     [Test]

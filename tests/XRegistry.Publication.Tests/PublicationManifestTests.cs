@@ -637,12 +637,12 @@ public class PublicationManifestTests
         var access = json["reference"]!["registry"]!;
         access["binding"] = "mqtt";
         access["endpoint"] = "mqtts://broker.example.test:8883";
-        access["parameters"] = new JsonObject { ["requesttopic"] = "publications/Team/read" };
+        access["parameters"] = new JsonObject { ["topicbase"] = "publications/Team" };
         using var document = JsonDocument.Parse(json.ToJsonString());
 
         var reference = PublicationByteDescriptor.Parse(document.RootElement).Reference;
         await Assert.That(reference.Registry.Endpoint).IsEqualTo("mqtts://broker.example.test:8883");
-        await Assert.That(reference.Registry.Parameters["requesttopic"]).IsEqualTo("publications/Team/read");
+        await Assert.That(reference.Registry.Parameters["topicbase"]).IsEqualTo("publications/Team");
     }
 
     [Test]
@@ -956,7 +956,7 @@ public class PublicationManifestTests
             .Replace("xregistry-publication/1", "xregistry-publication/2", StringComparison.Ordinal));
         var wrongFormatError = await Assert.That(() => PublicationManifest.Parse(wrongFormat))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected format rejection.");
-        await Assert.That(wrongFormatError.Code).IsEqualTo("invalid_string");
+        await Assert.That(wrongFormatError.Code).IsEqualTo("unsupported_version");
         await Assert.That(wrongFormatError.Path).IsEqualTo("/format");
 
         var unknown = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(ValidManifest)

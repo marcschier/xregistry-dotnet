@@ -91,7 +91,7 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
         cancellationToken.ThrowIfCancellationRequested();
         RequireVerifiedSession(_isVerifiedSessionCurrent);
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails || path.GroupType is not { } groupCollection ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView || path.GroupType is not { } groupCollection ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
@@ -151,7 +151,7 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
         cancellationToken.ThrowIfCancellationRequested();
         RequireVerifiedSession(_isVerifiedSessionCurrent);
         var path = RegistryPath.Parse(version);
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "A publication document requires an exact Version XID.");

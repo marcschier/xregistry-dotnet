@@ -74,7 +74,7 @@ internal static class DeploymentGrants
         string binding, string principal, RegistryPath target, DeploymentMode? mode, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (target is not { Kind: RegistryPathKind.Version, IsDetails: false } ||
+        if (target is not { Kind: RegistryPathKind.Version, HasView: false } ||
             !model.Groups.TryGetValue(target.GroupType!, out var group) || !group.Resources.ContainsKey(target.ResourceType!))
         {
             throw Error("invalid_request", "An exact Version target from the destination model is required.");
@@ -83,8 +83,12 @@ internal static class DeploymentGrants
         {
             var scope = grant.Scope;
             if (scope.Registry == registry && scope.Binding == binding && scope.Principal == principal &&
-                Matches(scope, target, mode) && snapshot.Find(ServerJson.Key(scope.Group)) is not null)
+                Matches(scope, target, mode))
             {
+                if (snapshot.Find(ServerJson.Key(scope.Group)) is null)
+                {
+                    throw Error("not_found", "The provisioned destination Group is absent.");
+                }
                 return grant;
             }
         }
@@ -106,8 +110,7 @@ internal static class DeploymentGrants
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (ReadGrant(snapshot, owner.GrantId) is { } grant && grant.Owner == owner &&
-            snapshot.Find(ServerJson.Key(grant.Scope.Group)) is not null)
+        if (ReadGrant(snapshot, owner.GrantId) is { } grant && grant.Owner == owner)
         {
             return grant;
         }
@@ -138,8 +141,7 @@ internal static class DeploymentGrants
         ulong? documentLimit = null;
         foreach (var grant in Scan(snapshot, cancellationToken))
         {
-            if (grant.Owner.Registry == registry && grant.Owner.Binding == binding && grant.Owner.Principal == principal &&
-                snapshot.Find(ServerJson.Key(grant.Scope.Group)) is not null)
+            if (grant.Owner.Registry == registry && grant.Owner.Binding == binding && grant.Owner.Principal == principal)
             {
                 documentLimit = Math.Min(documentLimit ?? ulong.MaxValue, grant.Scope.MaxDocumentBytes);
             }
@@ -151,7 +153,7 @@ internal static class DeploymentGrants
         Guid.TryParseExact(id, "N", out _) && snapshot.Find(Key(id)) is { } record ? Decode(record) : null;
 
     private static bool Matches(DeploymentGrantScope scope, RegistryPath target, DeploymentMode? mode) =>
-        target is { Kind: RegistryPathKind.Version, IsDetails: false } && scope.Group.GroupType == target.GroupType &&
+        target is { Kind: RegistryPathKind.Version, HasView: false } && scope.Group.GroupType == target.GroupType &&
         string.Equals(scope.Group.GroupId!.Value, target.GroupId!.Value, StringComparison.Ordinal) &&
         scope.ResourceType == target.ResourceType && scope.ResourceIds.Contains(target.ResourceId!.Value) &&
         (mode is null || scope.Modes.Contains(mode.Value));

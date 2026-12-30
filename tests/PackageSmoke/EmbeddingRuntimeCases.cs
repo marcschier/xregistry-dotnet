@@ -315,15 +315,22 @@ internal static class EmbeddingRuntimeCases
         var query = WotCloudEventSourceQuery.ParseSource(
             WotCloudEventSourceQuery.EncodeSource("urn:example:events", thingId, version.VersionId!.Value));
         var resolved = await WotRegistryResolver.AcquireCloudEventSourceAsync(source, collection, query).ConfigureAwait(false);
+        const string describedBy = endpoint + "/descriptorgroups/devices/descriptors/pump/versions/1";
+        var documentUrl = endpoint + version.ToXid();
+        var descriptor = new FederationDocument(Encoding.UTF8.GetBytes($$$"""
+            {"thingdescription":{"pump":{"url":"{{{documentUrl}}}","affordanceselector":"/events/pressure"}}}
+            """), "application/json");
         var envelope = await WotRegistryResolver.PrepareStructuredCloudEventAsync(
-            resolved, "urn:example:events", "#/events/pressure", "event-1", assignment.Type, RegistryJson.Parse("42")).ConfigureAwait(false);
+            resolved, "urn:example:events", "pressure", "event-1", assignment.Type, describedBy, RegistryJson.Parse("42")).ConfigureAwait(false);
         var wireEvent = RegistryJson.Parse(envelope.RootElement.GetRawText());
         var wire = wireEvent.RootElement;
-        var selected = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(source, collection, wireEvent)
-            .ConfigureAwait(false);
+        var selected = await WotRegistryResolver.AcquireStructuredCloudEventSubjectAsync(wireEvent,
+            (uri, _) => ValueTask.FromResult<FederationDocument?>(uri.OriginalString == describedBy ? descriptor :
+                uri.OriginalString == documentUrl ? resolved.Document : null)).ConfigureAwait(false);
         Program.Require(wire.GetProperty("type").GetString() == family + ".v1" &&
-            selected.ContainingDocument.Version.VersionId == version.VersionId.Value &&
-            selected.Value.GetProperty("data").GetProperty("type").GetString() == "number",
+            wire.GetProperty("describedby").GetString() == describedBy && selected.DescriptorUrl.AbsoluteUri == describedBy &&
+            resolved.Version.VersionId == version.VersionId.Value &&
+            selected.Affordance!.Value.GetProperty("data").GetProperty("type").GetString() == "number",
             "structured event selected the retained WoT Version and affordance");
         report.RuntimeEvidence["wotRetainedContractRevision"] = assignment.Revision;
         report.RuntimeEvidence["wotRetainedViewBytes"] = buffer.Length;
@@ -354,7 +361,10 @@ internal static class EmbeddingRuntimeCases
                 "properties":{"reading":{"@type":"js:NumberSchema","minimum":{{{{minimum}}}}}}}
                 """);
             using var input = new MemoryStream(body, writable: false);
-            await engine.ExecuteAsync(new(RegistryAction.Replace, path) { Document = input, ContentType = "application/json" },
+            await engine.ExecuteAsync(new(RegistryAction.Replace, path)
+            {
+                Document = input, ContentType = "application/json", Metadata = RegistryJson.Parse("""{"wotid":"urn:example:meter"}""")
+            },
                 writer).ConfigureAwait(false);
             documents.Add(path.ToXid(), new(body, documentBase: endpoint + path.EscapedPath));
         }

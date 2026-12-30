@@ -53,7 +53,7 @@ public class MessageMaterializationDefaultSourceTests
     }
 
     [Test]
-    public async Task ModelDefaultSchemaFormatProvidesTheSourceForTheInferredContentType()
+    public async Task ModelDefaultSchemaFormatDoesNotProvideAPayloadType()
     {
         var definition = new MessageDefinition(RegistryJson.Parse("""
             {"envelope":"CloudEvents/1.0","envelopemetadata":{},
@@ -65,73 +65,41 @@ public class MessageMaterializationDefaultSourceTests
 
         await Assert.That(result.IsComplete).IsTrue();
         await Assert.That(result.Metadata.RootElement.GetProperty("dataschemaformat").GetString()).IsEqualTo("JSONSchema/draft-07");
-        await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/json");
+        await Assert.That(result.Constraints.PayloadContentType).IsNull();
         await Assert.That(result.PropertySources["/dataschemaformat"]).IsEqualTo(definition);
-        await Assert.That(result.PropertySources["/envelopemetadata/datacontenttype/value"]).IsEqualTo(definition);
+        await Assert.That(result.PropertySources.ContainsKey("/envelopemetadata/datacontenttype/value")).IsFalse();
         await Assert.That(result.Obligations.Any(static obligation => obligation.Kind == "message_payload_content_type")).IsFalse();
     }
 
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ModelDefaultCustomFormatUsesOnlyAnExplicitCallerMapping(bool provideMapping)
+    [Arguments("/schemagroups/g/schemas/s#/$defs/Type", "https://base.example/root/schemagroups/g/schemas/s#/$defs/Type")]
+    [Arguments("../schema#Message", "https://base.example/root/schema#Message")]
+    public async Task RelativeSchemaLocatorUsesTheDeclaringBaseAndRetainsTheFragment(string locator, string expected)
     {
+        var baseline = new MessageDefinition(RegistryJson.Parse($$"""
+            {"dataschemaformat":"Custom/1","dataschemauri":"{{locator}}"}
+            """), new Uri("https://base.example/root/messages/base"), new Uri("https://base.example/root"));
         var definition = new MessageDefinition(RegistryJson.Parse("""
-            {"envelope":"CloudEvents/1.0","envelopemetadata":{}}
-            """), new Uri("https://registry.example/message"),
-            model: ModelWithDefaults(("dataschemaformat", "Custom/1")));
-        var calls = 0;
-        Func<string, string?>? mapping = provideMapping ? format =>
-        {
-            calls++;
-            if (format != "Custom/1")
-            {
-                throw new InvalidOperationException("The mapper received an unexpected schema format.");
-            }
-            return "application/x-example";
-        }
-        : null;
-
+            {"basemessage":"https://base.example/root/messages/base","envelope":"CloudEvents/1.0","envelopemetadata":{}}
+            """), new Uri("https://derived.example/messages/event"), new Uri("https://derived.example"));
         var result = await MessageDefinitionMaterializer.MaterializeAsync(definition,
-            options: new() { PayloadContentTypeResolver = mapping });
-
-        await Assert.That(result.IsComplete).IsTrue();
-        await Assert.That(calls).IsEqualTo(provideMapping ? 1 : 0);
-        await Assert.That(result.PropertySources["/dataschemaformat"]).IsEqualTo(definition);
-        if (provideMapping)
-        {
-            await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/x-example");
-            await Assert.That(result.PropertySources["/envelopemetadata/datacontenttype/value"]).IsEqualTo(definition);
-            await Assert.That(result.Obligations.Any(static obligation => obligation.Kind == "message_payload_content_type")).IsFalse();
-        }
-        else
-        {
-            await Assert.That(result.Constraints.PayloadContentType).IsNull();
-            await Assert.That(result.Obligations.Any(static obligation => obligation.Kind == "message_payload_content_type")).IsTrue();
-        }
+            (_, _) => ValueTask.FromResult(MessageDefinitionSourceResult.Found(baseline)));
+        await Assert.That(result.Constraints.DataSchemaUri).IsEqualTo(locator);
+        await Assert.That(result.Constraints.EnvelopeMetadata.GetProperty("dataschema").GetProperty("value").GetString()).IsEqualTo(expected);
+        await Assert.That(result.PropertySources["/envelopemetadata/dataschema/value"]).IsEqualTo(baseline);
     }
 
     [Test]
-    public async Task AnAuthoredContentTypeDoesNotInvokeTheModelDefaultFormatMapper()
+    public async Task AnAuthoredContentTypeTakesPrecedenceOverTheSchemaFormat()
     {
         var definition = new MessageDefinition(RegistryJson.Parse("""
             {"envelope":"CloudEvents/1.0",
              "envelopemetadata":{"datacontenttype":{"value":"application/x-authored"}}}
             """), new Uri("https://registry.example/message"),
             model: ModelWithDefaults(("dataschemaformat", "Custom/1")));
-        var calls = 0;
-
-        var result = await MessageDefinitionMaterializer.MaterializeAsync(definition, options: new()
-        {
-            PayloadContentTypeResolver = _ =>
-            {
-                calls++;
-                return "application/x-unexpected";
-            }
-        });
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(definition);
 
         await Assert.That(result.IsComplete).IsTrue();
-        await Assert.That(calls).IsEqualTo(0);
         await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/x-authored");
         await Assert.That(result.PropertySources["/dataschemaformat"]).IsEqualTo(definition);
         await Assert.That(result.PropertySources["/envelopemetadata/datacontenttype/value"]).IsEqualTo(definition);
@@ -144,7 +112,7 @@ public class MessageMaterializationDefaultSourceTests
             {"envelopemetadata":{},"dataschemauri":"https://base.example/schema"}
             """), new Uri("https://base.example/message"));
         var definition = new MessageDefinition(
-            RegistryJson.Parse("""{"basemessage":"https://base.example/message"}"""),
+            RegistryJson.Parse("""{"basemessage":"https://base.example/message","envelopeoptions":{"mode":"binary"},"datacontenttype":"application/json"}"""),
             new Uri("https://derived.example/message"),
             model: ModelWithDefaults(("envelope", "CloudEvents/1.0"), ("dataschemaformat", "JSONSchema/draft-07")));
         var calls = 0;
@@ -174,7 +142,7 @@ public class MessageMaterializationDefaultSourceTests
     public async Task InheritedAuthoredValuesOverrideModelDefaultsAndRetainTheirSources()
     {
         var baseline = new MessageDefinition(RegistryJson.Parse("""
-            {"envelope":"CloudEvents/1.0","envelopemetadata":{},
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{},"envelopeoptions":{"mode":"binary"},"datacontenttype":"application/json",
              "dataschemaformat":"JSONSchema/draft-07","dataschemauri":"https://base.example/schema"}
             """), new Uri("https://base.example/message"));
         var definition = new MessageDefinition(
@@ -215,14 +183,14 @@ public class MessageMaterializationDefaultSourceTests
         await Assert.That(result.Metadata.RootElement.GetProperty("dataschemaformat").GetString()).IsEqualTo("JSONSchema/draft-07");
         await Assert.That(result.Constraints.DataSchemaUri).IsEqualTo("../schema");
         await Assert.That(result.Constraints.EnvelopeMetadata.GetProperty("dataschema").GetProperty("value").GetString())
-            .IsEqualTo("../schema");
-        await Assert.That(result.Constraints.PayloadContentType).IsEqualTo("application/json");
+            .IsEqualTo("https://derived.example/schema");
+        await Assert.That(result.Constraints.PayloadContentType).IsNull();
         await Assert.That(result.PropertySources["/envelope"]).IsEqualTo(definition);
         await Assert.That(result.PropertySources["/dataschemaformat"]).IsEqualTo(definition);
         await Assert.That(result.PropertySources["/dataschemauri"]).IsEqualTo(definition);
         await Assert.That(result.PropertySources["/envelopemetadata/specversion/value"]).IsEqualTo(definition);
         await Assert.That(result.PropertySources["/envelopemetadata/dataschema/value"]).IsEqualTo(definition);
-        await Assert.That(result.PropertySources["/envelopemetadata/datacontenttype/value"]).IsEqualTo(definition);
+        await Assert.That(result.PropertySources.ContainsKey("/envelopemetadata/datacontenttype/value")).IsFalse();
     }
 
     [Test]
@@ -325,7 +293,7 @@ public class MessageMaterializationDefaultSourceTests
         await Assert.That(pointers.Contains("/extension/a~1b~0c")).IsTrue();
         await Assert.That(pointers.Except(keys).ToArray()).IsEmpty();
         await Assert.That(keys.Except(pointers).ToArray()).IsEmpty();
-        await Assert.That(result.PropertySources["/description"]).IsEqualTo(baseline);
+        await Assert.That(result.PropertySources.ContainsKey("/description")).IsFalse();
         await Assert.That(result.PropertySources["/extension/child"]).IsEqualTo(definition);
         await Assert.That(result.PropertySources["/extension/items/1/nested"]).IsEqualTo(baseline);
         await Assert.That(result.PropertySources["/extension/a~1b~0c"]).IsEqualTo(baseline);

@@ -393,7 +393,7 @@ public class RegistryPersistenceTests
             {
                 Document = content,
                 ContentType = "application/json",
-                Metadata = RegistryJson.Parse("""{"compatibilityline":"urn:example:line:a"}""")
+                Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump","compatibilityline":"urn:example:line:a"}""")
             }, context);
             await Assert.That(created.Path.VersionId!.Value).IsEqualTo("184467440737095516160");
             correlation = created.CorrelationId;
@@ -424,7 +424,7 @@ public class RegistryPersistenceTests
             {
                 Document = content,
                 ContentType = "application/json",
-                Metadata = RegistryJson.Parse("""{"compatibilityline":"urn:example:line:b"}""")
+                Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump","compatibilityline":"urn:example:line:b"}""")
             }, context);
             await Assert.That(next.Path.VersionId!.Value).IsEqualTo("184467440737095516161");
         }

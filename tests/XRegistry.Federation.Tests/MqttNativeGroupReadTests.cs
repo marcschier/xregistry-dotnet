@@ -68,7 +68,7 @@ public sealed class MqttNativeGroupReadTests
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         var pagination = configureDiscoveryPeer
             ? new MqttPaginationRoute(new MqttNativePagination(engine), (_, _) =>
                 ValueTask.FromResult<MqttPaginationCaller?>(new(caller, "reader"))) : null;
@@ -93,7 +93,7 @@ public sealed class MqttNativeGroupReadTests
                 }
                 writer.WriteEndObject();
             }).RootElement.GetRawText());
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, input),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, input),
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 operation == "capabilities" ? new CoreCapabilitiesSource(engine, context, effectiveModel) : new NoReadSource(),
                 static _ => "local", CancellationToken.None, versionDeletion: route, metadataBroker: broker, pagination: pagination);
@@ -202,8 +202,6 @@ public sealed class MqttNativeGroupReadTests
             .IsEqualTo("unsupported_operation");
         await Assert.That(modelSource.GetRawText()).IsEqualTo(exported.GetProperty("modelsource").GetRawText());
         var capabilities = (await Dispatch("/", surface: "capabilities")).GetProperty("result").GetProperty("value");
-        var shortCapabilities = (await Dispatch("/", "capabilities")).GetProperty("result").GetProperty("value");
-        await Assert.That(shortCapabilities.GetRawText()).IsEqualTo(capabilities.GetRawText());
         await Assert.That(exported.GetProperty("capabilities").GetRawText()).IsEqualTo(capabilities.GetRawText());
         var enabledFlags = capabilities.GetProperty("flags").EnumerateArray().Select(static flag => flag.GetString()!).ToArray();
         await Assert.That(enabledFlags.Contains("limit") && enabledFlags.Contains("filter") && enabledFlags.Contains("sort"))
@@ -333,10 +331,10 @@ public sealed class MqttNativeGroupReadTests
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         async ValueTask<JsonElement> Dispatch(string payload, int maxPacket = 8192, bool enabled = true)
         {
-            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(envelope, 17, false, Encoding.UTF8.GetBytes(payload)),
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(payload)),
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => "local", CancellationToken.None, versionDeletion: configuration with
                 {
@@ -345,7 +343,7 @@ public sealed class MqttNativeGroupReadTests
                     EnableModelSourceMutation = enabled,
                     EnableCapabilityMutations = enabled
                 }, metadataBroker: broker);
-            var reply = MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload;
+            var reply = MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 3).Payload;
             var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(payload), new());
             if (request.Surface is null && request.Operation != "options")
             {
@@ -368,16 +366,16 @@ public sealed class MqttNativeGroupReadTests
         var address = MqttNavigationAddress.Parse(created.GetProperty("location").GetString()!);
         await Assert.That(address.Read.AuthoredTarget).IsEqualTo("/gs/a");
         await Assert.That(created.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
-        var registry = (await Dispatch("""{"operation":"process","target":"/","flags":{"doc":true},"body":{"gs":{"b":{"name":"second"}}}}"""))
+        var registry = (await Dispatch("""{"operation":"upsert","target":"/","flags":{"doc":true},"body":{"gs":{"b":{"name":"second"}}}}"""))
             .GetProperty("result").GetProperty("value").GetProperty("gs");
         await Assert.That(registry.EnumerateObject().Select(static member => member.Name).SequenceEqual(["b"])).IsTrue();
         await Assert.That(registry.GetProperty("b").GetProperty("self").GetString()).IsEqualTo("#/gs/b");
-        await Dispatch("""{"operation":"process","target":"/gs/a","body":{"rs":{"first":{"name":"first"}}}}""");
-        var group = (await Dispatch("""{"operation":"process","target":"/gs/a","flags":{"doc":true},"body":{"rs":{"second":{"name":"second"}}}}"""))
+        await Dispatch("""{"operation":"upsert","target":"/gs/a","body":{"rs":{"first":{"name":"first"}}}}""");
+        var group = (await Dispatch("""{"operation":"upsert","target":"/gs/a","flags":{"doc":true},"body":{"rs":{"second":{"name":"second"}}}}"""))
             .GetProperty("result").GetProperty("value").GetProperty("rs");
         await Assert.That(group.EnumerateObject().Select(static member => member.Name).SequenceEqual(["second"])).IsTrue();
         await Assert.That(group.GetProperty("second").GetProperty("self").GetString()).IsEqualTo("#/rs/second");
-        var collection = (await Dispatch("""{"operation":"process","target":"/gs/a/rs","flags":{"doc":true},"body":{"third":{"name":"third"}}}"""))
+        var collection = (await Dispatch("""{"operation":"upsert","target":"/gs/a/rs","flags":{"doc":true},"body":{"third":{"name":"third"}}}"""))
             .GetProperty("result").GetProperty("value");
         await Assert.That(collection.EnumerateObject().Select(static member => member.Name).SequenceEqual(["third"])).IsTrue();
         await Assert.That(collection.GetProperty("third").GetProperty("self").GetString()).IsEqualTo("#/third");
@@ -412,8 +410,8 @@ public sealed class MqttNativeGroupReadTests
         foreach (var target in new[] { "/", "/gs/a" })
         {
             var options = await Dispatch($$"""{"operation":"options","target":"{{target}}"}""");
-            string[] expected = target == "/" ? ["read", "replace", "update", "process", "options"]
-                : ["read", "replace", "update", "process", "delete", "options"];
+            string[] expected = target == "/" ? ["read", "replace", "update", "upsert", "options"]
+                : ["read", "replace", "update", "upsert", "delete", "options"];
             await Assert.That(options.GetProperty("result").GetProperty("value").GetProperty("operations").EnumerateArray()
                 .Select(static name => name.GetString()!).Order(StringComparer.Ordinal)
                 .SequenceEqual(expected.Order(StringComparer.Ordinal))).IsTrue();
@@ -536,7 +534,7 @@ public sealed class MqttNativeGroupReadTests
         var broker = new Uri("mqtts://broker.example.test:8884");
         var envelope = new MqttPublishProperties("tenant/registry", 1, false, "client/reply",
             Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
-            [new("mrpc-version", "mrpc/1.0")]);
+            [new("__protVer", "1.0")]);
         async ValueTask<JsonElement> Dispatch(string operation, string? body = null, bool enabled = true, int packet = 8192,
             string? flags = null)
         {
@@ -558,24 +556,24 @@ public sealed class MqttNativeGroupReadTests
                 writer.WriteEndObject();
             });
             var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(
-                new(envelope, 17, false, Encoding.UTF8.GetBytes(input.RootElement.GetRawText())),
+                MqttTestPacket.Request(envelope, Encoding.UTF8.GetBytes(input.RootElement.GetRawText())),
                 envelope.Topic, 23, 5, packet, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 new NoReadSource(), static _ => "local", CancellationToken.None,
                 versionDeletion: configuration with { EnableCollectionMutations = enabled }, metadataBroker: broker);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, packet, 2).Payload.Span).RootElement;
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, packet, 3).Payload.Span).RootElement;
         }
 
         const string create = """{"a":{"name":"first"},"b":{"name":"second"}}""";
-        var disabled = await Dispatch("process", create, enabled: false);
+        var disabled = await Dispatch("upsert", create, enabled: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
-        var limited = await Dispatch("process", create, packet: 192);
+        var limited = await Dispatch("upsert", create, packet: 192);
         await Assert.That(limited.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("limit_exceeded");
         using (var before = await persistence.ReadSnapshotAsync())
         {
             await Assert.That(before.Find(target + "/a")).IsNull();
             await Assert.That(before.Find(target + "/b")).IsNull();
         }
-        var created = (await Dispatch("process", create, flags: """{"sort":"name=desc"}""")).GetProperty("result");
+        var created = (await Dispatch("upsert", create, flags: """{"sort":"name=desc"}""")).GetProperty("result");
         await Assert.That(created.EnumerateObject().Select(static member => member.Name)
             .Order(StringComparer.Ordinal).SequenceEqual(["order", "value"])).IsTrue();
         await Assert.That(string.Join(",", created.GetProperty("order").EnumerateArray().Select(static id => id.GetString())))
@@ -590,22 +588,23 @@ public sealed class MqttNativeGroupReadTests
             .IsEqualTo(target + "/a");
         var options = (await Dispatch("options")).GetProperty("result").GetProperty("value");
         await Assert.That(options.GetProperty("operations").EnumerateArray().Select(static name => name.GetString()!)
-            .Order(StringComparer.Ordinal).SequenceEqual(["delete", "options", "process", "read", "update"])).IsTrue();
+            .Order(StringComparer.Ordinal).SequenceEqual(["delete", "options", "read", "update", "upsert"])).IsTrue();
         var beforeDelete = (await Dispatch("read")).GetProperty("result").GetProperty("value");
         await Assert.That(beforeDelete.GetProperty("b").GetProperty("name").GetString()).IsEqualTo("changed");
         var malformed = await Dispatch("delete", """{"a":{"unexpected":1}}""");
         await Assert.That(malformed.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
-        var stale = await Dispatch("delete", """{"a":{},"b":{"epoch":999}}""");
+        var deletion = kind == "resource" ? """{"a":{},"b":{"meta":{"epoch":999},"epoch":1}}""" : """{"a":{},"b":{"epoch":999}}""";
+        var stale = await Dispatch("delete", deletion);
         await Assert.That(stale.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("mismatched_epoch");
         var unchanged = (await Dispatch("read")).GetProperty("result").GetProperty("value");
         await Assert.That(unchanged.GetRawText()).IsEqualTo(beforeDelete.GetRawText());
-        var comma = await Dispatch("delete", """{"b":{"epoch":999}}""", flags: """{"ignore":["epoch,id"]}""");
+        var comma = await Dispatch("delete", deletion, flags: """{"ignore":["epoch,id"]}""");
         await Assert.That(comma.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_ignore");
         var wrongVersion = await Dispatch("delete", """{"a":{}}""", flags: """{"specversion":"9.0"}""");
         await Assert.That(wrongVersion.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_specversion");
         var stillUnchanged = (await Dispatch("read")).GetProperty("result").GetProperty("value");
         await Assert.That(stillUnchanged.GetRawText()).IsEqualTo(beforeDelete.GetRawText());
-        var deleted = await Dispatch("delete", """{"a":{},"b":{"epoch":999}}""",
+        var deleted = await Dispatch("delete", deletion,
             flags: """{"ignore":["epoch"],"specversion":"1.0-rc4"}""");
         await Assert.That(deleted.GetProperty("result").GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
         using var snapshot = await persistence.ReadSnapshotAsync();

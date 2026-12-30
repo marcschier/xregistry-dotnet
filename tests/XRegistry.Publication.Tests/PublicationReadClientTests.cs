@@ -69,7 +69,7 @@ public class PublicationReadClientTests
             fixture.RegistryDescriptor, "offline-complete");
         var failure = await Assert.That(async () => await fixture.Client(binding).OpenRecordAsync(openRecord))
             .Throws<PublicationException>();
-        await Assert.That(failure!.Code).IsEqualTo("open_context_mismatch");
+        await Assert.That(failure!.Code).IsEqualTo("inconsistent_snapshot");
         await Assert.That(binding.OpenedVersions.SequenceEqual([fixture.ManifestDescriptor.Reference.Version])).IsTrue();
         await Assert.That(binding.ChannelReadCount).IsEqualTo(0);
     }
@@ -393,9 +393,9 @@ public class PublicationReadClientTests
     [Arguments(true, "opcua", "opc.tcp://ua.example.test:4840", "applicationuri", "not a URI", "/parameters/applicationuri")]
     [Arguments(false, "opcua", "opc.tcp://ua.example.test:4840?state=1", "", "", "/endpoint")]
     [Arguments(true, "opcua", "opc.tcp:registry.example.test", "", "", "/endpoint")]
-    [Arguments(false, "mqtt", "mqtt://broker.example.test", "requesttopic", "registry/read", "/endpoint")]
-    [Arguments(false, "mqtt", "mqtts://broker.example.test", "", "", "/parameters/requesttopic")]
-    [Arguments(true, "mqtt", "mqtts://broker.example.test", "requesttopic", "registry/+", "/parameters/requesttopic")]
+    [Arguments(false, "mqtt", "mqtt://broker.example.test", "topicbase", "registry/read", "/endpoint")]
+    [Arguments(false, "mqtt", "mqtts://broker.example.test", "", "", "/parameters/topicbase")]
+    [Arguments(true, "mqtt", "mqtts://broker.example.test", "topicbase", "registry/+", "/parameters/topicbase")]
     public async Task SelectedBindingSyntaxRejectsBeforeResolverInvocation(
         bool channelHead, string kind, string endpoint, string parameter, string value, string errorPath)
     {
@@ -1665,7 +1665,7 @@ public class PublicationReadClientTests
         var scopeError = await Assert.That(async () =>
                 await mismatched.Client().OpenChannelAsync(Access, ChannelResource))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected scope mismatch.");
-        await Assert.That(scopeError.Code).IsEqualTo("channel_manifest_mismatch");
+        await Assert.That(scopeError.Code).IsEqualTo("inconsistent_snapshot");
     }
 
     [Test]

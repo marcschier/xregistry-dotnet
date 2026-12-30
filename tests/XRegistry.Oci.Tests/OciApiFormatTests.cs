@@ -104,8 +104,9 @@ public class OciApiFormatTests
 
     [Test]
     [Arguments("OpenAPI/3.1", true)]
-    [Arguments("openapi/3.1", false)]
-    public async Task OciNonApiFormatMatchVersionsUsesOrdinalEquality(string second, bool accepted)
+    [Arguments("openapi/3.1", true)]
+    [Arguments("OpenAPI/3.0", false)]
+    public async Task OciNonApiFormatMatchVersionsIgnoresCase(string second, bool accepted)
     {
         var tree = await OneOwnerLayout("group", "api", matchFormat: true);
         SetFormat(tree, Item + "/versions/v2", second, true);

@@ -116,10 +116,10 @@ persistence false
 "@ | Set-Content -LiteralPath (Join-Path $fixture 'mosquitto.conf') -Encoding ascii
     @'
 user xregsender
-topic write qualification/deployment/request
+topic write qualification/deployment/request/#
 topic read qualification/deployment/reply
 user xregreceiver
-topic read qualification/deployment/request
+topic read qualification/deployment/request/#
 topic write qualification/deployment/reply
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'acl') -Encoding ascii
 

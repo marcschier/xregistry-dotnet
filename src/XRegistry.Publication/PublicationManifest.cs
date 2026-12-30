@@ -79,7 +79,7 @@ public sealed class PublicationManifest
     internal static void ValidateSnapshotReference(PublicationByteDescriptor descriptor, string snapshotId, string errorPath)
     {
         var path = RegistryPath.Parse(descriptor.Reference.Version);
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Version || path.HasView ||
             !string.Equals(path.ResourceType, "snapshots", StringComparison.Ordinal) ||
             !string.Equals(path.ResourceId!.Value, snapshotId, StringComparison.Ordinal) ||
             !string.Equals(path.VersionId!.Value, "manifest", StringComparison.Ordinal))
@@ -776,7 +776,7 @@ internal static class PublicationJson
         {
             throw Error("invalid_resource_xid", path, "A root-relative Resource XID is required.");
         }
-        if (parsed.Kind != RegistryPathKind.Resource || parsed.IsDetails)
+        if (parsed.Kind != RegistryPathKind.Resource || parsed.HasView)
         {
             throw Error("invalid_resource_xid", path, "A root-relative Resource XID is required.");
         }
@@ -790,11 +790,14 @@ internal static class PublicationJson
     internal static string RequireString(JsonElement value, string name, string path, string? exact = null)
     {
         var property = RequireProperty(value, name, path);
-        if (property.ValueKind != JsonValueKind.String || property.GetString() is not { } text ||
-            (exact is not null && !string.Equals(text, exact, StringComparison.Ordinal)))
+        if (property.ValueKind != JsonValueKind.String || property.GetString() is not { } text)
         {
-            throw Error("invalid_string", path + "/" + Escape(name),
-                exact is null ? "A string is required." : $"The value must be '{exact}'.");
+            throw Error("invalid_string", path + "/" + Escape(name), "A string is required.");
+        }
+        if (exact is not null && text != exact)
+        {
+            throw Error(name == "format" && text.StartsWith(exact[..(exact.LastIndexOf('/') + 1)], StringComparison.Ordinal)
+                ? "unsupported_version" : "invalid_string", path + "/" + Escape(name), $"The value must be '{exact}'.");
         }
 
         return text;
@@ -884,7 +887,7 @@ internal static class PublicationJson
     internal static string GetVersionIdentity(string version)
     {
         var path = RegistryPath.Parse(version);
-        if (path.Kind != RegistryPathKind.Version || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Version || path.HasView)
         {
             throw Error("invalid_version_xid", "", "A root-relative Version XID is required.");
         }
@@ -899,7 +902,7 @@ internal static class PublicationJson
     internal static string GetResourceIdentity(string resource)
     {
         var path = RegistryPath.Parse(resource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails)
+        if (path.Kind != RegistryPathKind.Resource || path.HasView)
         {
             throw Error("invalid_resource_xid", "", "A root-relative Resource XID is required.");
         }
@@ -930,7 +933,7 @@ internal static class PublicationJson
         try
         {
             var parsed = RegistryPath.Parse(value);
-            if (parsed.Kind == RegistryPathKind.Version && !parsed.IsDetails)
+            if (parsed.Kind == RegistryPathKind.Version && !parsed.HasView)
             {
                 return value;
             }

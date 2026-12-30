@@ -78,6 +78,10 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         if (result.IsDocument)
         {
             HeaderMetadata.Encode(result, headers, engine.Limits.MaxHeaderBytes);
+            if (result.ResourceDefinition?.HasDocument == true && headers.TryGetValue("xRegistry-self", out var self))
+            {
+                headers["xRegistry-detailsurl"] = self + "$details";
+            }
             headers["Content-Disposition"] = new ContentDispositionHeaderValue("attachment")
             {
                 FileName = result.Path.ResourceId!.Value
@@ -112,6 +116,19 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         }
         else if (result.Metadata is { } metadata)
         {
+            if (result.PrunedMetadata is { } pruned)
+            {
+                foreach (var member in pruned.RootElement.EnumerateObject())
+                {
+                    var text = member.Value.ValueKind == JsonValueKind.String ? member.Value.GetString()! : member.Value.GetRawText();
+                    if (!RegistryHeaderEncoding.TryEncode(text, engine.Limits.MaxHeaderBytes, out var encoded))
+                    {
+                        throw RegistryEndpointRouteBuilderExtensions.Error("too_large", result.Path.EscapedPath,
+                            "A pruned attribute exceeds the response header byte budget.");
+                    }
+                    headers.Add("xRegistry-" + member.Name, encoded);
+                }
+            }
             headers["Content-Type"] = "application/json; charset=utf-8";
             if (descriptorAliasRead) { headers["Cache-Control"] = "private, no-store"; }
             if (descriptor is { Authorize: not null } && !descriptorRead && DescriptorBundle.IsDescriptorMetadata(result))
@@ -209,7 +226,6 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
             }
 
             headers[name] = value;
-            headers["xRegistry-xregcorrelationid"] = value;
         }
 
         if (result.Page is { } page)
@@ -324,7 +340,8 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
             "byte_limit" or "node_limit" or "depth_limit" or "number_limit" or "event_limit" => "too_large",
             "malformed_path" => "bad_request",
             "version-mismatch" => "mismatched_id",
-            "invalid-version" or "invalid-line" => "invalid_attribute",
+            "invalid-version" or "invalid-line" or "invalid-floor" or "inconsistent-publication" or
+                "version-exhausted" => "invalid_attribute",
             _ => diagnostic.Code
         };
         if (!ProblemDisclosure.ValidCode(code))
@@ -337,7 +354,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         {
             "not_found" or "api_not_found" => StatusCodes.Status404NotFound,
             "cursor_expired" => StatusCodes.Status410Gone,
-            "action_not_supported" or "details_required" => StatusCodes.Status405MethodNotAllowed,
+            "action_not_supported" or "view_required" => StatusCodes.Status405MethodNotAllowed,
             "unauthorized" => StatusCodes.Status401Unauthorized,
             "forbidden" => StatusCodes.Status403Forbidden,
             "not_acceptable" => StatusCodes.Status406NotAcceptable,

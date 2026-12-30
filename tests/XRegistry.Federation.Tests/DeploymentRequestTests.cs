@@ -199,7 +199,7 @@ public sealed class DeploymentRequestTests
     [Arguments("""{"profile":"xreg-deploy/1","operation":"limits","arguments":{},"principal":"other"}""", "invalid_request")]
     [Arguments("""{"profile":"xreg-deploy/1","operation":"limits","arguments":[] }""", "invalid_request")]
     [Arguments("""{"profile":"xreg-deploy/1","operation":"limits","arguments":{},"arguments":{}}""", "invalid_request")]
-    [Arguments("""{"profile":"mrpc/1.0","operation":"limits","arguments":{}}""", "unsupported_operation")]
+    [Arguments("""{"profile":"mrpc/1.0","operation":"limits","arguments":{}}""", "invalid_request")]
     [Arguments("""{"profile":"xreg-deploy/1","operation":"unknown","arguments":{}}""", "unsupported_operation")]
     public async Task MqttControlsRejectUnrecognizedProfilesAndNonExactRecords(string body, string code)
     {
@@ -222,6 +222,7 @@ public sealed class DeploymentRequestTests
             message with { ResponseTopic = "deploy/other/reply" },
             message with { QualityOfService = 0 },
             message with { Retain = true },
+            message with { UserProperties = [new("__protVer", "1.0")] },
             message with { CorrelationData = new byte[15] },
             message with { MessageExpiryInterval = 0 },
             message with { ContentType = "text/plain" },
@@ -364,6 +365,12 @@ public sealed class DeploymentRequestTests
     [Arguments("application/octet-stream", "gzip", "?offset=0", 0)]
     [Arguments("application/json", null, "?offset=0", 0)]
     [Arguments("application/octet-stream", null, "?offset=0&offset=1", 0)]
+    [Arguments("application/octet-stream", null, "?offset=0%26offset%3D1", 0)]
+    [Arguments("application/octet-stream", null, "?offset=%2530", 0)]
+    [Arguments("application/octet-stream", null, "?offset=%30%30", 0)]
+    [Arguments("application/octet-stream", null, "?Offset=1", 0)]
+    [Arguments("application/octet-stream", null, "?offset=%3", 0)]
+    [Arguments("application/octet-stream", null, "?offset=+0", 0)]
     public async Task HttpsAppendRejectsNonRawTransport(string media, string? encoding, string query, int read)
     {
         using var body = new MemoryStream([0xff, 0x00]);
@@ -375,11 +382,13 @@ public sealed class DeploymentRequestTests
     }
 
     [Test]
-    public async Task HttpsAppendAcceptsAnUntransformedChunkWithoutDeclaredLength()
+    [Arguments("?offset=12")]
+    [Arguments("?%6Fffset=1%32")]
+    public async Task HttpsAppendAcceptsAnUntransformedChunkWithoutDeclaredLength(string query)
     {
         using var body = new MemoryStream([0xff, 0x00]);
         var result = (DeploymentRequest.Append)await HttpsDeploymentRequestReader.ReadAsync("POST",
-            "/stages/upload-2/chunks", "?offset=12", "application/octet-stream", "Identity", null, body, new(), 2);
+            "/stages/upload-2/chunks", query, "application/octet-stream", "Identity", null, body, new(), 2);
         await Assert.That(result.Stage).IsEqualTo("upload-2");
         await Assert.That(result.Offset).IsEqualTo(12UL);
         await Assert.That(result.Data.Span.SequenceEqual(new byte[] { 0xff, 0x00 })).IsTrue();

@@ -80,6 +80,7 @@ internal static class ScalarValues
         {
             RegistryValueType.Binary => IsCanonicalBase64(text),
             RegistryValueType.String => true,
+            RegistryValueType.StringTemplate => UriSyntax.IsTemplate(text, stringTemplate: true),
             RegistryValueType.Timestamp => TryTimestamp(text, out _),
             RegistryValueType.Uri or RegistryValueType.Url => UriSyntax.IsReference(text, out _),
             RegistryValueType.UriAbsolute or RegistryValueType.UrlAbsolute => UriSyntax.IsReference(text, out var absolute) && absolute,
@@ -112,6 +113,14 @@ internal static class ScalarValues
                 TryTimestamp(left.GetString()!, out var first) && TryTimestamp(right.GetString()!, out var second) &&
                 SameTimestamp(first, second)
             : Equal(left, right);
+
+    internal static bool FilterEqual(RegistryValueType type, JsonElement left, JsonElement right) =>
+        type is RegistryValueType.String or RegistryValueType.StringTemplate or RegistryValueType.Uri or RegistryValueType.UriAbsolute or
+            RegistryValueType.UriRelative or RegistryValueType.UriTemplate or RegistryValueType.Url or
+            RegistryValueType.UrlAbsolute or RegistryValueType.UrlRelative
+            ? left.ValueKind == JsonValueKind.String && right.ValueKind == JsonValueKind.String &&
+                RegistryCaseFolding.Fold(left.GetString()!) == RegistryCaseFolding.Fold(right.GetString()!)
+            : Equal(type, left, right);
 
     internal static bool Allowed(RegistryAttributeDefinition definition, JsonElement value,
         Action<JsonElement> chargeComparison)
@@ -146,7 +155,7 @@ internal static class ScalarValues
             chargeComparison(item);
             if (definition.IsSystemDefined && definition.Name == "compatibility" &&
                 item.ValueKind == JsonValueKind.String && value.ValueKind == JsonValueKind.String
-                ? string.Equals(item.GetString(), value.GetString(), StringComparison.OrdinalIgnoreCase)
+                ? RegistryCaseFolding.CapabilityComparer.Equals(item.GetString(), value.GetString())
                 : Equal(item, value))
             {
                 return true;
@@ -266,7 +275,7 @@ internal static class ScalarValues
         try
         {
             var path = RegistryPath.Parse(text);
-            return !path.IsDetails && path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group or
+            return !path.HasView && path.Kind is RegistryPathKind.Registry or RegistryPathKind.Group or
                 RegistryPathKind.Resource or RegistryPathKind.Meta or RegistryPathKind.Version;
         }
         catch (RegistryException)

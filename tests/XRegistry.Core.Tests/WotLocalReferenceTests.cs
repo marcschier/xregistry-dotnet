@@ -14,6 +14,19 @@ public class WotLocalReferenceTests
     private const string Origin = "https://registry.example";
 
     [Test]
+    [Arguments("#/properties/status", true)]
+    [Arguments("./%7E#/properties/status", true)]
+    [Arguments("./~#/properties/status", false)]
+    [Arguments("https://example.org/models/~#/properties/status", false)]
+    [Arguments("https://EXAMPLE.org/models/%7E#/properties/status", false)]
+    public async Task LocalityDoesNotNormalizeTheSelectedBaseOrReference(string target, bool local)
+    {
+        using var document = JsonDocument.Parse($$"""{"tm:ref":"{{target}}"}""");
+        var reference = WotReferenceParser.Parse(document.RootElement, new Uri("https://example.org/models/%7E"));
+        await Assert.That(reference.IsDocumentLocal).IsEqualTo(local);
+    }
+
+    [Test]
     [Arguments("tm:ref", "#/properties/status")]
     [Arguments("td:ref", "#/properties/status")]
     [Arguments("tm:ref", "pump#/properties/status")]

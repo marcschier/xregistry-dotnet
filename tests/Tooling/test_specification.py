@@ -699,7 +699,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         self.assertTrue({
             "upstream-4a7e7f5e", "pr571-811de7d2", "pr571-514f6eac",
             "pr715-5f9d0134", "pr716-9613f002", "upstream-d290b1ec", "pr571-d757328e",
@@ -750,26 +750,31 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec.loader.exec_module(freezer)
         sources = {source["id"]: source for source in freezer.sources()}
         locked = tool.successor_sources(ROOT, tool.load_scope(ROOT))
-        activated = {
-            "pr571-a20aed15": {
-                "workingdrafts/bindings/deployment.md", "workingdrafts/bindings/mqtt.md",
-                "workingdrafts/publication/spec.md", "workingdrafts/models/registry/spec.md",
-                "workingdrafts/bindings/http-federation.md", "workingdrafts/bindings/mapping.md",
-                "workingdrafts/bindings/file.md", "workingdrafts/bindings/git.md", "workingdrafts/bindings/oci.md",
+        self.assertEqual(set(freezer.PROPOSALS), {571, 715, 716, 723, 796, 827, 859, 860, *range(863, 874)})
+        self.assertEqual({entry["commit"] for entry in locked if entry["sourceId"] in
+                          {f"pr{number}-{sha[:8]}" for number, sha in freezer.PROPOSALS.items()}},
+                         set(freezer.PROPOSALS.values()))
+        active = {
+            "upstream-04cfc2b2": {"endpoint/spec.md", "pagination/spec.md"},
+            "pr571-351e3fb1": {
+                "workingdrafts/federation/spec.md", "workingdrafts/publication/spec.md",
+                *(f"workingdrafts/models/{domain}/spec.md" for domain in ("openusd", "wot", "registry")),
+                *(f"workingdrafts/bindings/{binding}.md" for binding in
+                  ("file", "git", "oci", "mapping", "http-federation", "mqtt", "opcua")),
             },
-            "pr689-7af5c684": {"pagination/spec.md"},
-            "pr796-2791038c": {"workingdrafts/models/descriptor/spec.md"},
-            "pr799-5d6636dd": {"core/events.md"},
+            "pr715-e86c3b4c": {"workingdrafts/models/api/spec.md"},
+            "pr716-832c7f9a": {"workingdrafts/models/media-endpoints.md"},
+            "pr723-6721bb38": {"schema/spec.md", "cloudevents/spec.md"},
+            "pr796-88c92f9a": {"workingdrafts/models/descriptor/spec.md"},
+            "pr860-996c62d1": {"core/events.md", "core/model.md"},
+            "pr866-57a35ee0": {"message/spec.md"},
+            "pr873-cbce9e42": {"core/spec.md", "core/http.md"},
         }
-        for source_id in (
-            "upstream-4165ba00", "pr571-a20aed15", "pr677-2e53cec6", "pr689-7af5c684",
-            "pr715-e86c3b4c", "pr716-832c7f9a", "pr789-de406279", "pr796-2791038c",
-            "pr799-5d6636dd", "pr802-c1d9eb4b", "cloudevents-pr1406-278dcbde",
-        ):
+        self.assertEqual({(item["sourceId"], item["path"]) for item in locked if item["role"] == "normative"},
+                         {(key, path) for key, paths in active.items() for path in paths})
+        for source_id, source in sources.items():
             with self.subTest(source=source_id):
-                expected = {entry["path"]: "normative" if entry["path"] in activated.get(source_id, ()) else "review-only"
-                            for entry in sources[source_id]["files"]}
-                self.assertEqual({entry["path"]: entry["role"] for entry in sources[source_id]["files"]}, expected)
+                expected = {entry["path"]: entry["role"] for entry in source["files"]}
                 self.assertEqual({entry["path"]: entry["role"] for entry in locked if entry["sourceId"] == source_id},
                                  expected)
                 self.assertEqual({entry["path"]: entry["selectedBlocks"] for entry in sources[source_id]["files"]
@@ -777,10 +782,15 @@ class ProvenanceAndReviewTests(unittest.TestCase):
                                  {entry["path"]: entry["selectedBlocks"] for entry in locked
                                   if entry["sourceId"] == source_id and "selectedBlocks" in entry})
         self.assertEqual({(entry["sourceId"], entry["path"]): entry["excludedBlocks"] for entry in locked
-                          if "excludedBlocks" in entry}, {("upstream-d290b1ec", "core/http.md"): [
-                              (439, 440), (1694, 1697), (1732, 1735), (2026, 2029), (2170, 2173),
-                              (2349, 2352), (2853, 2856), (3254, 3257),
-                          ], ("pr571-d757328e", "workingdrafts/models/api/spec.md"): [(268, 272)]})
+                          if "excludedBlocks" in entry}, {
+            ("pr873-cbce9e42", "core/spec.md"): [(1101, 1109), (2214, 2215), (4375, 4375), (4376, 4376)],
+            ("pr873-cbce9e42", "core/http.md"): [(431, 434), (435, 438), (1656, 1659), (2107, 2108),
+                                                (3427, 3428), (3435, 3436), (3437, 3439)],
+            ("pr860-996c62d1", "core/model.md"): [(644, 647)],
+            ("pr866-57a35ee0", "message/spec.md"): [(832, 839), (841, 844), (1013, 1017), (1076, 1083),
+                                                    (1206, 1211), (1295, 1297), (1305, 1307),
+                                                    (1315, 1317), (1338, 1340)],
+        })
 
     def test_frozen_merged_sources_pin_reproduction_inputs_without_replacing_clause_reviews(self) -> None:
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
@@ -805,11 +815,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         })
         normative = {entry["path"] for entry in sources["upstream-d290b1ec"]["files"]
                      if entry["role"] == "normative"}
-        self.assertEqual(normative, {
-            "core/spec.md", "core/model.md", "core/http.md",
-            "endpoint/spec.md", "message/spec.md", "schema/spec.md",
-            "cloudevents/spec.md",
-        })
+        self.assertEqual(normative, set())
 
     def test_frozen_merged_normative_drift_rejects_before_writing_sources_or_composition(self) -> None:
         manifest = self.pin_successors()
@@ -976,7 +982,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         source = sources["pr571-ab91328d"]
         self.assertEqual(source["repository"], "https://github.com/marcschier/xregistry-drafts")
         self.assertEqual(source["commit"], "ab91328d0b210d054ed4278120fa949d13415ab2")
@@ -997,7 +1003,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         source = sources["pr571-aafe5b18"]
         self.assertEqual(source["repository"], "https://github.com/marcschier/xregistry-drafts")
         self.assertEqual(source["commit"], "aafe5b18af8c5e50520d4d2b171b21ad22fb409f")
@@ -1030,7 +1036,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         correction = sources["pr571-2c460f9a"]
         self.assertEqual(correction["repository"], "https://github.com/marcschier/xregistry-drafts")
         self.assertEqual(correction["commit"], "2c460f9a747607830811be43dcb6fa247af62ea7")
@@ -1069,7 +1075,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         correction = sources["pr571-da752b20"]
         self.assertEqual(correction["repository"], "https://github.com/marcschier/xregistry-drafts")
         self.assertEqual(correction["commit"], "da752b200afeb6ec9ea6bbf51bcca9ba4b8117ea")
@@ -1104,7 +1110,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         correction = sources["pr571-b9fcc009"]
         self.assertEqual(correction["repository"], "https://github.com/marcschier/xregistry-drafts")
         self.assertEqual(correction["commit"], "b9fcc0091c300c139f9d8f2112d63ff95505378e")
@@ -1136,7 +1142,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        source = next(item for item in freezer.sources() if item["id"] == "pr571-a1da400e")
+        source = next(item for item in freezer.historical_sources() if item["id"] == "pr571-a1da400e")
 
         self.assertEqual(source["repository"], "https://github.com/marcschier/xregistry-drafts")
         self.assertEqual(source["commit"], "a1da400e938b420da1f097b58a73fd9f75deb9e5")
@@ -1152,7 +1158,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         correction = sources["upstream-c196b8c4"]
         self.assertEqual(correction["repository"], "https://github.com/xregistry/spec")
         self.assertEqual(correction["commit"], "c196b8c48e928d30b58a2eaff707c4de3bcc20b5")
@@ -1210,7 +1216,7 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
         freezer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(freezer)
-        sources = {source["id"]: source for source in freezer.sources()}
+        sources = {source["id"]: source for source in freezer.historical_sources()}
         native = sources["pr571-f69085fb"]
         self.assertEqual(native["commit"], "f69085fb89b1204dd72d9dca00472a5f331be2d1")
         self.assertEqual(native["commit"], freezer.OPCUA_EVENTS)

@@ -51,13 +51,10 @@ public class DescriptorServerPresetTests
     [Arguments(true)]
     public async Task CombinesTheModelWriterAndSchemaFromOneProcessingDescriptor(bool conflictingWriter)
     {
-        var metadata = RegistryJson.Parse("""
-            {"entries":{
-              "tm":{"class":"thingmodel","url":"https://assets.example/tm","type":"pump.read.v1"},
-              "writer":{"class":"opcuawriter","opcuadatasetwriterid":17,"opcuadatasetname":"Pump"},
-              "other":{"class":"opcuawriter","opcuadatasetwriterid":18},
-              "schema":{"class":"schema","url":"https://assets.example/schema"}
-            }}
+        var metadata = RegistryJson.Parse($$$"""
+            {"thingmodel":{"tm":{"url":"https://assets.example/tm","type":"pump.read.v1"}},
+             "opcua":{"opcuadatasetwriterid":{{{(conflictingWriter ? 18 : 17)}}},"opcuadatasetname":"Pump"},
+             "schema":{"schema":{"url":"https://assets.example/schema"}} }
             """);
         var envelope = RegistryJson.Parse("""
             {"MessageId":"1","MessageType":"ua-data","PublisherId":"12",
@@ -70,12 +67,11 @@ public class DescriptorServerPresetTests
         if (conflictingWriter)
         {
             var failure = await Assert.That(() => RegistryDomainRules.ResolveDescriptorOpcUaWotJsonBinding(
-                metadata, envelope, context, "UInt16", namedWriterEntry: "other")).Throws<RegistryException>();
+                metadata, envelope, context, "UInt16")).Throws<RegistryException>();
             await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/identity/opcuadatasetwriterid");
             return;
         }
-        var binding = RegistryDomainRules.ResolveDescriptorOpcUaWotJsonBinding(metadata, envelope, context, "UInt16",
-            namedWriterEntry: "writer");
+        var binding = RegistryDomainRules.ResolveDescriptorOpcUaWotJsonBinding(metadata, envelope, context, "UInt16");
         await Assert.That(binding.ThingModelEntryName).IsEqualTo("tm");
         await Assert.That(binding.Writer).IsEqualTo(new DescriptorOpcUaWriterIdentity("UInt16:12", 17));
         await Assert.That(binding.Message).IsEqualTo(new DescriptorOpcUaWotMessageContext("ua-keyframe", 0));
@@ -98,10 +94,9 @@ public class DescriptorServerPresetTests
     {
         var writerMinor = descriptorMinor.HasValue ? FormattableString.Invariant($",\"opcuametadataminorversion\":{descriptorMinor.Value}") : "";
         var metadata = RegistryJson.Parse($$$"""
-            {"entries":{
-              "tm":{"class":"thingmodel","url":"https://assets.example/tm","type":"pump.read.v1"},
-              "writer":{"class":"opcuawriter","opcuadatasetwriterid":17{{{writerMinor}}}}
-            }}
+            {"thingmodel":{"tm":{"url":"https://assets.example/tm","type":"pump.read.v1"}},
+             "opcua":{"opcuadatasetwriterid":17{{{writerMinor}}}}
+            }
             """);
         var envelope = RegistryJson.Parse($$"""
             {"MessageId":"1","MessageType":"ua-data","PublisherId":"12",
@@ -134,7 +129,7 @@ public class DescriptorServerPresetTests
     public async Task RetainedOpcUaNetworkEnvelopeAcceptsASingleMessageObjectAndChecksItsHeaders(string json, string? invalidPath)
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"tm":{"class":"thingmodel","url":"https://assets.example/tm","type":"pump.read.v1"}}}
+            {"thingmodel":{"tm":{"url":"https://assets.example/tm","type":"pump.read.v1"}}}
             """);
         var envelope = RegistryJson.Parse(json);
         var context = new DescriptorOpcUaWotEventContext("pump.read.v1", "", "3") { OpcUaMessageType = "ua-event" };
@@ -162,7 +157,7 @@ public class DescriptorServerPresetTests
         string? error)
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"tm":{"class":"thingmodel","url":"https://assets.example/tm","type":"pump.read.v1"}}}
+            {"thingmodel":{"tm":{"url":"https://assets.example/tm","type":"pump.read.v1"}}}
             """);
         var envelope = RegistryJson.Parse($$$"""
             {"MessageId":"1","MessageType":"ua-data","PublisherId":"12",
@@ -243,15 +238,15 @@ public class DescriptorServerPresetTests
     [Test]
     [Arguments(false, null, null, null)]
     [Arguments(false, 2147483648U, null, "/opcuametadatamajorversion")]
-    [Arguments(false, null, "urn:schema:pump", "/entries/writer/opcuametadataminorversion")]
-    [Arguments(true, null, null, "/entries/writer/opcuametadataminorversion")]
+    [Arguments(false, null, "urn:schema:pump", "/opcua/opcuametadataminorversion")]
+    [Arguments(true, null, null, "/opcua/opcuametadataminorversion")]
     [Arguments(true, 0U, null, "/opcuametadatamajorversion")]
     public async Task OpcUaPublicationWithSchemaRejectsVersionFieldsOutsideThePayload(bool bundledSchema, uint? major,
         string? dataschema, string? errorPath)
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"writer":{"class":"opcuawriter","opcuametadataminorversion":0}
-            """ + (bundledSchema ? ""","schema":{"class":"schema","url":"https://assets.example/schema"}""" : "") + "}}");
+            {"opcua":{"opcuametadataminorversion":0}
+            """ + (bundledSchema ? ""","schema":{"sample":{"url":"https://assets.example/schema"}}""" : "") + "}");
         if (errorPath is null)
         {
             RegistryDomainRules.ValidateDescriptorOpcUaPublicationMetadata(metadata, dataschema, eventMajorVersion: major);
@@ -266,37 +261,32 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
-    public async Task OpcUaPublicationChecksOnlyTheNamedWriterAndHonorsExplicitSchemaPrecedence()
+    public async Task OpcUaPublicationHonorsExplicitSchemaPrecedence()
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{
-              "selected":{"class":"opcuawriter"},
-              "other":{"class":"opcuawriter","opcuametadatamajorversion":4294967295},
-              "first":{"class":"schema","url":"https://assets.example/a"},
-              "second":{"class":"schema","url":"https://assets.example/b"}
+            {"opcua":{}, "schema":{
+              "first":{"url":"https://assets.example/a"},
+              "second":{"url":"https://assets.example/b"}
             }}
             """);
         RegistryDomainRules.ValidateDescriptorOpcUaPublicationMetadata(metadata, dataschema: "urn:schema:pump",
-            namedSchemaEntry: "not_found", namedWriterEntry: "selected");
+            namedSchemaEntry: "not_found");
         var failure = await Assert.That(() =>
-            RegistryDomainRules.ValidateDescriptorOpcUaPublicationMetadata(metadata, namedWriterEntry: "selected"))
+            RegistryDomainRules.ValidateDescriptorOpcUaPublicationMetadata(metadata))
             .Throws<RegistryException>();
-        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/entries");
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/schema");
     }
 
     [Test]
     public async Task CombinesOnlyTheSelectedWriterVersionsAcrossTheFullUInt32Range()
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{
-              "selected":{"class":"opcuawriter","opcuadatasetname":"Pump","opcuametadatamajorversion":4.294967295e9},
-              "other":{"class":"opcuawriter","opcuadatasetname":"Other","opcuametadataminorversion":99}
-            }}
+            {"opcua":{"opcuadatasetname":"Pump","opcuametadatamajorversion":4.294967295e9}}
             """);
         var result = RegistryDomainRules.ResolveDescriptorOpcUaDataSetMetadata(metadata,
-            eventMajorVersion: uint.MaxValue, eventMinorVersion: 0, nativeDataSetName: "Pump", namedEntry: "selected");
+            eventMajorVersion: uint.MaxValue, eventMinorVersion: 0, nativeDataSetName: "Pump");
         await Assert.That(result).IsEqualTo(new DescriptorOpcUaDataSetMetadata("Pump", uint.MaxValue, 0));
-        var partial = RegistryDomainRules.ResolveDescriptorOpcUaDataSetMetadata(metadata, namedEntry: "selected");
+        var partial = RegistryDomainRules.ResolveDescriptorOpcUaDataSetMetadata(metadata);
         await Assert.That(partial.MinorVersion).IsNull();
     }
 
@@ -308,8 +298,8 @@ public class DescriptorServerPresetTests
         string nativeName, string path)
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{"writer":{"class":"opcuawriter","opcuadatasetname":"Pump",
-               "opcuametadatamajorversion":4294967295,"opcuametadataminorversion":0}}}
+            {"opcua":{"opcuadatasetname":"Pump",
+               "opcuametadatamajorversion":4294967295,"opcuametadataminorversion":0}}
             """);
         var failure = await Assert.That(() =>
             RegistryDomainRules.ResolveDescriptorOpcUaDataSetMetadata(metadata, major, minor, nativeName))
@@ -328,7 +318,7 @@ public class DescriptorServerPresetTests
             """);
         var native = RegistryDomainRules.ReadDescriptorOpcUaJsonNetworkIdentity(network, kind);
         await Assert.That(native).IsEqualTo(new DescriptorOpcUaWriterIdentity(expected, 17, "Pump"));
-        var identity = RegistryDomainRules.ResolveDescriptorOpcUaWriterIdentity(RegistryJson.Parse("""{"entries":{}}"""),
+        var identity = RegistryDomainRules.ResolveDescriptorOpcUaWriterIdentity(RegistryJson.Parse("{}"),
             source: RegistryDomainRules.ParseDescriptorOpcUaSourceQuery("opcuadatasetwriterid=17"),
             native: native, matchesConfiguredWriter: (publisher, id, name) => publisher == expected && id == 17 && name == "Pump");
         await Assert.That(identity).IsEqualTo(native);
@@ -405,17 +395,14 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
-    public async Task ReconcilesExactNativeWriterIdentityFromOnlyTheNamedEntry()
+    public async Task ReconcilesExactNativeWriterIdentityFromTheOpcUaObject()
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{
-              "selected":{"class":"opcuawriter","opcuapublisherid":"UInt16:12","opcuadatasetwriterid":1.7e1},
-              "other":{"class":"opcuawriter","opcuapublisherid":"UInt16:99","opcuadatasetwriterid":20}
-            }}
+            {"opcua":{"opcuapublisherid":"UInt16:12","opcuadatasetwriterid":1.7e1}}
             """);
         var checkedNames = new List<string>();
         var identity = RegistryDomainRules.ResolveDescriptorOpcUaWriterIdentity(metadata,
-            source: new(WriterName: "Pump"), native: new("UInt16:12", 17), namedEntry: "selected",
+            source: new(WriterName: "Pump"), native: new("UInt16:12", 17),
             matchesConfiguredWriter: (publisher, id, name) =>
             {
                 checkedNames.Add(name);
@@ -426,21 +413,17 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
-    [Arguments(null, "UInt16:12", 17, "Pump", "/entries")]
-    [Arguments("absent", "UInt16:12", 17, "Pump", "/entries")]
-    [Arguments("selected", "UInt32:12", 17, "Pump", "/identity/opcuapublisherid")]
-    [Arguments("selected", "UInt16:12", 18, "Pump", "/identity/opcuadatasetwriterid")]
-    [Arguments("selected", "UInt16:12", 17, "pump", "/identity/opcuadatasetwritername")]
-    [Arguments("selected", "UInt16:012", 17, "Pump", "/native/opcuapublisherid")]
+    [Arguments("absent", "UInt16:12", 17, "Pump", "/opcua")]
+    [Arguments(null, "UInt32:12", 17, "Pump", "/identity/opcuapublisherid")]
+    [Arguments(null, "UInt16:12", 18, "Pump", "/identity/opcuadatasetwriterid")]
+    [Arguments(null, "UInt16:12", 17, "pump", "/identity/opcuadatasetwritername")]
+    [Arguments(null, "UInt16:012", 17, "Pump", "/native/opcuapublisherid")]
     public async Task RejectsAmbiguityAndMismatchedOrInvalidNativeWriterIdentity(string? entry, string publisher,
         int writerId, string name, string path)
     {
         var metadata = RegistryJson.Parse("""
-            {"entries":{
-              "selected":{"class":"opcuawriter","opcuapublisherid":"UInt16:12",
-                          "opcuadatasetwriterid":17,"opcuadatasetwritername":"Pump"},
-              "other":{"class":"opcuawriter"}
-            }}
+            {"opcua":{"opcuapublisherid":"UInt16:12",
+                      "opcuadatasetwriterid":17,"opcuadatasetwritername":"Pump"}}
             """);
         var failure = await Assert.That(() => RegistryDomainRules.ResolveDescriptorOpcUaWriterIdentity(metadata,
             native: new(publisher, (ushort)writerId, name), namedEntry: entry,
@@ -452,7 +435,7 @@ public class DescriptorServerPresetTests
     [Test]
     public async Task AcceptsIdOnlyButRequiresConfigurationEvidenceWhenAWriterNameIsPresent()
     {
-        var metadata = RegistryJson.Parse("""{"entries":{}}""");
+        var metadata = RegistryJson.Parse("{}");
         var identity = RegistryDomainRules.ResolveDescriptorOpcUaWriterIdentity(metadata, native: new("Byte:12", 17));
         await Assert.That(identity).IsEqualTo(new DescriptorOpcUaWriterIdentity("Byte:12", 17));
         foreach (var native in new DescriptorOpcUaWriterIdentity[] { new("Byte:12"), new("Byte:12", 17, "Pump") })
@@ -495,57 +478,55 @@ public class DescriptorServerPresetTests
     {
         const string authored = "https://schemas.example/Versions%2F2#/$defs/Reading";
         var metadata = RegistryJson.Parse("""
-            {"entries":{
-              "first":{"class":"schema","url":"https://assets.example/schema/first"},
-              "second":{"class":"schema","url":"https://assets.example/schema/second"},
-              "tm":{"class":"thingmodel","url":"https://assets.example/tm","affordanceselector":"/events/reading"}
+            {"schema":{
+              "first":{"url":"https://assets.example/schema/first"},
+              "second":{"url":"https://assets.example/schema/second"}},
+             "thingmodel":{"tm":{"url":"https://assets.example/tm","affordanceselector":"/events/reading"}
             }}
             """);
         var selected = RegistryDomainRules.SelectDescriptorWotPayloadSchema(metadata, authored, namedEntry: "not_found", required: true);
         await Assert.That(selected!.Url).IsEqualTo(authored);
         await Assert.That(selected.EntryName).IsNull();
         var malformed = RegistryJson.Parse("""
-            {"entries":{"tm":{"class":"thingmodel","url":"https://assets.example/tm","affordanceselector":"#/events/reading"}}}
+            {"thingmodel":{"tm":{"url":"https://assets.example/tm","affordanceselector":"#/events/reading"}}}
             """);
         var error = await Assert.That(() => RegistryDomainRules.SelectDescriptorWotPayloadSchema(malformed, authored))
             .Throws<RegistryException>();
-        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/entries/tm/affordanceselector");
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/thingmodel/tm/affordanceselector");
     }
 
     [Test]
     public async Task SelectsTheNamedOrSoleDescriptorSchemaWithoutRedirectingOrNormalizingItsUrl()
     {
         var one = RegistryJson.Parse("""
-            {"entries":{"schema":{"class":"schema","url":"https://assets.example/schema%2Fv1"},
-                        "contract":{"class":"example"}}}
+            {"schema":{"schema":{"url":"https://assets.example/schema%2Fv1"}},"contract":"example"}
             """);
         var sole = RegistryDomainRules.SelectDescriptorWotPayloadSchema(one, required: true);
         await Assert.That(sole).IsEqualTo(new DescriptorWotPayloadSchema("https://assets.example/schema%2Fv1", "schema"));
 
         var many = RegistryJson.Parse("""
-            {"entries":{"first":{"class":"schema","url":"https://assets.example/one"},
-                        "second":{"class":"schema","url":"https://assets.example/two"}}}
+            {"schema":{"first":{"url":"https://assets.example/one"},
+                       "second":{"url":"https://assets.example/two"}}}
             """);
         var named = RegistryDomainRules.SelectDescriptorWotPayloadSchema(many, namedEntry: "second");
         await Assert.That(named).IsEqualTo(new DescriptorWotPayloadSchema("https://assets.example/two", "second"));
-        await Assert.That(RegistryDomainRules.SelectDescriptorWotPayloadSchema(RegistryJson.Parse("""{"entries":{}}"""))).IsNull();
+        await Assert.That(RegistryDomainRules.SelectDescriptorWotPayloadSchema(RegistryJson.Parse("{}"))).IsNull();
     }
 
     [Test]
-    [Arguments(null, null, false, "entries")]
-    [Arguments(null, "missing", false, "entries")]
-    [Arguments(null, "FIRST", false, "entries")]
-    [Arguments(null, "inline", false, "entries")]
-    [Arguments(null, null, true, "entries")]
+    [Arguments(null, null, false, "schema")]
+    [Arguments(null, "missing", false, "schema")]
+    [Arguments(null, "FIRST", false, "schema")]
+    [Arguments(null, "inline", false, "schema")]
+    [Arguments(null, null, true, "schema")]
     [Arguments("relative/schema", "first", false, "dataschema")]
     [Arguments("", "first", false, "dataschema")]
     public async Task RejectsAmbiguousRequiredMissingAndInvalidSchemaInputsWithoutFallback(string? dataschema,
         string? named, bool required, string path)
     {
-        var metadata = RegistryJson.Parse(required ? """{"entries":{}}""" : """
-            {"entries":{"first":{"class":"schema","url":"https://assets.example/one"},
-                        "second":{"class":"schema","url":"https://assets.example/two"},
-                        "inline":{"class":"example"}}}
+        var metadata = RegistryJson.Parse(required ? "{}" : """
+            {"schema":{"first":{"url":"https://assets.example/one"},
+                       "second":{"url":"https://assets.example/two"}},"inline":"example"}
             """);
         var error = await Assert.That(() =>
             RegistryDomainRules.SelectDescriptorWotPayloadSchema(metadata, dataschema, named, required))
@@ -554,49 +535,50 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
-    [Arguments("""{"entries":{"bad/name":{"class":"custom"}}}""")]
-    [Arguments("""{"entries":{},"entitytype":"urn:types:pump"}""")]
-    [Arguments("""{"entries":{},"entityid":"urn:assets:pump#part"}""")]
-    [Arguments("""{"entries":{"record":{"class":"schema"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingdescription"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingdescription","url":"https://assets.example/td","affordanceselector":""}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingdescription","url":"https://assets.example/td","affordanceselector":"#/properties/a"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","affordanceselector":"/actions/a~2"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","affordanceselector":"/actions/a/b"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","planurl":"https://assets.example/plan#part"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","type":"models.pump.v01"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","type":"models..pump.v1"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","type":"models.pump-v1.v2"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"thingmodel","url":"https://assets.example/tm","type":1}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"usdasset"}}}""")]
-    [Arguments("""{"entries":{"asset":{"class":"usdasset","url":"https://assets.example/model","fieldmode":"byname"}}}""")]
-    [Arguments("""{"entries":{"asset":{"class":"usdasset","url":"https://assets.example/model","primpath":"/Root.prop"}}}""")]
-    [Arguments("""{"entries":{"asset":{"class":"usdasset","url":"https://assets.example/model","primpath":"/Root{variant=x}"}}}""")]
-    [Arguments("""{"entries":{"asset":{"class":"usdasset","url":"https://assets.example/model","primpath":"/Root","fieldmappings":[{"field":"/a","prim":"../Other"}]}}}""")]
-    [Arguments("""{"entries":{"asset":{"class":"usdasset","url":"https://assets.example/model","primpath":"/Root","fieldmappings":[{"field":"/a~2","prim":"Gauge"}]}}}""")]
-    [Arguments("""{"entries":{"asset":{"class":"usdasset","url":"https://assets.example/model","primpath":"/Root","fieldmappings":[{"field":"/a","prim":"Gauge"},{"field":"/a","prim":"Dial"}]}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","url":"https://assets.example/writer"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"Byte:256"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"UInt16:01"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"UInt32:1\u0000"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"UInt64:0"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"UInt64:18446744073709551616"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"String:Zg=="}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"String:Zh"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuapublisherid":"String:_w"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuadatasetwriterid":0}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuadatasetwriterid":65536}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuadatasetwriterid":1.1}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuadatasetwritername":""}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuadatasetname":42}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuametadatamajorversion":4294967296}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"opcuawriter","opcuametadataminorversion":-1}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"schema","url":"ftp://assets.example/schema"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"schema","url":"https://assets.example/schema#part"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"schema","url":"https://fixture-user@assets.example/schema"}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"custom","url":null}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"custom","document":{"content":null}}}}""")]
-    [Arguments("""{"entries":{"record":{"class":"custom","document":null}}}""")]
+    [Arguments("""{"entitytype":"urn:types:pump"}""")]
+    [Arguments("""{"entityid":"urn:assets:pump#part"}""")]
+    [Arguments("""{"entityid":"urn:assets:pump","entitytype":"relative"}""")]
+    [Arguments("""{"endpoint":"ftp://assets.example/endpoint"}""")]
+    [Arguments("""{"message":"https://assets.example/message#part"}""")]
+    [Arguments("""{"thingdescription":[] }""")]
+    [Arguments("""{"thingdescription":{"record":{}}}""")]
+    [Arguments("""{"thingdescription":{"record":{"url":"https://assets.example/td","affordanceselector":""}}}""")]
+    [Arguments("""{"thingdescription":{"record":{"url":"https://assets.example/td","affordanceselector":"#/properties/a"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","affordanceselector":"/actions/a~2"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","affordanceselector":"/actions/a/b"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","planurl":"https://assets.example/plan#part"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","type":"models.pump.v01"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","type":"models..pump.v1"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","type":"models.pump-v1.v2"}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","type":1}}}""")]
+    [Arguments("""{"usdasset":{"record":{}}}""")]
+    [Arguments("""{"usdasset":{"asset":{"url":"https://assets.example/model","fieldmode":"byname"}}}""")]
+    [Arguments("""{"usdasset":{"asset":{"url":"https://assets.example/model","primpath":"/Root.prop"}}}""")]
+    [Arguments("""{"usdasset":{"asset":{"url":"https://assets.example/model","primpath":"/Root{variant=x}"}}}""")]
+    [Arguments("""{"usdasset":{"asset":{"url":"https://assets.example/model","primpath":"/Root","fieldmappings":[{"field":"/a","prim":"../Other"}]}}}""")]
+    [Arguments("""{"usdasset":{"asset":{"url":"https://assets.example/model","primpath":"/Root","fieldmappings":[{"field":"/a~2","prim":"Gauge"}]}}}""")]
+    [Arguments("""{"usdasset":{"asset":{"url":"https://assets.example/model","primpath":"/Root","fieldmappings":[{"field":"/a","prim":"Gauge"},{"field":"/a","prim":"Dial"}]}}}""")]
+    [Arguments("""{"opcua":[]}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"Byte:256"}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"UInt16:01"}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"UInt32:1\u0000"}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"UInt64:0"}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"UInt64:18446744073709551616"}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"String:Zg=="}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"String:Zh"}}""")]
+    [Arguments("""{"opcua":{"opcuapublisherid":"String:_w"}}""")]
+    [Arguments("""{"opcua":{"opcuadatasetwriterid":0}}""")]
+    [Arguments("""{"opcua":{"opcuadatasetwriterid":65536}}""")]
+    [Arguments("""{"opcua":{"opcuadatasetwriterid":1.1}}""")]
+    [Arguments("""{"opcua":{"opcuadatasetwritername":""}}""")]
+    [Arguments("""{"opcua":{"opcuadatasetname":42}}""")]
+    [Arguments("""{"opcua":{"opcuametadatamajorversion":4294967296}}""")]
+    [Arguments("""{"opcua":{"opcuametadataminorversion":-1}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"ftp://assets.example/schema"}}}""")]
+    [Arguments("""{"thingdescription":{"record":{"url":"https://assets.example/schema#part"}}}""")]
+    [Arguments("""{"usdasset":{"record":{"url":"https://fixture-user@assets.example/schema"}}}""")]
+    [Arguments("""{"usdasset":{"record":{"url":null}}}""")]
+    [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","document":{"content":null}}}}""")]
     public async Task InvalidPortableMetadataDoesNotCommit(string payload)
     {
         var store = new InMemoryRegistryPersistence();
@@ -610,55 +592,61 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
-    [Arguments("""{"references":{"schema":"https://assets.example/schema"}}""")]
-    [Arguments("""{"data":{"schema":{"class":"schema","url":"https://assets.example/schema"}}}""")]
-    [Arguments("""{"affordanceselector":"/events/reading"}""")]
-    [Arguments("""{"entries":{"record":{}}}""")]
-    [Arguments("""{"entries":{"record":{"class":null}}}""")]
-    public async Task RequiredDescriptorFieldsCannotBeOmittedOrSuppliedByLegacyFields(string payload)
+    public async Task OnlyTheOptInBundleTransportInterpretsEntries()
     {
-        var store = new InMemoryRegistryPersistence();
-        var engine = CreateDescriptorEngine(store);
-        using var before = await store.ReadSnapshotAsync();
+        var metadata = RegistryJson.Parse("""{"entries":{"record":{"class":"thingdescription"}}}""").RootElement;
+        RegistryDomainRules.ValidateDescriptorMetadata(metadata);
+        var failure = await Assert.That(() => RegistryDomainRules.ValidateDescriptorBundleMetadata(metadata))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/entries/record/url");
+    }
 
-        await ExpectCode(() => Send(engine, RegistryAction.Replace, Descriptor, payload), "required_attribute_missing");
-
-        using var after = await store.ReadSnapshotAsync();
-        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+    [Test]
+    public async Task ThingDescriptionSelectionUsesOnlyTheNamedMapAndPreservesCase()
+    {
+        var metadata = RegistryJson.Parse("""
+            {"thingdescription":{"Pump":{"url":"https://example.org/one"},"pump":{"url":"https://example.org/two"}},
+             "thingmodel":{"Pump":{"url":"https://example.org/other"}}}
+            """);
+        await Assert.That(() => RegistryDomainRules.SelectDescriptorThingDescription(metadata)).Throws<RegistryException>();
+        var selected = RegistryDomainRules.SelectDescriptorThingDescription(metadata, "Pump");
+        await Assert.That(selected.Entry.GetProperty("url").GetString()).IsEqualTo("https://example.org/one");
+        var unrelated = RegistryJson.Parse("""{"entries":{"Pump":{"class":"thingdescription","url":"https://example.org/old"}}}""");
+        await Assert.That(() => RegistryDomainRules.SelectDescriptorThingDescription(unrelated)).Throws<RegistryException>();
     }
 
     [Test]
     public async Task PortableDescriptorValidatorRejectsDuplicateEntryNames()
     {
         using var metadata = JsonDocument.Parse("""
-            {"entries":{"sensor":{"class":"schema","url":"https://assets.example/one"},
-                        "sensor":{"class":"schema","url":"https://assets.example/two"}}}
+            {"thingdescription":{"sensor":{"url":"https://assets.example/one"},
+                                 "sensor":{"url":"https://assets.example/two"}}}
             """);
 
         var error = await Assert.That(() => RegistryDomainRules.ValidateDescriptorMetadata(metadata.RootElement))
             .Throws<RegistryException>();
-        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/entries/sensor");
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/thingdescription/sensor");
     }
 
     [Test]
-    public async Task ClientBundleUrlIsIgnoredOnCreateAndPatch()
+    public async Task ArbitraryTopLevelPropertiesNeedNoEntriesMapAndCanBePatched()
     {
         const string version = Descriptor + "/versions/1";
         var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
         var created = await Send(engine, RegistryAction.Replace, version, """
-            {"entries":{},"bundleurl":"https://assets.example/client-create"}
+            {"age":18,"sample":[true,"one"]}
             """);
         await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
-        await Assert.That(created.Metadata!.RootElement.TryGetProperty("bundleurl", out _)).IsFalse();
+        await Assert.That(created.Metadata!.RootElement.GetProperty("age").GetInt32()).IsEqualTo(18);
 
         var updated = await Send(engine, RegistryAction.Patch, version, """
-            {"description":"updated","bundleurl":"https://assets.example/client-patch"}
+            {"description":"updated","age":null}
             """);
-        await Assert.That(updated.Metadata!.RootElement.TryGetProperty("bundleurl", out _)).IsFalse();
+        await Assert.That(updated.Metadata!.RootElement.TryGetProperty("age", out _)).IsFalse();
 
         var stored = (await Send(engine, RegistryAction.Read, version)).Metadata!.RootElement;
         await Assert.That(stored.GetProperty("description").GetString()).IsEqualTo("updated");
-        await Assert.That(stored.TryGetProperty("bundleurl", out _)).IsFalse();
+        await Assert.That(stored.GetProperty("sample")[1].GetString()).IsEqualTo("one");
     }
 
     [Test]
@@ -666,12 +654,12 @@ public class DescriptorServerPresetTests
     {
         var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
         var result = await Send(engine, RegistryAction.Replace, Descriptor, """
-            {"entries":{
-              "td":{"class":"thingdescription","url":"https://assets.example/td","type":"models.unique.v1"},
-              "one":{"class":"thingmodel","url":"https://assets.example/one","type":"models.Pump.v1"},
-              "two":{"class":"thingmodel","url":"https://assets.example/two","type":"models.Pump.v1",
+            {"thingdescription":{"td":{"url":"https://assets.example/td","type":"models.unique.v1"}},
+             "thingmodel":{
+              "one":{"url":"https://assets.example/one","type":"models.Pump.v1"},
+              "two":{"url":"https://assets.example/two","type":"models.Pump.v1",
                 "affordanceselector":"/events/reading"},
-              "unique":{"class":"thingmodel","url":"https://assets.example/unique","type":"models.unique.v1"}
+              "unique":{"url":"https://assets.example/unique","type":"models.unique.v1"}
             }}
             """);
         var metadata = result.Metadata!;
@@ -691,7 +679,7 @@ public class DescriptorServerPresetTests
         {
             var failure = await Assert.That(() => RegistryDomainRules.SelectDescriptorThingModel(metadata, eventType, entry))
                 .Throws<RegistryException>();
-            await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/entries");
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/thingmodel");
             await Assert.That(failure.Diagnostic.Message.Contains(detail, StringComparison.Ordinal)).IsTrue();
         }
     }
@@ -702,20 +690,20 @@ public class DescriptorServerPresetTests
         var store = new InMemoryRegistryPersistence();
         var engine = CreateDescriptorEngine(store);
         await Send(engine, RegistryAction.Replace, Descriptor, """
-            {"entries":{"schema":{"class":"schema","url":"https://assets.example/schema"},
-                        "inline":{"class":"custom","unit":"kPa"}}}
+            {"thingdescription":{"first":{"url":"https://assets.example/first"},
+                                 "second":{"url":"https://assets.example/second"}}}
             """);
         using var before = await store.ReadSnapshotAsync();
         await ExpectCode(() => Send(engine, RegistryAction.Patch, Descriptor,
-            """{"entries":{"schema":{"class":"schema","url":null}}}"""), "invalid_attribute");
+            """{"thingdescription":{"first":{"url":null}}}"""), "invalid_attribute");
         using var after = await store.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
 
         var updated = await Send(engine, RegistryAction.Patch, Descriptor,
-            """{"entries":{"inline":{"class":"custom","unit":"Pa"}}}""");
-        var entries = updated.Metadata!.RootElement.GetProperty("entries");
+            """{"thingdescription":{"second":{"url":"https://assets.example/replacement"}}}""");
+        var entries = updated.Metadata!.RootElement.GetProperty("thingdescription");
         await Assert.That(entries.EnumerateObject().Count()).IsEqualTo(1);
-        await Assert.That(entries.GetProperty("inline").GetProperty("unit").GetString()).IsEqualTo("Pa");
+        await Assert.That(entries.GetProperty("second").GetProperty("url").GetString()).IsEqualTo("https://assets.example/replacement");
     }
 
     [Test]
@@ -724,17 +712,17 @@ public class DescriptorServerPresetTests
         var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
         var result = await Send(engine, RegistryAction.Replace, Descriptor, """
             {"entityid":"urn:assets:Pump","entitytype":"https://types.example/devices#Pump",
-             "entries":{"record":{"class":"schema","url":"https://assets.example/schema"},
-                        "td":{"class":"thingdescription","url":"https://assets.example/td","affordanceselector":"/properties/a~1b~0c"},
-                        "inline":{"class":"custom","unit":"kPa"}}}
+             "message":"https://assets.example/message",
+             "thingdescription":{"td":{"url":"https://assets.example/td","affordanceselector":"/properties/a~1b~0c"}},
+             "sample":{"unit":"kPa"}}
             """);
 
         await Assert.That(result.Kind).IsEqualTo(RegistryResultKind.Created);
         var current = (await Send(engine, RegistryAction.Read, Descriptor)).Metadata!.RootElement;
         await Assert.That(current.GetProperty("entityid").GetString()).IsEqualTo("urn:assets:Pump");
-        await Assert.That(current.GetProperty("entries").GetProperty("inline").GetProperty("unit").GetString())
+        await Assert.That(current.GetProperty("sample").GetProperty("unit").GetString())
             .IsEqualTo("kPa");
-        await Assert.That(current.GetProperty("entries").GetProperty("td").GetProperty("affordanceselector").GetString())
+        await Assert.That(current.GetProperty("thingdescription").GetProperty("td").GetProperty("affordanceselector").GetString())
             .IsEqualTo("/properties/a~1b~0c");
         await Assert.That(current.TryGetProperty("bundleurl", out _)).IsFalse();
     }
@@ -749,13 +737,13 @@ public class DescriptorServerPresetTests
     {
         var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
         var result = await Send(engine, RegistryAction.Replace, Descriptor, $$$"""
-            {"entries":{"writer":{
-              "class":"opcuawriter","opcuapublisherid":"{{{publisherId}}}","opcuadatasetwriterid":65535.0,
+            {"opcua":{
+              "opcuapublisherid":"{{{publisherId}}}","opcuadatasetwriterid":65535.0,
               "opcuadatasetwritername":"Writer-A","opcuadatasetname":"Pump",
               "opcuametadatamajorversion":4294967295,"opcuametadataminorversion":0
-            },"optional":{"class":"opcuawriter"}} }
+            }}
             """);
-        var writer = result.Metadata!.RootElement.GetProperty("entries").GetProperty("writer");
+        var writer = result.Metadata!.RootElement.GetProperty("opcua");
         await Assert.That(writer.GetProperty("opcuapublisherid").GetString()).IsEqualTo(publisherId);
         await Assert.That(writer.GetProperty("opcuadatasetwriterid").GetDecimal()).IsEqualTo(65535m);
         await Assert.That(writer.GetProperty("opcuadatasetwritername").GetString()).IsEqualTo("Writer-A");
@@ -770,11 +758,11 @@ public class DescriptorServerPresetTests
     {
         var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
         var result = await Send(engine, RegistryAction.Replace, Descriptor + "/versions/1", """
-            {"entries":{"scene":{"class":"usdasset","url":"https://assets.example/model.usda",
+            {"usdasset":{"scene":{"url":"https://assets.example/model.usda",
              "primpath":"/Factory/Pump","fieldmode":"byname",
              "fieldmappings":[{"field":"/a~1b~0c","prim":"Sensors/Gauge"}]}}}
             """);
-        var asset = result.Metadata!.RootElement.GetProperty("entries").GetProperty("scene");
+        var asset = result.Metadata!.RootElement.GetProperty("usdasset").GetProperty("scene");
         await Assert.That(asset.GetProperty("primpath").GetString()).IsEqualTo("/Factory/Pump");
         var mapping = asset.GetProperty("fieldmappings")[0];
         await Assert.That(mapping.GetProperty("field").GetString()).IsEqualTo("/a~1b~0c");
@@ -782,13 +770,27 @@ public class DescriptorServerPresetTests
     }
 
     [Test]
+    public async Task DescriptorCatalogHitsRequireExactDecodedIdentities()
+    {
+        var metadata = RegistryJson.Parse("""
+            {"entityid":"urn:assets:\u0050ump","usdasset":{
+              "diagram":{"url":"https://assets.example/diagram"},
+              "geometry":{"url":"https://assets.example/%7E"} }}
+            """).RootElement;
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEntity(metadata, "urn:assets:Pump")).IsTrue();
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEntity(metadata, "urn:assets:pump")).IsFalse();
+        await Assert.That(RegistryDomainRules.MatchesDescriptorAssetUrl(metadata, "https://assets.example/%7E")).IsTrue();
+        await Assert.That(RegistryDomainRules.MatchesDescriptorAssetUrl(metadata, "https://assets.example/~")).IsFalse();
+    }
+
+    [Test]
     public async Task EntityIdentityMustMatchExactlyAcrossRetainedVersions()
     {
         var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
         await Send(engine, RegistryAction.Replace, Descriptor + "/versions/first",
-            """{"entries":{},"entityid":"urn:assets:Pump"}""");
+            """{"entityid":"urn:assets:Pump"}""");
         var error = await Assert.That(async () => await Send(engine, RegistryAction.Replace,
-            Descriptor + "/versions/second", """{"entries":{},"entityid":"urn:assets:pump"}"""))
+            Descriptor + "/versions/second", """{"entityid":"urn:assets:pump"}"""))
             .Throws<RegistryException>();
         await Assert.That(error!.Diagnostic.Code).IsEqualTo("mismatched_version_attribute");
         await ExpectCode(() => Send(engine, RegistryAction.Read, Descriptor + "/versions/second"), "not_found");
@@ -799,7 +801,7 @@ public class DescriptorServerPresetTests
     {
         var store = new InMemoryRegistryPersistence();
         const string first = Descriptor + "/versions/first";
-        const string metadata = """{"entries":{"sample":{"class":"example","url":"https://assets.example/sample"}}}""";
+        const string metadata = """{"thingdescription":{"sample":{"url":"https://assets.example/sample"}}}""";
         var checks = new List<RegistryDescriptorPublicationCheck>();
         var available = false;
         var engine = CreateDescriptorEngine(store, protect: true, validate: (input, token) =>
@@ -815,7 +817,7 @@ public class DescriptorServerPresetTests
         await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
         await ExpectCode(() => Send(engine, RegistryAction.Read, first), "not_found");
         await Assert.That(checks.Single().Version.ToXid()).IsEqualTo(first);
-        await Assert.That(checks.Single().Metadata.RootElement.GetProperty("entries").GetProperty("sample")
+        await Assert.That(checks.Single().Metadata.RootElement.GetProperty("thingdescription").GetProperty("sample")
             .GetProperty("url").GetString()).IsEqualTo("https://assets.example/sample");
 
         available = true;
@@ -847,12 +849,10 @@ public class DescriptorServerPresetTests
             return ValueTask.FromResult(cancel);
         });
         const string firstBatch = """
-            {"versions":{"first":{"entries":{"sample":{"class":"example","value":1}}},
-                         "second":{"entries":{"sample":{"class":"example","value":2}}}}}
+            {"versions":{"first":{"sample":1},"second":{"sample":2}}}
             """;
         const string retryBatch = """
-            {"versions":{"first":{"entries":{"sample":{"class":"example","value":3}}},
-                         "second":{"entries":{"sample":{"class":"example","value":4}}}}}
+            {"versions":{"first":{"sample":3},"second":{"sample":4}}}
             """;
         using var before = await store.ReadSnapshotAsync();
         ValueTask<RegistryResult> Attempt() => engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse(Descriptor))
@@ -879,8 +879,8 @@ public class DescriptorServerPresetTests
         await Assert.That(checkedVersions.Count).IsEqualTo(2);
         var first = (await Send(engine, RegistryAction.Read, Descriptor + "/versions/first")).Metadata!.RootElement;
         var second = (await Send(engine, RegistryAction.Read, Descriptor + "/versions/second")).Metadata!.RootElement;
-        await Assert.That(first.GetProperty("entries").GetProperty("sample").GetProperty("value").GetInt32()).IsEqualTo(3);
-        await Assert.That(second.GetProperty("entries").GetProperty("sample").GetProperty("value").GetInt32()).IsEqualTo(4);
+        await Assert.That(first.GetProperty("sample").GetInt32()).IsEqualTo(3);
+        await Assert.That(second.GetProperty("sample").GetInt32()).IsEqualTo(4);
     }
 
     [Test]
@@ -890,20 +890,20 @@ public class DescriptorServerPresetTests
         var engine = CreateDescriptorEngine(store, protect: true);
         const string first = Descriptor + "/versions/first";
         await Send(engine, RegistryAction.Replace, first,
-            """{"entries":{"sample":{"class":"example","value":2}},"entityid":"urn:assets:pump"}""");
+            """{"sample":2,"entityid":"urn:assets:pump"}""");
         await Send(engine, RegistryAction.Patch, first, """{"name":"Display name"}""");
         using var before = await store.ReadSnapshotAsync();
 
         await ExpectCode(() => Send(engine, RegistryAction.Patch, first,
-            """{"entries":{"sample":{"class":"example","value":3}}}"""), "invalid_attribute");
+            """{"sample":3}"""), "invalid_attribute");
         using var after = await store.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
         var retained = (await Send(engine, RegistryAction.Read, first)).Metadata!.RootElement;
         await Assert.That(retained.GetProperty("name").GetString()).IsEqualTo("Display name");
-        await Assert.That(retained.GetProperty("entries").GetProperty("sample").GetProperty("value").GetInt32()).IsEqualTo(2);
+        await Assert.That(retained.GetProperty("sample").GetInt32()).IsEqualTo(2);
 
         var next = await Send(engine, RegistryAction.Replace, Descriptor + "/versions/second",
-            """{"entries":{"sample":{"class":"example","value":3}},"entityid":"urn:assets:pump"}""");
+            """{"sample":3,"entityid":"urn:assets:pump"}""");
         await Assert.That(next.Kind).IsEqualTo(RegistryResultKind.Created);
         await ExpectCode(() => Send(engine, RegistryAction.Patch, Descriptor, """
             {"versions":{"first":{"entityid":"urn:assets:other"},"second":{"entityid":"urn:assets:other"}}}
@@ -921,7 +921,7 @@ public class DescriptorServerPresetTests
         const string first = Descriptor + "/versions/first";
         var prefix = new string('[', 70);
         var suffix = new string(']', 70);
-        string Entry(string value) => """{"entries":{"sample":{"class":"example","value":""" + prefix + value + suffix + "}}}";
+        string Entry(string value) => """{"sample":{"value":""" + prefix + value + suffix + "}}";
 
         await Write(engine, Entry("1.2300e+4"));
         await Send(engine, RegistryAction.Delete, Descriptor);
@@ -930,7 +930,7 @@ public class DescriptorServerPresetTests
         await ExpectCode(() => Write(engine, Entry("2")), "invalid_attribute");
         var restored = await Write(engine, Entry("1.2300e+4"));
         await Assert.That(restored.Kind).IsEqualTo(RegistryResultKind.Created);
-        await Assert.That(restored.Metadata!.RootElement.GetProperty("entries").GetProperty("sample")
+        await Assert.That(restored.Metadata!.RootElement.GetProperty("sample")
             .GetProperty("value").GetRawText()).IsEqualTo(prefix + "1.2300e+4" + suffix);
 
         ValueTask<RegistryResult> Write(RegistryEngine target, string metadata) =>
@@ -947,18 +947,18 @@ public class DescriptorServerPresetTests
         var engine = CreateDescriptorEngine(store, protect: true);
         const string first = Descriptor + "/versions/first";
         var original = hadAssociation
-            ? """{"entries":{},"entityid":"urn:assets:pump"}"""
-            : """{"entries":{}}""";
+            ? """{"entityid":"urn:assets:pump"}"""
+            : "{}";
         await Send(engine, RegistryAction.Replace, first, original);
         await Send(engine, RegistryAction.Delete, Descriptor);
 
         engine = CreateDescriptorEngine(store, protect: true);
         using var before = await store.ReadSnapshotAsync();
         await ExpectCode(() => Send(engine, RegistryAction.Replace, Descriptor + "/versions/another",
-            """{"entries":{},"entityid":"urn:assets:other"}"""), "invalid_attribute");
+            """{"entityid":"urn:assets:other"}"""), "invalid_attribute");
         var changedVersion = hadAssociation
-            ? """{"entries":{"sample":{"class":"example"}},"entityid":"urn:assets:pump"}"""
-            : """{"entries":{"sample":{"class":"example"}}}""";
+            ? """{"sample":"changed","entityid":"urn:assets:pump"}"""
+            : """{"sample":"changed"}""";
         await ExpectCode(() => Send(engine, RegistryAction.Replace, first, changedVersion), "invalid_attribute");
         await ExpectCode(() => Send(engine, RegistryAction.Read, Descriptor), "not_found");
         using var after = await store.ReadSnapshotAsync();
@@ -977,9 +977,9 @@ public class DescriptorServerPresetTests
         var store = new InMemoryRegistryPersistence();
         var engine = CreateDescriptorEngine(store, protect: true);
         await Send(engine, RegistryAction.Replace, Descriptor + "/versions/1",
-            """{"entries":{},"entityid":"urn:assets:pump"}""");
+            """{"entityid":"urn:assets:pump"}""");
         await Send(engine, RegistryAction.Replace, other + "/versions/1",
-            """{"entries":{},"entityid":"urn:assets:other"}""");
+            """{"entityid":"urn:assets:other"}""");
         await Send(engine, RegistryAction.Replace, alias, originalReference);
         await ExpectCode(() => Send(engine, RegistryAction.Replace, alias, replacementReference), "invalid_attribute");
         await Send(engine, RegistryAction.Delete, alias);
@@ -988,7 +988,7 @@ public class DescriptorServerPresetTests
         using var before = await store.ReadSnapshotAsync();
         await ExpectCode(() => Send(engine, RegistryAction.Replace, alias, replacementReference), "invalid_attribute");
         await ExpectCode(() => Send(engine, RegistryAction.Replace, alias + "/versions/1",
-            """{"entries":{},"entityid":"urn:assets:other"}"""), "invalid_attribute");
+            """{"entityid":"urn:assets:other"}"""), "invalid_attribute");
         using var after = await store.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
         await Send(engine, RegistryAction.Replace, alias, originalReference);

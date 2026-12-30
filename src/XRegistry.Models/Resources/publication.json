@@ -31,10 +31,14 @@
                       "attributes": {
                         "binding": {"type": "string", "required": true},
                         "endpoint": {"type": "uri", "required": true},
-                        "parameters": {"type": "object"}
+                        "parameters": {"type": "map", "item": {"type": "string"}}
                       }
                     },
-                    "version": {"type": "xid", "required": true}
+                    "version": {
+                      "type": "string",
+                      "required": true,
+                      "description": "Exact manifest Version XID in the Registry selected by head.reference.registry."
+                    }
                   }
                 },
                 "digest": {

@@ -8,16 +8,19 @@ namespace XRegistry.Federation;
 
 internal static class MqttSubscribePacket
 {
-    internal static byte[] Encode(string topic, ushort packetIdentifier, int maxPacketBytes, bool retainAsPublished = false)
+    internal static byte[] Encode(string topic, ushort packetIdentifier, int maxPacketBytes, bool retainAsPublished = false,
+        bool serveRegistry = false)
     {
         ArgumentNullException.ThrowIfNull(topic);
         ArgumentOutOfRangeException.ThrowIfZero(packetIdentifier);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPacketBytes, 2);
-        if (!CatalogBindingSyntax.IsMqttTopicName(topic) || topic.StartsWith("$share/", StringComparison.Ordinal))
+        if (!(serveRegistry ? CatalogBindingSyntax.IsMqttTopicBase(topic) : CatalogBindingSyntax.IsMqttTopicName(topic)) ||
+            topic.StartsWith("$share/", StringComparison.Ordinal))
         {
             throw new ArgumentException("A literal, non-shared MQTT Topic Name is required.", nameof(topic));
         }
 
+        if (serveRegistry) { topic += "/#"; }
         var remaining = 6 + Encoding.UTF8.GetByteCount(topic);
         var size = 1 + MqttPacketStream.VariableIntegerSize(remaining) + remaining;
         if (size > maxPacketBytes)

@@ -54,7 +54,7 @@ internal sealed class DeploymentStageIndex
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        if (request.Target is not { Kind: RegistryPathKind.Version, IsDetails: false } ||
+        if (request.Target is not { Kind: RegistryPathKind.Version, HasView: false } ||
             request.Mode is not (DeploymentMode.Create or DeploymentMode.Replace))
         {
             throw Error("invalid_request", "Staging requires an exact Version and a create or replace mode.");

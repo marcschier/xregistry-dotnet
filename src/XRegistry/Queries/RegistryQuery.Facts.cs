@@ -160,6 +160,10 @@ public static partial class RegistryQuery
             output["self"] = Url(path.EscapedPath, definition.HasDocument);
             output["xid"] = path.EscapedPath;
             output["isdefault"] = versionId == defaultId;
+            if (definition.HasDocument)
+            {
+                output["documenturl"] = output[definition.Singular + "url"]?.GetValue<string>() ?? Url(path.EscapedPath);
+            }
             output.Remove(definition.Singular);
             output.Remove(definition.Singular + "base64");
             if (document)
@@ -251,7 +255,7 @@ public static partial class RegistryQuery
                 try
                 {
                     var json = RegistryJson.Parse(bytes.Span, budget.Limits.Json with { MaxBytes = budget.Limits.MaxDocumentBytes });
-                    if (json.RootElement.ValueKind != JsonValueKind.Null || bytes.Span.SequenceEqual("null"u8))
+                    if (json.RootElement.ValueKind != JsonValueKind.Null)
                     {
                         output[definition.Singular] = JsonNode.Parse(json.RootElement.GetRawText(), documentOptions: new() { MaxDepth = 256 });
                         return;

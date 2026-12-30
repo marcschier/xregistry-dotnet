@@ -22,7 +22,7 @@ public sealed record OpcUaRegistryEvent(
     uint? Epoch,
     uint? MetaEpoch,
     IReadOnlyList<string>? Changed,
-    string? CorrelationId);
+    string? TxId);
 
 /// <summary>Decodes event fields selected in the xRegistry OPC UA binding's canonical field order.</summary>
 public sealed class OpcUaRegistryEventDecoder
@@ -30,7 +30,7 @@ public sealed class OpcUaRegistryEventDecoder
     internal static readonly ImmutableArray<string> EventFields =
     [
         "EventId", "EventType", "SourceNode", "SourceName", "Time",
-        "SourceUrl", "Subject", "Epoch", "MetaEpoch", "Changed", "CorrelationId",
+        "SourceUrl", "Subject", "Epoch", "MetaEpoch", "Changed", "TxId",
     ];
     private readonly ImmutableDictionary<NodeId, EventType> eventTypes;
 
@@ -56,7 +56,7 @@ public sealed class OpcUaRegistryEventDecoder
 
     /// <summary>
     /// Decodes fields selected in this order: EventId, EventType, SourceNode, SourceName, Time,
-    /// SourceUrl, Subject, Epoch, MetaEpoch, Changed, CorrelationId.
+    /// SourceUrl, Subject, Epoch, MetaEpoch, Changed, TxId.
     /// </summary>
     /// <returns>False for notifications whose EventType is not declared by the companion model.</returns>
     public bool TryDecode(EventFieldList notification, out OpcUaRegistryEvent? decoded)
@@ -96,20 +96,21 @@ public sealed class OpcUaRegistryEventDecoder
         var sourceName = ReadRequired<string>(fields[3], "SourceName");
         var time = ReadTime(fields[4]);
         var sourceUrl = ReadRequired<string>(fields[5], "SourceUrl");
-        if (!Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri) || !sourceUri.IsWellFormedOriginalString())
+        if (!Uri.TryCreate(sourceUrl, UriKind.Absolute, out var sourceUri) || !sourceUri.IsWellFormedOriginalString() ||
+            sourceUri.UserInfo.Length != 0 || sourceUri.Query.Length != 0 || sourceUri.Fragment.Length != 0)
         {
-            throw InvalidEvent("The notification SourceUrl is not an absolute URI.");
+            throw InvalidEvent("The notification SourceUrl is not an absolute Registry-root URL.");
         }
         var subject = ReadRequired<string>(fields[6], "Subject");
         ValidateSubject(type, subject);
         var epoch = ReadOptionalUInt32(fields[7], "Epoch");
         var metaEpoch = ReadOptionalUInt32(fields[8], "MetaEpoch");
         var changed = ReadChanged(fields[9]);
-        var correlationId = ReadOptionalString(fields[10], "CorrelationId");
-        ValidateOptionalFields(type, epoch, metaEpoch, changed, correlationId);
+        var txId = ReadOptionalString(fields[10], "TxId");
+        ValidateOptionalFields(type, epoch, metaEpoch, changed, txId);
 
         decoded = new OpcUaRegistryEvent(type.CanonicalName, Convert.ToBase64String(eventId), eventTypeNode, sourceNode,
-            sourceName, sourceUrl, subject, time, epoch, metaEpoch, changed, correlationId);
+            sourceName, sourceUrl, subject, time, epoch, metaEpoch, changed, txId);
         return true;
     }
 
@@ -131,7 +132,7 @@ public sealed class OpcUaRegistryEventDecoder
     }
 
     private static void ValidateOptionalFields(EventType type, uint? epoch, uint? metaEpoch,
-        IReadOnlyList<string>? changed, string? correlationId)
+        IReadOnlyList<string>? changed, string? txId)
     {
         if (type.RequiresEpoch != epoch.HasValue)
         {
@@ -152,9 +153,14 @@ public sealed class OpcUaRegistryEventDecoder
             throw InvalidEvent("Changed is only defined on updated events and is not defined for model events.");
         }
 
-        if (correlationId is { Length: 0 })
+        if (changed?.Any(name => !RegistryInteractionEvents.IsChangedAttributeName(name, type.Entity == "resource") ||
+            type.Entity == "resource" && name == "meta") == true)
         {
-            throw InvalidEvent("A present CorrelationId must not be empty.");
+            throw InvalidEvent("Changed must contain canonical attribute names, including the Meta prefix.");
+        }
+        if (txId is { Length: 0 })
+        {
+            throw InvalidEvent("A present TxId must not be empty.");
         }
     }
 
@@ -181,7 +187,7 @@ public sealed class OpcUaRegistryEventDecoder
             "version" => RegistryPathKind.Version,
             _ => throw InvalidEvent("The event type has no xRegistry subject kind.")
         };
-        if (path.Kind != expectedKind || path.IsDetails)
+        if (path.Kind != expectedKind || path.HasView)
         {
             throw InvalidEvent("The notification Subject does not match its event type.");
         }

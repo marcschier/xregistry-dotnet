@@ -87,7 +87,7 @@ public static class RegistryMetadataValidator
             return first is null && second is null;
         }
 
-        return ScalarValues.Equal(type,
+        return MatchVersionsEqual(resource, attributePath, type,
             JsonSerializer.SerializeToElement(first, RegistryMetadataJsonContext.Default.JsonNode),
             JsonSerializer.SerializeToElement(second, RegistryMetadataJsonContext.Default.JsonNode));
     }
@@ -104,7 +104,9 @@ public static class RegistryMetadataValidator
         {
             return firstMissing && secondMissing;
         }
-        return ScalarValues.Equal(type, first, second);
+        return type == RegistryValueType.String
+            ? ScalarValues.FilterEqual(type, first, second)
+            : ScalarValues.Equal(type, first, second);
     }
 
     /// <summary>Merges a Group instance's constraints with its Group type constraints.</summary>
@@ -756,7 +758,7 @@ public static class RegistryMetadataValidator
                     {
                         Work(1);
                     }
-                    if (value is null || !ScalarValues.Equal(definition.Type, expected, actual))
+                    if (value is null || !ScalarValues.FilterEqual(definition.Type, expected, actual))
                     {
                         throw Diagnostics.Error("constraint_failure", path, "The value differs from its owning Group's equals constraint.");
                     }

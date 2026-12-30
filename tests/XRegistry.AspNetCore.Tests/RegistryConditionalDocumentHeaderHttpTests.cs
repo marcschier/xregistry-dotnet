@@ -288,7 +288,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
             await Assert.That(post.Headers.TryAddWithoutValidation("xRegistry-versionid", "v2")).IsTrue();
         }
         using var posted = await host.Client.SendAsync(post);
-        await Assert.That(posted.StatusCode).IsEqualTo(HttpStatusCode.OK)
+        await Assert.That(posted.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await posted.Content.ReadAsStringAsync());
         var version = explicitVersion ? "v2" : "2";
         await AssertDefaultBranchAsync(host.Client, "/gs/g/rs/r/versions/" + version + "$details", instanceDefault);
@@ -838,7 +838,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         await Assert.That(request.Headers.TryAddWithoutValidation("xRegistry-modifiedat", "2050-01-01T00:00:00Z")).IsTrue();
         await Assert.That(request.Headers.TryAddWithoutValidation("xRegistry-reading", "42")).IsTrue();
         using var posted = await host.Client.SendAsync(request);
-        await Assert.That(posted.StatusCode).IsEqualTo(HttpStatusCode.OK)
+        await Assert.That(posted.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await posted.Content.ReadAsStringAsync());
         using var details = await host.Client.GetAsync(resource + "/versions/2$details");
         await Assert.That(details.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -1076,7 +1076,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         }
         await Assert.That(publish.Headers.TryAddWithoutValidation("xRegistry-reading", "99")).IsTrue();
         using var published = await host.Client.SendAsync(publish);
-        await Assert.That(published.StatusCode).IsEqualTo(resourcePost ? HttpStatusCode.OK : HttpStatusCode.Created)
+        await Assert.That(published.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await published.Content.ReadAsStringAsync());
         using var thirdDetails = await host.Client.GetAsync(thirdPath + "$details");
         var thirdMetadata = RegistryJson.Parse(await thirdDetails.Content.ReadAsByteArrayAsync()).RootElement;
@@ -1219,7 +1219,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
             await Assert.That(second.Headers.TryAddWithoutValidation("xRegistry-reading", "42")).IsTrue();
         }
         using var posted = await host.Client.SendAsync(second);
-        await Assert.That(posted.StatusCode).IsEqualTo(HttpStatusCode.OK)
+        await Assert.That(posted.StatusCode).IsEqualTo(document ? HttpStatusCode.Created : HttpStatusCode.OK)
             .Because(await posted.Content.ReadAsStringAsync());
         using var secondDetails = await host.Client.GetAsync("/gs/g/rs/r/versions/2$details");
         await Assert.That(secondDetails.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -1393,9 +1393,10 @@ public class RegistryConditionalDocumentHeaderHttpTests
         {
             Content = new StringContent(authored, Encoding.UTF8, "application/json")
         };
+        publish.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(publish.Headers.TryAddWithoutValidation("xRegistry-reading", "42")).IsTrue();
         using var published = await host.Client.SendAsync(publish);
-        await Assert.That(published.StatusCode).IsEqualTo(HttpStatusCode.OK)
+        await Assert.That(published.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await published.Content.ReadAsStringAsync());
         await AssertWotConditionalVersionAsync(host.Client, path, authoredId, "authored", "42", authored);
 
@@ -1404,9 +1405,10 @@ public class RegistryConditionalDocumentHeaderHttpTests
         {
             Content = new StringContent(next, Encoding.UTF8, "application/json")
         };
+        append.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(append.Headers.TryAddWithoutValidation("xRegistry-reading", "next")).IsTrue();
         using var appended = await host.Client.SendAsync(append);
-        await Assert.That(appended.StatusCode).IsEqualTo(HttpStatusCode.OK)
+        await Assert.That(appended.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await appended.Content.ReadAsStringAsync());
         await AssertWotConditionalVersionAsync(host.Client, path, nextId, "generated", "next", next);
     }
@@ -1424,7 +1426,9 @@ public class RegistryConditionalDocumentHeaderHttpTests
         await using var host = await HttpTests.TestHost.StartAsync(model: WotRegistryProfiles.Compile(WotVersionProfile.SemVer));
         var path = $"/{kind}groups/g/{kind}s/t";
         var document = $$$"""{"id":"urn:example:fixture","version":{"{{{versionField}}}":"1.2.3"}}""";
-        using var created = await host.Client.PutAsync(path, new StringContent(document, Encoding.UTF8, submittedType));
+        using var create = new HttpRequestMessage(HttpMethod.Put, path) { Content = new StringContent(document, Encoding.UTF8, submittedType) };
+        create.Headers.Add("xRegistry-wotid", "urn:example:fixture");
+        using var created = await host.Client.SendAsync(create);
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await created.Content.ReadAsStringAsync());
 
@@ -1468,14 +1472,16 @@ public class RegistryConditionalDocumentHeaderHttpTests
             $"\"version\":{{\"{versionField}\":\"1.2.3\"}}, \"id\":\"urn:example:fixture\"\r\n}}\r\n");
         using var content = new ByteArrayContent(authored);
         content.Headers.ContentType = new(mediaType);
-        using var created = await host.Client.PutAsync(path, content);
+        using var create = new HttpRequestMessage(HttpMethod.Put, path) { Content = content };
+        create.Headers.Add("xRegistry-wotid", "urn:example:fixture");
+        using var created = await host.Client.SendAsync(create);
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created)
             .Because(await created.Content.ReadAsStringAsync());
 
         var version = path + "/versions/1.2.3";
         var raw = await host.Client.GetByteArrayAsync(version);
         await Assert.That(raw.AsSpan().SequenceEqual(authored)).IsTrue();
-        using var projected = await host.Client.GetAsync($"{version}$details?doc&inline={kind}&binary");
+        using var projected = await host.Client.GetAsync($"{version}$doc?inline={kind}&binary");
         await Assert.That(projected.StatusCode).IsEqualTo(HttpStatusCode.OK)
             .Because(await projected.Content.ReadAsStringAsync());
         var metadata = RegistryJson.Parse(await projected.Content.ReadAsByteArrayAsync()).RootElement;
@@ -1495,6 +1501,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         {
             Content = new StringContent(document, Encoding.UTF8, "application/json")
         };
+        create.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(create.Headers.TryAddWithoutValidation("xRegistry-reading", "42")).IsTrue();
         using var created = await host.Client.SendAsync(create);
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created)
@@ -1505,6 +1512,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         {
             Content = new StringContent(document, Encoding.UTF8, "application/json")
         };
+        update.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(update.Headers.TryAddWithoutValidation("xRegistry-reading", "not-an-integer")).IsTrue();
         using var denied = await host.Client.SendAsync(update);
         await Assert.That(denied.StatusCode).IsEqualTo(HttpStatusCode.Forbidden)
@@ -1715,7 +1723,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
             new StringContent("document", Encoding.UTF8, "text/plain"));
         await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.MethodNotAllowed);
         await Assert.That(RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement
-            .GetProperty("code").GetString()).IsEqualTo("details_required");
+            .GetProperty("code").GetString()).IsEqualTo("view_required");
         await Assert.That(rejected.Content.Headers.Allow.Contains("PATCH")).IsFalse();
         await Assert.That(backend.ExecutionCount).IsEqualTo(1);
 

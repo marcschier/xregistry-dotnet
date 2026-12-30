@@ -13,7 +13,7 @@ internal static class CapturedCapabilityValidation
         FederationJson.RequireObject(capabilities);
         var available = FederationJson.Required(capabilities, "available");
         FederationJson.RequireObject(available);
-        var availableNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var availableNames = new HashSet<string>(RegistryCaseFolding.CapabilityComparer);
         foreach (var entry in available.EnumerateObject())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -72,7 +72,7 @@ internal static class CapturedCapabilityValidation
                     FederationJson.RequireObject(capability.Value);
                     var hasEnabledFormats = capabilities.TryGetProperty("formats", out var enabledFormats) &&
                         enabledFormats.ValueKind == JsonValueKind.Array && enabledFormats.GetArrayLength() > 0;
-                    var formats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var formats = new HashSet<string>(RegistryCaseFolding.CapabilityComparer);
                     foreach (var entry in capability.Value.EnumerateObject())
                     {
                         cancellationToken.ThrowIfCancellationRequested();
@@ -173,7 +173,7 @@ internal static class CapturedCapabilityValidation
             {
                 throw FederationJson.Invalid($"Captured capability '{name}' must not contain the request wildcard.");
             }
-            found |= string.Equals(text, required, StringComparison.OrdinalIgnoreCase);
+            found |= RegistryCaseFolding.CapabilityComparer.Equals(text, required);
         }
         if (!found)
         {

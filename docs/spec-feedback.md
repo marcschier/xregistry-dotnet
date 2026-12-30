@@ -1,5 +1,33 @@
 # Specification corrections and verification
 
+## Current composition
+
+The implementation targets [upstream `04cfc2b2`](https://github.com/xregistry/spec/commit/04cfc2b222d22809ccbf24a4c15c661c460a47fb)
+and the 19 open proposals captured on December 30, 2026, including the draft
+corrections in [xregistry/spec#723](https://github.com/xregistry/spec/pull/723).
+The [successor manifest](../eng/specification/successors.json) identifies
+each input and the exact clause replacements. Earlier findings below describe
+their original snapshots, not the current selection.
+
+Two proposals specify different ways to select the same response.
+[xregistry/spec#873](https://github.com/xregistry/spec/pull/873) takes
+precedence over [xregistry/spec#827](https://github.com/xregistry/spec/pull/827):
+use `/$doc` or `/$bare`, not `?doc` or `?bare`. For OpenUSD,
+[xregistry/spec#571](https://github.com/xregistry/spec/pull/571) defines the
+normalized Group-relative identifiers and imports the `usdassets` Resource
+type into Schema Plugin Groups. [xregistry/spec#796](https://github.com/xregistry/spec/pull/796)
+supplies the Descriptor model. W85 and W86 in
+[xregistry/spec#721](https://github.com/xregistry/spec/issues/721) track the
+conflicting Resource type declarations and export links in the drafts. W87
+tracks the missing `changed` member in the event payload outline: the
+Resource update rule and JSON Schema still refer to it. W88 tracks the
+conflicting `shortself` rules. Document View omits the field even when the
+capability is enabled. W89 covers creation responses: the HTTP headers use
+the retrievable URL with the requested view suffix, not a response-local
+JSON Pointer or a field removed from Bare View.
+
+## Historical baseline
+
 The original specification baseline remains byte-identical under
 `tests/Conformance/Sources`. Reviewed successor artifacts are stored separately
 under `tests/Conformance/Corrections`; the ordered manifest

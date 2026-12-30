@@ -11,8 +11,39 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttNativeRequestTests
 {
     [Test]
-    [Arguments("""{"operation":"read","target":"invalid","body":null}""", "bad_request")]
-    [Arguments("""{"operation":"options","target":"invalid","body":{}}""", "bad_request")]
+    [Arguments("read/", "{}", "/", null, false)]
+    [Arguments("model/read", """{"body":null}""", "/", "model", false)]
+    [Arguments("document/read/gs/%67/rs/r", """{"body":{}}""", "/gs/%67/rs/r", null, true)]
+    [Arguments("read/discovery/main", "", "/discovery/main", null, false)]
+    public async Task RoutingRetainsTheExactTargetAndOmitsEmptyArguments(string route, string body, string target,
+        string? surface, bool document)
+    {
+        var request = MqttNativeRequest.Decode("site/Line%2F1", "site/Line%2F1/" + route, Encoding.UTF8.GetBytes(body), new());
+        await Assert.That(request.AuthoredTarget).IsEqualTo(target);
+        await Assert.That(request.Surface).IsEqualTo(surface);
+        await Assert.That(request.DocumentView).IsEqualTo(document);
+        await Assert.That(request.Body.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+    }
+
+    [Test]
+    [Arguments("read/gs/g$doc", "malformed_xid")]
+    [Arguments("read/gs/g?doc", "malformed_xid")]
+    [Arguments("read/gs/g/", "malformed_xid")]
+    [Arguments("read//gs", "malformed_xid")]
+    [Arguments("model/read/", "bad_request")]
+    [Arguments("document/", "bad_request")]
+    [Arguments("process/gs/g", "unsupported_operation")]
+    public async Task NativeTopicsRejectMisplacedServiceTargetsAndHttpSuffixes(string route, string code)
+    {
+        var failure = await Assert.That(() => MqttNativeRequest.Decode("site", "site/" + route, [], new()))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo(code);
+    }
+
+    [Test]
+    [Arguments("""{"operation":"read","target":"invalid","body":null}""", "malformed_xid")]
+    [Arguments("""{"operation":"options","target":"invalid","body":{}}""", "malformed_xid")]
+    [Arguments("""{"operation":"delete","target":"/gs/g/rs","body":{"a":{"epoch":1}}}""", "misplaced_epoch")]
     [Arguments("""{"operation":"read","target":"invalid","flags":{"limit":5}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"invalid","flags":{"doc":false}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"invalid","page":{"limit":1e0}}""", "bad_request")]

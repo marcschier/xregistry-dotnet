@@ -42,7 +42,7 @@ public class BridgeIdentityTests
         using var version = await client.GetAsync("/registry/dirs/g/files/" + requestId + "/versions/v%3a1%40stable$details");
         await Assert.That(version.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(version)).GetProperty("versionid").GetString()).IsEqualTo("v:1@stable");
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync(!producerOwned);
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -76,7 +76,7 @@ public class BridgeIdentityTests
             await Assert.That(response.Content.Headers.ContentDisposition!.DispositionType).IsEqualTo("attachment");
             await Assert.That(response.Content.Headers.ContentDisposition!.FileName!.Trim('"')).IsEqualTo("item:1@home");
         }
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync(!producerOwned);
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 
@@ -110,13 +110,13 @@ public class BridgeIdentityTests
         await Assert.That(Convert.ToHexString(await document.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF0D0A41");
         await Assert.That(document.Content.Headers.ContentLocation!.AbsoluteUri)
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias%3A1%40home/versions/v%3A1%40stable");
-        using var native = await client.GetAsync("/registry/dirs/g/files/alias:1@home?doc&inline=meta");
+        using var native = await client.GetAsync("/registry/dirs/g/files/alias:1@home$doc?inline=meta");
         await Assert.That(native.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var nativeValue = await BridgeFixture.Json(native);
         await Assert.That(nativeValue.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo(reference);
         await Assert.That(nativeValue.GetProperty("meta").GetProperty("self").GetString()).IsEqualTo("#/meta");
         await Assert.That(nativeValue.TryGetProperty("versions", out _)).IsFalse();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync(!producerOwned);
     }
 
     [Test]
@@ -154,7 +154,7 @@ public class BridgeIdentityTests
         await Assert.That(sorted.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(string.Join(",", (await BridgeFixture.Json(sorted)).EnumerateObject().Select(property => property.Name)))
             .IsEqualTo("zebra,item:1@home");
-        using var first = await client.GetAsync("/registry/dirs/g/files?filter=versionid%3Dv%3A1%40stable&sort=fileid%3Ddesc&limit=1&doc&inline=meta,versions.file");
+        using var first = await client.GetAsync("/registry/dirs/g/files$doc?filter=versionid%3Dv%3A1%40stable&sort=fileid%3Ddesc&limit=1&inline=meta,versions.file");
         await Assert.That(first.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(string.Join(",", (await BridgeFixture.Json(first)).EnumerateObject().Select(property => property.Name))).IsEqualTo("zebra");
         var next = BridgePagingTests.Next(first);
@@ -225,7 +225,7 @@ public class BridgeIdentityTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadGateway);
         await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo(code);
         await Assert.That(response.Content.Headers.ContentLocation).IsNull();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await later.AssertOnlySiblingChecksAsync(surface is not ("entity" or "attribute"));
         await Assert.That(source.Opens).IsEqualTo(source.Closes);
     }
 

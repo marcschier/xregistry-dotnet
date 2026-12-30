@@ -42,11 +42,18 @@ public static partial class RegistryDomainRules
             declaration.ValueKind == JsonValueKind.Object &&
             declaration.TryGetProperty("value", out var value) && value.ValueKind == JsonValueKind.String &&
             value.GetString() is { } reference && !reference.Contains('{', StringComparison.Ordinal) &&
-            !string.Equals(reference, message.GetProperty("dataschemauri").GetString(), StringComparison.Ordinal))
+            message.GetProperty("dataschemauri").GetString() is { } locator &&
+            UriSyntax.IsReference(locator, out var absolute) && absolute && !SameSchemaUri(reference, locator))
         {
             throw Invalid("The envelope dataschema value must agree with dataschemauri.", "/envelopemetadata/dataschema/value");
         }
     }
+
+    internal static bool SameSchemaUri(string first, string second) =>
+        first == second || Uri.TryCreate(first, UriKind.Absolute, out var left) &&
+        Uri.TryCreate(second, UriKind.Absolute, out var right) &&
+        DocumentUriReference.SerializePreservingAuthoredHost(left, first, normalizeHost: true) ==
+        DocumentUriReference.SerializePreservingAuthoredHost(right, second, normalizeHost: true);
 
     /// <summary>Enforces the Endpoint specification's required roles and protocol-specific allowed combinations.</summary>
     /// <remarks>This is the usage rule, not validation of all protocol options or remote endpoint behavior.</remarks>
@@ -81,7 +88,7 @@ public static partial class RegistryDomainRules
         }
 
         var supported = AsciiCase.ToUpper(protocol.GetString()!) is
-            "MQTT" or "MQTT/3.1.1" or "MQTT/5.0" or "AMQP" or "AMQP/1.0" or "NATS";
+            "MQTT/3.1.1" or "MQTT/5.0" or "AMQP/1.0" or "NATS";
         if (!supported)
         {
             throw Invalid("This protocol does not combine subscription management and consumption into one endpoint.");

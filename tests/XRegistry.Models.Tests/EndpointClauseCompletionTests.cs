@@ -56,7 +56,7 @@ public class EndpointClauseCompletionTests
     [Test]
     public async Task DeploymentDefaultsDoNotCoerceNativeKindsOrRewriteDeclarations()
     {
-        foreach (var protocol in new[] { "HTTP", "AMQP", "MQTT", "NATS", "KAFKA", "Vendor/1" })
+        foreach (var protocol in new[] { "HTTP", "AMQP/1.0", "MQTT/5.0", "NATS", "KAFKA", "Vendor/1" })
         {
             foreach (var value in new[] { "true", "false" })
             {

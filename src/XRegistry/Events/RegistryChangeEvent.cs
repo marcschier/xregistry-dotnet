@@ -102,7 +102,7 @@ public sealed class RegistryChangeEvent
     internal static HttpRequestMessage CreateBinaryHttpRequest(Uri receiver, JsonElement structured, string correlationId)
     {
         ValidateBinaryReceiver(receiver);
-        return PrepareBinaryEvent(structured, correlationId).CreateRequest(receiver);
+        return ReadStructuredEvent(structured, correlationId).CreateRequest(receiver);
     }
 
     internal static void ValidateBinaryReceiver(Uri receiver)
@@ -115,12 +115,12 @@ public sealed class RegistryChangeEvent
         }
     }
 
-    internal static PreparedBinaryEvent PrepareBinaryEvent(JsonElement structured, string correlationId)
+    internal static StructuredEvent ReadStructuredEvent(JsonElement structured, string correlationId)
     {
         if (structured.ValueKind != JsonValueKind.Object || !structured.TryGetProperty("data", out var payload) ||
             payload.ValueKind != JsonValueKind.Object || Read("specversion") != "1.0")
         {
-            throw new InvalidDataException("A binary xRegistry event requires a structured CloudEvent 1.0 with an object payload.");
+            throw new InvalidDataException("An xRegistry event requires a structured CloudEvent 1.0 with an object payload.");
         }
         var contentType = ReadStructuredDataContentType(structured);
         var type = Read("type");
@@ -131,9 +131,8 @@ public sealed class RegistryChangeEvent
         var time = HasCloudEventAttribute(structured, "time") ? ReadTime(structured, out _) : null;
         _ = ReadTime(payload, out var interactionTime);
         var transaction = HasCloudEventAttribute(structured, "xregtxid") ? Read("xregtxid") : null;
-        var legacyCorrelation = HasCloudEventAttribute(structured, "xregcorrelationid") ? Read("xregcorrelationid") : null;
         if (transaction is not null && transaction != correlationId ||
-            legacyCorrelation is not null && legacyCorrelation != correlationId ||
+            HasCloudEventAttribute(structured, "xregcorrelationid") ||
             !Matches("action", type) || !Matches("registry", source) ||
             !Matches("xid", subject) ||
             (transaction is null ? payload.TryGetProperty("txid", out _) : !Matches("txid", transaction)))
@@ -145,6 +144,7 @@ public sealed class RegistryChangeEvent
         var (epoch, metaEpoch) = RegistryInteractionEvents.RequiredEpochFields(entity, action);
         CheckEpoch("epoch", epoch);
         CheckEpoch("meta.epoch", metaEpoch);
+        IReadOnlyList<string>? changedNames = null;
         if (payload.TryGetProperty("changed", out var changed))
         {
             if (!RegistryInteractionEvents.AllowsChanged(entity, action) || changed.ValueKind != JsonValueKind.Array)
@@ -161,9 +161,10 @@ public sealed class RegistryChangeEvent
                     throw new InvalidDataException("The stored xRegistry event contains an invalid changed list.");
                 }
             }
+            changedNames = Array.AsReadOnly(names.ToArray());
         }
-        return new(payload, contentType, dataSchema, type, source, subject, id, time, interactionTime, transaction, legacyCorrelation,
-            canonicalSubject, action == RegistryEventAction.Deprecated, ReadBinaryExtensions(structured));
+        return new(payload, contentType, dataSchema, type, source, subject, id, time, interactionTime, transaction,
+            canonicalSubject, entity, action, changedNames, ReadBinaryExtensions(structured));
 
         string Read(string name) =>
             structured.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
@@ -244,7 +245,7 @@ public sealed class RegistryChangeEvent
         {
             var name = attribute.Name;
             if (name is "specversion" or "type" or "source" or "subject" or "id" or "time" or
-                "dataschema" or "datacontenttype" or "data" or "xregtxid" or "xregcorrelationid")
+                "dataschema" or "datacontenttype" or "data" or "xregtxid")
             {
                 continue;
             }
@@ -266,10 +267,11 @@ public sealed class RegistryChangeEvent
         return extensions?.AsReadOnly();
     }
 
-    internal readonly record struct PreparedBinaryEvent(JsonElement Payload, MediaTypeHeaderValue ContentType,
+    internal readonly record struct StructuredEvent(JsonElement Payload, MediaTypeHeaderValue ContentType,
         string? DataSchema, string Type, string Source, string Subject,
-        string Id, string? Time, string? InteractionTime, string? Transaction, string? LegacyCorrelation,
-        string CanonicalSubject, bool IsDeprecation, ReadOnlyCollection<KeyValuePair<string, string>>? Extensions)
+        string Id, string? Time, string? InteractionTime, string? Transaction,
+        string CanonicalSubject, RegistryEventEntity Entity, RegistryEventAction Action, IReadOnlyList<string>? Changed,
+        ReadOnlyCollection<KeyValuePair<string, string>>? Extensions)
     {
         internal HttpRequestMessage CreateRequest(Uri receiver)
         {
@@ -284,7 +286,6 @@ public sealed class RegistryChangeEvent
             if (DataSchema is not null) { request.Headers.Add("ce-dataschema", EncodeBinaryHeader(DataSchema)); }
             if (Time is not null) { request.Headers.Add("ce-time", EncodeBinaryHeader(Time)); }
             if (Transaction is not null) { request.Headers.Add("ce-xregtxid", EncodeBinaryHeader(Transaction)); }
-            if (LegacyCorrelation is not null) { request.Headers.Add("ce-xregcorrelationid", EncodeBinaryHeader(LegacyCorrelation)); }
             if (Extensions is not null)
             {
                 foreach (var (header, value) in Extensions) { request.Headers.Add(header, value); }
@@ -365,7 +366,6 @@ public sealed class RegistryChangeEvent
         writer.WriteString("subject", Subject);
         writer.WriteString("id", Id);
         writer.WriteString("time", FormatContextTime());
-        writer.WriteString("xregcorrelationid", CorrelationId);
         writer.WriteString("xregtxid", CorrelationId);
         writer.WriteStartObject("data");
         writer.WriteString("action", Type);

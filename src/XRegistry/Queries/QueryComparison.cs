@@ -10,7 +10,6 @@ namespace XRegistry.Queries;
 internal static class QueryComparison
 {
     private static readonly CompareInfo s_stringComparer = StringComparerInfo();
-    private const CompareOptions StringComparisonOptions = CompareOptions.IgnoreCase;
     private static readonly IReadOnlyDictionary<string, RegistryAttributeDefinition> s_timestamp =
         new Dictionary<string, RegistryAttributeDefinition>(StringComparer.Ordinal)
         {
@@ -20,8 +19,18 @@ internal static class QueryComparison
     internal static int CompareIds(string left, string right, RegistryQueryBudget budget)
     {
         budget.Spend(left.Length + right.Length + 1);
-        var comparison = s_stringComparer.Compare(left, right, StringComparisonOptions);
-        return comparison != 0 ? comparison : StringComparer.OrdinalIgnoreCase.Compare(left, right);
+        return CompareStrings(left, right);
+    }
+
+    private static int CompareStrings(string left, string right)
+    {
+        var first = RegistryCaseFolding.Fold(left);
+        var second = RegistryCaseFolding.Fold(right);
+        if (first == second) { return 0; }
+
+        // Collation may also equate distinct strings, e.g. composed and decomposed accents.
+        var comparison = s_stringComparer.Compare(first, second);
+        return comparison != 0 ? comparison : string.CompareOrdinal(first, second);
     }
 
     internal static bool Matches(IReadOnlyList<JsonNode?> values, RegistryValueType? type, string operation,
@@ -138,7 +147,7 @@ internal static class QueryComparison
         var a = left.GetValue<string>();
         var b = right.GetValue<string>();
         budget.Spend(a.Length + b.Length);
-        return type == RegistryValueType.Timestamp ? ScalarValues.CompareTimestamps(a, b) : s_stringComparer.Compare(a, b, StringComparisonOptions);
+        return type == RegistryValueType.Timestamp ? ScalarValues.CompareTimestamps(a, b) : CompareStrings(a, b);
     }
 
     private static int CompareLiteral(JsonNode value, RegistryValueType? type, string literal, string operation,
@@ -181,7 +190,7 @@ internal static class QueryComparison
 
                 literal = literal.Replace("\\*", "*", StringComparison.Ordinal);
                 budget.Spend(text.Length + literal.Length);
-                return s_stringComparer.Compare(text, literal, StringComparisonOptions);
+                return CompareStrings(text, literal);
             default:
                 throw Diagnostics.Error("bad_filter", "", "A non-null filter literal cannot compare a complex value.");
         }
@@ -197,7 +206,7 @@ internal static class QueryComparison
             budget.Spend(segment.Text.Length + 1);
             if (segment.Wildcard)
             {
-                pieces.Add(current.ToString());
+                pieces.Add(RegistryCaseFolding.Fold(current.ToString()));
                 current.Clear();
                 wildcard = true;
             }
@@ -207,15 +216,16 @@ internal static class QueryComparison
             }
         }
 
-        pieces.Add(current.ToString());
+        pieces.Add(RegistryCaseFolding.Fold(current.ToString()));
         budget.Spend(text.Length + pattern.Length);
+        text = RegistryCaseFolding.Fold(text);
         if (!wildcard)
         {
-            return s_stringComparer.Compare(text, pieces[0], StringComparisonOptions) == 0;
+            return text == pieces[0];
         }
 
-        if (!s_stringComparer.IsPrefix(text, pieces[0], StringComparisonOptions) ||
-            !s_stringComparer.IsSuffix(text, pieces[^1], StringComparisonOptions) ||
+        if (!text.StartsWith(pieces[0], StringComparison.Ordinal) ||
+            !text.EndsWith(pieces[^1], StringComparison.Ordinal) ||
             text.Length < pieces[0].Length + pieces[^1].Length)
         {
             return false;
@@ -226,13 +236,13 @@ internal static class QueryComparison
         for (var index = 1; index < pieces.Count - 1; index++)
         {
             budget.Spend((long)(end - position + 1) * Math.Max(1, pieces[index].Length));
-            var found = s_stringComparer.IndexOf(text, pieces[index], position, end - position, StringComparisonOptions);
+            var found = text.IndexOf(pieces[index], position, end - position, StringComparison.Ordinal);
             if (found < 0)
             {
                 return false;
             }
 
-            position += found + pieces[index].Length;
+            position = found + pieces[index].Length;
         }
 
         return true;

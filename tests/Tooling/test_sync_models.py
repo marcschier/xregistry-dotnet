@@ -104,12 +104,14 @@ class ModelResourceSynchronizationTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         self.registry_successor = self.create_successor_source(
-            "pr571-d757328e", tool.MODELS["registry"], self.sources[tool.MODELS["registry"]])
+            tool.SUCCESSOR_MODELS["registry"], tool.MODELS["registry"], self.sources[tool.MODELS["registry"]])
+        self.openusd_successor = self.create_successor_source(
+            tool.SUCCESSOR_MODELS["openusd"], tool.MODELS["openusd"], self.sources[tool.MODELS["openusd"]])
         self.http_selector_sources = self.create_http_selector_sources()
         self.message_query_source = self.create_successor_source(
-            tool.MESSAGE_HTTP_QUERY_SOURCE, tool.MODELS["message"], message_model(self.selected_query))
+            tool.MESSAGE_SOURCE, tool.MODELS["message"], message_model(self.selected_query))
         self.enterContext(mock.patch.object(tool.source_tool, "successor_sources",
-                                           return_value=[self.registry_successor, self.message_query_source,
+                                           return_value=[self.registry_successor, self.openusd_successor, self.message_query_source,
                                                          *self.http_selector_sources]))
 
     def create_successor_source(self, source_id: str, path: str, data: bytes) -> SuccessorModel:
@@ -174,7 +176,8 @@ class ModelResourceSynchronizationTests(unittest.TestCase):
             with self.subTest(name=name):
                 if name == "message":
                     expected = json.loads(self.sources[path])
-                    tool.message_http_options(expected)["query"] = self.selected_query
+                    tool.message_protocols(expected)["HTTP"]["siblingattributes"]["protocoloptions"]["attributes"]["query"] = {
+                        "type": "array", "item": {"type": "any"}}
                     self.assertEqual(json.loads((directory / "message.json").read_bytes()), expected)
                     continue
                 self.assertEqual((directory / (name + ".json")).read_bytes(), self.sources[path])
@@ -483,21 +486,20 @@ class ModelResourceSynchronizationTests(unittest.TestCase):
                 )
 
     def test_selected_successor_model_replaces_historical_model_without_rewriting_source(self) -> None:
-        relative = "tests/Conformance/Successors/pr571-d757328e/workingdrafts/models/registry/model.json"
         successor = b'{"binding":"selected"}\n'
-        selected = self.create_successor_source("pr571-d757328e", tool.MODELS["registry"], successor)
+        selected = self.create_successor_source(tool.SUCCESSOR_MODELS["registry"], tool.MODELS["registry"], successor)
         with (
             mock.patch.object(tool.source_tool, "verify_corpus", return_value=self.lock),
             mock.patch.object(tool.source_tool, "successor_sources",
-                              return_value=[selected, self.message_query_source, *self.http_selector_sources]),
+                              return_value=[selected, self.openusd_successor, self.message_query_source, *self.http_selector_sources]),
         ):
             tool.synchronize(self.root, False)
             tool.synchronize(self.root, True)
         self.assertEqual(successor, (self.root / "src/XRegistry.Models/Resources/registry.json").read_bytes())
-        self.assertEqual(successor, (self.root / relative).read_bytes())
+        self.assertEqual(successor, (self.root / selected["file"]).read_bytes())
 
     def test_changed_selected_successor_models_are_rejected_before_resource_writes(self) -> None:
-        for entry in (self.registry_successor, self.message_query_source, self.http_selector_sources[0]):
+        for entry in (self.registry_successor, self.openusd_successor, self.message_query_source, self.http_selector_sources[0]):
             with self.subTest(path=entry["file"]):
                 path = self.root / entry["file"]
                 original = path.read_bytes()
@@ -536,7 +538,7 @@ class ModelResourceSynchronizationTests(unittest.TestCase):
                 tool.synchronize(self.root, False)
 
     def test_selected_http_selector_model_cannot_silently_fall_back_to_historical_model(self) -> None:
-        selected = [self.registry_successor, self.message_query_source, *self.http_selector_sources[:-1]]
+        selected = [self.registry_successor, self.openusd_successor, self.message_query_source, *self.http_selector_sources[:-1]]
         with (
             mock.patch.object(tool.source_tool, "verify_corpus", return_value=self.lock),
             mock.patch.object(tool.source_tool, "successor_sources", return_value=selected),
@@ -547,7 +549,7 @@ class ModelResourceSynchronizationTests(unittest.TestCase):
     def test_missing_message_query_source_cannot_publish_historical_map(self) -> None:
         with mock.patch.object(tool.source_tool, "successor_sources",
                                return_value=[self.registry_successor, *self.http_selector_sources]):
-            with self.assertRaisesRegex(tool.source_tool.SpecificationError, "selected Message HTTP query source is missing"):
+            with self.assertRaisesRegex(tool.source_tool.SpecificationError, "selected Message protocol source is missing"):
                 self.synchronize(False)
         self.assertFalse((self.root / "src/XRegistry.Models/Resources").exists())
 

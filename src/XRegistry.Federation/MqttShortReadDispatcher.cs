@@ -29,16 +29,27 @@ internal static class MqttShortReadDispatcher
         var publish = packet.Properties;
         var acknowledgment = publish.QualityOfService == 1 && packet.PacketIdentifier is { } incoming
             ? MqttPubAckPacket.EncodeSuccess(incoming) : null;
-        if (MqttEnvelope.ValidateRequest(publish, requestTopic) != MqttEnvelopeDisposition.Admitted ||
+        var admission = MqttEnvelope.ValidateRequest(publish, publish.Topic, packet.Payload.IsEmpty);
+        if (!publish.Topic.StartsWith(requestTopic + "/", StringComparison.Ordinal) ||
+            admission == MqttEnvelopeDisposition.Discard ||
             !await authorizeReply(publish.ResponseTopic!, cancellationToken).ConfigureAwait(false))
         {
             return new(acknowledgment, null);
         }
         cancellationToken.ThrowIfCancellationRequested();
+        if (admission != MqttEnvelopeDisposition.Admitted)
+        {
+            return EnvelopeFailure(admission switch
+            {
+                MqttEnvelopeDisposition.UnsupportedVersion => "505",
+                MqttEnvelopeDisposition.UnsupportedContent => "415",
+                _ => "400"
+            });
+        }
         var available = MqttPublishPacket.ReplyPayloadLimit(publish.ResponseTopic!, maxReplyPacketBytes, replyLimits.MaxBytes);
         if (available < LimitError.Length)
         {
-            return LimitFailure();
+            return EnvelopeFailure("503");
         }
         if (packet.Payload.Length > requestLimits.MaxBytes)
         {
@@ -54,10 +65,11 @@ internal static class MqttShortReadDispatcher
         try
         {
             var result = await DispatchAdmittedAsync(packet.Payload, requestLimits, jsonLimits,
-                ReadShort,
-                cancellationToken, enableNativeModelReads || enableNativeDocumentViewCollections ? ReadNative : null,
+                null,
+                cancellationToken, ReadNative,
                 versionDeletion is null ? null : PrepareResourceRoute,
-                pagination is null ? null : PrepareCollection, enableNativeDocumentViewCollections, versionDeletion)
+                pagination is null ? null : PrepareCollection, enableNativeDocumentViewCollections, versionDeletion,
+                requestTopic, publish.Topic)
                 .ConfigureAwait(false);
             if (result.Frame is not null) { return new(acknowledgment, result.Frame); }
             if (result.Json is not { } json) { return new(acknowledgment, null); }
@@ -68,37 +80,16 @@ internal static class MqttShortReadDispatcher
         {
             return ApplicationLimitFailure();
         }
+        catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_json" or "invalid_utf8")
+        {
+            return EnvelopeFailure("400");
+        }
 
         ValueTask<RegistryJson?> ReadNative(MqttNativeRequest request, CancellationToken token) =>
-            ReadNativeAsync(request, source, jsonLimits, originLabel, enableNativeModelReads,
-                enableNativeDocumentViewCollections, token);
-
-        async ValueTask<(RegistryJson Result, RegistryResourceDefinition? ResourceType)> ReadShort(
-            MqttShortReadRequest request, CancellationToken token)
-        {
-            var (result, resourceType) = await MqttShortReadSource.ReadAsync(source, request, jsonLimits, originLabel, token)
-                .ConfigureAwait(false);
-            if (capabilityProjection is null || request.Operation != "capabilities")
-            {
-                return (result, resourceType);
-            }
-            var enabled = capabilityProjection.Project(
-                RegistryJson.FromElement(result.RootElement.GetProperty("value"), jsonLimits), offered: false, jsonLimits);
-            return (RegistryJson.Create(writer =>
-            {
-                writer.WriteStartObject();
-                foreach (var member in result.RootElement.EnumerateObject())
-                {
-                    if (member.Name == "value")
-                    {
-                        writer.WritePropertyName(member.Name);
-                        enabled.RootElement.WriteTo(writer);
-                    }
-                    else { member.WriteTo(writer); }
-                }
-                writer.WriteEndObject();
-            }, jsonLimits), resourceType);
-        }
+            versionDeletion is not null && !enableNativeModelReads && !enableNativeDocumentViewCollections
+                ? ValueTask.FromResult<RegistryJson?>(null)
+                : ReadNativeAsync(request, source, jsonLimits, originLabel, enableNativeModelReads,
+                enableNativeDocumentViewCollections, metadataBroker, token);
 
         async ValueTask<byte[]?> PrepareResourceRoute(MqttNativeRequest request, CancellationToken token)
         {
@@ -112,7 +103,7 @@ internal static class MqttShortReadDispatcher
                         request, jsonLimits, token).ConfigureAwait(false)
                     : await MqttNativeResourceRoute.ReadAsync(versionDeletion, caller, request,
                         metadataBroker ?? throw new InvalidOperationException("The selected MQTT broker is required."),
-                        publish.Topic, capabilityProjection, jsonLimits, token).ConfigureAwait(false);
+                        requestTopic, capabilityProjection, jsonLimits, token).ConfigureAwait(false);
                 return MqttPublishPacket.EncodeReply(publish, replyPacketIdentifier, replyExpiry, "200",
                     Encoding.UTF8.GetBytes(json.RootElement.GetRawText()), maxReplyPacketBytes);
             }
@@ -130,12 +121,12 @@ internal static class MqttShortReadDispatcher
                 versionDeletion?.GroupReadRoutesEnabled == true ? metadataBroker : null).ConfigureAwait(false);
         }
 
-        MqttShortReadExchange LimitFailure()
+        MqttShortReadExchange EnvelopeFailure(string status)
         {
             try
             {
                 return new(acknowledgment, MqttPublishPacket.EncodeReply(publish, replyPacketIdentifier,
-                    replyExpiry, "500", [], maxReplyPacketBytes), ReplyLimitExceeded: true);
+                    replyExpiry, status, [], maxReplyPacketBytes), ReplyLimitExceeded: status == "503");
             }
             catch (FederationException exception) when (exception.Code == FederationErrorCode.LimitExceeded)
             {
@@ -184,23 +175,34 @@ internal static class MqttShortReadDispatcher
 
     private static async ValueTask<(RegistryJson? Json, byte[]? Frame)> DispatchAdmittedAsync(ReadOnlyMemory<byte> payload,
         RegistryJsonLimits requestLimits, RegistryJsonLimits replyLimits,
-        Func<MqttShortReadRequest, CancellationToken, ValueTask<(RegistryJson Result, RegistryResourceDefinition? ResourceType)>> read,
+        Func<MqttShortReadRequest, CancellationToken, ValueTask<(RegistryJson Result, RegistryResourceDefinition? ResourceType)>>? read,
         CancellationToken cancellationToken,
         Func<MqttNativeRequest, CancellationToken, ValueTask<RegistryJson?>>? readNative = null,
         Func<MqttNativeRequest, CancellationToken, ValueTask<byte[]?>>? resourceRoute = null,
         Func<MqttNativeRequest, CancellationToken, ValueTask<byte[]?>>? readCoreCollection = null,
-        bool enableUnpagedCoreCollections = false, MqttVersionDeletion? versionConfiguration = null)
+        bool enableUnpagedCoreCollections = false, MqttVersionDeletion? versionConfiguration = null,
+        string? topicBase = null, string? topic = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         MqttShortReadRequest? request;
         MqttNativeRequest? native;
         try
         {
-            request = MqttShortReadRequest.ParseForDispatch(payload, requestLimits, out native);
+            if (topicBase is not null)
+            {
+                request = null;
+                native = MqttNativeRequest.Decode(topicBase, topic!, payload.Span, requestLimits);
+            }
+            else
+            {
+                request = MqttShortReadRequest.ParseForDispatch(payload, requestLimits, out native);
+            }
         }
-        catch (RegistryException exception)
+        catch (RegistryException exception) when (exception.Diagnostic.Code is not ("invalid_json" or "invalid_utf8"))
         {
-            return (Error(exception.Diagnostic.Code), null);
+            var code = exception.Diagnostic.Code;
+            return (Error(code.EndsWith("_limit", StringComparison.Ordinal) ? "limit_exceeded" :
+                code == "duplicate_member" ? "bad_request" : code), null);
         }
 
         try
@@ -218,22 +220,22 @@ internal static class MqttShortReadDispatcher
                         when versionConfiguration is { MetadataWritesEnabled: true } or { DocumentMetadataWritesEnabled: true } => resourceRoute,
                     { Operation: "replace", Target.Kind: RegistryPathKind.Version, DocumentView: true }
                         when versionConfiguration?.DocumentWritesEnabled == true => resourceRoute,
-                    { Operation: "process", Target.Kind: RegistryPathKind.Resource }
-                        when versionConfiguration is { EnableResourceProcess: true, EnableResourceReads: true } => resourceRoute,
+                    { Operation: "upsert", Target.Kind: RegistryPathKind.Resource }
+                        when versionConfiguration is { EnableResourceUpsert: true, EnableResourceReads: true } => resourceRoute,
                     { Operation: "replace" or "update" or "delete", Target.Kind: RegistryPathKind.Resource }
                         when versionConfiguration is { EnableResourceMutations: true, EnableResourceReads: true } => resourceRoute,
                     { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Meta }
                         when versionConfiguration is { EnableMetaMutations: true, EnableResourceReads: true } => resourceRoute,
-                    { Operation: "replace" or "update" or "process" or "delete", Target.Kind: RegistryPathKind.Group }
+                    { Operation: "replace" or "update" or "upsert" or "delete", Target.Kind: RegistryPathKind.Group }
                         when versionConfiguration is { EnableGroupMutations: true, EnableGroupReads: true } => resourceRoute,
-                    { Operation: "replace" or "update" or "process", Target.Kind: RegistryPathKind.Registry, Surface: null }
+                    { Operation: "replace" or "update" or "upsert", Target.Kind: RegistryPathKind.Registry, Surface: null }
                         when versionConfiguration is { EnableRegistryMutations: true, EnableRegistryReads: true } => resourceRoute,
                     { Operation: "replace", Target.Kind: RegistryPathKind.Registry, Surface: "modelsource" }
                         when versionConfiguration is { EnableModelSourceMutation: true, EnableRegistryServiceReads: true } => resourceRoute,
                     { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Registry, Surface: "capabilities" }
                         when versionConfiguration is { EnableCapabilityMutations: true, EnableRegistryServiceReads: true } => resourceRoute,
                     {
-                        Operation: "update" or "process" or "delete", Target.Kind: RegistryPathKind.GroupCollection or
+                        Operation: "update" or "upsert" or "delete", Target.Kind: RegistryPathKind.GroupCollection or
                         RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection
                     }
                         when versionConfiguration is { EnableCollectionMutations: true, GroupReadRoutesEnabled: true } => resourceRoute,
@@ -276,7 +278,7 @@ internal static class MqttShortReadDispatcher
                     await readNative(native!, cancellationToken).ConfigureAwait(false);
                 return (nativeReply ?? Error("unsupported_operation"), null);
             }
-            var (result, resourceType) = await read(request, cancellationToken).ConfigureAwait(false);
+            var (result, resourceType) = await read!(request, cancellationToken).ConfigureAwait(false);
             if (result.RootElement.ValueKind != JsonValueKind.Object)
             {
                 throw new InvalidOperationException("The MQTT short-read handler returned a non-object result.");
@@ -330,13 +332,31 @@ internal static class MqttShortReadDispatcher
 
     private static async ValueTask<RegistryJson?> ReadNativeAsync(MqttNativeRequest request,
         IFederationReadSource source, RegistryJsonLimits limits, Func<NativeRegistryContext, string> originLabel,
-        bool modelReads, bool documentViewCollections, CancellationToken cancellationToken)
+        bool modelReads, bool documentViewCollections, Uri? broker, CancellationToken cancellationToken)
     {
-        if (modelReads && request.Surface == "model" &&
+        if (request.Surface is "model" or "modelsource" &&
             (request.Operation == "read" && MqttNativeResourceRoute.HasOnlyVersionNegotiation(request) ||
-             request.Operation == "options" && MqttNativeResourceRoute.HasNoFlags(request)))
+             modelReads && request.Operation == "options" && MqttNativeResourceRoute.HasNoFlags(request)))
         {
             return await ReadNativeModelAsync(request, source, limits, originLabel, cancellationToken).ConfigureAwait(false);
+        }
+        if (request.Operation == "read" && request.Page is null && request.Surface is null or "capabilities" &&
+            request.Target.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or
+                RegistryPathKind.VersionCollection) &&
+            (MqttNativeResourceRoute.HasOnlyVersionNegotiation(request) || request.UsesDocumentProjection &&
+                request.Flags.EnumerateObject().All(static flag => flag.Name is "doc" or "specversion")))
+        {
+            var operation = request.Surface ?? (request.DocumentView ? "document" : "entity");
+            var (read, _) = await MqttShortReadSource.ReadAsync(source, new(operation, request.Target, null, null),
+                limits, originLabel, cancellationToken, RequestedSpecVersion(request), request,
+                broker).ConfigureAwait(false);
+            return RegistryJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("result");
+                read.RootElement.WriteTo(writer);
+                writer.WriteEndObject();
+            }, limits);
         }
         if (!documentViewCollections || request.Page is not null || !MqttNativePagination.IsDocumentCollectionRead(request) ||
             request.Flags.EnumerateObject().Any(static flag => flag.Name is not ("doc" or "specversion")))
@@ -381,7 +401,10 @@ internal static class MqttShortReadDispatcher
         {
             throw FederationJson.Invalid("A native model read must return metadata for the selected Registry.");
         }
-        var value = FederationJson.Required(read.Metadata, "model");
+        if (!read.Metadata.TryGetProperty(request.Surface!, out var value))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation, "The selected model service is unavailable.");
+        }
         FederationJson.RequireObject(value);
         var label = MqttShortReadSource.CacheOriginLabels(originLabel);
         return RegistryJson.Create(writer =>

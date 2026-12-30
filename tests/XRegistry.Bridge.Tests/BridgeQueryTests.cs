@@ -36,7 +36,7 @@ public class BridgeQueryTests
         await using var app = await BridgeFixture.StartAsync([source.Registration()]);
         using var client = BridgeFixture.Client(app);
         var path = owner + (collection ? "/versions" : "/versions/v1$details");
-        using var response = await client.GetAsync("/registry" + path + "?filter=isdefault%3Dtrue%2Cfilebase64%3DAP8NCkE%3D&inline=file");
+        using var response = await client.GetAsync("/registry" + path + "?filter=isdefault%3Dtrue,filebase64%3DAP8NCkE%3D&inline=file");
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var metadata = await BridgeFixture.Json(response);
         if (collection)
@@ -121,12 +121,12 @@ public class BridgeQueryTests
     [Test]
     [Arguments("", "/dirs/missing/files")]
     [Arguments("?filter=excludeall", "/dirs/missing/files")]
-    [Arguments("?doc", "/dirs/missing/files")]
-    [Arguments("?filter=excludeall&doc", "/dirs/missing/files")]
+    [Arguments("$doc", "/dirs/missing/files")]
+    [Arguments("$doc?filter=excludeall", "/dirs/missing/files")]
     [Arguments("", "/dirs/g/files/missing/versions")]
     [Arguments("?filter=excludeall", "/dirs/g/files/missing/versions")]
-    [Arguments("?doc", "/dirs/g/files/missing/versions")]
-    [Arguments("?filter=excludeall&doc", "/dirs/g/files/missing/versions")]
+    [Arguments("$doc", "/dirs/g/files/missing/versions")]
+    [Arguments("$doc?filter=excludeall", "/dirs/g/files/missing/versions")]
     public async Task EmptyQueriesRequireAnExistingCollectionOwner(string query, string path)
     {
         var source = new ControlledSource("one", "v1", ["a"]);
@@ -189,7 +189,7 @@ public class BridgeQueryTests
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo("source_policydenied");
         await Assert.That(source.Reads.Any(read => read.Target == "/dirs/g/files/alias/meta")).IsTrue();
-        await Assert.That(later.Opens).IsEqualTo(dangling ? 1 : 0);
+        await Assert.That(later.Opens).IsEqualTo(1);
         await Assert.That(later.Reads.Any(read => read.Target == "/dirs/g/files/alias/meta")).IsFalse();
     }
 
@@ -253,7 +253,7 @@ public class BridgeQueryTests
         await Assert.That(sorted.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(string.Join(",", (await BridgeFixture.Json(sorted)).EnumerateObject().Select(property => property.Name)))
             .IsEqualTo("smaller,larger");
-        using var filtered = await client.GetAsync("/registry/dirs/g/files?filter=meta.epoch%3D7%2Cepoch%3E9007199254740992");
+        using var filtered = await client.GetAsync("/registry/dirs/g/files?filter=meta.epoch%3D7,epoch%3E9007199254740992");
         await Assert.That(filtered.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(string.Join(",", (await BridgeFixture.Json(filtered)).EnumerateObject().Select(property => property.Name)))
             .IsEqualTo("larger");
@@ -275,7 +275,7 @@ public class BridgeQueryTests
         using var follow = await client.GetAsync(new Uri(metadata.GetProperty("filesurl").GetString()!).PathAndQuery);
         await Assert.That(follow.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(string.Join(",", (await BridgeFixture.Json(follow)).EnumerateObject().Select(property => property.Name))).IsEqualTo("remote");
-        using var document = await client.GetAsync("/registry/dirs/g?filter=files.fileid%3Dremote&doc&inline=files.versions");
+        using var document = await client.GetAsync("/registry/dirs/g$doc?filter=files.fileid%3Dremote&inline=files.versions");
         var doc = await BridgeFixture.Json(document);
         await Assert.That(doc.GetProperty("filesurl").GetString()).IsEqualTo("#/files");
         await Assert.That(doc.GetProperty("files").GetProperty("remote").GetProperty("self").GetString()).IsEqualTo("#/files/remote");
@@ -288,7 +288,7 @@ public class BridgeQueryTests
         var source = AliasSource.Create("one", "v1", new Dictionary<string, string> { ["alias"] = "/dirs/g/files/real" });
         await using var app = await BridgeFixture.StartAsync([source.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var alias = await client.GetAsync("/registry/dirs/g/files/alias$details?filter=meta.xref%3D%2Fdirs%2Fg%2Ffiles%2Freal%2Cfileid%3Dalias");
+        using var alias = await client.GetAsync("/registry/dirs/g/files/alias$details?filter=meta.xref%3D%2Fdirs%2Fg%2Ffiles%2Freal,fileid%3Dalias");
         await Assert.That(alias.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That((await BridgeFixture.Json(alias)).GetProperty("fileid").GetString()).IsEqualTo("alias");
         var normal = new ControlledSource("normal", "v1", ["a", "b", "c"]);

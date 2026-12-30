@@ -18,7 +18,7 @@ public sealed class RegistryInteractionEvents
 {
     private static readonly UTF8Encoding s_utf8 = new(false, true);
     private readonly RegistryEventLimits _limits;
-    private readonly Dictionary<(string Subject, bool Deprecation), Entry> _entries = [];
+    private readonly Dictionary<(string Subject, bool Separate), Entry> _entries = [];
     private IReadOnlyList<RegistryChangeEvent>? _sealed;
     private int _observations;
     private int _nameBytes;
@@ -61,14 +61,15 @@ public sealed class RegistryInteractionEvents
     public string Source { get; }
     /// <summary>Gets the shared interaction ID whose uniqueness is owned by the host.</summary>
     public string CorrelationId { get; }
-    /// <summary>Gets the safe value for the response's xRegistry-xregcorrelationid header.</summary>
+    /// <summary>Gets the safe value for the response's xRegistry-txid header.</summary>
     public string CorrelationHeaderValue => RegistryHeaderEncoding.Encode(CorrelationId);
     /// <summary>Gets the normalized UTC processing timestamp.</summary>
     public DateTimeOffset Time { get; }
 
     /// <summary>Records one lifecycle observation after validating it without partially changing the accumulated batch.</summary>
     /// <remarks>
-    /// Deleted outranks created, which outranks updated, for each subject. Deprecation is separate.
+    /// Creation supersedes updates. Deletion supersedes both, except that a Version created and
+    /// pruned in one interaction retains its creation event. Deprecation is separate.
     /// Null changed names mean unavailable; combining an unavailable list with a known list cannot claim completeness.
     /// Created/deleted and model/modelsource events cannot receive a changed list.
     /// </remarks>
@@ -126,6 +127,12 @@ public sealed class RegistryInteractionEvents
         }
         var key = (canonical, action == RegistryEventAction.Deprecated);
         _entries.TryGetValue(key, out var prior);
+        if (entity == RegistryEventEntity.Version && action == RegistryEventAction.Deleted &&
+            prior?.Action == RegistryEventAction.Created)
+        {
+            key = (canonical, true);
+            _entries.TryGetValue(key, out prior);
+        }
         if (prior is null && _entries.Count == _limits.MaxEvents)
         {
             throw Diagnostics.Error("event_limit", subject, "The interaction exhausted its distinct-event budget.");
@@ -249,7 +256,7 @@ public sealed class RegistryInteractionEvents
     };
 
     internal static bool IsSupportedAction(RegistryEventEntity entity, RegistryEventAction action) =>
-        (!(entity is RegistryEventEntity.Registry or RegistryEventEntity.Model or RegistryEventEntity.ModelSource or
+        (!(entity is RegistryEventEntity.Model or RegistryEventEntity.ModelSource or
             RegistryEventEntity.Capabilities) || action == RegistryEventAction.Updated) &&
         (action != RegistryEventAction.Deprecated || entity is RegistryEventEntity.Group or RegistryEventEntity.Resource);
 
@@ -279,7 +286,7 @@ public sealed class RegistryInteractionEvents
             RegistryEventEntity.Version => RegistryPathKind.Version,
             _ => throw new ArgumentOutOfRangeException(nameof(entity))
         };
-        if (path.Kind != expected || path.IsDetails)
+        if (path.Kind != expected || path.HasView)
         {
             throw new ArgumentException("The event subject does not match its entity type.", nameof(subject));
         }

@@ -15,6 +15,8 @@ public class CatalogSelectionTests
     [Arguments("file://localhost/C:/catalog")]
     [Arguments("file:///R:/team-registry")]
     [Arguments("file:///mnt/team-registry")]
+    [Arguments("file:/mnt/team-registry")]
+    [Arguments("file:/D:/team-registry")]
     public async Task AbsoluteFileAdvertisementsRemainSelectableAcrossPlatformUriPathForms(string endpoint)
     {
         var description = Parse($$$"""

@@ -139,11 +139,16 @@ public sealed class OpcUaRegistryWriter
         }
     }
 
-    /// <summary>Deletes a Group, resource, or version with an optional expected Epoch.</summary>
+    /// <summary>Deletes a Group, Resource, or Version. Omit the epoch for an unguarded delete.</summary>
     public ValueTask DeleteAsync(NodeId entity, uint? expectedEpoch = null,
         CancellationToken cancellationToken = default)
     {
         reader.EnsureSpecVersionValidatedForWrite();
+        if (expectedEpoch == 0)
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The native Delete Method cannot atomically compare an epoch against zero.");
+        }
         return CallWithoutOutputsAsync(entity, "Delete",
             [new Variant(expectedEpoch ?? 0u)], cancellationToken);
     }
@@ -190,8 +195,8 @@ public sealed class OpcUaRegistryWriter
             [new Variant(key), new Variant(expectedMetaEpoch)], cancellationToken);
     }
 
-    /// <summary>Replaces a document-bearing resource's complete byte stream.</summary>
-    public async ValueTask ReplaceResourceDocumentAsync(NodeId groupNode, string groupXid,
+    /// <summary>Replaces a document-bearing Resource's complete byte stream in the selected collection.</summary>
+    public async ValueTask ReplaceResourceDocumentAsync(NodeId resourceCollectionNode, string groupXid,
         string resourceCollection, string resourceId, NodeId resourceType, ReadOnlyMemory<byte> contents,
         string? versionId = null, NodeId? resourceVersionsType = null,
         CancellationToken cancellationToken = default)
@@ -203,22 +208,22 @@ public sealed class OpcUaRegistryWriter
             throw new FederationException(FederationErrorCode.LimitExceeded, "The document exceeds the byte budget.");
         }
 
-        var file = await reader.ResolveResourceDocumentAsync(groupNode, groupXid, resourceCollection, resourceId,
+        var file = await reader.ResolveResourceDocumentAsync(resourceCollectionNode, groupXid, resourceCollection, resourceId,
             resourceType, versionId, resourceVersionsType, cancellationToken).ConfigureAwait(false);
         await ReplaceFileDocumentAsync(file, contents, cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Gets or creates an exact Version, validates its selected hierarchy and metadata, then replaces its document.</summary>
+    /// <summary>Calls the Group Method, verifies its exact Version in the selected Resource collection, then replaces the document.</summary>
     public async ValueTask<OpcUaResourceResolution> CreateOrReplaceResourceDocumentAsync(
-        NodeId groupNode, string groupXid, string resourceCollection, string resourceId,
+        NodeId groupNode, NodeId resourceCollectionNode, string groupXid, string resourceCollection, string resourceId,
         NodeId resourceType, NodeId resourceVersionsType, ReadOnlyMemory<byte> contents,
         string? versionId = null, CancellationToken cancellationToken = default)
     {
         reader.EnsureSpecVersionValidatedForWrite();
         cancellationToken.ThrowIfCancellationRequested();
-        if (groupNode.IsNull || resourceType.IsNull || resourceVersionsType.IsNull)
+        if (groupNode.IsNull || resourceCollectionNode.IsNull || resourceType.IsNull || resourceVersionsType.IsNull)
         {
-            throw new ArgumentException("The selected Group, ResourceType and ResourceVersionsType are required.");
+            throw new ArgumentException("The selected Group, Resource collection, ResourceType and ResourceVersionsType are required.");
         }
         reader.ValidateResourceDocumentRequest(groupXid, resourceCollection, resourceId,
             string.IsNullOrEmpty(versionId) ? null : versionId);
@@ -230,7 +235,7 @@ public sealed class OpcUaRegistryWriter
         var result = await GetOrCreateResourceAsync(groupNode, resourceId, versionId,
             requestFileOpen: false, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        var exactVersion = await reader.ResolveResourceDocumentAsync(groupNode, groupXid, resourceCollection,
+        var exactVersion = await reader.ResolveResourceDocumentAsync(resourceCollectionNode, groupXid, resourceCollection,
             resourceId, resourceType, result.VersionId, resourceVersionsType, cancellationToken).ConfigureAwait(false);
         if (exactVersion != result.ResourceNode)
         {

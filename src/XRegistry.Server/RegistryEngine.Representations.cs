@@ -26,7 +26,8 @@ public sealed partial class RegistryEngine
         return ServerJson.Own(new JsonObject
         {
             ["available"] = available,
-            ["flags"] = JsonNode.Parse("""["binary","collections","doc","epoch","filter","ignore","inline","setdefaultversionid","sort","specversion"]"""),
+            ["events"] = new JsonObject(),
+            ["flags"] = JsonNode.Parse("""["binary","collections","epoch","filter","ignore","inline","setdefaultversionid","sort","specversion"]"""),
             ["formats"] = new JsonArray((_options.ResourceValidator?.Formats ?? []).Select(static value => (JsonNode?)JsonValue.Create(value)).ToArray()),
             ["compatibilities"] = CompatibilityCapabilities(),
             ["ignores"] = new JsonArray(RequestFlags.IgnoreValues.Select(static value => (JsonNode?)JsonValue.Create(value)).ToArray()),
@@ -97,12 +98,15 @@ public sealed partial class RegistryEngine
         private readonly Dictionary<string, List<Entity>> _visible = new(StringComparer.Ordinal);
         private readonly Dictionary<JsonNode, long> _responseSizes = new(ReferenceEqualityComparer.Instance);
         private Entity? _separateResponseVersion;
+        private RegistryJson? _prunedMetadata;
         private Dictionary<string, InlinedRegistryDocument>? _inlinedDocuments;
         private List<NestedDescriptorMetadata>? _nestedDescriptors;
 
         private async ValueTask<RegistryResult> RenderAsync()
         {
-            if (_operation.Action == RegistryAction.Delete)
+            // An immediately pruned Version has no representation to return for the successful write.
+            if (_operation.Action == RegistryAction.Delete ||
+                _responsePath.Kind == RegistryPathKind.Version && WasDeleted(ServerJson.Key(_responsePath)))
             {
                 return new(RegistryResultKind.NoContent, _responsePath);
             }
@@ -113,7 +117,7 @@ public sealed partial class RegistryEngine
             JsonObject output;
             RegistryResourceDefinition? resource = path.ResourceType is null ? null : ResourceDefinition(path);
             var isDocument = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version && resource!.HasDocument &&
-                !path.IsDetails && (!_flags.Doc || _context.SeparateDocumentResponse);
+                !path.HasView && (!_flags.Doc || _context.SeparateDocumentResponse);
             if (isDocument && _context.SeparateDocumentResponse)
             {
                 _separateResponseVersion = await VersionForReadAsync(path).ConfigureAwait(false);
@@ -179,7 +183,7 @@ public sealed partial class RegistryEngine
                     await VersionForReadAsync(path).ConfigureAwait(false);
                 if (version is not null) { documentVersion = RegistryPath.Parse(version.Key); }
                 var reference = version is null ? null : ServerJson.Text(version.Attributes, resource!.Singular + "url");
-                if (reference is not null)
+                if (reference is not null && _operation.Action is RegistryAction.Read or RegistryAction.Head)
                 {
                     if (UriSyntax.IsReference(reference, out var absolute) && absolute)
                     {
@@ -194,9 +198,13 @@ public sealed partial class RegistryEngine
                     redirect = DocumentReference(version!.Key, reference);
                     await AuthorizeDocumentReferenceAsync(redirect).ConfigureAwait(false);
                 }
-                else
+                else if (reference is null)
                 {
                     document = new(version is null ? [] : await ReadResponseDocumentAsync(version).ConfigureAwait(false));
+                }
+                if (_context.EncodeReadNavigation is null)
+                {
+                    output["self"] = NavigationAttribute("self", _engine.Url(ServerJson.Key(path)));
                 }
             }
 
@@ -225,6 +233,12 @@ public sealed partial class RegistryEngine
                 AuthoredDocumentRedirect = authoredRedirect,
                 Document = document,
                 DocumentVersion = documentVersion,
+                PrunedMetadata = _prunedMetadata,
+                ContentLocation = isDocument && path.Kind == RegistryPathKind.Resource &&
+                    _operation.Action is RegistryAction.Read or RegistryAction.Head &&
+                    ServerJson.Text(output, "versionid") is { } versionId
+                    ? new Uri(_engine.Url(ResourceKey(path) + "/versions/" + Uri.EscapeDataString(versionId), redirect is not null))
+                    : null,
                 InlinedDocuments = _inlinedDocuments?.Values.ToArray() ?? [],
                 NestedDescriptors = _nestedDescriptors?.ToArray() ?? [],
                 IsDocument = isDocument,
@@ -362,7 +376,7 @@ public sealed partial class RegistryEngine
                 var collections = root ? _model.Groups.Keys : _model.Groups[path.GroupType!].Resources.Keys;
                 if (!collectionsOnly)
                 {
-                    output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(key));
+                    output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : EntityUrl(key));
                     output["xid"] = key;
                 }
                 foreach (var name in collections)
@@ -413,6 +427,20 @@ public sealed partial class RegistryEngine
                 output["shortself"] = ShortSelf(path);
             }
 
+            if (_operation.Path.View == RegistryView.Bare)
+            {
+                if (path.Kind == RegistryPathKind.Resource && output["meta"] is JsonObject meta)
+                {
+                    SystemAttributes.PruneBare(_model, RegistryPath.Parse(key + "/meta"), meta, null);
+                }
+                var removed = pointer.Length == 0 ? new JsonObject() : null;
+                SystemAttributes.PruneBare(_model, path, output, removed);
+                if (removed is not null)
+                {
+                    _prunedMetadata = ServerJson.Own(removed, _engine.Limits.Json with { MaxBytes = _engine.Limits.MaxResponseBytes });
+                }
+            }
+
             _responseSizes.Remove(output);
             _ = ResponseSize(output);
 
@@ -455,7 +483,7 @@ public sealed partial class RegistryEngine
             {
                 var meta = (JsonObject)resource.Attributes.DeepClone();
                 meta[definition.Singular + "id"] = path.ResourceId!.Value;
-                meta["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(resourceKey + "/meta"));
+                meta["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : EntityUrl(resourceKey + "/meta"));
                 meta["xid"] = resourceKey + "/meta";
                 if (source.Attributes["xref"] is not null)
                 {
@@ -475,7 +503,7 @@ public sealed partial class RegistryEngine
 
                 if (!DocumentView || source.Attributes["xref"] is null)
                 {
-                    var versionUrl = NavigationUrl(resourceKey + "/versions/" + Uri.EscapeDataString(defaultId), definition.HasDocument);
+                    var versionUrl = EntityUrl(resourceKey + "/versions/" + Uri.EscapeDataString(defaultId), definition.HasDocument);
                     meta["defaultversionurl"] = !DocumentView || pointer.Length == 0
                         ? NavigationAttribute("defaultversionurl", versionUrl) : versionUrl;
                 }
@@ -493,7 +521,7 @@ public sealed partial class RegistryEngine
             var output = DocumentView && path.Kind == RegistryPathKind.Resource ? new JsonObject() : (JsonObject)version.Attributes.DeepClone();
             var key = ServerJson.Key(path);
             output[definition.Singular + "id"] = path.ResourceId!.Value;
-            output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(key, definition.HasDocument));
+            output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : EntityUrl(key, definition.HasDocument));
             output["xid"] = key;
             if (!DocumentView || path.Kind == RegistryPathKind.Version)
             {
@@ -508,6 +536,12 @@ public sealed partial class RegistryEngine
 
                 if (definition.HasDocument)
                 {
+                    if (!DocumentView)
+                    {
+                        output["documenturl"] = NavigationAttribute("documenturl",
+                            ServerJson.Text(version.Attributes, definition.Singular + "url") ??
+                            _context.EncodeDocumentNavigation?.Invoke(RegistryPath.Parse(key)) ?? NavigationUrl(key));
+                    }
                     output.Remove(definition.Singular);
                     output.Remove(definition.Singular + "base64");
                     if (ReferenceEquals(version, _separateResponseVersion))
@@ -625,7 +659,7 @@ public sealed partial class RegistryEngine
                 {
                     using var json = RegistryJson.ParseDocument(bytes,
                         _engine.Limits.Json with { MaxBytes = _engine.Limits.MaxDocumentBytes });
-                    if ((json.RootElement.ValueKind != JsonValueKind.Null || bytes.AsSpan().SequenceEqual("null"u8)) &&
+                    if (json.RootElement.ValueKind != JsonValueKind.Null &&
                         (!_context.CaptureInlineDocumentDigests || InlineJsonPreservesPublicationBytes(json.RootElement, bytes)))
                     {
                         var parseOptions = new JsonDocumentOptions { MaxDepth = _engine.Limits.Json.MaxDepth };
@@ -758,6 +792,11 @@ public sealed partial class RegistryEngine
 
         private string NavigationUrl(string key, bool details = false) => _context.EncodeReadNavigation is { } encode
             ? encode(RegistryPath.Parse(key)) : _engine.Url(key, details);
+
+        private string EntityUrl(string key, bool details = false) =>
+            _context.EncodeReadNavigation is null && _operation.Path.View is RegistryView.Document or RegistryView.Bare
+                ? _engine.Url(key + _operation.Path.ViewSuffix)
+                : NavigationUrl(key, details);
 
         private static string Pointer(string segment) => segment.Replace("~", "~0", StringComparison.Ordinal).Replace("/", "~1", StringComparison.Ordinal);
         private string NavigationAttribute(string name, string value)

@@ -828,6 +828,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     previous: dict[str, dict[str, Any]] = {}
     archives: list[dict[str, str]] = []
     previous_successor_hash = None
+    previous_semantic_hash = None
     semantic_reviewed = False
     records = source_records(lock)
     corrections, correction_hash = correction_snapshot(root, records)
@@ -854,6 +855,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             raise SpecificationError("Invalid existing requirement ledger.")
         semantic_reviewed = old["semanticCoverageReviewed"]
         previous_successor_hash = old.get("successorsSha256")
+        previous_semantic_hash = old.get("semanticObligationsSha256")
         archives = old.get("supersededReviews", [])
         if not isinstance(archives, list):
             raise SpecificationError("Invalid superseded review inventory.")
@@ -869,6 +871,9 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             path = contained(root, archive["file"])
             if not path.is_file() or sha256(path.read_bytes()) != archive["sha256"]:
                 raise SpecificationError("Superseded review archive is missing or changed.")
+            prior_inventory = read_json(path).get("semanticObligationsSha256")
+            if prior_inventory is not None:
+                archived_semantic_obligations(root, prior_inventory)
         corrections_changed = old.get("correctionsSha256") != correction_hash
         if semantic_reviewed and corrections_changed:
             raise SpecificationError("The corrected specification baseline changed; reset and repeat semantic coverage review explicitly.")
@@ -934,7 +939,10 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                 row["source"]["role"] = "selected-clause"
             old = previous.pop(row["id"], None)
             if old is not None:
-                if old["source"] != row["source"] and old["review"]["status"] != "unreviewed":
+                promoted = (retire_superseded and row["source"]["role"] == "normative" and
+                            old["source"] == {**row["source"], "role": "selected-clause"} and
+                            all(old[key] == row[key] for key in ("text", "owner", "strengths")))
+                if not promoted and old["source"] != row["source"] and old["review"]["status"] != "unreviewed":
                     raise SpecificationError(f"Reviewed successor source changed: {row['id']}")
                 row["review"] = old["review"]
                 row["implementation"] = old["implementation"]
@@ -951,6 +959,19 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
         candidates = {source["file"]: source for source in successors
                       if source["role"] == "review-only" or "excludedBlocks" in source}
         extracted_sources: dict[str, dict[str, Any]] = {}
+        retired_semantics = {}
+        if any("-semantic-" in row_id for row_id in previous):
+            inventory = archived_semantic_obligations(root, previous_semantic_hash)
+            retained = dict(semantic_sources)
+            for source in candidates.values():
+                if source["kind"] != "normative" or not any(item["path"] == source["file"] for item in inventory):
+                    continue
+                provenance = {key: source[key] for key in ("sha256", "repository", "commit", "status", "sourceId")}
+                retained[source["file"]] = (
+                    verify_source(root, source["file"], source),
+                    {**provenance, "role": "normative", "path": source["file"], "originalPath": source["path"]},
+                    source["owner"], set())
+            retired_semantics = {row["id"]: row for row in semantic_requirement_rows(inventory, retained)}
         for old in previous.values():
             source = candidates.get(old["source"]["path"])
             span = (old["source"].get("firstLine"), old["source"].get("lastLine"))
@@ -962,7 +983,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
                     source["file"], verify_source(root, source["file"], source).decode("utf-8"),
                     source["sha256"], source["owner"])
                 extracted_sources[source["file"]] = {row["id"]: row for row in extracted}
-            original = extracted_sources[source["file"]].get(old["id"])
+            original = extracted_sources[source["file"]].get(old["id"]) or retired_semantics.get(old["id"])
             expected_source = {
                 **(original["source"] if original is not None else {}),
                 **{key: source[key] for key in ("repository", "commit", "status", "sourceId")},
@@ -975,6 +996,7 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
         verify_correction_manifest(root, correction_hash)
         archive_bytes = encoded({
             "schemaVersion": 1, "successorsSha256": previous_successor_hash,
+            **({"semanticObligationsSha256": previous_semantic_hash} if retired_semantics else {}),
             "requirements": list(previous.values()),
         })
         digest = sha256(archive_bytes)
@@ -1008,6 +1030,17 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
     if archives:
         result["supersededReviews"] = archives
     return result
+
+
+def archived_semantic_obligations(root: Path, digest: str | None) -> list[dict[str, Any]]:
+    if not isinstance(digest, str) or not HASH.fullmatch(digest):
+        raise SpecificationError("Missing previous supplemental obligation digest.")
+    inventory = read_verified_json(
+        contained(root, f"tests/Conformance/Reviews/{digest}.semantic.json"),
+        digest, "The superseded supplemental inventory is missing or changed.")
+    if not isinstance(inventory, list) or not all(isinstance(row, dict) and "path" in row for row in inventory):
+        raise SpecificationError("Invalid superseded supplemental inventory.")
+    return inventory
 
 
 def render_report(ledger: dict[str, Any], lock: dict[str, Any]) -> bytes:
@@ -1047,8 +1080,8 @@ def render_report(ledger: dict[str, Any], lock: dict[str, Any]) -> bytes:
             "The successor manifest in `eng/specification/successors.json` identifies",
             "the repository, immutable commit, exact file bytes and composition role.",
             "`eng/specification/scope.json` and `eng/specification-lock.json` pin its",
-            "hash. PR #715 and #716 inputs remain review-only where PR #571 supplies",
-            "the selected draft; they are not competing active requirements.", "",
+            "hash. The API and Media Endpoint drafts come from PRs #715 and #716.",
+            "The OpenUSD model comes from #571 and the HTTP view indicators from #873.", "",
             "Run `python eng\\specification\\freeze_successors.py` to reacquire the",
             "explicitly pinned sources. It refuses to overwrite changed evidence.",
             "Ordinary `verify`, `generate` and `check` operations use retained bytes",

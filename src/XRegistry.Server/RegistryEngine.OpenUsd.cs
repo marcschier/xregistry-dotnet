@@ -162,9 +162,11 @@ public sealed partial class RegistryEngine
                         {
                             throw OpenUsdError(version.Key, "format", $"A {kind} artifact must use the {requiredFormat} format.");
                         }
-                        if (plugin && kind == "RootLayer")
+                        if (plugin && (kind, identifier) is not (("SchemaPlugin", "plugInfo.json") or
+                            ("GeneratedSchema", "generatedSchema.usda")))
                         {
-                            throw OpenUsdError(version.Key, "assetkind", "The RootLayer role is not valid for a Schema Plugin Group.");
+                            throw OpenUsdError(version.Key, "assetkind",
+                                "Schema Plugin Groups require plugInfo.json (SchemaPlugin) or generatedSchema.usda (GeneratedSchema).");
                         }
                         if (plugin && kind == "SchemaPlugin")
                         {
@@ -213,45 +215,11 @@ public sealed partial class RegistryEngine
                     _ct.ThrowIfCancellationRequested();
                     Work();
                     var reference = dependency!.GetValue<string>();
-                    string normalized;
-                    try
-                    {
-                        normalized = OpenUsdIdentifiers.NormalizeAssetIdentifier(reference, _engine.Limits.Json.MaxBytes, _ct);
-                    }
-                    catch (ArgumentException)
+                    if (!assets.ContainsKey(reference))
                     {
                         throw OpenUsdError(subject, "dependson",
-                            "A declared OpenUSD dependency must have a nonempty asset identifier after normalization.");
+                            "A dependency must name an exact assetidentifier in this Group. For an embedded-only member, name its package.");
                     }
-                    if (OpenUsdIdentifiers.IsModeledVersionReference(normalized, _model))
-                    {
-                        throw OpenUsdError(subject, "dependson", "A specific Registry Version XID cannot be an OpenUSD dependency identifier.");
-                    }
-                    if (assets.ContainsKey(normalized)) { continue; }
-                    var bracket = normalized.IndexOf('[', StringComparison.Ordinal);
-                    if (bracket > 0 && normalized.EndsWith(']') &&
-                        assets.TryGetValue(normalized[..bracket], out var package) &&
-                        OpenUsdIdentifiers.IsUsdzPackage(OpenUsdText(package, "format"),
-                            OpenUsdText(package, "assetkind")))
-                    {
-                        if (OpenUsdIdentifiers.ParsePackageMemberSelector(normalized.AsSpan(bracket + 1),
-                            CheckPackageDepth, members: null, _ct) is { } error)
-                        {
-                            throw OpenUsdError(subject, "dependson", error);
-                        }
-                        continue;
-                    }
-                    throw OpenUsdError(subject, "dependson", "A declared dependency has no artifact or canonical package in this Group.");
-                }
-            }
-
-            void CheckPackageDepth(int depth)
-            {
-                Work();
-                if (depth > _engine.Limits.Json.MaxDepth)
-                {
-                    throw ServerErrors.Create("too_large", _operation.Path.EscapedPath,
-                        "The OpenUSD dependency nesting limit is exceeded.");
                 }
             }
         }
@@ -425,12 +393,25 @@ public sealed partial class RegistryEngine
                 throw OpenUsdError(version.Key, "format", exception.Diagnostic.Message);
             }
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("Plugins", out var plugins) ||
-                plugins.ValueKind != JsonValueKind.Array || plugins.GetArrayLength() == 0 ||
-                plugins[0].ValueKind != JsonValueKind.Object || !plugins[0].TryGetProperty("Name", out var name) ||
-                name.ValueKind != JsonValueKind.String || name.GetString() != OpenUsdText(group, "name"))
+            var declaration = root;
+            if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("Plugins", out var plugins))
             {
-                throw OpenUsdError(version.Key, "name", "Plugins[0].Name must match the containing Group's exact plugin name.");
+                if (plugins.ValueKind != JsonValueKind.Array || plugins.GetArrayLength() != 1 ||
+                    root.TryGetProperty("Includes", out var includes) &&
+                        (includes.ValueKind != JsonValueKind.Array || includes.GetArrayLength() != 0))
+                {
+                    throw OpenUsdError(version.Key, "format", "The manifest must declare one plugin without external includes.");
+                }
+                declaration = plugins[0];
+            }
+            if (declaration.ValueKind != JsonValueKind.Object ||
+                declaration.TryGetProperty("Plugins", out _) || declaration.TryGetProperty("Includes", out _) ||
+                declaration.TryGetProperty("Type", out var type) &&
+                    (type.ValueKind != JsonValueKind.String || !type.ValueEquals("resource")) ||
+                !declaration.TryGetProperty("Name", out var name) || name.ValueKind != JsonValueKind.String ||
+                name.GetString() != OpenUsdText(group, "name"))
+            {
+                throw OpenUsdError(version.Key, "name", "A single codeless plugin must declare the Group's exact name.");
             }
         }
 

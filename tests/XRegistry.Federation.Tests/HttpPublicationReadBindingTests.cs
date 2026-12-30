@@ -306,7 +306,7 @@ public class HttpPublicationReadBindingTests
                 """,
             "retained-external" => """
                 {"registryid":"captured","sets":{"manual":{"documents":{"intro":{"versions":{"1":{
-                  "documenturl":"https://documents.example/retained"
+                  "artifacturl":"https://documents.example/retained"
                 }}}}}}}
                 """,
             "equivalent-media-type" => """
@@ -617,12 +617,12 @@ public class HttpPublicationReadBindingTests
         await Assert.That(paths.Length).IsEqualTo(expectedRequests);
         if (scenario == "insufficient-after-meta")
         {
-            await Assert.That(paths.Single()).IsEqualTo($"/mount{meta}?doc");
+            await Assert.That(paths.Single()).IsEqualTo($"/mount{meta}$doc");
         }
         if (expectedRequests == 3)
         {
             await Assert.That(string.Join('|', paths)).IsEqualTo(
-                $"/mount{meta}?doc|/mount{ViewVersion}|/mount{meta}?doc");
+                $"/mount{meta}$doc|/mount{ViewVersion}|/mount{meta}$doc");
         }
         await Assert.That(fixture.ChannelReads).IsEqualTo(1);
     }
@@ -669,8 +669,8 @@ public class HttpPublicationReadBindingTests
         }
         var paths = fixture.Paths.Where(path => path.StartsWith("/mount/sets/", StringComparison.Ordinal));
         await Assert.That(string.Join('|', paths)).IsEqualTo(
-            $"/mount{alias}/meta?doc|/mount/sets/manual/documents/intro/meta?doc|/mount{ViewVersion}|" +
-            $"/mount/sets/manual/documents/intro/meta?doc|/mount{alias}/meta?doc");
+            $"/mount{alias}/meta$doc|/mount/sets/manual/documents/intro/meta$doc|/mount{ViewVersion}|" +
+            $"/mount/sets/manual/documents/intro/meta$doc|/mount{alias}/meta$doc");
     }
 
     [Test]
@@ -690,7 +690,7 @@ public class HttpPublicationReadBindingTests
         var failure = await Assert.That(async () => await source.ReadVerifiedPublicationVersionAsync(snapshot, ViewVersion))
             .Throws<FederationException>();
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
-        await Assert.That(fixture.Paths.Count(path => path.StartsWith("/mount" + ViewVersion + "$details", StringComparison.Ordinal)))
+        await Assert.That(fixture.Paths.Count(path => path.StartsWith("/mount" + ViewVersion + "$doc", StringComparison.Ordinal)))
             .IsEqualTo(1);
         await Assert.That(fixture.Paths.Any(path => path.Contains("redirected=true", StringComparison.Ordinal))).IsFalse();
     }
@@ -710,7 +710,7 @@ public class HttpPublicationReadBindingTests
         var export = representation == "export";
         var collection = representation == "collection";
         const string versions = "/sets/manual/documents/intro/versions";
-        var responsePath = export ? "/mount/export" : "/mount" + (collection ? versions : ViewVersion + "$details");
+        var responsePath = export ? "/mount/export" : "/mount" + (collection ? versions : ViewVersion) + "$doc";
         var description = new string('x', 192 * 1024);
         var metadata = $$"""{"epoch":1,"description":"{{description}}"}""";
         var exportBody = $$"""{"registryid":"captured","xid":"/","self":"#","description":"{{description}}"}""";
@@ -763,13 +763,13 @@ public class HttpPublicationReadBindingTests
     [Arguments("""{"epoch":1,"labels":{"state":"published"},"isdefault":false}""", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("""{"epoch":2,"labels":{"state":"published"}}""", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("""{"epoch":1}""", FederationErrorCode.InconsistentSnapshot)]
-    [Arguments("""{"epoch":1,"labels":{"state":"published"},"documentbase64":"AA=="}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"epoch":1,"labels":{"state":"published"},"artifactbase64":"AA=="}""", FederationErrorCode.InvalidPackage)]
     public async Task VerifiedPublicationVersionChecksRetainedAttributesWithoutFetchingDocuments(
         string metadata, FederationErrorCode? error)
     {
         const string captured = """
             {"registryid":"captured","sets":{"manual":{"documents":{"intro":{"meta":{"defaultversionid":"1"},"versions":{"1":{
-                "epoch":1,"labels":{"state":"published"},"documentbase64":"cmV0YWluZWQgZG9jdW1lbnQ="
+                "epoch":1,"labels":{"state":"published"},"artifactbase64":"cmV0YWluZWQgZG9jdW1lbnQ="
             }}}}}}}
             """;
         await using var fixture = await Fixture.StartAsync(captured, "captured", metadata);
@@ -790,7 +790,7 @@ public class HttpPublicationReadBindingTests
             await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo("#/entity");
         }
         await Assert.That(fixture.Paths.Where(path => path.StartsWith("/mount/sets/", StringComparison.Ordinal)).Single())
-            .IsEqualTo("/mount" + ViewVersion + "$details?doc");
+            .IsEqualTo("/mount" + ViewVersion + "$doc");
         await Assert.That(fixture.ChannelReads).IsEqualTo(1);
     }
 
@@ -828,7 +828,7 @@ public class HttpPublicationReadBindingTests
             await Assert.That(result.Metadata.GetProperty("entity").GetProperty("defaultversionid").GetString()).IsEqualTo("1");
         }
         await Assert.That(fixture.Paths.Where(path => path.StartsWith("/mount/sets/", StringComparison.Ordinal)).Single())
-            .IsEqualTo("/mount" + xid + "?doc");
+            .IsEqualTo("/mount" + xid + "$doc");
         await Assert.That(fixture.ChannelReads).IsEqualTo(1);
     }
 
@@ -892,7 +892,7 @@ public class HttpPublicationReadBindingTests
             graph["sets"]!["manual"]!["documentscount"] = 1;
             documents["intro"]!["xid"] = "/sets/manual/documents/other";
         }
-        if (invalid == "resource-id") { documents["intro"]!["documentid"] = "other"; }
+        if (invalid == "resource-id") { documents["intro"]!["artifactid"] = "other"; }
         if (invalid == "version-id") { documents["intro"]!["versions"]!["1"]!["versionid"] = "2"; }
         await using var fixture = await Fixture.StartAsync(graph.ToJsonString(), "captured");
         var client = new PublicationReadClient(async (access, token) =>
@@ -946,7 +946,7 @@ public class HttpPublicationReadBindingTests
                 .Order(StringComparer.Ordinal).SequenceEqual(["1", "2"])).IsTrue();
         }
         await Assert.That(fixture.Paths.Where(path => path.StartsWith("/mount/sets/", StringComparison.Ordinal))
-            .Order(StringComparer.Ordinal).SequenceEqual(["/mount" + xid + "?doc", "/mount" + xid + "?page=last"])).IsTrue();
+            .Order(StringComparer.Ordinal).SequenceEqual(["/mount" + xid + "$doc", "/mount" + xid + "$doc?page=last"])).IsTrue();
         await Assert.That(fixture.ChannelReads).IsEqualTo(1);
     }
 
@@ -961,7 +961,7 @@ public class HttpPublicationReadBindingTests
             {"registryid":"captured","sets":{"manual":{"documents":{"intro":{"versions":{"1":{}}}}}}}
             """;
         await using var fixture = await Fixture.StartAsync(capture, "captured", """{"epoch":1}""",
-            metadataXid: "/sets/manual/documents/added", metadataWireSuffix: "$details",
+            metadataXid: "/sets/manual/documents/added",
             collectionXid: "/sets/manual/documents/added/versions", collectionJson: """{"2":{"epoch":1}}""",
             additionalProjectedDocumentXid: "/sets/manual/documents/intro/versions/2");
         fixture.AdvanceChannel = true;
@@ -995,7 +995,7 @@ public class HttpPublicationReadBindingTests
     }
 
     [Test]
-    [Arguments(404, FederationErrorCode.InconsistentSnapshot)]
+    [Arguments(404, FederationErrorCode.Unavailable)]
     [Arguments(403, FederationErrorCode.PolicyDenied)]
     public async Task PublicationContinuationFailureDoesNotReopenTheChannel(int pageStatus, FederationErrorCode expected)
     {
@@ -1019,7 +1019,7 @@ public class HttpPublicationReadBindingTests
         await Assert.That(failure!.Code).IsEqualTo(expected);
         await Assert.That(failure.HttpStatusCode).IsEqualTo(pageStatus);
         await Assert.That(fixture.Paths.Where(path => path.StartsWith("/mount/sets/", StringComparison.Ordinal))
-            .Order(StringComparer.Ordinal).SequenceEqual(["/mount" + xid + "?doc", "/mount" + xid + "?page=last"])).IsTrue();
+            .Order(StringComparer.Ordinal).SequenceEqual(["/mount" + xid + "$doc", "/mount" + xid + "$doc?page=last"])).IsTrue();
         await Assert.That(fixture.ChannelReads).IsEqualTo(1);
     }
 
@@ -1054,7 +1054,7 @@ public class HttpPublicationReadBindingTests
                 .IsEqualTo(xid == "/sets" ? "manual" : "intro");
         }
         await Assert.That(fixture.Paths.Where(path => path.StartsWith("/mount/sets", StringComparison.Ordinal)).Single())
-            .IsEqualTo("/mount" + xid + "?doc");
+            .IsEqualTo("/mount" + xid + "$doc");
     }
 
     [Test]
@@ -1074,9 +1074,7 @@ public class HttpPublicationReadBindingTests
               "meta":{"defaultversionid":"1"},"versions":{"1":{}}
             }}}}}
             """;
-        var wireSuffix = xid.EndsWith("/intro", StringComparison.Ordinal) ? "$details" : "";
-        await using var fixture = await Fixture.StartAsync(capture, "captured", response, metadataXid: xid,
-            metadataWireSuffix: wireSuffix);
+        await using var fixture = await Fixture.StartAsync(capture, "captured", response, metadataXid: xid);
         var client = new PublicationReadClient(async (access, token) =>
             await HttpPublicationReadBinding.OpenAsync(access, Loopback, cancellationToken: token));
         var snapshot = await client.OpenChannelAsync(fixture.Access, Channel);
@@ -1092,9 +1090,7 @@ public class HttpPublicationReadBindingTests
             var result = await source.ReadVerifiedPublicationEntityAsync(snapshot, xid);
             await Assert.That(result.SelectedXid).IsEqualTo(xid);
         }
-        var path = "/mount" + xid + wireSuffix;
-        await Assert.That(fixture.Paths.Where(observed => observed.StartsWith(path + "?", StringComparison.Ordinal)).Single())
-            .IsEqualTo(path + "?doc");
+        await Assert.That(fixture.Paths.Count(observed => observed == "/mount" + xid + "$doc")).IsEqualTo(1);
     }
 
     [Test]
@@ -1107,7 +1103,7 @@ public class HttpPublicationReadBindingTests
     {
         const string versions = "/sets/manual/documents/intro/versions";
         const string url = "https://documents.example/retained";
-        const string version = """{"documenturl":"https://documents.example/retained"}""";
+        const string version = """{"artifacturl":"https://documents.example/retained"}""";
         var capture = $$"""
             {"registryid":"captured","sets":{"manual":{"documents":{"intro":{
               "versions":{"1":{{version}} }
@@ -1135,7 +1131,7 @@ public class HttpPublicationReadBindingTests
             var result = await Read();
             var entity = collection ? result.Metadata.GetProperty("entities").GetProperty("1")
                 : result.Metadata.GetProperty("entity");
-            await Assert.That(entity.GetProperty("documenturl").GetString()).IsEqualTo(url);
+            await Assert.That(entity.GetProperty("artifacturl").GetString()).IsEqualTo(url);
         }
         await Assert.That(fixture.Paths.Count(path => path.StartsWith("/mount" + versions, StringComparison.Ordinal)))
             .IsEqualTo(revoked ? 0 : 1);
@@ -1154,8 +1150,8 @@ public class HttpPublicationReadBindingTests
     [Arguments("extra-version", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("corrupt-inline", FederationErrorCode.IntegrityError)]
     [Arguments("corrupt-inline-before-result", FederationErrorCode.IntegrityError)]
-    [Arguments("matching-inline-null", null)]
-    [Arguments("corrupt-inline-null", FederationErrorCode.IntegrityError)]
+    [Arguments("matching-inline-null", FederationErrorCode.InvalidPackage)]
+    [Arguments("base64-null", null)]
     [Arguments("invalid-inline-media-type", FederationErrorCode.InvalidPackage)]
     [Arguments("valid-inline-media-type", null)]
     [Arguments("revoked-inline", FederationErrorCode.PolicyDenied)]
@@ -1188,7 +1184,7 @@ public class HttpPublicationReadBindingTests
         }
         if (scenario is "same-external" or "revoked-external" or "changed-external" or "missing-external")
         {
-            retained["sets"]!["manual"]!["documents"]!["intro"]!["versions"]!["1"]!["documenturl"] = external;
+            retained["sets"]!["manual"]!["documents"]!["intro"]!["versions"]!["1"]!["artifacturl"] = external;
         }
         if (scenario is "invalid-inline-media-type" or "valid-inline-media-type")
         {
@@ -1207,13 +1203,13 @@ public class HttpPublicationReadBindingTests
             case "missing-inline":
             case "same-external":
             case "revoked-external": break;
-            case "matching-inline-null":
-            case "corrupt-inline-null": versions["1"]!["document"] = null; break;
+            case "matching-inline-null": versions["1"]!["artifact"] = null; break;
+            case "base64-null": versions["1"]!["artifactbase64"] = "bnVsbA=="; break;
             case "added-external":
-            case "changed-external": versions["1"]!["documenturl"] = "https://documents.example/other"; break;
-            case "missing-external": versions["1"]!.AsObject().Remove("documenturl"); break;
+            case "changed-external": versions["1"]!["artifacturl"] = "https://documents.example/other"; break;
+            case "missing-external": versions["1"]!.AsObject().Remove("artifacturl"); break;
             default:
-                versions["1"]!["documentbase64"] = Convert.ToBase64String(
+                versions["1"]!["artifactbase64"] = Convert.ToBase64String(
                     scenario is "corrupt-inline" or "corrupt-inline-before-result" ? "altered document"u8 : "retained document"u8);
                 break;
         }
@@ -1231,7 +1227,7 @@ public class HttpPublicationReadBindingTests
         }
         if (scenario == "extra-version") { versions["2"] = new JsonObject(); }
         await using var fixture = await Fixture.StartAsync(retained.ToJsonString(), "captured", projectedExport: export.ToJsonString(),
-            document: scenario == "matching-inline-null" ? "null"u8.ToArray() : null);
+            document: scenario is "matching-inline-null" or "base64-null" ? "null"u8.ToArray() : null);
         var deny = false;
         var client = new PublicationReadClient(async (access, token) =>
             await HttpPublicationReadBinding.OpenAsync(access, Loopback, cancellationToken: token),
@@ -1255,15 +1251,15 @@ public class HttpPublicationReadBindingTests
                 .GetProperty("documents").GetProperty("intro").GetProperty("versions").GetProperty("1");
             if (scenario == "same-external")
             {
-                await Assert.That(version.GetProperty("documenturl").GetString()).IsEqualTo(external);
+                await Assert.That(version.GetProperty("artifacturl").GetString()).IsEqualTo(external);
             }
-            else if (scenario == "matching-inline-null")
+            else if (scenario == "base64-null")
             {
-                await Assert.That(version.GetProperty("document").ValueKind).IsEqualTo(JsonValueKind.Null);
+                await Assert.That(version.GetProperty("artifactbase64").GetString()).IsEqualTo("bnVsbA==");
             }
             else
             {
-                await Assert.That(version.GetProperty("documentbase64").GetString())
+                await Assert.That(version.GetProperty("artifactbase64").GetString())
                     .IsEqualTo(Convert.ToBase64String("retained document"u8));
             }
         }
@@ -1444,7 +1440,7 @@ public class HttpPublicationReadBindingTests
         await Assert.That(reopened.GetExactRegistryBytes().SequenceEqual(fixture.Registry)).IsTrue();
         await Assert.That(fixture.ChannelReads).IsEqualTo(1);
         await Assert.That(fixture.Paths.Count(path => path == "/mount" + Channel + "/meta")).IsEqualTo(1);
-        await Assert.That(fixture.Paths.Any(path => path.Contains("?doc", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(fixture.Paths.Any(path => path.Contains("$doc", StringComparison.Ordinal))).IsFalse();
         await Assert.That(budget.Requests).IsGreaterThan(1);
 
         await using var binding = await HttpPublicationReadBinding.OpenAsync(fixture.Access, Loopback);
@@ -1845,7 +1841,7 @@ public class HttpPublicationReadBindingTests
 
         public static async Task<Fixture> StartAsync(string? registryJson = null, string? projectionRegistryId = null,
             string? projectedMetadata = null, string? metadataXid = null, string? lastVersionPage = null,
-            string? collectionXid = null, string? collectionJson = null, string metadataWireSuffix = "",
+            string? collectionXid = null, string? collectionJson = null,
             string? projectedExport = null, bool serveProjectedAlias = false, string? additionalProjectedDocumentXid = null,
             string? requiredExtension = null, byte[]? document = null)
         {
@@ -1858,31 +1854,31 @@ public class HttpPublicationReadBindingTests
             if (projectionRegistryId is not null)
             {
                 var model = JsonNode.Parse(ModelSource)!.AsObject();
-                model["groups"]!["sets"] = JsonNode.Parse("""{"singular":"set","resources":{"documents":{"singular":"document"}}}""");
+                model["groups"]!["sets"] = JsonNode.Parse("""{"singular":"set","resources":{"documents":{"singular":"artifact"}}}""");
                 authoredModel = model.ToJsonString();
             }
             var effectiveModel = RegistryModel.Compile(RegistryJson.Parse(authoredModel))
                 .EffectiveModel.RootElement.GetRawText();
             fixture._app = await HttpFederationReadSourceTests.StartAsync(app =>
             {
-                app.MapGet("/mount/", (HttpContext context) =>
+                app.MapGet("/mount/", (HttpContext context) => fixture.Json(context,
+                    $$"""{"registryid":"{{projectionRegistryId ?? "source"}}","specversion":"1.0-rc4","xid":"/","epoch":1}"""));
+                if (metadataXid == "/" && projectedMetadata is not null)
                 {
-                    if (metadataXid == "/" && projectedMetadata is not null && context.Request.Query.ContainsKey("doc"))
+                    app.MapGet("/mount/$doc", (HttpContext context) =>
                     {
                         var metadata = JsonNode.Parse(projectedMetadata)!.AsObject();
                         metadata["xid"] = "/";
                         metadata["self"] = "#";
                         metadata["specversion"] = "1.0-rc4";
                         return fixture.Json(context, metadata.ToJsonString());
-                    }
-                    return fixture.Json(context,
-                        $$"""{"registryid":"{{projectionRegistryId ?? "source"}}","specversion":"1.0-rc4","xid":"/","epoch":1}""");
-                });
+                    });
+                }
                 app.MapGet("/mount/model", (HttpContext context) => fixture.Json(context, effectiveModel));
                 app.MapGet("/mount/modelsource", (HttpContext context) => fixture.Json(context, authoredModel));
                 if (serveProjectedAlias)
                 {
-                    app.MapGet("/mount/sets/manual/documents/alias/meta", (HttpContext context) => fixture.Json(context,
+                    app.MapGet("/mount/sets/manual/documents/alias/meta$doc", (HttpContext context) => fixture.Json(context,
                         $$"""{"xid":"/sets/manual/documents/alias/meta","self":"#","xref":"{{fixture.ProjectedAliasTarget}}"}"""));
                 }
                 if (collectionXid is not null && collectionJson is not null)
@@ -1894,7 +1890,7 @@ public class HttpPublicationReadBindingTests
                         member.Value["self"] = "#/" + member.Key;
                     }
                     var json = members.ToJsonString();
-                    app.MapGet("/mount" + collectionXid, (HttpContext context) => fixture.Json(context, json));
+                    app.MapGet("/mount" + collectionXid + "$doc", (HttpContext context) => fixture.Json(context, json));
                 }
                 if (lastVersionPage is not null)
                 {
@@ -1906,7 +1902,7 @@ public class HttpPublicationReadBindingTests
                         member.Value["self"] = "#/" + member.Key;
                     }
                     var lastJson = last.ToJsonString();
-                    app.MapGet("/mount" + versions, (HttpContext context) =>
+                    app.MapGet("/mount" + versions + "$doc", (HttpContext context) =>
                     {
                         if (context.Request.Query.ContainsKey("page"))
                         {
@@ -1926,14 +1922,14 @@ public class HttpPublicationReadBindingTests
                     var details = JsonNode.Parse(projectedMetadata)!.AsObject();
                     details["xid"] = metadataXid ?? ViewVersion;
                     details["self"] = "#";
-                    app.MapGet("/mount" + (metadataXid is null ? ViewVersion + "$details" : metadataXid + metadataWireSuffix),
+                    app.MapGet("/mount" + (metadataXid ?? ViewVersion) + "$doc",
                         (HttpContext context) =>
                         {
                             if (fixture.ProjectedMetadataRedirect is { } revoke && !context.Request.Query.ContainsKey("redirected"))
                             {
                                 fixture.Track(context);
                                 revoke();
-                                return Results.Redirect("?doc&redirected=true");
+                                return Results.Redirect("?redirected=true");
                             }
                             if (fixture.ProjectedMetadataStatus is { } status)
                             {
@@ -1986,8 +1982,8 @@ public class HttpPublicationReadBindingTests
                     });
                 }
                 app.MapGet("/mount/capabilities", (HttpContext context) => fixture.Json(context, projectedExport is null
-                    ? """{"available":{"entities":{},"model":{},"modelsource":{}},"flags":["doc"],"pagination":false}"""
-                    : """{"available":{"entities":{},"model":{},"modelsource":{},"export":{}},"flags":["doc"],"pagination":false}"""));
+                    ? """{"available":{"entities":{},"model":{},"modelsource":{}},"flags":[],"pagination":false}"""
+                    : """{"available":{"entities":{},"model":{},"modelsource":{},"export":{}},"flags":[],"pagination":false}"""));
                 if (projectedExport is not null)
                 {
                     app.MapGet("/mount/export", (HttpContext context) => fixture.Json(context, projectedExport));

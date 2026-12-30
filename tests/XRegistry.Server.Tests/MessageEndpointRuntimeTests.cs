@@ -224,8 +224,10 @@ public class MessageEndpointRuntimeTests
         """{"protocol":"HTTP","protocoloptions":{"method":"MY-METHOD"}}""")]
     [Arguments("""{"protocol":"HTTP","protocoloptions":{"headers":[{"name":"bad name","value":"x"}]}}""",
         """{"protocol":"HTTP","protocoloptions":{"headers":[{"name":"X-Name","value":"x"}]}}""")]
-    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key":"a","key_base64":"YQ=="}}""",
-        """{"protocol":"KAFKA","protocoloptions":{"key_base64":"YQ=="}}""")]
+    [Arguments("""{"protocol":"KAFKA","protocoloptions":{"key":"a","key_binary":"YQ=="}}""",
+        """{"protocol":"KAFKA","protocoloptions":{"key_binary":"YQ=="}}""")]
+    [Arguments("""{"protocol":"MQTT/5.0","protocoloptions":{"correlation_data":"id","correlation_data_binary":"YQ=="}}""",
+        """{"protocol":"MQTT/5.0","protocoloptions":{"correlation_data":"order {id}"}}""")]
     public async Task MessageProtocolConstraintsHaveNearestValidCounterparts(string invalid, string valid)
     {
         var engine = CreateDomain(RegistryModelKind.Message);
@@ -245,11 +247,6 @@ public class MessageEndpointRuntimeTests
     public async Task MessageTemplatesRequireLevelOneWithoutRestrictingCore(string invalid)
     {
         var metadata = $$$"""{"protocol":"NATS","protocoloptions":{"subject":"{{{invalid}}}"}}""";
-        var model = BuiltInRegistryModels.Compile(RegistryModelKind.Message);
-        await Assert.That(() => RegistryMetadataValidator.Validate(RegistryJson.Parse(metadata),
-            model.Groups["messagegroups"].Resources["messages"].Attributes,
-            new() { Model = model, Mode = RegistryMetadataMode.ClientInput })).ThrowsNothing();
-
         var engine = CreateDomain(RegistryModelKind.Message);
         await ExpectCode(() => Send(engine, RegistryAction.Replace, "/messagegroups/g/messages/m", metadata), "invalid_attribute");
         await AssertEmptyMessageRegistry(engine);

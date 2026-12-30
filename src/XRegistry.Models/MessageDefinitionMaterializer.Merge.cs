@@ -17,15 +17,57 @@ public static partial class MessageDefinitionMaterializer
 
     private sealed partial class Operation
     {
+        private static readonly string[] Selectors = ["protocol", "envelope"];
+
         internal Dictionary<string, MessageDefinition> PropertySources { get; } = new(StringComparer.Ordinal);
 
-        internal MergeNode Merge(MergeNode baseline, JsonElement overlay, MessageDefinition source)
+        internal void CheckGroupSelectors(MergeNode node)
         {
-            Work();
-            if (baseline.Value.ValueKind != JsonValueKind.Object || overlay.ValueKind != JsonValueKind.Object)
+            var members = Members(node);
+            var selectors = RegistryJson.Create(writer =>
             {
-                return new(overlay, source);
+                writer.WriteStartObject();
+                foreach (var name in Selectors)
+                {
+                    if (!members.TryGetValue(name, out var selector)) { continue; }
+                    writer.WritePropertyName(name);
+                    selector.Value.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }, options.JsonLimits);
+            ValidateOwningGroup(node.Source, selectors.RootElement, cancellationToken);
+        }
+
+        internal MergeNode MergeDefinition(MergeNode baseline, MessageDefinition source)
+        {
+            var overlay = source.Metadata.RootElement;
+            var members = Members(baseline);
+            var attributes = MessageResource(baseline.Source).Attributes;
+            foreach (var name in members.Keys)
+            {
+                Work();
+                if (name is "basemessage" or "xref" or "meta" or "metaurl" or "versions" or "versionscount" or "versionsurl" or "$schema" ||
+                    attributes.TryGetValue(name, out var attribute) && attribute.IsSystemDefined)
+                {
+                    members.Remove(name);
+                }
             }
+            if (Changed("protocol")) { members.Remove("protocoloptions"); }
+            if (Changed("envelope"))
+            {
+                members.Remove("envelopemetadata");
+                members.Remove("envelopeoptions");
+            }
+            return Merge(baseline, overlay, source);
+
+            bool Changed(string name) =>
+                overlay.TryGetProperty(name, out var next) && members.TryGetValue(name, out var previous) &&
+                (previous.Value.ValueKind != JsonValueKind.String || next.ValueKind != JsonValueKind.String ||
+                    !RegistryCaseFolding.SelectorComparer.Equals(previous.Value.GetString(), next.GetString()));
+        }
+
+        private Dictionary<string, MergeNode> Members(MergeNode baseline)
+        {
             if (baseline.Members is null)
             {
                 baseline.Members = new(StringComparer.Ordinal);
@@ -35,10 +77,21 @@ public static partial class MessageDefinitionMaterializer
                     baseline.Members.Add(property.Name, new(property.Value, baseline.Source));
                 }
             }
+            return baseline.Members;
+        }
+
+        private MergeNode Merge(MergeNode baseline, JsonElement overlay, MessageDefinition source)
+        {
+            Work();
+            if (baseline.Value.ValueKind != JsonValueKind.Object || overlay.ValueKind != JsonValueKind.Object)
+            {
+                return new(overlay, source);
+            }
+            var members = Members(baseline);
             foreach (var property in overlay.EnumerateObject())
             {
                 Work();
-                baseline.Members[property.Name] = baseline.Members.TryGetValue(property.Name, out var previous)
+                members[property.Name] = members.TryGetValue(property.Name, out var previous)
                     ? Merge(previous, property.Value, source) : new(property.Value, source);
             }
             baseline.Source = source;

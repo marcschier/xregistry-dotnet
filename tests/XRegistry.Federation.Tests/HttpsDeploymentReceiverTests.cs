@@ -359,6 +359,10 @@ public sealed class HttpsDeploymentReceiverTests
                 .MaxDocumentBytes).IsEqualTo(1UL);
             var observed = (HttpsDeploymentReply.Inspection)await SendMqtt(new DeploymentRequest.InspectTarget(target, ["name"]));
             var stage = (HttpsDeploymentReply.Stage)await SendMqtt(new DeploymentRequest.Begin(target, DeploymentMode.Create, null));
+            await Assert.That(await SendMqtt(new DeploymentRequest.Append(stage.Id, 1, new byte[] { 1 })))
+                .IsEqualTo(new HttpsDeploymentReply.Error("offset_mismatch", null, null, 0));
+            await Assert.That(await SendMqtt(new DeploymentRequest.Append(stage.Id, 0, new byte[] { 1 })))
+                .IsEqualTo(new HttpsDeploymentReply.Error("unsupported_operation", null, null, null));
             var commit = new DeploymentRequest.Commit(stage.Id, observed.Token!,
                 RegistryJson.Parse("""{"name":"bounded"}""").RootElement);
             await Assert.That(await SendMqtt(commit, asGrant: other))

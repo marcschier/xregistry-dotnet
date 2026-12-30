@@ -101,9 +101,7 @@ public class EndpointDefinitionConsumerTests
 
     [Test]
     [Arguments("hTtP", "HTTP", true)]
-    [Arguments("amqp", "AMQP/1.0", true)]
     [Arguments("amqp/1.0", "AMQP/1.0", true)]
-    [Arguments("mqtt", "MQTT/5.0", true)]
     [Arguments("mqtt/3.1.1", "MQTT/3.1.1", true)]
     [Arguments("mqtt/5.0", "MQTT/5.0", true)]
     [Arguments("nats", "NATS", true)]
@@ -114,7 +112,7 @@ public class EndpointDefinitionConsumerTests
     [Arguments("MQTT/4.0", "MQTT/4.0", false)]
     [Arguments("NATS/1", "NATS/1", false)]
     [Arguments("Vendor/2", "Vendor/2", false)]
-    public async Task ProtocolAliasesUseOnlyAssignedDefaultsAndKeepOtherVersionsAsExtensions(
+    public async Task ProtocolNamesUseOnlyAssignedDefaultsAndKeepOtherVersionsAsExtensions(
         string authored, string expected, bool predefined)
     {
         var input = Input(authored, "{}");
@@ -151,8 +149,8 @@ public class EndpointDefinitionConsumerTests
     }
 
     [Test]
-    [Arguments("MQTT", """{"topicfilter":"#"}""")]
-    [Arguments("MQTT", """{"topicfilter":"+/orders/#"}""")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"#"}""")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"+/orders/#"}""")]
     [Arguments("MQTT/3.1.1", """{"topicfilter":"orders/+"}""")]
     [Arguments("NATS", """{"subjectfilter":">"}""")]
     [Arguments("NATS", """{"subjectfilter":"orders.*.created"}""")]
@@ -169,13 +167,13 @@ public class EndpointDefinitionConsumerTests
     [Test]
     [Arguments("HTTP", "http://example.com")]
     [Arguments("http", "https://example.com:443/a%2Fb?query=value")]
-    [Arguments("AMQP", "amqp://example.com/area/queue")]
+    [Arguments("AMQP/1.0", "amqp://example.com/area/queue")]
     [Arguments("AMQP/1.0", "amqps://example.com/(site.example)/queue")]
-    [Arguments("MQTT", "mqtt://example.com/orders/created")]
+    [Arguments("MQTT/5.0", "mqtt://example.com/orders/created")]
     [Arguments("MQTT/3.1.1", "mqtts://example.com/orders/%252B")]
     [Arguments("MQTT/5.0", "tcp://example.com")]
-    [Arguments("MQTT", "ssl://example.com:8883")]
-    [Arguments("MQTT", "wss://example.com:443")]
+    [Arguments("MQTT/5.0", "ssl://example.com:8883")]
+    [Arguments("MQTT/5.0", "wss://example.com:443")]
     [Arguments("NATS", "nats://example.com:4222")]
     [Arguments("NATS", "tls://[::1]:4222")]
     [Arguments("NATS", "ws://example.com:80")]
@@ -201,15 +199,15 @@ public class EndpointDefinitionConsumerTests
     [Arguments("HTTP", "https://example.com/#fragment")]
     [Arguments("HTTP", "https://example.com:65536")]
     [Arguments("HTTP", "file:///C:/secret")]
-    [Arguments("AMQP", "https://example.com/queue")]
-    [Arguments("AMQP", "amqp://example.com/%00")]
-    [Arguments("MQTT", "https://example.com")]
-    [Arguments("MQTT", "tcp://example.com/")]
-    [Arguments("MQTT", "ssl://example.com/topic")]
-    [Arguments("MQTT", "wss://example.com/mqtt")]
-    [Arguments("MQTT", "mqtt://example.com/orders/%2B")]
-    [Arguments("MQTT", "mqtt://example.com/orders/%23")]
-    [Arguments("MQTT", "mqtt://example.com/%FF")]
+    [Arguments("AMQP/1.0", "https://example.com/queue")]
+    [Arguments("AMQP/1.0", "amqp://example.com/%00")]
+    [Arguments("MQTT/5.0", "https://example.com")]
+    [Arguments("MQTT/5.0", "tcp://example.com/")]
+    [Arguments("MQTT/5.0", "ssl://example.com/topic")]
+    [Arguments("MQTT/5.0", "wss://example.com/mqtt")]
+    [Arguments("MQTT/5.0", "mqtt://example.com/orders/%2B")]
+    [Arguments("MQTT/5.0", "mqtt://example.com/orders/%23")]
+    [Arguments("MQTT/5.0", "mqtt://example.com/%FF")]
     [Arguments("NATS", "wss://example.com:443")]
     [Arguments("NATS", "nats://example.com")]
     [Arguments("NATS", "ws://example.com")]
@@ -223,8 +221,8 @@ public class EndpointDefinitionConsumerTests
 
     [Test]
     [Arguments("HTTP", """{"endpoints":[{}]}""", "/protocoloptions/endpoints/0/uri")]
-    [Arguments("AMQP", """{"endpoints":[{"uri":false}]}""", "/protocoloptions/endpoints/0/uri")]
-    [Arguments("MQTT", """{"endpoints":{}}""", "/protocoloptions/endpoints")]
+    [Arguments("AMQP/1.0", """{"endpoints":[{"uri":false}]}""", "/protocoloptions/endpoints/0/uri")]
+    [Arguments("MQTT/5.0", """{"endpoints":{}}""", "/protocoloptions/endpoints")]
     [Arguments("NATS", """{"endpoints":[1]}""", "/protocoloptions/endpoints/0")]
     [Arguments("KAFKA", """{"endpoints":[{}]}""", "/protocoloptions/endpoints/0/bootstrap.servers")]
     [Arguments("KAFKA", """{"endpoints":[{"uri":"SSL://broker:9093"}]}""", "/protocoloptions/endpoints/0/bootstrap.servers")]
@@ -293,17 +291,17 @@ public class EndpointDefinitionConsumerTests
             "/protocoloptions/endpoints/0/bootstrap.servers/0", "invalid_endpoint_address");
 
     [Test]
-    [Arguments("MQTT", """{"topic":""}""", "/protocoloptions/topic")]
-    [Arguments("MQTT", """{"topic":"orders/+"}""", "/protocoloptions/topic")]
+    [Arguments("MQTT/5.0", """{"topic":""}""", "/protocoloptions/topic")]
+    [Arguments("MQTT/5.0", """{"topic":"orders/+"}""", "/protocoloptions/topic")]
     [Arguments("MQTT/3.1.1", """{"topic":"orders/#"}""", "/protocoloptions/topic")]
-    [Arguments("MQTT", """{"willtopic":"will/+"}""", "/protocoloptions/willtopic")]
-    [Arguments("MQTT", """{"topic":"orders","topicfilter":"orders/#"}""", "/protocoloptions/topicfilter")]
-    [Arguments("MQTT", """{"topicfilter":"orders/#/tail"}""", "/protocoloptions/topicfilter")]
-    [Arguments("MQTT", """{"topicfilter":"orders/part+"}""", "/protocoloptions/topicfilter")]
-    [Arguments("MQTT", """{"sharedsubscriptiongroup":"workers"}""", "/protocoloptions/sharedsubscriptiongroup")]
-    [Arguments("MQTT", """{"topicfilter":"orders/#","sharedsubscriptiongroup":"$share/workers"}""", "/protocoloptions/sharedsubscriptiongroup")]
-    [Arguments("MQTT", """{"topicfilter":"orders/#","sharedsubscriptiongroup":"a/b"}""", "/protocoloptions/sharedsubscriptiongroup")]
-    [Arguments("MQTT", """{"topicfilter":"orders/#","sharedsubscriptiongroup":""}""", "/protocoloptions/sharedsubscriptiongroup")]
+    [Arguments("MQTT/5.0", """{"willtopic":"will/+"}""", "/protocoloptions/willtopic")]
+    [Arguments("MQTT/5.0", """{"topic":"orders","topicfilter":"orders/#"}""", "/protocoloptions/topicfilter")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"orders/#/tail"}""", "/protocoloptions/topicfilter")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"orders/part+"}""", "/protocoloptions/topicfilter")]
+    [Arguments("MQTT/5.0", """{"sharedsubscriptiongroup":"workers"}""", "/protocoloptions/sharedsubscriptiongroup")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"orders/#","sharedsubscriptiongroup":"$share/workers"}""", "/protocoloptions/sharedsubscriptiongroup")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"orders/#","sharedsubscriptiongroup":"a/b"}""", "/protocoloptions/sharedsubscriptiongroup")]
+    [Arguments("MQTT/5.0", """{"topicfilter":"orders/#","sharedsubscriptiongroup":""}""", "/protocoloptions/sharedsubscriptiongroup")]
     [Arguments("NATS", """{"subject":""}""", "/protocoloptions/subject")]
     [Arguments("NATS", """{"subject":"orders.*"}""", "/protocoloptions/subject")]
     [Arguments("NATS", """{"subject":"orders.>"}""", "/protocoloptions/subject")]
@@ -319,27 +317,27 @@ public class EndpointDefinitionConsumerTests
     public async Task MqttTopicUtf8LengthHasTheProtocolsExact65535ByteBoundary()
     {
         var allowed = new string('a', 65535);
-        var result = EndpointDefinition.Materialize(Input("MQTT", $$$"""{"topic":"{{{allowed}}}"}"""));
+        var result = EndpointDefinition.Materialize(Input("MQTT/5.0", $$$"""{"topic":"{{{allowed}}}"}"""));
         await Assert.That(result.GetProtocolOption("topic").GetString()).IsEqualTo(allowed);
-        await Rejects(Input("MQTT", $$$"""{"topic":"{{{allowed}}}a"}"""), "/protocoloptions/topic");
+        await Rejects(Input("MQTT/5.0", $$$"""{"topic":"{{{allowed}}}a"}"""), "/protocoloptions/topic");
     }
 
     [Test]
     public async Task AmqpNodeOverrideIsOpaqueMetadataAndNeverBypassesUriChecks()
     {
-        var input = Input("AMQP", """{"node":"work {tenant}","endpoints":[{"uri":"amqp://broker.example/old/path"}]}""");
+        var input = Input("AMQP/1.0", """{"node":"work {tenant}","endpoints":[{"uri":"amqp://broker.example/old/path"}]}""");
         var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"tenant":"west / east"}"""));
         await Assert.That(result.GetProtocolOption("node").GetString()).IsEqualTo("work west%20%2F%20east");
         await Assert.That(result.DeferredChecks.Any(check =>
             check.Code == "amqp_node_resolution" && check.Path == "/protocoloptions/node")).IsTrue();
-        await Rejects(Input("AMQP", """{"node":"valid","endpoints":[{"uri":"amqp://broker.example/bad path"}]}"""),
+        await Rejects(Input("AMQP/1.0", """{"node":"valid","endpoints":[{"uri":"amqp://broker.example/bad path"}]}"""),
             "/protocoloptions/endpoints/0/uri", "invalid_endpoint_address");
     }
 
     [Test]
     public async Task MqttSharedFilterUsesResolvedOptionLiteralsWithoutASecondExpansion()
     {
-        var input = Input("MQTT", """{"topicfilter":"orders/{tenant}/+/#","sharedsubscriptiongroup":"{workers}"}""",
+        var input = Input("MQTT/5.0", """{"topicfilter":"orders/{tenant}/+/#","sharedsubscriptiongroup":"{workers}"}""",
             """["subscriber","consumer"]""");
         var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"tenant":"a/b","workers":"west"}"""));
         await Assert.That(result.MqttSubscriptionFilter).IsEqualTo("$share/west/orders/a%2Fb/+/#");
@@ -354,7 +352,7 @@ public class EndpointDefinitionConsumerTests
     [Test]
     public async Task InvalidTopicCanBeStoredDeclarativelyButFailsConsumerMaterialization()
     {
-        var input = Input("MQTT", """{"topic":"orders/#"}""");
+        var input = Input("MQTT/5.0", """{"topic":"orders/#"}""");
         await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(input.RootElement)).ThrowsNothing();
         await Rejects(input, "/protocoloptions/topic");
         await Assert.That(input.RootElement.GetProperty("protocoloptions").GetProperty("topic").GetString()).IsEqualTo("orders/#");

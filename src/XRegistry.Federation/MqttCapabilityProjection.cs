@@ -99,10 +99,29 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 }
             }
         }
-        if (!wildcard) { return RegistryJson.FromElement(body, limits); }
+        if (!wildcard && (flags.ValueKind != JsonValueKind.Array ||
+            !flags.EnumerateArray().Any(static flag => flag.ValueKind == JsonValueKind.String && flag.GetString() == "doc")))
+        {
+            return RegistryJson.FromElement(body, limits);
+        }
         var input = JsonNode.Parse(body.GetRawText())!.AsObject();
-        input["flags"] = new JsonArray(s_nativeFlags.Where(flag => IsSupportedFlag(flag, HasPager, HasPager || HasCollectionMutations))
-            .Select(static flag => (JsonNode?)JsonValue.Create(flag)).ToArray());
+        if (wildcard)
+        {
+            input["flags"] = new JsonArray(s_nativeFlags.Where(flag => flag != "doc" &&
+                IsSupportedFlag(flag, HasPager, HasPager || HasCollectionMutations))
+                .Select(static flag => (JsonNode?)JsonValue.Create(flag)).ToArray());
+        }
+        else
+        {
+            var requested = input["flags"]!.AsArray();
+            for (var index = requested.Count - 1; index >= 0; index--)
+            {
+                if (requested[index] is JsonValue value && value.TryGetValue<string>(out var name) && name == "doc")
+                {
+                    requested.RemoveAt(index);
+                }
+            }
+        }
         return RegistryJson.Parse(input.ToJsonString(), limits);
     }
 
@@ -130,6 +149,7 @@ internal sealed record MqttCapabilityProjection(bool HasPager, bool HasUnpagedCo
                 flags.RemoveAt(index);
             }
         }
+        if (!flags.Any(static flag => flag!.GetValue<string>() == "doc")) { flags.Add((JsonNode)JsonValue.Create("doc")!); }
     }
 
     private static void SetOfferedValues(JsonObject profile, string key, params JsonNode?[] values)

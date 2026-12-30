@@ -133,7 +133,7 @@ public sealed record WotCapturedUriAssociation
         }
         WotReferenceUriResolver.RequireUnambiguousIpv4Host(uri);
         var path = RegistryPath.Parse(targetXid);
-        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.IsDetails)
+        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.HasView)
         {
             throw new ArgumentException("A captured URI association must identify a Resource or exact Version.", nameof(targetXid));
         }

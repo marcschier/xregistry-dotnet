@@ -94,7 +94,7 @@ public sealed class GitSnapshot
         }
         catch (GitDataException exception) when (exception.Failure == GitFailure.MissingObject)
         {
-            throw new GitDataException(GitFailure.PathNotFound,
+            throw new GitDataException(GitFailure.SelectionUnavailable,
                 "The selected Git revision cannot be resolved to an available commit.", exception);
         }
     }

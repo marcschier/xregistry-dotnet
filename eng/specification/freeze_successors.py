@@ -42,7 +42,7 @@ CLOUD_EVENT_VIEW = "890b4a62360f4b4869a16495523b7f7addba2e7e"
 WOT_EMPTY_HREF = "aafe5b18af8c5e50520d4d2b171b21ad22fb409f"
 
 
-def sources() -> list[dict]:
+def historical_sources() -> list[dict]:
     merged = {
         "id": "upstream-4a7e7f5e", "repository": "https://github.com/xregistry/spec",
         "commit": MERGED, "status": "merged", "files": [],
@@ -404,6 +404,150 @@ def sources() -> list[dict]:
     return result
 
 
+MAIN = "04cfc2b222d22809ccbf24a4c15c661c460a47fb"
+PROPOSALS = {
+    571: "351e3fb1d5860c2c8c10ec0ec178958f9130d7bb",
+    715: "e86c3b4c63c85c68524cf5526a49a6745a9580f0",
+    716: "832c7f9a94726d1b94ecf18b260be1f9559c551a",
+    723: "6721bb38fec0b017fb662a6477dc9e825feeb142",
+    796: "88c92f9a056ad50045723b79ee58edc507f67965",
+    827: "bfd2030de9a0f900b0ac271a1ff42d06174d7b26",
+    859: "99db54d51d6745040f130975aa2f8a6315c622a7",
+    860: "996c62d130becee9efcf830dfe3f5149db715826",
+    863: "bd596a6c3d4fb5262c39efb31544de942c28552a",
+    864: "4fadba1dc859567bbd90ef51cc672278df92bb54",
+    865: "1baa34dede0f809ec2064672163de3fa2fed0034",
+    866: "57a35ee0e88cfe603fcc1cda7c185900f84f6e51",
+    867: "7d0f7a8bd0450641737bd3fa8a9a7212b12b642c",
+    868: "91c14bec35e1b82e95477444b7affc6b7f26a059",
+    869: "3e038e9f727f478d8e315e77a44ac169995af5c3",
+    870: "93e0479d576a6298f6cd52e24607f2bcd3b52cbc",
+    871: "80c05008133961ebb2ba8adc64f71149f0b47c76",
+    872: "5976012cdb1fbbea993dad9af5bb0924f7228cd7",
+    873: "cbce9e42d867398e27a6aaed924952883e7bb8d9",
+}
+
+
+def sources() -> list[dict]:
+    result = historical_sources()
+    by_commit = {source["commit"]: source for source in result}
+    for source in result:
+        for entry in source["files"]:
+            entry["role"] = "review-only"
+            entry.pop("selectedBlocks", None)
+            entry.pop("replaces", None)
+
+    heads = {}
+    for number, commit in {0: MAIN, **PROPOSALS}.items():
+        if commit not in by_commit:
+            prefix = f"pr{number}" if number else "upstream"
+            source = {
+                "id": f"{prefix}-{commit[:8]}", "repository": "https://github.com/xregistry/spec",
+                "commit": commit, "status": "working-draft" if number else "merged",
+                "files": [{"path": "LICENSE", "owner": "license", "kind": "license", "role": "review-only"}],
+            }
+            result.append(source)
+            by_commit[commit] = source
+        heads[number] = by_commit[commit]
+
+    def select(number, path, owner, role="normative", kind="normative"):
+        files = heads[number]["files"]
+        entry = next((item for item in files if item["path"] == path), None)
+        if entry is None:
+            entry = {"path": path, "owner": owner, "kind": kind}
+            files.append(entry)
+        entry["role"] = role
+        return entry
+
+    def artifact(number, path, owner):
+        select(number, path, owner, "review-only", "artifact")
+
+    core, model, http, message = "core/spec.md", "core/model.md", "core/http.md", "message/spec.md"
+    for path, owner in ((core, "core"), (model, "model"), (http, "http"), ("core/events.md", "events"),
+                        (message, "message"), ("cloudevents/spec.md", "cloudevents"), ("schema/spec.md", "schema"),
+                        ("workingdrafts/bindings/opcua.md", "opcua"), ("workingdrafts/models/openusd/spec.md", "openusd"),
+                        ("workingdrafts/models/wot/spec.md", "wot")):
+        select(0, path, owner, "review-only")
+    for domain in ("core", "message", "endpoint", "schema", "cloudevents"):
+        artifact(0, f"{domain}/model.json", domain)
+    for domain in ("endpoint", "pagination"):
+        select(0, f"{domain}/spec.md", domain)
+    for path in ("core/events.json", "core/model.schema.json", "tools/schema-generator.py"):
+        artifact(0, path, "events" if path == "core/events.json" else "model")
+
+    for binding in ("http-federation", "mapping", "file", "git", "oci", "mqtt", "opcua"):
+        select(571, f"workingdrafts/bindings/{binding}.md", binding)
+    for domain in ("registry", "wot", "openusd"):
+        select(571, f"workingdrafts/models/{domain}/spec.md", domain)
+        artifact(571, f"workingdrafts/models/{domain}/model.json", domain)
+    for domain in ("federation", "publication"):
+        select(571, f"workingdrafts/{domain}/spec.md", domain)
+    select(571, "workingdrafts/publication/design/design.md", "publication", "selected-design", "informative")
+    for directory, owner, files in (
+        ("publication", "publication", ("model.json", "schemas/publication.json")),
+        ("models/wot", "wot", ("model-incremental.json", "schemas/publication-closure.schema.json",
+                               "schemas/publication-document-identities.schema.json", "tests/resolution/vectors.json")),
+        ("federation/schemas", "federation", ("capabilities.json", "request.json", "deployment-request.json")),
+        ("bindings/schemas", "mapping", ("document-index.schema.json", "document-record.schema.json")),
+        ("bindings/schemas", "oci", ("oci-graph.schema.json", "oci-profile.schema.json", "oci-record.schema.json")),
+    ):
+        for filename in files:
+            artifact(571, f"workingdrafts/{directory}/{filename}", owner)
+    select(715, "workingdrafts/models/api/spec.md", "api")
+    select(716, "workingdrafts/models/media-endpoints.md", "media-endpoints")
+    for domain in ("cloudevents", "schema"):
+        select(723, f"{domain}/spec.md", domain)
+    for path, owner in ((http, "http"), ("core/events.md", "events"), (model, "model"), (message, "message")):
+        select(723, path, owner, "review-only")
+    artifact(723, "core/model.schema.json", "model")
+    artifact(723, "cloudevents/samples/scenarios/contoso-erp-jsons07.xreg.json", "cloudevents")
+    select(796, "workingdrafts/models/descriptor/spec.md", "descriptor")
+    artifact(796, "workingdrafts/models/descriptor/model.json", "descriptor")
+    select(796, "workingdrafts/models/openusd/spec.md", "openusd", "review-only")
+    artifact(796, "workingdrafts/models/openusd/model.json", "openusd")
+    select(827, core, "core", "review-only")
+    select(827, http, "http", "review-only")
+    select(859, "docs/schema-generation.md", "model", "review-only", "informative")
+    select(860, model, "model")
+    select(860, "core/events.md", "events")
+    select(866, message, "message")
+    artifact(867, "message/model.json", "message")
+    select(873, core, "core")
+    select(873, http, "http")
+    select(873, "workingdrafts/bindings/opcua.md", "opcua", "review-only")
+    select(873, "core/primer.md", "core", "review-only", "informative")
+    artifact(873, "core/templates/xregistry_openapi_template.json", "model")
+
+    # Each range is a complete extracted obligation. Do not merge stale branch bases into the ledger.
+    def clauses(number, path, blocks, replacements=()):
+        base = {core: 873, http: 873, model: 860, message: 866}[path]
+        owner = {core: "core", http: "http", model: "model", message: "message"}[path]
+        entry = select(number, path, owner, "review-only")
+        entry["selectedBlocks"] = blocks
+        if replacements:
+            entry["replaces"] = [{"source": heads[base]["id"], "old": old, "new": blocks[index]}
+                                 for old, index in replacements]
+
+    clauses(0, core, [[1952, 1955], [4237, 4243], [4244, 4247]],
+            [([2214, 2215], 0), ([4375, 4375], 1), ([4376, 4376], 2)])
+    clauses(860, core, [[3216, 3220]])
+    clauses(863, model, [[733, 738]])
+    clauses(864, core, [[848, 852]], [([1101, 1109], 0)])
+    clauses(864, model, [[644, 647], [648, 652]], [([644, 647], 0)])
+    clauses(865, core, [[1541, 1543], [1544, 1545]])
+    clauses(865, model, [[667, 672], [674, 678]])
+    clauses(867, message, [[795, 797], [799, 802], [979, 986], [987, 1001], [1002, 1008], [1059, 1067]],
+            [([832, 839], 0), ([841, 844], 1), ([1013, 1017], 3), ([1076, 1083], 5)])
+    clauses(868, http, [[375, 379], [380, 384], [2083, 2085]], [([435, 438], 0), ([2107, 2108], 2)])
+    clauses(869, http, [[3261, 3263]])
+    clauses(870, http, [[3387, 3388], [3396, 3398], [3399, 3400], [3407, 3408], [3409, 3410]],
+            [([3427, 3428], 2), ([3435, 3436], 3), ([3437, 3439], 4)])
+    clauses(871, message, [[859, 865], [867, 873], [875, 883], [1211, 1213], [1215, 1221], [1305, 1306]],
+            [([1206, 1211], 4), ([1295, 1297], 3), ([1305, 1307], 3), ([1315, 1317], 3), ([1338, 1340], 3)])
+    clauses(872, http, [[371, 375], [376, 379], [1630, 1633]], [([431, 434], 0), ([1656, 1659], 2)])
+    return result
+
+
 def acquire(source: dict, entry: dict) -> tuple[dict, dict, bytes]:
     repository = source["repository"].removeprefix("https://github.com/")
     url = f"https://raw.githubusercontent.com/{repository}/{source['commit']}/{entry['path']}"
@@ -423,7 +567,9 @@ def freeze(root: Path = ROOT) -> None:
     frozen = {entry["path"]: data for source, entry, data in acquired
               if source["id"] == "upstream-801aaf21"}
     for source, entry, data in acquired:
-        if source["status"] == "merged" and entry["role"] == "normative" and frozen:
+        if source["status"] == "merged" and source["commit"] != MAIN and frozen and (
+            entry["role"] == "normative" or source["commit"] == CURRENT_MERGED and entry["kind"] == "normative"
+        ):
             if frozen.get(entry["path"]) != data:
                 raise tool.SpecificationError(
                     f"Frozen merged normative source differs; select its composition explicitly: {entry['path']}"

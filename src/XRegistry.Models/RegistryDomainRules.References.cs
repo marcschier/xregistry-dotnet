@@ -31,7 +31,7 @@ public static partial class RegistryDomainRules
             throw new RegistryException(new("invalid_attribute", "/basemessage",
                 "The local base must be a Message Resource or Version XID."), exception);
         }
-        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.IsDetails ||
+        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version) || path.HasView ||
             path.VersionId?.Value is "null" or "request" ||
             !model.Groups.TryGetValue(path.GroupType!, out var group) ||
             !group.Resources.TryGetValue(path.ResourceType!, out var resource) ||
@@ -103,7 +103,7 @@ public static partial class RegistryDomainRules
             throw new RegistryException(new("invalid_attribute", "/dataschemaxid",
                 "The schema reference must be a local schema Resource XID."), exception);
         }
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView ||
             path.GroupType is not { } groupName || path.ResourceType is not { } resourceName ||
             !model.Groups.TryGetValue(groupName, out var group) ||
             !group.Resources.TryGetValue(resourceName, out var schema) ||

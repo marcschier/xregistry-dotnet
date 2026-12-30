@@ -44,6 +44,12 @@ public class ProducerDocumentSelectionTests
         await Assert.That(selected.DocumentSelection.VersionXid).IsEqualTo("/gs/g/rs/item/versions/v2");
         await Assert.That(selected.SelectedXid).IsEqualTo("/gs/g/rs/item/versions/v2");
         await Assert.That(metadata.DocumentSelection).IsNull();
+        await Assert.That(metadata.MemberOrigins["/gs/g/rs/item/versions/v2"].Name).IsEqualTo("second");
+        await Assert.That(metadata.Metadata.GetProperty("documenturl").GetString())
+            .IsEqualTo("https://view.test/registry/gs/g/rs/item/versions/v2");
+        var documentView = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v2$doc"));
+        await Assert.That(documentView.Metadata.TryGetProperty("documenturl", out _)).IsFalse();
+        await Assert.That(documentView.Metadata.GetProperty("self").GetString()).IsEqualTo("#");
         await AssertBytes(selected);
     }
 
@@ -274,7 +280,8 @@ public class ProducerDocumentSelectionTests
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
         await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
             .IsEqualTo(documentTarget);
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Opens).IsEqualTo(producerOwned ? 0 : 1);
+        await Assert.That(later.Reads.All(r => r.Operation == FederationOperation.Collection)).IsTrue();
     }
 
     [Test]
@@ -308,7 +315,8 @@ public class ProducerDocumentSelectionTests
         await Assert.That(source.Reads.Count(read => read.Operation == FederationOperation.Document)).IsEqualTo(1);
         await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
             .IsEqualTo(documentTarget);
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Opens).IsEqualTo(producerOwned ? 0 : 1);
+        await Assert.That(later.Reads.All(r => r.Operation == FederationOperation.Collection)).IsTrue();
     }
 
     [Test]
@@ -441,7 +449,7 @@ public class ProducerDocumentSelectionTests
     [Test]
     [Arguments("null", "bnVsbA==")]
     [Arguments(" null\n", "IG51bGwK")]
-    public async Task ProducerInlinesExactJsonNullAndPreservesPaddedOrForcedBinaryBytes(string document, string expectedBase64)
+    public async Task ProducerInlinesJsonNullAsBase64WithOrWithoutBinary(string document, string expectedBase64)
     {
         var model = Model();
         var source = new ProducerModelDataSource("selected", model);
@@ -455,16 +463,8 @@ public class ProducerDocumentSelectionTests
 
         var inline = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"),
             new ProducerViewOptions { Inline = ["r"] });
-        if (document == "null")
-        {
-            await Assert.That(inline.Metadata.GetProperty("r").ValueKind).IsEqualTo(JsonValueKind.Null);
-            await Assert.That(inline.Metadata.TryGetProperty("rbase64", out _)).IsFalse();
-        }
-        else
-        {
-            await Assert.That(inline.Metadata.TryGetProperty("r", out _)).IsFalse();
-            await Assert.That(inline.Metadata.GetProperty("rbase64").GetString()).IsEqualTo(expectedBase64);
-        }
+        await Assert.That(inline.Metadata.TryGetProperty("r", out _)).IsFalse();
+        await Assert.That(inline.Metadata.GetProperty("rbase64").GetString()).IsEqualTo(expectedBase64);
         var binary = await view.ReadAsync(RegistryPath.Parse("/gs/g/rs/item/versions/v1$details"),
             new ProducerViewOptions { Inline = ["r"], Binary = true });
         await Assert.That(binary.Metadata.GetProperty("rbase64").GetString()).IsEqualTo(expectedBase64);
@@ -718,7 +718,7 @@ public class ProducerDocumentSelectionTests
         }).Throws<FederationException>();
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"]);
     }
 
     [Test]
@@ -749,7 +749,8 @@ public class ProducerDocumentSelectionTests
         }).Throws<FederationException>();
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Opens).IsEqualTo(producerOwned ? 0 : 1);
+        await Assert.That(later.Reads.All(r => r.Operation == FederationOperation.Collection)).IsTrue();
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Entity &&
             read.Target == "/gs/g/rs/item/versions/" + returnedVersion)).IsFalse();
     }
@@ -838,7 +839,7 @@ public class ProducerDocumentSelectionTests
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
         await Assert.That(budget.Work).IsEqualTo(budget.Limits.MaxWork);
         await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsTrue();
-        await Assert.That(later.Opens).IsEqualTo(0);
+        await Assert.That(later.Reads.Select(r => r.Target)).IsEquivalentTo(["/gs", "/gs/g/rs"]);
     }
 
     [Test]

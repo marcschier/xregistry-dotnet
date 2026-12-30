@@ -777,8 +777,9 @@ public class DescriptorBundleHttpTests
         using var reader = new StreamReader(stream, Encoding.UTF8);
         await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(base64 ? model : model.TrimEnd());
         var limited = await Assert.That(() => DescriptorBundleAcquirer.ReadBundledThingModel(metadata, bundle, "pump.read.v1",
-            limits: new RegistryJsonLimits { MaxDepth = 2 })).Throws<RegistryException>();
-        await Assert.That(limited!.Diagnostic.Code).IsEqualTo("depth_limit");
+            limits: new RegistryJsonLimits { MaxDepth = 2 })).Throws<FederationException>();
+        await Assert.That(limited!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(limited.Diagnostic).IsEqualTo("depth_limit");
     }
 
     [Test]
@@ -1859,7 +1860,7 @@ public class DescriptorBundleHttpTests
         async Task<HttpResponseMessage> Fetch(string accept)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get,
-                Resource + "/versions/1" + (documentView ? "?doc" : ""));
+                Resource + "/versions/1" + (documentView ? "$doc" : ""));
             request.Headers.Accept.ParseAdd(accept);
             request.Headers.IfNoneMatch.ParseAdd("*");
             return await host.Client.SendAsync(request);
@@ -1887,7 +1888,7 @@ public class DescriptorBundleHttpTests
         await Assert.That(storeSecond.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
         deniedXid = Resource;
-        using var inline = await host.Client.GetAsync("/descriptorgroups/assets?doc&inline=descriptors");
+        using var inline = await host.Client.GetAsync("/descriptorgroups/assets$doc?inline=descriptors");
         await Assert.That(inline.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         using var inlineProblem = JsonDocument.Parse(await inline.Content.ReadAsByteArrayAsync());
         await Assert.That(inlineProblem.RootElement.TryGetProperty("descriptors", out _)).IsFalse();
@@ -1898,7 +1899,7 @@ public class DescriptorBundleHttpTests
         using var capabilities = await host.Client.PatchAsync("/capabilities",
             new StringContent("""{"pagination":true}""", Encoding.UTF8, "application/json"));
         capabilities.EnsureSuccessStatusCode();
-        using var first = await host.Client.GetAsync(Resource + "/versions?doc&limit=1");
+        using var first = await host.Client.GetAsync(Resource + "/versions$doc?limit=1");
         first.EnsureSuccessStatusCode();
         await Assert.That(first.Headers.CacheControl!.NoStore).IsTrue();
         using var firstBody = JsonDocument.Parse(await first.Content.ReadAsByteArrayAsync());

@@ -20,6 +20,7 @@ namespace XRegistry.Bindings.OpcUa.Server;
 /// <param name="MetaEpoch">The final Resource Meta epoch, when defined for this event.</param>
 /// <param name="Changed">The source changed-name set, when present.</param>
 /// <param name="DeprecationTransition">The commit-time deprecation change, when applicable.</param>
+/// <param name="TxId">The interaction's transaction ID, when supplied.</param>
 public sealed record OpcUaRegistryEventRouteRequest(
     string Type,
     string Id,
@@ -29,7 +30,8 @@ public sealed record OpcUaRegistryEventRouteRequest(
     uint? Epoch,
     uint? MetaEpoch,
     IReadOnlyList<string>? Changed,
-    RegistryDeprecationTransition? DeprecationTransition);
+    RegistryDeprecationTransition? DeprecationTransition,
+    string? TxId);
 
 /// <summary>Native event type, source identity and surviving notifier for one xRegistry event.</summary>
 /// <param name="EventType">The concrete companion-model EventType NodeId.</param>
@@ -60,8 +62,7 @@ public interface IOpcUaRegistryEventRouteResolver
 /// <summary>Reports committed Core event batches as native OPC UA event notifications.</summary>
 /// <remarks>
 /// The route resolver owns AddressSpace identity and notifier topology. The sink validates each complete batch
-/// before reporting, keeps Core event IDs stable across redelivery, and omits CorrelationId because the base
-/// operation response does not return it.
+/// before reporting, keeps Core event IDs stable across redelivery and maps the Core transaction ID to TxId.
 /// </remarks>
 public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 {
@@ -133,27 +134,33 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 
         var events = new List<ParsedEvent>(root.GetArrayLength());
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var typeSubjects = new HashSet<(string Type, string Subject)>();
-        var lifecycleSubjects = new HashSet<string>(StringComparer.Ordinal);
-        DateTimeOffset? legacyInteractionTime = null;
+        var actions = new Dictionary<(string Subject, bool Deprecation), RegistryEventAction>();
+        var transient = new HashSet<string>(StringComparer.Ordinal);
         string? payloadTime = null;
-        var index = 0;
+        var omittedUpdates = 0;
         foreach (var element in root.EnumerateArray())
         {
-            var parsed = ParseEvent(element, batch.CorrelationId, batch.DeprecationTransitions);
-            if (!ids.Add(parsed.Request.Id))
+            var entry = RegistryChangeEvent.ReadStructuredEvent(element, batch.CorrelationId);
+            if (!string.Equals(entry.Source, _eventSourceUrl, StringComparison.Ordinal))
             {
-                throw InvalidBatch($"The event batch contains duplicate id '{parsed.Request.Id}'.");
+                throw InvalidBatch("The event source must exactly match the configured absolute EventSourceUrl.");
             }
-            if (parsed.UsesLegacyContextTime)
+            if (!ids.Add(entry.Id))
             {
-                if (legacyInteractionTime is { } time && parsed.Request.Time != time)
+                throw InvalidBatch($"The event batch contains duplicate id '{entry.Id}'.");
+            }
+            var deprecation = entry.Action == RegistryEventAction.Deprecated;
+            var key = (entry.CanonicalSubject, deprecation);
+            if (!actions.TryAdd(key, entry.Action))
+            {
+                // Core reports the created/pruned pair. UA reports only final outcomes for surviving subjects.
+                if (entry.Entity != RegistryEventEntity.Version || entry.Action != RegistryEventAction.Deleted ||
+                    actions[key] != RegistryEventAction.Created || !transient.Add(entry.CanonicalSubject))
                 {
-                    throw InvalidBatch("Legacy events from one interaction must have the same UTC time.");
+                    throw InvalidBatch("An interaction contains conflicting event types for one subject.");
                 }
-                legacyInteractionTime ??= parsed.Request.Time;
             }
-            if (parsed.PayloadTime is { } eventPayloadTime)
+            if (entry.InteractionTime is { } eventPayloadTime)
             {
                 if (payloadTime is not null && ScalarValues.CompareTimestamps(eventPayloadTime, payloadTime) != 0)
                 {
@@ -161,157 +168,51 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
                 }
                 payloadTime ??= eventPayloadTime;
             }
-
-            var subject = CanonicalSubject(parsed.Path);
-            if (!typeSubjects.Add((parsed.Request.Type, subject)))
+            if (!DateTimeOffset.TryParse(entry.InteractionTime ?? entry.Time, CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal, out var time))
             {
-                throw InvalidBatch("An interaction cannot contain duplicate event types for one subject.");
+                throw InvalidBatch("A context or payload timestamp representable as an OPC UA UTC time is required.");
             }
-            if (parsed.Type.Action is "created" or "updated" or "deleted" &&
-                !lifecycleSubjects.Add(subject))
+            if (batch.DeprecationTransitions.TryGetValue(entry.Id, out var transition) != deprecation)
             {
-                throw InvalidBatch("An interaction cannot contain multiple lifecycle events for one subject.");
+                throw InvalidBatch("Deprecation events require a matching commit-time transition.");
             }
-            events.Add(parsed with { OriginalIndex = index++ });
+            var unavailable = batch.UnavailableDefaultEpochs.Contains(entry.Id);
+            if (unavailable)
+            {
+                if (entry.Entity != RegistryEventEntity.Resource || entry.Action != RegistryEventAction.Updated)
+                {
+                    throw InvalidBatch("Only a Resource update can lack a default Version epoch.");
+                }
+                omittedUpdates++;
+            }
+            var request = new OpcUaRegistryEventRouteRequest(entry.Type, entry.Id, _eventSourceUrl, entry.Subject,
+                time, OptionalUInt32(entry.Payload, "epoch"), OptionalUInt32(entry.Payload, "meta.epoch"),
+                entry.Changed, deprecation ? transition : null, entry.Transaction);
+            events.Add(new(request, entry.Entity, entry.Action, entry.CanonicalSubject, DecodeEventId(entry.Id), unavailable));
         }
 
-        if (events.Count(static item => item.Request.DeprecationTransition.HasValue) !=
-            batch.DeprecationTransitions.Count)
+        if (omittedUpdates != batch.UnavailableDefaultEpochs.Count ||
+            events.Count(static item => item.Request.DeprecationTransition.HasValue) != batch.DeprecationTransitions.Count)
         {
-            throw InvalidBatch("The event batch has deprecation transitions without matching events.");
+            throw InvalidBatch("The event batch has native event context without matching events.");
         }
-        if (events.Any(static item => item.Type.Action == "deleted"))
+        if (events.Any(item => item.Request.Time != events[0].Request.Time))
         {
-            events = events.OrderByDescending(static item => item.DependencyDepth)
-                .ThenBy(static item => item.OriginalIndex).ToList();
+            throw InvalidBatch("Native events from one interaction must have the same UTC time.");
+        }
+        events.RemoveAll(item => item.Unavailable || transient.Contains(item.CanonicalSubject));
+        if (events.Any(static item => item.Action == RegistryEventAction.Deleted))
+        {
+            events = events.OrderByDescending(static item => item.Entity switch
+            {
+                RegistryEventEntity.Version => 3,
+                RegistryEventEntity.Resource => 2,
+                RegistryEventEntity.Group => 1,
+                _ => 0
+            }).ToList();
         }
         return events;
-    }
-
-    private static string CanonicalSubject(RegistryPath path) => path.Kind switch
-    {
-        RegistryPathKind.Group => RegistryPath.ForGroup(path.GroupType!, path.GroupId!).ToXid(),
-        RegistryPathKind.Resource => RegistryPath.ForResource(
-            path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!).ToXid(),
-        RegistryPathKind.Version => RegistryPath.ForVersion(
-            path.GroupType!, path.GroupId!, path.ResourceType!, path.ResourceId!, path.VersionId!).ToXid(),
-        RegistryPathKind.Registry => "/",
-        RegistryPathKind.Model => "/model",
-        RegistryPathKind.ModelSource => "/modelsource",
-        RegistryPathKind.Capabilities => "/capabilities",
-        _ => throw InvalidBatch("The event subject does not have a canonical identity.")
-    };
-
-    private ParsedEvent ParseEvent(JsonElement element, string correlationId,
-        IReadOnlyDictionary<string, RegistryDeprecationTransition> deprecationTransitions)
-    {
-        if (element.ValueKind != JsonValueKind.Object)
-        {
-            throw InvalidBatch("Each event must be a JSON object.");
-        }
-        if (RequiredString(element, "specversion") != "1.0")
-        {
-            throw InvalidBatch("The OPC UA event sink requires CloudEvents 1.0.");
-        }
-        _ = RegistryChangeEvent.ReadStructuredDataContentType(element);
-
-        var typeName = RequiredString(element, "type");
-        var type = ParseType(typeName);
-        var id = RequiredString(element, "id");
-        if (id.Length == 0)
-        {
-            throw InvalidBatch("An event id must not be empty.");
-        }
-        var nativeEventId = DecodeEventId(id);
-
-        var sourceUrl = RequiredString(element, "source");
-        if (!IsValidSourceUrl(sourceUrl) ||
-            !string.Equals(sourceUrl, _eventSourceUrl, StringComparison.Ordinal))
-        {
-            throw InvalidBatch("The event source must exactly match the configured absolute EventSourceUrl.");
-        }
-
-        var subject = RequiredString(element, "subject");
-        var path = ParseSubject(type, subject);
-        string? normalizedContextTime = null;
-        if (RegistryChangeEvent.HasCloudEventAttribute(element, "time") &&
-            !ScalarValues.TryTimestamp(RequiredString(element, "time"), out normalizedContextTime))
-        {
-            throw InvalidBatch("The CloudEvent context time is not a valid timestamp.");
-        }
-
-        var hasTransaction = RegistryChangeEvent.HasCloudEventAttribute(element, "xregtxid");
-        var hasLegacyCorrelation = RegistryChangeEvent.HasCloudEventAttribute(element, "xregcorrelationid");
-        if (hasTransaction && RequiredString(element, "xregtxid") != correlationId ||
-            hasLegacyCorrelation && RequiredString(element, "xregcorrelationid") != correlationId)
-        {
-            throw InvalidBatch("Every event correlation identifier must match its committed batch.");
-        }
-
-        uint? epoch = null;
-        uint? metaEpoch = null;
-        string[]? changed = null;
-        string? payloadTime = null;
-        var hasStructuredIdentity = false;
-        if (element.TryGetProperty("data", out var data))
-        {
-            if (data.ValueKind != JsonValueKind.Object)
-            {
-                throw InvalidBatch("Event data must be a JSON object.");
-            }
-            hasStructuredIdentity = hasTransaction || !hasLegacyCorrelation ||
-                data.TryGetProperty("action", out _) || data.TryGetProperty("registry", out _) ||
-                data.TryGetProperty("xid", out _);
-            if (hasStructuredIdentity)
-            {
-                CheckIdentity("action", typeName);
-                CheckIdentity("registry", sourceUrl);
-                CheckIdentity("xid", subject);
-            }
-
-            if (data.TryGetProperty("txid", out _) != hasTransaction ||
-                hasTransaction && RequiredString(data, "txid") != correlationId)
-            {
-                throw InvalidBatch("Event data field 'txid' disagrees with the committed event context.");
-            }
-
-            if (data.TryGetProperty("time", out _) &&
-                !ScalarValues.TryTimestamp(RequiredString(data, "time"), out payloadTime))
-            {
-                throw InvalidBatch("Event data field 'time' is not a valid xRegistry timestamp.");
-            }
-
-            epoch = OptionalUInt32(data, "epoch");
-            metaEpoch = OptionalUInt32(data, "meta.epoch");
-            changed = ReadChangedNames(data, type.Entity == "resource");
-        }
-        else if (hasTransaction || !hasLegacyCorrelation)
-        {
-            throw InvalidBatch("A structured xRegistry event requires its payload.");
-        }
-
-        if (!DateTimeOffset.TryParse(normalizedContextTime ?? payloadTime, CultureInfo.InvariantCulture,
-                DateTimeStyles.RoundtripKind, out var time))
-        {
-            throw InvalidBatch("A context or payload timestamp representable as an OPC UA UTC time is required.");
-        }
-        ValidateOptionalFields(type, epoch, metaEpoch, changed);
-        var hasTransition = deprecationTransitions.TryGetValue(id, out var transition);
-        if ((type.Action == "deprecated") != hasTransition)
-        {
-            throw InvalidBatch("Deprecation events require a matching commit-time transition.");
-        }
-        return new(new(typeName, id, _eventSourceUrl, subject, time, epoch, metaEpoch,
-            changed is null ? null : Array.AsReadOnly(changed), hasTransition ? transition : null),
-            type, path, DependencyDepth(path), 0, nativeEventId, payloadTime, !hasStructuredIdentity);
-
-        void CheckIdentity(string name, string expected)
-        {
-            if (RequiredString(data, name) != expected)
-            {
-                throw InvalidBatch($"Event data field '{name}' disagrees with the committed event context.");
-            }
-        }
     }
 
     private static byte[] DecodeEventId(string id)
@@ -332,89 +233,6 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         return bytes;
     }
 
-    private static void ValidateOptionalFields(EventType type, uint? epoch, uint? metaEpoch, string[]? changed)
-    {
-        var hasEpoch = (type.Entity is "registry" or "group" or "resource" or "version") &&
-            (type.Action is "created" or "updated");
-        var hasMetaEpoch = type.Entity == "resource" && (type.Action is "created" or "updated");
-        if (epoch.HasValue != hasEpoch || metaEpoch.HasValue != hasMetaEpoch)
-        {
-            throw InvalidBatch("The event has missing or forbidden Epoch fields.");
-        }
-        if (changed is not null &&
-            (type.Action != "updated" || type.Entity is "model" or "modelsource"))
-        {
-            throw InvalidBatch("Changed is only defined on eligible updated events.");
-        }
-    }
-
-    private static RegistryPath ParseSubject(EventType type, string subject)
-    {
-        RegistryPath path;
-        try
-        {
-            path = RegistryPath.Parse(subject);
-        }
-        catch (RegistryException exception)
-        {
-            throw InvalidBatch("The event subject is not a valid xRegistry xid.", exception);
-        }
-
-        var expected = type.Entity switch
-        {
-            "registry" => RegistryPathKind.Registry,
-            "model" => RegistryPathKind.Model,
-            "modelsource" => RegistryPathKind.ModelSource,
-            "capabilities" => RegistryPathKind.Capabilities,
-            "group" => RegistryPathKind.Group,
-            "resource" => RegistryPathKind.Resource,
-            "version" => RegistryPathKind.Version,
-            _ => throw InvalidBatch("The event type has no xRegistry subject kind.")
-        };
-        if (path.Kind != expected || path.IsDetails)
-        {
-            throw InvalidBatch("The event subject does not match its canonical type.");
-        }
-        return path;
-    }
-
-    private static EventType ParseType(string type)
-    {
-        const string prefix = "io.xregistry.";
-        if (!type.StartsWith(prefix, StringComparison.Ordinal))
-        {
-            throw InvalidBatch("The event type is not a canonical xRegistry event type.");
-        }
-        var parts = type[prefix.Length..].Split('.');
-        if (parts.Length != 2)
-        {
-            throw InvalidBatch("The event type is not a canonical xRegistry event type.");
-        }
-        var valid = (parts[0], parts[1]) switch
-        {
-            ("registry", "created" or "updated" or "deleted") => true,
-            ("model", "updated") => true,
-            ("modelsource", "updated") => true,
-            ("capabilities", "updated") => true,
-            ("group", "created" or "updated" or "deprecated" or "deleted") => true,
-            ("resource", "created" or "updated" or "deprecated" or "deleted") => true,
-            ("version", "created" or "updated" or "deleted") => true,
-            _ => false
-        };
-        return valid ? new(parts[0], parts[1]) :
-            throw InvalidBatch("The event type is not a canonical xRegistry event type.");
-    }
-
-    private static string RequiredString(JsonElement element, string name)
-    {
-        if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.String ||
-            value.GetString() is not { } text)
-        {
-            throw InvalidBatch($"The event field '{name}' must be a string.");
-        }
-        return text;
-    }
-
     private static uint? OptionalUInt32(JsonElement data, string name)
     {
         if (!data.TryGetProperty(name, out var value))
@@ -427,39 +245,6 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         }
         return result;
     }
-
-    private static string[]? ReadChangedNames(JsonElement data, bool resource)
-    {
-        const string name = "changed";
-        if (!data.TryGetProperty(name, out var value))
-        {
-            return null;
-        }
-        if (value.ValueKind != JsonValueKind.Array)
-        {
-            throw InvalidBatch($"Event data field '{name}' must be a string array.");
-        }
-        var result = new List<string>();
-        var distinct = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in value.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } text ||
-                !RegistryInteractionEvents.IsChangedAttributeName(text, resource) || !distinct.Add(text))
-            {
-                throw InvalidBatch($"Event data field '{name}' contains an invalid or duplicate name.");
-            }
-            result.Add(text);
-        }
-        return result.ToArray();
-    }
-
-    private static int DependencyDepth(RegistryPath path) => path.Kind switch
-    {
-        RegistryPathKind.Version => 3,
-        RegistryPathKind.Resource => 2,
-        RegistryPathKind.Group => 1,
-        _ => 0
-    };
 
     private static void ValidateRoute(ParsedEvent parsed, OpcUaRegistryEventRoute route)
     {
@@ -505,6 +290,10 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         time.Value = new DateTimeUtc(request.Time.UtcDateTime);
         AddProperty(eventState, "SourceUrl", new Variant(request.SourceUrl), DataTypeIds.String);
         AddProperty(eventState, "Subject", new Variant(request.Subject), DataTypeIds.String);
+        if (request.TxId is { } txId)
+        {
+            AddProperty(eventState, "TxId", new Variant(txId), DataTypeIds.String);
+        }
         if (request.Epoch is { } epoch)
         {
             AddProperty(eventState, "Epoch", new Variant(epoch), DataTypeIds.UInt32);
@@ -553,26 +342,17 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         return sourceUrl.OriginalString;
     }
 
-    private static bool IsValidSourceUrl(string sourceUrl) =>
-        Uri.TryCreate(sourceUrl, UriKind.Absolute, out var uri) &&
-        uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
-        uri.IsWellFormedOriginalString();
-
     private static void ReportEvent(ISystemContext context, NodeState notifier, BaseEventState eventState) =>
         notifier.ReportEvent(context, eventState);
 
     private static InvalidDataException InvalidBatch(string message, Exception? inner = null) =>
         new(message, inner);
 
-    private sealed record EventType(string Entity, string Action);
-
     private sealed record ParsedEvent(
         OpcUaRegistryEventRouteRequest Request,
-        EventType Type,
-        RegistryPath Path,
-        int DependencyDepth,
-        int OriginalIndex,
+        RegistryEventEntity Entity,
+        RegistryEventAction Action,
+        string CanonicalSubject,
         byte[] NativeEventId,
-        string? PayloadTime,
-        bool UsesLegacyContextTime);
+        bool Unavailable);
 }

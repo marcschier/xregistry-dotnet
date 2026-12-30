@@ -21,7 +21,7 @@ public sealed class MqttCatalogOriginExpectation
     public static MqttCatalogOriginExpectation ForCatalog(string descriptionVersionXid, CatalogAdvertisement advertisement)
     {
         ArgumentNullException.ThrowIfNull(advertisement);
-        if (RegistryPath.Parse(descriptionVersionXid) is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (RegistryPath.Parse(descriptionVersionXid) is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw new ArgumentException("Expected an exact catalog-description Version XID.", nameof(descriptionVersionXid));
         }
@@ -30,6 +30,43 @@ public sealed class MqttCatalogOriginExpectation
 
     private string? DescriptionVersionXid { get; }
     private CatalogAdvertisement? Advertisement { get; }
+
+    internal static void ValidateIdentities(JsonElement result, RegistryPath target,
+        Func<RegistryPath, string?, string?>? expectedRegistryUri, bool producerRead, CancellationToken cancellationToken)
+    {
+        if (result.ValueKind != JsonValueKind.Object || expectedRegistryUri is null && !producerRead) { return; }
+        result.TryGetProperty("origin", out var origin);
+        Check(origin, null);
+        if (target.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or
+            RegistryPathKind.VersionCollection) || !result.TryGetProperty("value", out var value) ||
+            value.ValueKind != JsonValueKind.Object) { return; }
+        if (!result.TryGetProperty("memberorigins", out var members) && producerRead)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage, "A producer-resolved collection needs member origins.");
+        }
+        foreach (var member in value.EnumerateObject())
+        {
+            JsonElement reported = default;
+            if (members.ValueKind == JsonValueKind.Object) { members.TryGetProperty(member.Name, out reported); }
+            Check(reported, member.Name);
+        }
+
+        void Check(JsonElement reported, string? member)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (producerRead && reported.ValueKind != JsonValueKind.Object)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage, "A producer-resolved MQTT read requires provenance.");
+            }
+            if (expectedRegistryUri?.Invoke(target, member) is { } expected &&
+                (reported.ValueKind != JsonValueKind.Object ||
+                 FederationSyntax.RegistryIdentity(reported) != FederationSyntax.RegistryIdentity(expected)))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The MQTT origin did not report the expected Registry identity.");
+            }
+        }
+    }
 
     internal static void Validate(JsonElement result, RegistryPath target,
         Func<RegistryPath, string?, MqttCatalogOriginExpectation?>? expectation, CancellationToken cancellationToken)

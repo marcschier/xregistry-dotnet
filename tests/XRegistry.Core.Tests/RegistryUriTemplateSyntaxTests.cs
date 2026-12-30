@@ -15,6 +15,38 @@ public class RegistryUriTemplateSyntaxTests
             """)).Attributes["body"].Attributes;
 
     [Test]
+    [Arguments("text/plain; charset={encoding}")]
+    [Arguments("100% \u2713 {first.name} / {%61}")]
+    [Arguments("")]
+    public async Task StringTemplatesPreserveNonUriTextAndSimpleExpressions(string value)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""{"attributes":{"value":"stringtemplate"}}"""));
+        var reparsed = RegistryModel.Compile(model.EffectiveModel);
+        await Assert.That(reparsed.Attributes["value"].Type).IsEqualTo(RegistryValueType.StringTemplate);
+        var result = RegistryMetadataValidator.Validate(Metadata(value),
+            new Dictionary<string, RegistryAttributeDefinition> { ["value"] = reparsed.Attributes["value"] });
+        await Assert.That(result.Metadata.RootElement.GetProperty("value").GetString()).IsEqualTo(value);
+    }
+
+    [Test]
+    [Arguments("{+path}")]
+    [Arguments("{name,other}")]
+    [Arguments("{name:2}")]
+    [Arguments("{name*}")]
+    [Arguments("{a..b}")]
+    [Arguments("{%XX}")]
+    [Arguments("{")]
+    [Arguments("}")]
+    public async Task StringTemplatesRejectNonLevelOneExpressions(string value)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""{"attributes":{"value":"stringtemplate"}}"""));
+        var diagnostic = TestErrors.Capture(() => RegistryMetadataValidator.Validate(Metadata(value),
+            new Dictionary<string, RegistryAttributeDefinition> { ["value"] = model.Attributes["value"] }));
+        await Assert.That(diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(diagnostic.Path).IsEqualTo("/value");
+    }
+
+    [Test]
     public async Task TemplateLiteralsClassifyEveryAsciiCharacter()
     {
         const string allowed = "!#$&()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~";

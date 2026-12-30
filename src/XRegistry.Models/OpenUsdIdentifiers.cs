@@ -94,6 +94,30 @@ public static class OpenUsdIdentifiers
         return identifier[start..];
     }
 
+    /// <summary>Anchors a file-relative reference in the authoring layer's Group layout, or uses the
+    /// caller's configured OpenUSD resolver for search paths and other resolver-specific identifiers.</summary>
+    /// <remarks>The callback returns a Group-relative identifier, not a retrieval URL. A null result
+    /// means that the configured context cannot establish the requested identifier.</remarks>
+    public static string ResolveAssetIdentifier(string identifier, string authoringLayer,
+        Func<string, string, string?> resolveInContext, int maxUtf8Bytes, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(resolveInContext);
+        var layer = NormalizeAssetIdentifier(authoringLayer, maxUtf8Bytes, cancellationToken);
+        var normalized = NormalizeAssetIdentifier(identifier, maxUtf8Bytes, cancellationToken);
+        if (!identifier.StartsWith("./", StringComparison.Ordinal) || layer.Contains('[', StringComparison.Ordinal))
+        {
+            var resolved = resolveInContext(identifier, layer);
+            cancellationToken.ThrowIfCancellationRequested();
+            return NormalizeAssetIdentifier(resolved ??
+                throw new KeyNotFoundException("The resolver context could not establish the OpenUSD identifier."),
+                maxUtf8Bytes, cancellationToken);
+        }
+
+        var parentLength = layer.LastIndexOf('/') + 1;
+        return parentLength == 0 ? normalized :
+            NormalizeAssetIdentifier(string.Concat(layer.AsSpan(0, parentLength), normalized), maxUtf8Bytes, cancellationToken);
+    }
+
     internal static bool IsUsdzPackage(string? format, string? assetKind = null) =>
         format is null ? assetKind == "Package" : string.Equals(format, "USDZ/1.0", StringComparison.OrdinalIgnoreCase);
 
@@ -110,7 +134,7 @@ public static class OpenUsdIdentifiers
         try
         {
             var path = RegistryPath.Parse(identifier);
-            return path is { Kind: RegistryPathKind.Version, IsDetails: false } ? path : null;
+            return path is { Kind: RegistryPathKind.Version, HasView: false } ? path : null;
         }
         catch (RegistryException)
         {

@@ -115,7 +115,7 @@ public sealed partial class RegistryEngine
                     _engine.Url(ServerJson.Key(_operation.Path)), ("xref", value));
             }
 
-            if (target.Kind != RegistryPathKind.Resource || target.IsDetails ||
+            if (target.Kind != RegistryPathKind.Resource || target.HasView ||
                 !_model.Groups.TryGetValue(target.GroupType!, out var targetGroup) ||
                 !targetGroup.Resources.TryGetValue(target.ResourceType!, out var targetDefinition) ||
                 !ReferenceEquals(ResourceDefinition(source), targetDefinition))
@@ -179,7 +179,7 @@ public sealed partial class RegistryEngine
             {
                 [definition.Singular + "id"] = path.ResourceId!.Value,
                 ["self"] = NavigationAttribute("self", DocumentView
-                    ? Relative(path.Kind == RegistryPathKind.Meta ? pointer : pointer + "/meta") : NavigationUrl(key + "/meta")),
+                    ? Relative(path.Kind == RegistryPathKind.Meta ? pointer : pointer + "/meta") : EntityUrl(key + "/meta")),
                 ["xid"] = key + "/meta",
                 ["xref"] = source.Attributes["xref"]!.DeepClone()
             };
@@ -201,7 +201,7 @@ public sealed partial class RegistryEngine
             var resource = new JsonObject
             {
                 [definition.Singular + "id"] = path.ResourceId!.Value,
-                ["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : NavigationUrl(key, definition.HasDocument)),
+                ["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : EntityUrl(key, definition.HasDocument)),
                 ["xid"] = key,
                 ["metaurl"] = NavigationAttribute("metaurl",
                     DocumentView ? Relative(pointer + "/meta") : NavigationUrl(key + "/meta")),

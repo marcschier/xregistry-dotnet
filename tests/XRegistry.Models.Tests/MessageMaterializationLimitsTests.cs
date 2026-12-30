@@ -150,21 +150,21 @@ public class MessageMaterializationLimitsTests
     }
 
     [Test]
-    [Arguments(62, false)]
-    [Arguments(76, true)]
-    [Arguments(77, true)]
+    [Arguments(92, false)]
+    [Arguments(93, true)]
+    [Arguments(94, true)]
     public async Task OutputByteBudgetRejectsExpansionBeyondIndividuallyValidSources(int bytes, bool valid)
     {
         ValueTask<MessageMaterializationResult> Resolve() => MessageDefinitionMaterializer.MaterializeAsync(
             new(RegistryJson.Parse("""{"basemessage":"https://b.example/base","description":"child"}"""),
                 new Uri("https://registry.example/child")), (request, _) =>
                     ValueTask.FromResult(MessageDefinitionSourceResult.Found(
-                        new(RegistryJson.Parse("""{"name":"base"}"""), request.TargetUri))),
+                        new(RegistryJson.Parse("""{"datacontenttype":"text/plain"}"""), request.TargetUri))),
             new() { JsonLimits = new() { MaxBytes = bytes } });
         if (valid)
         {
             var result = await Resolve();
-            await Assert.That(result.Metadata.RootElement.GetProperty("name").GetString()).IsEqualTo("base");
+            await Assert.That(result.Constraints.RepresentationContentType).IsEqualTo("text/plain");
             await Assert.That(result.Metadata.RootElement.GetProperty("description").GetString()).IsEqualTo("child");
         }
         else

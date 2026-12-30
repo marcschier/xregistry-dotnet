@@ -158,7 +158,7 @@ public class PublicationOpenRecordTests
         var mismatchedOpen = PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(json.ToJsonString()));
         var error = await Assert.That(() => mismatchedOpen.ValidateAgainstManifest(manifest))
             .Throws<PublicationException>();
-        await Assert.That(error!.Code).IsEqualTo("open_context_mismatch");
+        await Assert.That(error!.Code).IsEqualTo("inconsistent_snapshot");
     }
 
     [Test]
@@ -173,7 +173,7 @@ public class PublicationOpenRecordTests
         var headError = await Assert.That(() => PublicationOpenRecord.Parse(CreateOpenRecord(manifest, snapshot))
                 .ValidateSelectedHead(wrongHead))
             .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected selected head mismatch.");
-        await Assert.That(headError.Code).IsEqualTo("open_head_mismatch");
+        await Assert.That(headError.Code).IsEqualTo("inconsistent_snapshot");
     }
 
     [Test]
@@ -381,7 +381,7 @@ public class PublicationOpenRecordTests
         {
             var error = await Assert.That(() => open.ValidateAgainstManifest(manifest))
                 .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected context mismatch.");
-            await Assert.That(error.Code).IsEqualTo("open_context_mismatch");
+            await Assert.That(error.Code).IsEqualTo("inconsistent_snapshot");
         }
 
         await Assert.That(open.GetExactBytes().SequenceEqual(bytes)).IsTrue();
@@ -422,7 +422,7 @@ public class PublicationOpenRecordTests
         {
             var error = await Assert.That(() => open.ValidateSelectedHead(selected))
                 .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected head mismatch.");
-            await Assert.That(error.Code).IsEqualTo("open_head_mismatch");
+            await Assert.That(error.Code).IsEqualTo("inconsistent_snapshot");
         }
 
         await Assert.That(open.Channel!.Epoch).IsEqualTo(new BigInteger(12));

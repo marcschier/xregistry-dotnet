@@ -11,6 +11,39 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttNativeReadReplyTests
 {
     [Test]
+    [Arguments("urn:example:Registry", true)]
+    [Arguments("urn:example:registry", false)]
+    [Arguments(null, false)]
+    public async Task MemberOriginChecksTheReportedRegistryIdentityExactly(string? identity, bool matches)
+    {
+        var result = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("value");
+            writer.WriteStartObject("a");
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteStartObject("origin");
+            writer.WriteString("registryuri", "urn:example:Registry");
+            writer.WriteEndObject();
+            writer.WriteStartObject("memberorigins");
+            writer.WriteStartObject("a");
+            if (identity is not null) { writer.WriteString("registryuri", identity); }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        });
+        void Check() => MqttCatalogOriginExpectation.ValidateIdentities(result.RootElement, RegistryPath.Parse("/gs"),
+            (_, _) => "urn:example:Registry", true, default);
+        if (matches) { await Assert.That(Check).ThrowsNothing(); }
+        else
+        {
+            var failure = await Assert.That(Check).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+    }
+
+    [Test]
     [Arguments("TEXT/PLAIN; token=Ab; CHARSET=\"Utf-8\"", true)]
     [Arguments("text/plain; charset=UTF-8; token=ab", false)]
     [Arguments("application/json", false)]

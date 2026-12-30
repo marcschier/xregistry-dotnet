@@ -58,6 +58,7 @@ internal sealed record OpcUaDeploymentReply(uint StatusCode, string Result)
         "invalid_request" or "integrity_error" or "validation_error" => BadInvalidArgument,
         "policy_denied" => BadUserAccessDenied,
         "not_found" => BadNotFound,
+        "unavailable" => BadResourceUnavailable,
         "stage_unavailable" or "stale_precondition" or "conflict" or "offset_mismatch" => BadInvalidState,
         "unsupported_operation" => BadNotSupported,
         "limit_exceeded" => quotaExceeded ? BadResourceUnavailable : BadEncodingLimitsExceeded,

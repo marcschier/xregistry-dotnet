@@ -37,6 +37,23 @@ public class WotVersionAssignmentContractTests
     }
 
     [Test]
+    [Arguments(WotVersionProfile.SemVer)]
+    [Arguments(WotVersionProfile.Incremental)]
+    public async Task AuthoredIdAloneCannotSupplyTheRequiredWotId(WotVersionProfile profile)
+    {
+        var fixture = CreateWotFixture(profile);
+        var path = fixture.ResourcePath("thingdescription", "missing-wotid");
+        using var document = new MemoryStream("""{"id":"urn:example:authored"}"""u8.ToArray());
+        await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, path)
+        {
+            Metadata = RegistryJson.Parse("{}"),
+            Document = document,
+            ContentType = "application/td+json"
+        }, Writer()), "invalid_attribute");
+        await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Read, path), Reader()), "not_found");
+    }
+
+    [Test]
     [Arguments("thingmodel", WotVersionProfile.SemVer, "0.0.0-1")]
     [Arguments("thingdescription", WotVersionProfile.SemVer, "0.0.0-1")]
     [Arguments("thingmodel", WotVersionProfile.Incremental, "1")]
@@ -163,13 +180,15 @@ public class WotVersionAssignmentContractTests
         await fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version.EscapedPath + "$details"))
         {
             ContentType = "application/json",
-            Metadata = RegistryJson.Parse($$$"""{"{{{member}}}":{{{value}}}{{{typeField}}} }""")
+            Metadata = RegistryJson.Parse($$$"""{"wotid":"urn:test:embedded","{{{member}}}":{{{value}}}{{{typeField}}} }""")
         }, Writer());
         var details = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
             RegistryPath.Parse(version.EscapedPath + "$details")), Reader());
-        await Assert.That(details.Metadata!.RootElement.GetProperty("contenttype").GetString()).IsEqualTo(mediaType);
+        await Assert.That(details.Metadata!.RootElement.TryGetProperty("contenttype", out _)).IsEqualTo(explicitType);
+        var served = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read, version), Reader());
+        await Assert.That(served.ContentType).IsEqualTo(mediaType);
         await AssertStoredAssignmentAsync(fixture.Engine, resource, "1.0.0", "authored",
-            "urn:test:embedded", document, mediaType);
+            "urn:test:embedded", document, explicitType ? mediaType : null);
     }
 
     [Test]
@@ -189,15 +208,14 @@ public class WotVersionAssignmentContractTests
         await ExpectCode(() => fixture.Engine.ExecuteAsync(new(RegistryAction.Read, details), Reader()), "not_found");
 
         await Write(document);
-        var mediaType = kind == "thingdescription" ? "application/td+json" : "application/tm+json";
-        await AssertStoredAssignmentAsync(fixture.Engine, resource, "1.0.0", "authored", id, document, mediaType);
+        await AssertStoredAssignmentAsync(fixture.Engine, resource, "1.0.0", "authored", id, document, null);
 
         ValueTask<RegistryResult> Write(string text)
         {
             var encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
             return fixture.Engine.ExecuteAsync(new(RegistryAction.Replace, details)
             {
-                Metadata = RegistryJson.Parse($$"""{"{{kind}}base64":"{{encoded}}"}""")
+                Metadata = RegistryJson.Parse($$"""{"wotid":"{{id}}","{{kind}}base64":"{{encoded}}"}""")
             }, Writer());
         }
     }
@@ -367,6 +385,22 @@ public class WotVersionAssignmentContractTests
 
         await AssertStoredAssignmentAsync(fixture.Engine, resourcePath, expectedVersionId, expectedOrigin,
             "urn:example:version-origin", document);
+    }
+
+    [Test]
+    [Arguments(WotVersionProfile.SemVer)]
+    [Arguments(WotVersionProfile.Incremental)]
+    public async Task CaseOnlyWotIdChangeFailsBeforePublishingAnotherVersion(WotVersionProfile profile)
+    {
+        var fixture = CreateWotFixture(profile);
+        var path = fixture.ResourcePath("thingdescription", "pump");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, path, """{"id":"urn:test:Pump"}""",
+            """{"wotid":"urn:test:Pump"}""");
+        await ExpectCode(async () => await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, path,
+            """{"id":"urn:test:pump"}""", """{"wotid":"urn:test:pump"}"""), "mismatched_version_attribute");
+        var details = await fixture.Engine.ExecuteAsync(new(RegistryAction.Read,
+            RegistryPath.Parse(path.EscapedPath + "$details")), Reader());
+        await Assert.That(details.Metadata!.RootElement.GetProperty("versionscount").GetInt32()).IsEqualTo(1);
     }
 
     [Test]
@@ -578,7 +612,7 @@ public class WotVersionAssignmentContractTests
                 {
                     Document = document,
                     ContentType = "application/json",
-                    Metadata = RegistryJson.Parse("{}")
+                    Metadata = RegistryJson.Parse("""{"wotid":"urn:example:concurrent"}""")
                 }, context);
                 await Assert.That(result.Path.EscapedPath)
                     .IsEqualTo(VersionPath(resourcePath, "0.0.0-1").EscapedPath);
@@ -972,9 +1006,14 @@ public class WotVersionAssignmentContractTests
         RegistryPath path, string sourceDocument, string metadata, string contentType = "application/json")
     {
         using var document = new MemoryStream(Encoding.UTF8.GetBytes(sourceDocument), writable: false);
+        var properties = JsonNode.Parse(metadata)!.AsObject();
+        if (!properties.ContainsKey("wotid") && JsonNode.Parse(sourceDocument)?["id"] is JsonValue id)
+        {
+            properties["wotid"] = id.DeepClone();
+        }
         var operation = new RegistryOperation(action, path)
         {
-            Metadata = RegistryJson.Parse(metadata),
+            Metadata = RegistryJson.Parse(properties.ToJsonString()),
             Document = document,
             ContentType = contentType
         };
@@ -986,7 +1025,7 @@ public class WotVersionAssignmentContractTests
 
     private static async Task AssertStoredAssignmentAsync(RegistryEngine engine, RegistryPath resourcePath,
         string expectedVersionId, string expectedOrigin, string expectedWotId, string sourceDocument,
-        string expectedContentType = "application/json")
+        string? expectedContentType = "application/json")
     {
         var versionPath = VersionPath(resourcePath, expectedVersionId);
         var details = await engine.ExecuteAsync(
@@ -997,7 +1036,8 @@ public class WotVersionAssignmentContractTests
         await Assert.That(metadata.GetProperty("wotid").GetString()).IsEqualTo(expectedWotId);
 
         var storedDocument = await engine.ExecuteAsync(new(RegistryAction.Read, versionPath), Reader());
-        await Assert.That(metadata.GetProperty("contenttype").GetString()).IsEqualTo(expectedContentType);
+        await Assert.That(metadata.TryGetProperty("contenttype", out var contentType) ? contentType.GetString() : null)
+            .IsEqualTo(expectedContentType);
         using var input = storedDocument.Document!.OpenRead();
         using var output = new MemoryStream();
         await input.CopyToAsync(output);

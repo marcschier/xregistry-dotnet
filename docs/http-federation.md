@@ -124,8 +124,8 @@ already returned results. This capture adapter materializes Documents within
 its finite single-object budget; use the lower-level HTTP client when streaming
 larger content without materializing a federation result.
 
-The default representation is Core document view. It is requested only when
-enabled `doc` support was observed; API view is always explicit. The adapter
+The default representation is Core document view. The adapter appends `$doc`
+to the path without requiring an advertised flag. API view is explicit. The adapter
 checks document-view navigation and rebases only model-known navigation
 pointers when wrapping entities in the abstract result envelope. Arbitrary
 Document bytes, domain URL attributes and user strings are not rewritten.
@@ -512,7 +512,7 @@ A `next` link that resolves to an already requested page is rejected with
 `limit_exceeded` before the reader sends another request.
 Relative `next` links resolve against the request URI of the page that
 advertised them. The reader preserves the supplied query and does not
-reattach `?doc` or other parameters from the initial request.
+reattach parameters from the initial request or add a view suffix to the link.
 If a pagination link advertises a total `count`, including on a `self` link,
 the total must stay the same wherever it is declared and match the number of
 members collected by the final page.

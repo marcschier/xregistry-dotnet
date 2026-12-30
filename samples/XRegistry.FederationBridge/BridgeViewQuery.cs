@@ -6,7 +6,7 @@ using XRegistry.Federation;
 
 namespace XRegistry.Samples.Bridge;
 
-internal sealed record BridgeReadQuery(ProducerViewOptions View, IReadOnlyList<string> Filters, string? Sort, ulong? Limit = null, string? Cursor = null)
+internal sealed record BridgeReadQuery(ProducerViewOptions View, IReadOnlyList<IReadOnlyList<string>> Filters, string? Sort, ulong? Limit = null, string? Cursor = null)
 {
     internal bool HasQuery => Filters.Count != 0 || Sort is not null || Limit is not null;
 }
@@ -19,11 +19,10 @@ internal static class BridgeViewQuery
         {
             throw new BridgeHttpException(400, "bad_flag", "The query is malformed or exceeds its byte budget.");
         }
-        var doc = false;
         var binary = false;
         var collections = false;
         var inline = new List<string>();
-        var filters = new List<string>();
+        var filters = new List<IReadOnlyList<string>>();
         string? sort = null;
         ulong? limit = null;
         string? cursor = null;
@@ -45,19 +44,19 @@ internal static class BridgeViewQuery
             var key = Uri.UnescapeDataString(equals < 0 ? parameter : parameter[..equals]);
             if (key == "limit" && !paginationEnabled) { continue; }
             var value = equals < 0 ? null : Uri.UnescapeDataString(parameter[(equals + 1)..].Replace("+", " ", StringComparison.Ordinal));
-            if (key is "doc" or "binary" or "collections" or "sort" or "limit" or "cursor" && !singletons.Add(key))
+            if (key is "binary" or "collections" or "sort" or "limit" or "cursor" && !singletons.Add(key))
             {
                 throw new BridgeHttpException(400, "bad_flag", "A single-valued view flag was repeated.");
             }
             switch (key)
             {
-                case "doc": doc = true; break;
                 case "binary": binary = true; break;
                 case "collections": collections = true; break;
                 case "inline": inline.AddRange(string.IsNullOrEmpty(value) ? ["*"] : value.Split(',')); break;
                 case "filter":
                     if (string.IsNullOrEmpty(value)) { throw new BridgeHttpException(400, "bad_filter", "A filter expression is required."); }
-                    filters.Add(value);
+                    filters.Add(parameter[(equals + 1)..].Split(',').Select(static expression =>
+                        Uri.UnescapeDataString(expression.Replace('+', ' '))).ToArray());
                     break;
                 case "sort":
                     if (string.IsNullOrEmpty(value)) { throw new BridgeHttpException(400, "bad_sort", "A sort projection is required."); }
@@ -79,6 +78,6 @@ internal static class BridgeViewQuery
                     break;
             }
         }
-        return new(new() { DocumentView = doc, Binary = binary, Collections = collections, Inline = inline }, filters.AsReadOnly(), sort, limit, cursor);
+        return new(new() { Binary = binary, Collections = collections, Inline = inline }, filters.AsReadOnly(), sort, limit, cursor);
     }
 }

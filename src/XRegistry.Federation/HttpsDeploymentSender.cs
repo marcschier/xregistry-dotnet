@@ -45,11 +45,11 @@ public sealed class HttpsDeploymentMapping
         ArgumentNullException.ThrowIfNull(fields);
         ArgumentNullException.ThrowIfNull(authorizeRedistribution);
         _ = DeploymentRequest.Opaque(mappingId, 128, "/mapping");
-        if (sourceVersion is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (sourceVersion is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw new ArgumentException("Expected an exact captured source Version.", nameof(sourceVersion));
         }
-        if (target is not { Kind: RegistryPathKind.Version, IsDetails: false })
+        if (target is not { Kind: RegistryPathKind.Version, HasView: false })
         {
             throw new ArgumentException("Expected an exact destination Version.", nameof(target));
         }

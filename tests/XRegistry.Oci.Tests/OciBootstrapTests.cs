@@ -55,8 +55,8 @@ public class OciBootstrapTests
         }
     }
 
-    internal const string Offline = "sha256:c937f902c54ca9c63e510bab3b4ec07ec3775ad338ac030ac93d916a736efba6";
-    internal const string Linked = "sha256:dff871378d2678ee851fb7d97bae5a6b69b05c3d668f224a2f97127e8e8dee88";
+    internal const string Offline = AuthoredCapture.Offline;
+    internal const string Linked = AuthoredCapture.Linked;
 
     [Test]
     [Arguments("offline", Offline, "offline-complete")]
@@ -142,7 +142,7 @@ public class OciBootstrapTests
 
         if (conflict)
         {
-            await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree).AsTask(), FederationErrorCode.IntegrityError);
+            await Check.Error(() => OciSnapshot.OpenLayoutAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
             await Assert.That(tree.Reads.SequenceEqual(["oci-layout", "index.json"])).IsTrue();
         }
         else

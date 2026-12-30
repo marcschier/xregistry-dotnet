@@ -92,7 +92,7 @@ public class RegistryEffectiveInputHttpTests
         await SeedDocumentAsync(host.Client);
         using var root = await host.Client.GetAsync("/registry");
         using var export = await host.Client.GetAsync("/registry/export");
-        using var explicitView = await host.Client.GetAsync("/registry?doc&inline=*,capabilities,modelsource");
+        using var explicitView = await host.Client.GetAsync("/registry/$doc?inline=*,capabilities,modelsource");
         foreach (var response in new[] { root, export, explicitView })
         {
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);

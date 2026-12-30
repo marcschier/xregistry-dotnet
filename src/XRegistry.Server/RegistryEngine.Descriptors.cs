@@ -40,7 +40,8 @@ public sealed partial class RegistryEngine
                 var publishedResource = DescriptorHistory(historyKey);
                 var publishedReference = publishedResource?.RootElement.TryGetProperty("xref", out var retainedReference) == true
                     ? retainedReference.GetString() : null;
-                var descriptor = ResourceDefinition(path).Annotations.ModelCompatibleWith == RegistryDomainRules.DescriptorModelUri;
+                var definition = ResourceDefinition(path);
+                var descriptor = definition.Annotations.ModelCompatibleWith == RegistryDomainRules.DescriptorModelUri;
                 if (path.Kind == RegistryPathKind.Resource)
                 {
                     var target = ServerJson.Text(entity.Attributes, "xref");
@@ -82,14 +83,19 @@ public sealed partial class RegistryEngine
                         "A published Descriptor Resource URL cannot identify a different entity.");
                 }
 
-                foreach (var attribute in new[] { "entitytype", "entries" })
+                var properties = ProcessingProperties(entity.Attributes, definition);
+                if (publishedVersion is not null || entity.Stored)
                 {
-                    var before = publishedVersion is not null ? SnapshotField(publishedVersion, attribute) : entity.Original[attribute];
-                    if ((publishedVersion is not null || entity.Stored) &&
-                        !ServerJson.Equal(before, entity.Attributes[attribute]))
+                    var before = publishedVersion is not null ? JsonObject.Create(publishedVersion.RootElement)! :
+                        ProcessingProperties(entity.Original, definition);
+                    foreach (var attribute in before.Select(static pair => pair.Key)
+                        .Union(properties.Select(static pair => pair.Key), StringComparer.Ordinal))
                     {
-                        throw PublishedDescriptorChange(entity.Key, attribute,
-                            "Changing processing metadata requires a new Descriptor Version.");
+                        if (!ServerJson.Equal(before[attribute], properties[attribute]))
+                        {
+                            throw PublishedDescriptorChange(entity.Key, attribute,
+                                "Changing processing metadata requires a new Descriptor Version.");
+                        }
                     }
                 }
                 if (publishedResource is null)
@@ -104,11 +110,7 @@ public sealed partial class RegistryEngine
                 }
                 if (publishedVersion is null)
                 {
-                    StageDescriptorHistory(versionKey, new()
-                    {
-                        ["entitytype"] = entity.Attributes["entitytype"]?.DeepClone(),
-                        ["entries"] = entity.Attributes["entries"]!.DeepClone()
-                    });
+                    StageDescriptorHistory(versionKey, properties);
                 }
             }
             if (pending is null || validate is null) { return; }
@@ -117,10 +119,22 @@ public sealed partial class RegistryEngine
                 if (!await _engine.ExternalCallAsync(ct => validate(input, ct), input.Version.EscapedPath, _ct)
                     .ConfigureAwait(false))
                 {
-                    throw PublishedDescriptorChange(input.Version.EscapedPath, "entries",
+                    throw PublishedDescriptorChange(input.Version.EscapedPath, "descriptorid",
                         "A required Descriptor publication dependency is unavailable or invalid.");
                 }
             }
+        }
+
+        private static JsonObject ProcessingProperties(JsonObject attributes, RegistryResourceDefinition definition)
+        {
+            var properties = new JsonObject();
+            foreach (var (name, value) in attributes)
+            {
+                if (name != "documentation" && definition.Attributes.TryGetValue(name, out var attribute) &&
+                    attribute.IsSystemDefined) { continue; }
+                properties[name] = value?.DeepClone();
+            }
+            return properties;
         }
 
         private RegistryJson? DescriptorHistory(string key) =>

@@ -12,6 +12,37 @@ namespace XRegistry.Federation.Tests;
 public class HttpFederationRootLinkIdentityTests
 {
     [Test]
+    [Arguments("/mount/", true)]
+    [Arguments("/mount", false)]
+    [Arguments("/other/", false)]
+    public async Task MultipleRootAssertionsMustResolveToExactlyOneString(string alternative, bool same)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == "/mount/")
+                {
+                    context.Response.Headers.Link = $"<./>;rel=xregistry-root, <{alternative}>;rel=xregistry-root";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+        });
+        var root = new Uri(new Uri(app.Urls.Single()), "/mount/");
+        if (same)
+        {
+            using var source = await HttpFederationReadSource.OpenAsync(root, new() { AllowLoopbackHttp = true });
+            await Assert.That(source.Context.Source).IsEqualTo(root.AbsoluteUri);
+            return;
+        }
+        await Check.Error(() => HttpFederationReadSource.OpenAsync(root, new() { AllowLoopbackHttp = true }).AsTask(),
+            FederationErrorCode.InvalidPackage);
+        await Assert.That(paths.Single()).IsEqualTo("/mount/");
+    }
+
+    [Test]
     [Arguments("127.1", false)]
     [Arguments("127.1", true)]
     [Arguments("2130706433", false)]
@@ -168,8 +199,8 @@ public class HttpFederationRootLinkIdentityTests
     [Arguments("empty-userinfo-absolute", FederationErrorCode.PolicyDenied)]
     [Arguments("empty-userinfo-network", FederationErrorCode.PolicyDenied)]
     [Arguments("relocation", FederationErrorCode.UnsupportedOperation)]
-    [Arguments("query", FederationErrorCode.UnsupportedOperation)]
-    [Arguments("fragment", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("query", FederationErrorCode.InvalidPackage)]
+    [Arguments("fragment", FederationErrorCode.InvalidPackage)]
     public async Task ExistingRootLinkTrustBoundariesRemainEnforced(string referenceKind, FederationErrorCode expected)
     {
         var paths = new List<string>();

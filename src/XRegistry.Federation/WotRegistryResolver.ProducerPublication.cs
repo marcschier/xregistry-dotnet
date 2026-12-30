@@ -35,7 +35,7 @@ public static partial class WotRegistryResolver
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(validate);
         cancellationToken.ThrowIfCancellationRequested();
-        if (resource.Kind != RegistryPathKind.Resource || resource.IsDetails)
+        if (resource.Kind != RegistryPathKind.Resource || resource.HasView)
         {
             throw new ArgumentException("A Thing Description publication requires a Resource Document route.", nameof(resource));
         }

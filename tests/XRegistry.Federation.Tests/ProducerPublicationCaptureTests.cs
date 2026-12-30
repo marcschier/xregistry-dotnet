@@ -133,12 +133,17 @@ public class ProducerPublicationCaptureTests
     [Arguments("missing-registry", FederationErrorCode.InvalidPackage)]
     [Arguments("relative-registry", FederationErrorCode.InvalidPackage)]
     [Arguments("credential-registry", FederationErrorCode.PolicyDenied)]
+    [Arguments("different-registry", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("resource-origin", FederationErrorCode.InvalidPackage)]
     [Arguments("relative-base", FederationErrorCode.InvalidPackage)]
     [Arguments("different-base", FederationErrorCode.InconsistentSnapshot)]
     public async Task CaptureRejectsMissingInvalidOrContradictoryOriginData(string problem, FederationErrorCode code)
     {
         var source = Source("first");
+        if (problem == "different-registry")
+        {
+            source.Source.Context = source.Source.Context with { RegistryUri = "urn:author:FIRST" };
+        }
         source.Source.AddGroup("g");
         source.Source.AddResource("g", "item", Versions("v1"));
         await using var view = View(source);

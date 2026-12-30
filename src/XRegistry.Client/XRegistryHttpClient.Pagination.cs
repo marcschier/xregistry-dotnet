@@ -20,12 +20,13 @@ public sealed partial class XRegistryHttpClient
         string path,
         IReadOnlyList<KeyValuePair<string, string?>>? query = null,
         RegistryPaginationOptions? pagination = null,
+        IReadOnlyList<IReadOnlyList<string>>? filterGroups = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         pagination ??= new RegistryPaginationOptions();
         pagination.Validate();
-        var nextUri = BuildUri(path, query);
+        var nextUri = BuildUri(path, query, filterGroups);
         ulong? requestedLimit = null;
         if (query is not null)
         {

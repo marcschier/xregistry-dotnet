@@ -52,12 +52,16 @@ public class CatalogDeclarationValidationTests
     [Test]
     [Arguments("mqtts://broker.example", "{}", FederationErrorCode.InvalidPackage)]
     [Arguments("mqtts://broker.example", """{"future":true}""", FederationErrorCode.UnsupportedOperation)]
-    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/+"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/#"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtt://broker.example", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example/", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example:0", """{"requesttopic":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/\u0000"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"requesttopic":"factory/read"}""", FederationErrorCode.UnsupportedOperation)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/+"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/#"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory//line"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"./factory"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/.."}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtt://broker.example", """{"topicbase":"factory/read"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example/", """{"topicbase":"factory/read"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example:0", """{"topicbase":"factory/read"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("mqtts://broker.example", """{"topicbase":"factory/\u0000"}""", FederationErrorCode.InvalidPackage)]
     public async Task SelectedMqttAdvertisementRejectsInvalidDeclarationsWithoutFallingBack(
         string endpoint, string parameters, FederationErrorCode error)
     {
@@ -72,8 +76,8 @@ public class CatalogDeclarationValidationTests
     [Arguments("mqtts://broker.example:65535")]
     public async Task SelectedMqttAdvertisementRetainsTheExactTopic(string endpoint)
     {
-        var selected = Description("mqtt", endpoint, """{"requesttopic":"Factory/%2F/\u00E9"}""").Select(new(["mqtt"]));
-        await Assert.That(selected.Parameters.GetProperty("requesttopic").GetString()).IsEqualTo("Factory/%2F/\u00E9");
+        var selected = Description("mqtt", endpoint, """{"topicbase":"Factory/%2F/\u00E9"}""").Select(new(["mqtt"]));
+        await Assert.That(selected.Parameters.GetProperty("topicbase").GetString()).IsEqualTo("Factory/%2F/\u00E9");
         await Assert.That(selected.Endpoint).IsEqualTo(endpoint);
     }
 
@@ -96,7 +100,7 @@ public class CatalogDeclarationValidationTests
     [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"https://user@registry.example/root"}]}""")]
     [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"https://@registry.example/root"}]}""")]
     [Arguments("""{"xregurl":"https://@registry.example/root"}""")]
-    [Arguments("""{"federationprofiles":[{"binding":"mqtt","endpoint":"mqtts://broker.example:65536","parameters":{"requesttopic":"factory/read"}}]}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"mqtt","endpoint":"mqtts://broker.example:65536","parameters":{"topicbase":"factory/read"}}]}""")]
     public async Task MalformedCommonDataFailsBeforeSelectionPolicy(string json)
     {
         var policyCalls = 0;

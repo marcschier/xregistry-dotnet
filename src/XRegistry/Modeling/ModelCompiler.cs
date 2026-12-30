@@ -446,7 +446,7 @@ internal static partial class ModelCompiler
                 throw Diagnostics.Error("model_error", path + "/ifvalues", "ifvalues requires a scalar discriminator.");
             }
 
-            var branches = new Dictionary<string, IReadOnlyDictionary<string, RegistryAttributeDefinition>>(StringComparer.OrdinalIgnoreCase);
+            var branches = new Dictionary<string, IReadOnlyDictionary<string, RegistryAttributeDefinition>>(RegistryCaseFolding.SelectorComparer);
             HashSet<string>? allowedBranches = null;
             foreach (var branch in conditions.EnumerateObject())
             {
@@ -461,7 +461,7 @@ internal static partial class ModelCompiler
                 {
                     if (allowedBranches is null)
                     {
-                        allowedBranches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        allowedBranches = new HashSet<string>(RegistryCaseFolding.SelectorComparer);
                         foreach (var value in definition.EnumValues)
                         {
                             ChargeCompilationWork(chargeWork, cancellationToken,
@@ -486,7 +486,7 @@ internal static partial class ModelCompiler
                     chargeWork: chargeWork, cancellationToken: cancellationToken);
             }
 
-            definition = definition with { IfValues = branches.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase) };
+            definition = definition with { IfValues = branches.ToFrozenDictionary(RegistryCaseFolding.SelectorComparer) };
         }
 
         return definition;

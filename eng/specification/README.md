@@ -119,7 +119,33 @@ newly created artifacts; cleanup failures are reported explicitly. This is not
 a multi-file crash-recovery protocol: interruption can leave unlisted artifacts,
 which verification rejects rather than silently adopting or deleting.
 
-## Working-draft model sources
+## Active sources
+
+`freeze_successors.py` selects merged `04cfc2b2` and pins the 19 open PR
+heads from December 30, 2026. Use `sources()` for the current composition.
+`historical_sources()` reproduces the previous selection. The older intake
+notes below describe those snapshots.
+
+| Documents | Selected input |
+| --- | --- |
+| Core and HTTP | #873; merged Unicode comparison rules and selected #860, #864, #865, #868–#870 and #872 clauses |
+| Model and Events | #860 with #863–#865 Group constraints |
+| Message | #866 with #867 inference and #871 native declarations |
+| Endpoint and Pagination | Merged main |
+| Schema and CloudEvents | #723, including its example corrections |
+| Federation, bindings, Publication, Registry, WoT and OpenUSD | #571, including the deployment sections in Federation and the individual bindings |
+| Descriptor, API and Media Endpoints | #796, #715 and #716 respectively |
+
+The query flag proposal #827 is retained for comparison with the selected
+view indicators. The #859 schema-generation note is informative. The
+OpenUSD model in #571 uses `ximportresources`, unlike the one in #796.
+Neither the superseded sources nor the new selections confer qualification.
+When retiring a supplemental obligation, retain the previous inventory as
+`tests/Conformance/Reviews/<sha256>.semantic.json`. The generator checks its
+digest and reconstructs the obligation against the original source before
+archiving the review.
+
+## Historical working-draft model sources
 
 An unmerged draft model must not change the correction manifest: any manifest
 change invalidates requirement reviews, even when the model is outside the
@@ -198,7 +224,7 @@ different normative document requires an explicit composition change rather
 than transferring its predecessor's evidence. The newer snapshot's files are
 review-only inputs, not duplicate requirements or an implicit override.
 
-The effective successor composition is:
+The earlier successor composition was:
 
 | Documents | Selected source |
 | --- | --- |

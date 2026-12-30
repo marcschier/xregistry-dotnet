@@ -15,7 +15,8 @@ internal static class GraphFixture
     internal const string Manifest = "application/vnd.oci.image.manifest.v1+json";
     internal const string Config = "application/vnd.xregistry.entity.v1+json";
     internal const string Prefix = "io.xregistry.oci.";
-    internal const string RegistryConfig = "bbb8431c731d4be5db0dda92683801758a2dc25a2fc7e9908630eccdcd4d5adf";
+    internal const string RegistryConfig = "7bff8bf827201ca27547919029b8a57a9d720fb3a45404aa7444b81fc85d172a";
+    internal const string RegistryManifest = "7b45d5e56e0b0739f29b5e9d0dad6871f866209300c795e1ffc3b77f66ca8566";
     internal const string Binary = "47a8404dd5bb287e70354f4aa0f7bf250e4fefe66a72cf2ac5475a802fd45968";
 
     internal static string Hash(byte[] bytes) => "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -89,7 +90,7 @@ internal static class GraphFixture
     {
         ["mediaType"] = Index,
         ["digest"] = OciBootstrapTests.Offline,
-        ["size"] = 903,
+        ["size"] = 719,
         ["annotations"] = new JsonObject { [Prefix + "role"] = role, [Prefix + "xid"] = xid },
     };
 

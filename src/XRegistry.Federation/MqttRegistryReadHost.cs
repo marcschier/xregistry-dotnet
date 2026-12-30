@@ -13,8 +13,8 @@ public sealed record MqttRegistryDeliveryOutcome(bool Acknowledged, bool Replied
 
 /// <summary>Serves MQTT reads and explicitly enabled exact-Version deletion.</summary>
 /// <remarks>The host must authorize the configured broker and enforce request and reply topic ACLs at the broker.
-/// MQTT delivery metadata does not authenticate the original publisher. Native read modes are opt-in;
-/// the host does not implement a full native RPC profile.</remarks>
+/// MQTT delivery metadata does not authenticate the original publisher. Reserve the full topic-base subtree
+/// for this Registry view and authorize the configured response topics separately.</remarks>
 public sealed class MqttRegistryReadHost : IAsyncDisposable
 {
     private readonly Stream _connection;
@@ -53,9 +53,9 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
     /// <summary>Gets the negotiated interval the caller uses to schedule keepalive while idle.</summary>
     public ushort KeepAliveSeconds => _session.Limits.KeepAliveSeconds;
 
-    /// <summary>Connects to an explicit TLS broker and subscribes to the configured request topic at QoS 1.</summary>
+    /// <summary>Connects to an explicit TLS broker and subscribes to the Registry topic-base subtree at QoS 1.</summary>
     /// <remarks>The caller retains ownership of <paramref name="source"/> and must keep it available for the host's lifetime.
-    /// Enable native model reads only when the source provides its model operation.
+    /// The source must provide root, model and capability reads. Native model options are opt-in.
     /// With native document-view collections and <paramref name="pagination"/> both enabled, unpaginated
     /// document-view collection reads also use the Core engine and trusted caller resolver.
     /// If deletion or pagination is enabled, the engine and read source must expose the same authorized Registry.</remarks>
@@ -63,7 +63,7 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
         IFederationReadSource source, Func<string, CancellationToken, ValueTask<bool>> authorizeReply,
         Func<NativeRegistryContext, string> originLabel, X509Certificate2? trustRoot = null, TimeSpan? timeout = null,
         RegistryJsonLimits? jsonLimits = null, int maxPacketBytes = 4 * 1024 * 1024, ushort keepAliveSeconds = 30,
-        bool enableNativeModelReads = false, bool enableNativeDocumentViewCollections = false,
+        bool enableNativeModelReads = false, bool enableNativeDocumentViewCollections = true,
         MqttVersionDeletion? versionDeletion = null, MqttRegistryPagination? pagination = null,
         MqttConnectCredentials? credentials = null,
         CancellationToken cancellationToken = default)
@@ -93,7 +93,7 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
                 throw new ArgumentException("Resource reads require a corresponding native Version read route.",
                     nameof(versionDeletion));
             }
-            if ((versionDeletion.EnableResourceProcess || versionDeletion.EnableResourceMutations || versionDeletion.EnableMetaMutations) &&
+            if ((versionDeletion.EnableResourceUpsert || versionDeletion.EnableResourceMutations || versionDeletion.EnableMetaMutations) &&
                 !versionDeletion.EnableResourceReads)
             {
                 throw new ArgumentException("Resource mutations require native reads of the affected Resources and Versions.",
@@ -141,7 +141,7 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(timeout));
         }
         cancellationToken.ThrowIfCancellationRequested();
-        _ = MqttSubscribePacket.Encode(requestTopic, 1, maxPacketBytes);
+        _ = MqttSubscribePacket.Encode(requestTopic, 1, maxPacketBytes, serveRegistry: true);
         _ = MqttConnectHandshake.Encode(clientId, keepAliveSeconds, maxPacketBytes);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         lifetime.CancelAfter(duration);
@@ -149,7 +149,7 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
         try
         {
             var session = await MqttShortReadSession.OpenAsync(stream, clientId, requestTopic, keepAliveSeconds,
-                maxPacketBytes, maxPacketBytes, 64, lifetime.Token, credentials).ConfigureAwait(false);
+                maxPacketBytes, maxPacketBytes, 64, lifetime.Token, credentials, serveRegistry: true).ConfigureAwait(false);
             return new(stream, session, source, authorizeReply, originLabel, limits, duration,
                 enableNativeModelReads, enableNativeDocumentViewCollections, versionDeletion, broker, paginationRoute);
         }

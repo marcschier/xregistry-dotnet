@@ -230,7 +230,7 @@ public sealed partial class RegistryEngine
             }
 
             var documentMode = path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
-                ResourceDefinition(path).HasDocument && !path.IsDetails;
+                ResourceDefinition(path).HasDocument && !path.HasView;
             if (documentMode && !patch)
             {
                 CheckVersionContentType(_operation.ContentType, key);
@@ -247,7 +247,7 @@ public sealed partial class RegistryEngine
 
             if (documentMode && patch)
             {
-                throw ServerErrors.Create("details_required", key, "PATCH requires the metadata view for document-bearing entities.");
+                throw ServerErrors.Create("view_required", key, "PATCH requires the metadata view for document-bearing entities.");
             }
 
             var body = InputMetadata();
@@ -293,7 +293,7 @@ public sealed partial class RegistryEngine
                         var version = ApplyAssignedVersion(resource, specifiedVersion ?? _headerGeneratedVersion,
                             VersionInput(body, definition), documentMode, documentMode,
                             generated: specifiedVersion is null);
-                        _responsePath = RegistryPath.Parse(version.Key + (path.IsDetails ? "$details" : ""));
+                        _responsePath = RegistryPath.Parse(version.Key + path.ViewSuffix);
                     }
                     else
                     {

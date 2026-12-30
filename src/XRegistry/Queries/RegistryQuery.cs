@@ -26,6 +26,11 @@ public static partial class RegistryQuery
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(request.Filters);
+        ArgumentNullException.ThrowIfNull(request.FilterGroups);
+        if (request.Filters.Count != 0 && request.FilterGroups.Count != 0)
+        {
+            throw Diagnostics.Error("bad_filter", request.Path.EscapedPath, "Do not combine textual and grouped filters.");
+        }
         budget.Spend();
         long characters = request.Sort?.Length ?? 0;
         if (request.Filters.Count > budget.Limits.MaxFilterExpressions)
@@ -41,6 +46,10 @@ public static partial class RegistryQuery
         var expressionCount = 0L;
         foreach (var branch in request.FilterGroups)
         {
+            if (branch is null || branch.Count == 0)
+            {
+                throw Diagnostics.Error("bad_filter", request.Path.EscapedPath, "A filter group must contain expressions.");
+            }
             expressionCount += branch.Count;
             if (expressionCount > budget.Limits.MaxFilterExpressions)
             {
@@ -48,6 +57,10 @@ public static partial class RegistryQuery
             }
             foreach (var expression in branch)
             {
+                if (string.IsNullOrEmpty(expression))
+                {
+                    throw Diagnostics.Error("bad_filter", request.Path.EscapedPath, "A filter expression is required.");
+                }
                 characters += expression.Length;
             }
         }
@@ -317,7 +330,7 @@ public static partial class RegistryQuery
                     var canonical = QueryJson.Key(child);
                     budget.Member(canonical);
                     var prefix = key + "/";
-                    if (child.IsDetails || !canonical.StartsWith(prefix, StringComparison.Ordinal) ||
+                    if (child.HasView || !canonical.StartsWith(prefix, StringComparison.Ordinal) ||
                         canonical.AsSpan(prefix.Length).Contains('/') ||
                         (collection.Kind, child.Kind) is not ((RegistryPathKind.GroupCollection, RegistryPathKind.Group) or
                             (RegistryPathKind.ResourceCollection, RegistryPathKind.Resource) or

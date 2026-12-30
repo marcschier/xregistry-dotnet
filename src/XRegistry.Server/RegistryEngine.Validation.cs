@@ -16,7 +16,7 @@ public sealed partial class RegistryEngine
         private readonly List<ValidationResource> _validationResources = [];
         private readonly List<Uri> _documentReferences = [];
         private readonly Dictionary<string, Dictionary<string, bool>> _compatibilityDecisions =
-            new(StringComparer.OrdinalIgnoreCase);
+            new(RegistryCaseFolding.CapabilityComparer);
         private CapabilityProfile? _compatibilityDecisionProfile;
         private long _compatibilityWork;
         private bool _requireEmptyBody;
@@ -114,7 +114,7 @@ public sealed partial class RegistryEngine
                     }
                     else if (hasFormat && !_capabilities.Formats.Contains(formatName!))
                     {
-                        outcome = offeredFormats.Contains(formatName!, StringComparer.OrdinalIgnoreCase)
+                        outcome = offeredFormats.Contains(formatName!, RegistryCaseFolding.CapabilityComparer)
                             ? new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
                                 "The Version format is not enabled.", "The Version format is not enabled.")
                             : new(RegistryValidationStatus.Unsupported, RegistryValidationStatus.Unsupported,
@@ -192,7 +192,7 @@ public sealed partial class RegistryEngine
 
             if (!_compatibilityDecisions.TryGetValue(format, out var modes))
             {
-                modes = new(StringComparer.OrdinalIgnoreCase);
+                modes = new(RegistryCaseFolding.CapabilityComparer);
                 _compatibilityDecisions.Add(format, modes);
             }
 

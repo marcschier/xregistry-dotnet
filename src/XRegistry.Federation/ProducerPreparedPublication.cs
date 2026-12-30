@@ -238,7 +238,7 @@ public sealed partial class ProducerPublicationCapture
             PublicationJson.RequirePinnedAccess(access);
             PublicationJson.RequireSelectedBindingSyntax(access);
             var collection = RegistryPath.Parse(objectCollection);
-            if (collection.Kind != RegistryPathKind.ResourceCollection || collection.IsDetails)
+            if (collection.Kind != RegistryPathKind.ResourceCollection || collection.HasView)
             {
                 throw new ArgumentException("A Resource collection XID is required.", nameof(objectCollection));
             }

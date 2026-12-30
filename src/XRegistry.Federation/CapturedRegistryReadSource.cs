@@ -85,16 +85,19 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         {
             throw new FederationException(FederationErrorCode.IntegrityError, "Captured Registry bytes disagree with the selected root commitment.");
         }
+        _root = validatedRoot.ValueKind == JsonValueKind.Undefined
+            ? FederationJson.Parse(_registryBytes, _budget, cancellationToken)
+            : validatedRoot;
         Context = new(context.Binding, context.Source, context.Revision, true, digest)
         {
+            RegistryUri = FederationSyntax.RegistryIdentity(_root),
+            RootIdentityChecked = true,
             RootPath = context.RootPath,
             RequestedRevision = context.RequestedRevision,
             CatalogOrigin = context.CatalogOrigin,
             FileOrigin = context.FileOrigin
         };
-        _root = validatedRoot.ValueKind == JsonValueKind.Undefined
-            ? FederationJson.Parse(_registryBytes, _budget, cancellationToken)
-            : validatedRoot;
+        Context.CheckIdentity(context.RegistryUri);
         if (FederationJson.String(_root, "specversion") != "1.0-rc4")
         {
             throw new FederationException(FederationErrorCode.UnsupportedVersion, "Unsupported captured Core version.");
@@ -632,6 +635,7 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        Context.CheckIdentity(request.ExpectedRegistryUri);
         _budget.ChargeWork();
         if (request.Representation != FederationRepresentation.DocumentView)
         {
@@ -747,6 +751,10 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             parts.Length == 5 && !value.TryGetProperty("xref", out _))
         {
             CheckCommonMetadata(value, token);
+        }
+        if (parts.Length is 4 or 6 && value.TryGetProperty("documenturl", out _))
+        {
+            throw FederationJson.Invalid("A captured document view must omit documenturl.");
         }
         if (parts.Length == 6)
         {
@@ -988,6 +996,7 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             }
             if (parts.Length == 6)
             {
+                omitted.Add("documenturl");
                 omitted.UnionWith(DocumentViewVersionFields.Validation);
             }
             var optional = new HashSet<string>(StringComparer.Ordinal);
@@ -1092,6 +1101,10 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
 
         if (value.TryGetProperty(singular, out var inline))
         {
+            if (inline.ValueKind == JsonValueKind.Null)
+            {
+                throw FederationJson.Invalid("An empty Document or a JSON null Document must use its base64 representation.");
+            }
             var contentType = value.TryGetProperty("contenttype", out var type) && type.ValueKind == JsonValueKind.String
                 ? type.GetString() : null;
             RegistryDocumentFormat? format = null;
@@ -1403,21 +1416,23 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "This captured Resource type has no document.");
         }
-        if (parts.Length == 4)
+        if (parts.Length is 4 or 6)
         {
-            var meta = GetEntity(key + "/meta").Value;
+            var owner = DocumentTreeFormat.XidPath(parts.Take(4));
+            var meta = GetEntity(owner + "/meta").Value;
             if (meta.TryGetProperty("xref", out var xref))
             {
                 var target = FederationSyntax.Xid(xref.GetString()!);
                 if (target.Length != 4) { throw FederationJson.Invalid("A captured alias must identify a Resource."); }
-                key = DocumentTreeFormat.XidPath(target);
-                meta = GetEntity(key + "/meta").Value;
+                owner = DocumentTreeFormat.XidPath(target);
+                meta = GetEntity(owner + "/meta").Value;
                 if (meta.TryGetProperty("xref", out _))
                 {
                     throw NotFound();
                 }
             }
-            key += "/versions/" + Uri.EscapeDataString(FederationJson.String(meta, "defaultversionid"));
+            key = owner + "/versions/" + Uri.EscapeDataString(parts.Length == 6
+                ? parts[5] : FederationJson.String(meta, "defaultversionid"));
         }
         _ = GetEntity(key);
         if (!_documents.TryGetValue(key, out var document)) { throw NotFound(); }

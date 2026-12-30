@@ -59,7 +59,7 @@ internal abstract record HttpsDeploymentReply
             {
                 throw Invalid("Only a created commit can have status 201.");
             }
-            return DecodeResult(request, value, "https-deploy/1", status == 201, commitStage);
+            return DecodeResult(request, value, "https-deploy/1", status == 201 ? true : null, commitStage);
         }
         catch (RegistryException exception) when (exception.Diagnostic.Code != "invalid_deployment_reply")
         {
@@ -250,6 +250,7 @@ internal abstract record HttpsDeploymentReply
             "invalid_request" => status == 400,
             "policy_denied" => status is 401 or 403,
             "not_found" or "stage_unavailable" => status == 404,
+            "unavailable" => status == 503,
             "stale_precondition" or "offset_mismatch" or "conflict" => status == 409,
             "unsupported_operation" or "integrity_error" or "validation_error" => status == 422,
             "limit_exceeded" => status is 413 or 429,
@@ -270,7 +271,9 @@ internal abstract record HttpsDeploymentReply
         {
             "stale_precondition" => request is Commit,
             "offset_mismatch" => request is Append,
-            "invalid_request" or "policy_denied" or "not_found" or "stage_unavailable" or "conflict" or
+            "unavailable" => request is InspectTarget,
+            "stage_unavailable" => request is InspectStage or Append or Commit,
+            "invalid_request" or "policy_denied" or "not_found" or "conflict" or
                 "unsupported_operation" or "integrity_error" or "validation_error" or "limit_exceeded" => true,
             _ => false
         };

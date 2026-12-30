@@ -144,6 +144,21 @@ public class WotIncrementalRegistryResolverTests
     }
 
     [Test]
+    public async Task OmittedProfileDoesNotBlockExactReplayButCannotRankEqualDigests()
+    {
+        var source = new Source();
+        var model = JsonNode.Parse(source.Model!.Source.RootElement.GetRawText())!.AsObject();
+        model.Remove("attributes");
+        source.Model = RegistryModel.Compile(RegistryJson.Parse(model.ToJsonString()));
+        var exact = await WotRegistryResolver.ResolveAsync(source, source.Collection,
+            source.Request with { VersionIdPin = "9" });
+        await Assert.That(exact.Version.VersionId).IsEqualTo("9");
+        await Assert.That(exact.Version.Profile).IsEqualTo(WotVersionProfile.Unknown);
+        await Error(source, source.Request, "unknown-profile");
+        await Error(source, source.Request with { DigestPin = Digest(Bytes) }, "unknown-profile");
+    }
+
+    [Test]
     public async Task UnknownCapturedProfilesFailBeforeAnySourceRead()
     {
         var source = new Source();

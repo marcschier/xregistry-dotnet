@@ -5,6 +5,19 @@ using System.Text;
 
 namespace XRegistry;
 
+/// <summary>Selects the representation of an entity or collection, independently of its identity.</summary>
+public enum RegistryView
+{
+    /// <summary>The default representation, including raw documents where supported.</summary>
+    Api,
+    /// <summary>Entity metadata, including for document-bearing Resources and Versions.</summary>
+    Details,
+    /// <summary>Portable metadata with response-local references and no duplicate default Version.</summary>
+    Document,
+    /// <summary>Client-managed attributes and extensions without Registry management fields.</summary>
+    Bare
+}
+
 /// <summary>A core HTTP path shape relative to a configured Registry root.</summary>
 public enum RegistryPathKind
 {
@@ -46,7 +59,7 @@ public sealed record RegistryPath
 {
     private RegistryPath(string escapedPath, RegistryPathKind kind, string? groupType = null,
         RegistryId? groupId = null, string? resourceType = null, RegistryId? resourceId = null,
-        RegistryId? versionId = null, bool details = false)
+        RegistryId? versionId = null, RegistryView view = RegistryView.Api)
     {
         EscapedPath = escapedPath;
         Kind = kind;
@@ -55,10 +68,10 @@ public sealed record RegistryPath
         ResourceType = resourceType;
         ResourceId = resourceId;
         VersionId = versionId;
-        IsDetails = details;
+        View = view;
     }
 
-    /// <summary>Gets the original escaped path, including any literal $details suffix.</summary>
+    /// <summary>Gets the original escaped path, including any literal view suffix.</summary>
     public string EscapedPath { get; }
     /// <summary>Gets the syntactic route kind; model membership is a separate check.</summary>
     public RegistryPathKind Kind { get; }
@@ -72,8 +85,22 @@ public sealed record RegistryPath
     public RegistryId? ResourceId { get; }
     /// <summary>Gets the decoded Version identifier, if present.</summary>
     public RegistryId? VersionId { get; }
-    /// <summary>Gets whether the escaped input ends in literal $details (not an encoded dollar sign).</summary>
-    public bool IsDetails { get; }
+    /// <summary>Gets the representation selected by the literal path suffix.</summary>
+    public RegistryView View { get; }
+    /// <summary>Gets whether a view was explicitly selected.</summary>
+    public bool HasView => View != RegistryView.Api;
+    /// <summary>Gets whether the escaped input ends in literal $details.</summary>
+    public bool IsDetails => View == RegistryView.Details;
+    /// <summary>Gets the original escaped path without its view indicator.</summary>
+    public string PathWithoutView => HasView ? EscapedPath[..EscapedPath.IndexOf('$')] : EscapedPath;
+    /// <summary>Gets the literal suffix, or the empty string for the API view.</summary>
+    public string ViewSuffix => View switch
+    {
+        RegistryView.Details => "$details",
+        RegistryView.Document => "$doc",
+        RegistryView.Bare => "$bare",
+        _ => ""
+    };
 
     /// <summary>Parses a root-relative escaped core HTTP path without a query, fragment, trailing slash or mount prefix.</summary>
     /// <exception cref="RegistryException">The path, ID, encoding or suffix placement is invalid.</exception>
@@ -86,27 +113,34 @@ public sealed record RegistryPath
             throw Diagnostics.Error("malformed_path", "", "A bounded root-relative protocol path without a query or fragment is required.");
         }
 
-        if (escapedPath == "/")
+        var dollar = escapedPath.IndexOf('$');
+        var path = dollar < 0 ? escapedPath : escapedPath[..dollar];
+        var view = RegistryView.Api;
+        if (dollar >= 0)
         {
-            return new RegistryPath(escapedPath, RegistryPathKind.Registry);
+            if (escapedPath.LastIndexOf('$') != dollar || escapedPath.LastIndexOf('/') > dollar)
+            {
+                throw Diagnostics.Error("bad_request", escapedPath, "Only one trailing view indicator is allowed.");
+            }
+
+            view = escapedPath[dollar..] switch
+            {
+                "$details" => RegistryView.Details,
+                "$doc" => RegistryView.Document,
+                "$bare" => RegistryView.Bare,
+                _ => throw Diagnostics.Error("bad_view", escapedPath, "The view indicator is not supported.")
+            };
         }
 
-        var details = escapedPath.EndsWith("$details", StringComparison.Ordinal);
-        var path = details ? escapedPath[..^8] : escapedPath;
-        if (details && path == "/")
+        if (path == "/")
         {
-            throw Diagnostics.Error("bad_details", "", "The details suffix is only valid for Resources and Versions.");
+            return new RegistryPath(escapedPath, RegistryPathKind.Registry, view: view);
         }
 
         var rawSegments = path[1..].Split('/');
         if (rawSegments.Length > 6 || rawSegments.Any(static segment => segment.Length == 0))
         {
             throw Diagnostics.Error("malformed_path", "", "The path has an unsupported shape or an empty segment.");
-        }
-
-        if (details && rawSegments.Length is not (4 or 6))
-        {
-            throw Diagnostics.Error("bad_details", "", "The details suffix is only valid for Resources and Versions.");
         }
 
         var segments = rawSegments.Select(DecodeSegment).ToArray();
@@ -124,6 +158,10 @@ public sealed record RegistryPath
             };
             if (special != RegistryPathKind.GroupCollection)
             {
+                if (view != RegistryView.Api)
+                {
+                    throw Diagnostics.Error("bad_view", escapedPath, "Administrative paths do not select entity views.");
+                }
                 return new RegistryPath(escapedPath, special);
             }
         }
@@ -149,7 +187,7 @@ public sealed record RegistryPath
         };
         return new RegistryPath(escapedPath, kind, segments[0], groupId,
             segments.Length >= 3 ? segments[2] : null, resourceId,
-            segments.Length == 6 ? RegistryId.Parse(segments[5]) : null, details);
+            segments.Length == 6 ? RegistryId.Parse(segments[5]) : null, view);
     }
 
     /// <summary>Builds a Group path, escaping identifiers without converting them to filesystem names.</summary>
@@ -181,7 +219,7 @@ public sealed record RegistryPath
             "/versions/" + Uri.EscapeDataString(versionId.Value) + (details ? "$details" : ""));
     }
 
-    /// <summary>Gets the preserved escaped entity XID without $details. Collections and administrative routes have no XID.</summary>
+    /// <summary>Gets the escaped entity XID without a view suffix. Collections and administrative routes have no XID.</summary>
     public string ToXid()
     {
         if (Kind is not (RegistryPathKind.Registry or RegistryPathKind.Group or RegistryPathKind.Resource
@@ -190,7 +228,7 @@ public sealed record RegistryPath
             throw Diagnostics.Error("malformed_xid", "", "Only an entity path has an XID.");
         }
 
-        return IsDetails ? EscapedPath[..^8] : EscapedPath;
+        return PathWithoutView;
     }
 
     /// <inheritdoc />

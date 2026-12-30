@@ -220,7 +220,7 @@ public class RegistryHeaderMetadataTests
             ("xRegistry-isdefault", "true"),
             ("xRegistry-readonlyvalue", "locked"),
             ("xRegistry-versionscount", "2"),
-            ("xRegistry-xregcorrelationid", "opaque-correlation"),
+            ("xRegistry-detailsurl", "https://registry.example/files/f$details"),
             ("xRegistry-txid", "transaction"),
             ("xRegistry-count", "2"),
             ("xRegistry-commit-outcome", "unknown"),
@@ -236,7 +236,7 @@ public class RegistryHeaderMetadataTests
         await Assert.That(metadata.RootElement.GetProperty("isdefault").GetBoolean()).IsTrue();
         await Assert.That(metadata.RootElement.GetProperty("readonlyvalue").GetString()).IsEqualTo("locked");
         await Assert.That(metadata.RootElement.GetProperty("versionscount").GetInt32()).IsEqualTo(2);
-        await Assert.That(metadata.GetPresence("xregcorrelationid")).IsEqualTo(JsonPresence.Absent);
+        await Assert.That(metadata.GetPresence("detailsurl")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("txid")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("count")).IsEqualTo(JsonPresence.Absent);
         await Assert.That(metadata.GetPresence("commit-outcome")).IsEqualTo(JsonPresence.Absent);
@@ -876,7 +876,7 @@ public class RegistryHeaderMetadataTests
     {
         var resource = Resource("""{"*":{"type":"map","item":{"type":"string"}}}""");
         var metadata = RegistryHeaderMetadata.Decode(Fields(
-            ("xRegistry-xregcorrelationid", "opaque"), ("xRegistry-txid", "transaction"),
+            ("xRegistry-detailsurl", "https://registry.example/files/f$details"), ("xRegistry-txid", "transaction"),
             ("xRegistry-count", "2"), ("xRegistry-commit-outcome", "unknown"),
             ("xRegistry-extension.a", "kept")), resource, RegistryHeaderMetadataDirection.Response);
         await Assert.That(metadata.RootElement.EnumerateObject().Count()).IsEqualTo(1);

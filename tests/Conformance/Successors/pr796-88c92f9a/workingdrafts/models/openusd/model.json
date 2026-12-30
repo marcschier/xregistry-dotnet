@@ -1,0 +1,206 @@
+{
+  "$schema": "https://xregistry.io/xregistryspecs/core-v1/schemas/model.schema.json",
+
+  "groups": {
+    "usdassetgroups": {
+      "singular": "usdassetgroup",
+      "modelversion": "1.0-rc4",
+      "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+      "description": "Asset containers. Each Group is one named USD asset container - a root layer together with the sublayers, references, payloads, textures, MaterialX documents and volumes it needs. The Group name is the exact container identifier. The Group ID is that identifier if it is a legal Core ID, or its assigned symbolic ID otherwise.",
+
+      "attributes": {
+        "rootlayer": {
+          "name": "rootlayer",
+          "type": "string",
+          "description": "The assetidentifier of the root layer. For composition, exactly one member Resource's default Version has assetkind RootLayer"
+        },
+        "*": {
+          "name": "*",
+          "type": "any"
+        }
+      },
+
+      "resources": {
+        "usdassets": {
+          "singular": "usdasset",
+          "modelversion": "1.0-rc4",
+          "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+          "validateformat": true,
+          "validatecompatibility": true,
+          "strictvalidation": false,
+          "description": "A single USD artifact - a layer, package, texture, MaterialX document, volume or manifest - served as a document",
+
+          "attributes": {
+            "format": {
+              "name": "format",
+              "type": "string",
+              "required": true,
+              "enum": [
+                "OpenUSD/1.0",
+                "USDZ/1.0",
+                "MaterialX/1.39",
+                "USD-PlugInfo/1.0",
+                "USD-GeneratedSchema/1.0",
+                "Opaque/1.0"
+              ],
+              "strict": false,
+              "description": "The document format of this artifact. Orthogonal to assetkind, which records the artifact's role in the closure"
+            },
+            "assetidentifier": {
+              "name": "assetidentifier",
+              "type": "string",
+              "required": true,
+              "description": "Exact identifier shared by all Versions of the Resource in this Group. The Publisher uses the logical Group layout for relative paths and preserves absolute paths and URIs. The Registry assigns usdassetid from this value"
+            },
+            "assetkind": {
+              "name": "assetkind",
+              "type": "string",
+              "required": true,
+              "enum": [
+                "RootLayer",
+                "SubLayer",
+                "Reference",
+                "Payload",
+                "Texture",
+                "Package",
+                "MaterialX",
+                "Volume",
+                "SchemaPlugin",
+                "GeneratedSchema",
+                "Manifest"
+              ],
+              "strict": true,
+              "description": "The Version's role in the composition closure. In a Group published for composition, exactly one member Resource's default Version has assetkind RootLayer"
+            },
+            "dependson": {
+              "name": "dependson",
+              "type": "array",
+              "item": {
+                "type": "string"
+              },
+              "description": "Direct dependencies in this Group, in authored order. An empty array declares no direct dependencies; omission makes no declaration. An available package member need not have a separate Resource"
+            },
+            "digest": {
+              "name": "digest",
+              "type": "string",
+              "description": "Lower-case hexadecimal digest of the Version's exact document bytes: package bytes for a package, extracted member bytes for a separately published member"
+            },
+            "digestalg": {
+              "name": "digestalg",
+              "type": "string",
+              "enum": [
+                "Sha256",
+                "Sha384",
+                "Sha512"
+              ],
+              "strict": true,
+              "description": "The Publisher supplies digestalg with digest. When verifying a digest, the Consumer defaults to Sha256 if digestalg is omitted or null. An invalid algorithm prevents use of the artifact"
+            },
+            "*": {
+              "name": "*",
+              "type": "any"
+            }
+          }
+        }
+      }
+    },
+
+    "usdschemaplugingroups": {
+      "singular": "usdschemaplugingroup",
+      "modelversion": "1.0-rc4",
+      "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+      "description": "A codeless schema plugin. For registration exactly one default Version supplies the manifest and one supplies the generated schema. The Group name is Plugins[0].Name from that manifest and the Group ID is assigned from that name",
+
+      "attributes": {
+        "*": {
+          "name": "*",
+          "type": "any"
+        }
+      },
+
+      "resources": {
+        "usdassets": {
+          "singular": "usdasset",
+          "modelversion": "1.0-rc4",
+          "modelcompatiblewith": "https://xregistry.io/xreg/domains/openusd/specs/model.json",
+          "validateformat": true,
+          "validatecompatibility": true,
+          "strictvalidation": false,
+          "description": "A single file of this schema plugin - its plugin manifest or its generated schema - served as a document",
+
+          "attributes": {
+            "format": {
+              "name": "format",
+              "type": "string",
+              "required": true,
+              "enum": [
+                "OpenUSD/1.0",
+                "USDZ/1.0",
+                "MaterialX/1.39",
+                "USD-PlugInfo/1.0",
+                "USD-GeneratedSchema/1.0",
+                "Opaque/1.0"
+              ],
+              "strict": false,
+              "description": "The document format of this artifact. Orthogonal to assetkind, which records the artifact's role in the closure"
+            },
+            "assetidentifier": {
+              "name": "assetidentifier",
+              "type": "string",
+              "required": true,
+              "description": "Exact identifier shared by all Versions of the Resource in this Group. The Publisher uses the logical Group layout for relative paths and preserves absolute paths and URIs. The Registry assigns usdassetid from this value"
+            },
+            "assetkind": {
+              "name": "assetkind",
+              "type": "string",
+              "required": true,
+              "enum": [
+                "RootLayer",
+                "SubLayer",
+                "Reference",
+                "Payload",
+                "Texture",
+                "Package",
+                "MaterialX",
+                "Volume",
+                "SchemaPlugin",
+                "GeneratedSchema",
+                "Manifest"
+              ],
+              "strict": true,
+              "description": "The role this artifact plays. Within a usdschemaplugingroup the value is SchemaPlugin for the plugin manifest and GeneratedSchema for the generated schema"
+            },
+            "dependson": {
+              "name": "dependson",
+              "type": "array",
+              "item": {
+                "type": "string"
+              },
+              "description": "Direct dependencies in this Group, in authored order. An empty array declares no direct dependencies; omission makes no declaration. An available package member need not have a separate Resource"
+            },
+            "digest": {
+              "name": "digest",
+              "type": "string",
+              "description": "Lower-case hexadecimal digest of the Version's exact document bytes: package bytes for a package, extracted member bytes for a separately published member"
+            },
+            "digestalg": {
+              "name": "digestalg",
+              "type": "string",
+              "enum": [
+                "Sha256",
+                "Sha384",
+                "Sha512"
+              ],
+              "strict": true,
+              "description": "The Publisher supplies digestalg with digest. When verifying a digest, the Consumer defaults to Sha256 if digestalg is omitted or null. An invalid algorithm prevents use of the artifact"
+            },
+            "*": {
+              "name": "*",
+              "type": "any"
+            }
+          }
+        }
+      }
+    }
+  }
+}

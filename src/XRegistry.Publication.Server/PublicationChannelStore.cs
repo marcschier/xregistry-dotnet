@@ -426,11 +426,13 @@ public sealed partial class PublicationChannelStore
     /// </remarks>
     public async ValueTask<PublicationOpenRecord> PublishAsync(string channelResource,
         ReadOnlyMemory<byte> exactManifestBytes, IReadOnlyList<PublicationStoredObject> objects,
-        BigInteger expectedEpoch, CancellationToken cancellationToken = default)
+        BigInteger? expectedEpoch = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(channelResource);
         ArgumentNullException.ThrowIfNull(objects);
-        ArgumentOutOfRangeException.ThrowIfNegative(expectedEpoch);
+        var epoch = expectedEpoch ?? throw new PublicationException("invalid_attribute", "/epoch",
+            "A publication head update requires a non-null expected Meta epoch.");
+        ArgumentOutOfRangeException.ThrowIfNegative(epoch);
         cancellationToken.ThrowIfCancellationRequested();
         if (_persistence.IsReadOnly)
         {
@@ -450,11 +452,11 @@ public sealed partial class PublicationChannelStore
         var required = GetRequiredContent(manifest);
         var content = ValidateContent(manifest, required, objects, snapshotDescriptor, manifestBytes);
         var linked = manifest.Completeness == "linked" ? UnsuppliedDescriptors(required, content, cancellationToken) : [];
-        var nextEpoch = expectedEpoch + BigInteger.One;
+        var nextEpoch = epoch + BigInteger.One;
         PublicationOpenRecord? openRecord = null;
         if (manifest.RequiredExtensions.Count != 0 || _candidateValidator is not null)
         {
-            await CheckChannelBeforeValidationAsync(channelPath, channelResource, manifest.Scope, expectedEpoch,
+            await CheckChannelBeforeValidationAsync(channelPath, channelResource, manifest.Scope, epoch,
                 cancellationToken).ConfigureAwait(false);
             openRecord = CreateOpenRecord(channelResource, manifest, snapshotDescriptor, nextEpoch);
             openRecord.ValidateAgainstManifest(manifest);
@@ -475,7 +477,7 @@ public sealed partial class PublicationChannelStore
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var groupExists = CheckChannelForPublish(snapshot, channelPath, channelResource,
-                    manifest.Scope, expectedEpoch);
+                    manifest.Scope, epoch);
                 if (openRecord is null)
                 {
                     openRecord = CreateOpenRecord(channelResource, manifest, snapshotDescriptor, nextEpoch);
@@ -579,11 +581,11 @@ public sealed partial class PublicationChannelStore
                     {
                         if (attempt == MaxChannelMutationAttempts)
                         {
-                            var actual = await ReadLatestEpochAsync(channelPath, expectedEpoch == BigInteger.Zero,
+                            var actual = await ReadLatestEpochAsync(channelPath, epoch == BigInteger.Zero,
                                 conflict, cancellationToken).ConfigureAwait(false);
-                            if ((actual ?? BigInteger.Zero) != expectedEpoch)
+                            if ((actual ?? BigInteger.Zero) != epoch)
                             {
-                                throw new PublicationChannelConflictException(channelResource, expectedEpoch, actual);
+                                throw new PublicationChannelConflictException(channelResource, epoch, actual);
                             }
 
                             throw;
@@ -862,7 +864,7 @@ public sealed partial class PublicationChannelStore
             if (!string.Equals(manifest.Scope, state.Scope, StringComparison.Ordinal) ||
                 !string.Equals(manifest.Completeness, state.Completeness, StringComparison.Ordinal))
             {
-                throw new PublicationException("channel_manifest_mismatch", "",
+                throw new PublicationException("inconsistent_snapshot", "",
                     "The retained manifest does not match the channel metadata.");
             }
 
@@ -1537,7 +1539,7 @@ public sealed partial class PublicationChannelStore
     private static RegistryPath ParseChannelResource(string channelResource)
     {
         var path = RegistryPath.Parse(channelResource);
-        if (path.Kind != RegistryPathKind.Resource || path.IsDetails ||
+        if (path.Kind != RegistryPathKind.Resource || path.HasView ||
             !string.Equals(path.ResourceType, "channels", StringComparison.Ordinal))
         {
             throw new PublicationException("invalid_channel_resource", "/channel/reference/resource",

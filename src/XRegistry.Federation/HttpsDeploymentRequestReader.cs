@@ -40,7 +40,7 @@ internal static class HttpsDeploymentRequestReader
             _ => ParseStageRoute(path)
         };
         var append = operation == "append";
-        if (append ? !query.StartsWith("?offset=", StringComparison.Ordinal) : query.Length != 0)
+        if (!append && query.Length != 0)
         {
             throw Error("invalid_request", "The deployment operation has an invalid query.");
         }
@@ -58,7 +58,7 @@ internal static class HttpsDeploymentRequestReader
             throw Error("invalid_request", "Deployment request bodies must use identity content coding.");
         }
 
-        var address = append ? DeploymentRequest.DecodeAppendAddress(stage, query["?offset=".Length..]) : default;
+        var address = append ? DeploymentRequest.DecodeAppendAddress(stage, DecodeOffset(query)) : default;
         var bytes = await ReadBoundedAsync(body, contentLength, append ? maxChunkBytes : controlLimits.MaxBytes,
             cancellationToken).ConfigureAwait(false);
         return append
@@ -68,6 +68,18 @@ internal static class HttpsDeploymentRequestReader
 
     internal static bool IsIdentityContentEncoding(string? field) =>
         field is null || field.AsSpan().Trim(" \t").Equals("identity", StringComparison.OrdinalIgnoreCase);
+
+    private static string DecodeOffset(string query)
+    {
+        // Split before decoding. Only ASCII letters in the name and digits in the value can survive validation.
+        var separator = query.IndexOf('=');
+        if (!query.StartsWith('?') || separator <= 1 || query.Contains('&', StringComparison.Ordinal) ||
+            query.Length > 1 + 3 * "offset".Length + 1 + 3 * 20 || Uri.UnescapeDataString(query[1..separator]) != "offset")
+        {
+            throw Error("invalid_request", "An append requires exactly one offset query parameter.");
+        }
+        return Uri.UnescapeDataString(query[(separator + 1)..]);
+    }
 
     private static (string Operation, string Stage) ParseStageRoute(string path)
     {

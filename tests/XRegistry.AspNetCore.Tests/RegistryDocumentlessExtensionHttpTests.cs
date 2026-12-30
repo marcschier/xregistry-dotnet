@@ -72,8 +72,7 @@ public class RegistryDocumentlessExtensionHttpTests
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
         await Assert.That(created.Headers.Location!.AbsoluteUri)
             .IsEqualTo("https://public.example" + resource);
-        await Assert.That(created.Content.Headers.ContentLocation!.AbsoluteUri)
-            .IsEqualTo("https://public.example" + version);
+        await Assert.That(created.Content.Headers.ContentLocation).IsNull();
         var createdBody = RegistryJson.Parse(await created.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(createdBody.GetProperty("self").GetString()).IsEqualTo("https://public.example" + resource);
         await Assert.That(createdBody.GetProperty("metaurl").GetString()).IsEqualTo("https://public.example" + resource + "/meta");

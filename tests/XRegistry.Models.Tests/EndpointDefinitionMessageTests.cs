@@ -116,10 +116,10 @@ public class EndpointDefinitionMessageTests
     }
 
     [Test]
-    public async Task EndpointEnvelopeRefinementAndProtocolShorthandsUseExistingDomainContracts()
+    public async Task EndpointEnvelopeRefinementAndProtocolCasingUseExistingDomainContracts()
     {
         var result = EndpointDefinition.Materialize(RegistryJson.Parse("""
-            {"usage":["producer"],"protocol":"AMQP","envelope":"myspec/1.0",
+            {"usage":["producer"],"protocol":"AMQP/1.0","envelope":"myspec/1.0",
              "messages":{"m":{"protocol":"amqp/1.0","envelope":"myspec/1.0.1"}}}
             """));
         await Assert.That(result.SelectMessage("m").Metadata.RootElement.GetProperty("envelope").GetString()).IsEqualTo("myspec/1.0.1");

@@ -124,7 +124,7 @@ public sealed class RegistryQuerySelection
                 clauses.Add(prefix + "versionid=" + entity.VersionId.Value);
             }
 
-            var filter = "filter=" + Uri.EscapeDataString(string.Join(',', clauses));
+            var filter = "filter=" + string.Join(',', clauses.Select(Uri.EscapeDataString));
             characters = checked(characters + filter.Length + (filters.Count == 0 ? 0 : 1));
             if (characters > _budget.Limits.MaxQueryCharacters)
             {

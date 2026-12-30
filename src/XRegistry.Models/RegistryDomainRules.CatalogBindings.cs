@@ -107,9 +107,9 @@ public static partial class RegistryDomainRules
                 {
                     throw Invalid("Expected an MQTT TLS broker URI with only a host and optional port.", endpointPath);
                 }
-                if (!CatalogBindingSyntax.IsMqttTopicName(CatalogRequiredText(parameters, "requesttopic", parametersPath)))
+                if (!CatalogBindingSyntax.IsMqttTopicBase(CatalogRequiredText(parameters, "topicbase", parametersPath)))
                 {
-                    throw Invalid("Expected a concrete MQTT Topic Name.", At(parametersPath, "requesttopic"));
+                    throw Invalid("Expected a concrete MQTT topic base.", At(parametersPath, "topicbase"));
                 }
                 break;
         }

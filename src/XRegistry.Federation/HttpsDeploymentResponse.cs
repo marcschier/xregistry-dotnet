@@ -146,6 +146,7 @@ internal sealed record HttpsDeploymentResponse(int Status, byte[] Body)
         "invalid_request" => 400,
         "policy_denied" => missingAuthentication ? 401 : 403,
         "not_found" or "stage_unavailable" => 404,
+        "unavailable" => 503,
         "stale_precondition" or "conflict" or "offset_mismatch" => 409,
         "unsupported_operation" or "integrity_error" or "validation_error" => 422,
         "limit_exceeded" => quotaExceeded ? 429 : 413,

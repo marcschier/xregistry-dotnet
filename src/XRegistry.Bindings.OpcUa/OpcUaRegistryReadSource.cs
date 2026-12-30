@@ -54,15 +54,19 @@ public sealed class OpcUaRegistryTypeMap
     /// <summary>Creates mappings. Collection names are exact, ordinal xRegistry model names.</summary>
     public OpcUaRegistryTypeMap(IReadOnlyDictionary<string, NodeId> groupTypes,
         IReadOnlyDictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding> resourceTypes,
-        NodeId attributesType, NodeId? groupCollectionType = null)
+        NodeId attributesType, NodeId groupCollectionType, NodeId resourceCollectionType)
     {
         if (groupTypes is null || resourceTypes is null || attributesType.IsNull)
         {
             throw new ArgumentException("Type maps and a non-null AttributesType NodeId are required.");
         }
-        if (groupCollectionType is { } collectionType && collectionType.IsNull)
+        if (groupCollectionType.IsNull)
         {
             throw new ArgumentException("GroupCollectionType NodeId must be non-null.", nameof(groupCollectionType));
+        }
+        if (resourceCollectionType.IsNull)
+        {
+            throw new ArgumentException("ResourceCollectionType NodeId must be non-null.", nameof(resourceCollectionType));
         }
 
         var groups = new Dictionary<string, NodeId>(StringComparer.Ordinal);
@@ -92,6 +96,7 @@ public sealed class OpcUaRegistryTypeMap
         ResourceTypes = new ReadOnlyDictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding>(resources);
         AttributesType = attributesType;
         GroupCollectionType = groupCollectionType;
+        ResourceCollectionType = resourceCollectionType;
     }
 
     /// <summary>The GroupType mapping by Group collection name.</summary>
@@ -100,8 +105,10 @@ public sealed class OpcUaRegistryTypeMap
     public IReadOnlyDictionary<(string GroupCollection, string ResourceCollection), OpcUaResourceTypeBinding> ResourceTypes { get; }
     /// <summary>The AttributesType used by Labels and MetaLabels Objects.</summary>
     public NodeId AttributesType { get; }
-    /// <summary>The GroupCollectionType used by named collection views, or null for the direct layout.</summary>
-    public NodeId? GroupCollectionType { get; }
+    /// <summary>The GroupCollectionType used by Registry collection folders.</summary>
+    public NodeId GroupCollectionType { get; }
+    /// <summary>The ResourceCollectionType used by Group collection folders.</summary>
+    public NodeId ResourceCollectionType { get; }
 }
 
 /// <summary>A bounded, read-only federation source over one already selected OPC UA Registry Session.</summary>
@@ -170,6 +177,12 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
         _ = await reader.VerifyRegistryRootAsync(registryRoot, cancellationToken).ConfigureAwait(false);
         var registry = await reader.ReadRegistryPropertiesAsync(registryRoot, cancellationToken).ConfigureAwait(false);
         RequireSameSession(reader, sessionIdentity);
+        var selectedContext = context with
+        {
+            RegistryUri = FederationSyntax.RegistryIdentity(registry),
+            RootIdentityChecked = true
+        };
+        selectedContext.CheckIdentity(FederationSyntax.RegistryIdentity(context.RegistryUri));
         var (model, modelDocument) = await ReadUsableModelAsync(reader, registryRoot, cancellationToken)
             .ConfigureAwait(false);
         RequireSameSession(reader, sessionIdentity);
@@ -178,7 +191,7 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
         var capabilities = capabilitiesDocument.RootElement.Clone();
         RequireSameSession(reader, sessionIdentity);
         _ = FederationCapabilities.GetResolutionOwner(capabilities);
-        var source = new OpcUaRegistryReadSource(reader, registryRoot, context, types, model,
+        var source = new OpcUaRegistryReadSource(reader, registryRoot, selectedContext, types, model,
             modelDocument, capabilities, registry.GetProperty("specversion").GetString()!,
             registry.GetProperty("registryid").GetString()!, sessionIdentity);
         foreach (var group in model.Groups)
@@ -431,6 +444,10 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
 
             var targetSource = await OpenAsync(reader, root, context, types, cancellationToken)
                 .ConfigureAwait(false);
+            if (targetSource.Context.RegistryUri is not null && origin?.OriginUri is { } originUri)
+            {
+                targetSource.Context.CheckIdentity(originUri);
+            }
             if (!string.Equals(targetSource.SpecVersion, acceptedVersion, StringComparison.Ordinal))
             {
                 throw new FederationException(FederationErrorCode.InconsistentSnapshot,
@@ -455,10 +472,8 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
                 expectedPin.ValidateReconnect(new(origin!, target.Target, role, identity));
             }
 
-            var groupNode = await reader.ResolveGroupNodeAsync(root, parts[0], parts[1],
-                targetSource.GroupType(parts[0]), targetSource._types.GroupCollectionType, cancellationToken)
+            var (groupNode, binding) = await targetSource.ResolveResourceParentAsync(parts, cancellationToken)
                 .ConfigureAwait(false);
-            var binding = targetSource.ResourceType(parts[0], parts[2]);
             var versionId = parts.Length == 6 ? parts[5] : null;
             var resolvedNode = binding.IsMetadataOnly
                 ? versionId is null
@@ -505,6 +520,7 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
+        Context.CheckIdentity(request.ExpectedRegistryUri);
         if (Interlocked.CompareExchange(ref _reading, 1, 0) != 0)
         {
             throw new InvalidOperationException("An OPC UA source permits only one active read.");
@@ -1257,10 +1273,11 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
     {
         var properties = await _reader.ReadRegistryPropertiesAsync(_registryRoot, cancellationToken).ConfigureAwait(false);
         RequireSameSession(_reader, _sessionIdentity);
-        if (!string.Equals(_registryId, properties.GetProperty("registryid").GetString(), StringComparison.Ordinal))
+        if (!string.Equals(_registryId, properties.GetProperty("registryid").GetString(), StringComparison.Ordinal) ||
+            FederationSyntax.RegistryIdentity(properties) != Context.RegistryUri)
         {
             throw new FederationException(FederationErrorCode.InconsistentSnapshot,
-                "The OPC UA RegistryId changed after selecting the Registry.");
+                "The OPC UA Registry identity changed after selecting the Registry.");
         }
         var metadata = Object(properties);
         AddLabels(metadata, await _reader.ReadOptionalLabelsAsync(_registryRoot, _types.AttributesType, cancellationToken)
@@ -1415,9 +1432,7 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
         }
         if (parts.Length == 3)
         {
-            var groupNode = await _reader.ResolveGroupNodeAsync(_registryRoot, parts[0], parts[1],
-                GroupType(parts[0]), _types.GroupCollectionType, cancellationToken).ConfigureAwait(false);
-            var binding = ResourceType(parts[0], parts[2]);
+            var (groupNode, binding) = await ResolveResourceParentAsync(parts, cancellationToken).ConfigureAwait(false);
             return binding.IsMetadataOnly
                 ? await _reader.ReadMetadataResourceCollectionAsync(groupNode, XidOf(parts[..2]), parts[2],
                     binding.ResourceType, cancellationToken).ConfigureAwait(false)
@@ -1845,17 +1860,19 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
         return parts;
     }
 
-    private async ValueTask<(NodeId GroupNode, OpcUaResourceTypeBinding Binding)> ResolveResourceParentAsync(
+    private async ValueTask<(NodeId Collection, OpcUaResourceTypeBinding Binding)> ResolveResourceParentAsync(
         string[] parts, CancellationToken cancellationToken)
     {
-        if (parts.Length < 4)
+        if (parts.Length < 3)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "A Resource operation requires a Group and Resource identity.");
+                "A Resource operation requires a Group and a Resource collection.");
         }
         var groupNode = await _reader.ResolveGroupNodeAsync(_registryRoot, parts[0], parts[1],
             GroupType(parts[0]), _types.GroupCollectionType, cancellationToken).ConfigureAwait(false);
-        return (groupNode, ResourceType(parts[0], parts[2]));
+        var collection = await _reader.ResolveResourceCollectionNodeAsync(groupNode, XidOf(parts[..2]), parts[2],
+            _types.ResourceCollectionType, cancellationToken).ConfigureAwait(false);
+        return (collection, ResourceType(parts[0], parts[2]));
     }
 
     private NodeId GroupType(string collection)

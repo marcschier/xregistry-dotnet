@@ -67,7 +67,7 @@ public sealed class FileRegistrySource : IFederationReadSource, IAsyncDisposable
         }
         if (layout == FileRegistryLayout.DocumentTree && reference is not null)
         {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation, "A document-tree File source forbids an OCI reference.");
+            throw new FederationException(FederationErrorCode.InvalidPackage, "A document-tree File source forbids an OCI reference.");
         }
         if (layout == FileRegistryLayout.OciLayout && string.IsNullOrEmpty(reference))
         {
@@ -131,7 +131,7 @@ public sealed class FileRegistrySource : IFederationReadSource, IAsyncDisposable
         var hasReference = parameters.TryGetProperty("reference", out var selector);
         if (layout == FileRegistryLayout.DocumentTree && hasReference)
         {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation, "A document-tree File profile forbids a reference field.");
+            throw new FederationException(FederationErrorCode.InvalidPackage, "A document-tree File profile forbids a reference field.");
         }
         if (hasReference && selector.ValueKind != JsonValueKind.String)
         {

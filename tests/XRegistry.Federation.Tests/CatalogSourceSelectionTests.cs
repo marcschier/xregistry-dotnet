@@ -15,6 +15,68 @@ public class CatalogSourceSelectionTests
     private static readonly NativeRegistryContext Catalog = new("git", "https://catalog.example/repo", "catalog-commit", true);
 
     [Test]
+    [Arguments("""{"registryuri":null}""")]
+    [Arguments("""{"registryuri":"relative"}""")]
+    [Arguments("""{"registryuri":"urn:example:registry#"}""")]
+    [Arguments("""{"federationprofiles":[{"binding":"future","endpoint":"urn:future","via":"urn:bridge"}]}""")]
+    [Arguments("""{"registryuri":"urn:r","federationprofiles":[{"binding":"future","endpoint":"urn:future","via":"urn:bridge#x"}]}""")]
+    [Arguments("""{"registryuri":"urn:r","xregurl":"https://host/","federationprofiles":[{"binding":"http","endpoint":"https://host/"},{"binding":"http","endpoint":"https://host/","via":"urn:bridge"}]}""")]
+    public async Task InvalidIdentityOrIntermediaryCannotBeFilteredOut(string json)
+    {
+        await Check.Error(() => CatalogDescription.Parse(Encoding.UTF8.GetBytes(json)), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
+    [Arguments("urn:expected", false, FederationErrorCode.PolicyDenied)]
+    [Arguments("urn:Expected", true, FederationErrorCode.IntegrityError)]
+    public async Task UnauthorizedViaAndConflictingIdentityFailBeforeAcquisition(string expected, bool allow, FederationErrorCode code)
+    {
+        var description = CatalogDescription.Parse("""
+            {"registryuri":"urn:expected","versionid":"catalog-v2",
+             "federationprofiles":[{"binding":"http","endpoint":"https://target.example/registry","via":"urn:bridge"}]}
+            """u8.ToArray());
+        var request = FederationReadRequest.Parse(Encoding.UTF8.GetBytes(
+            $$"""{"operation":"entity","target":"/","expectedregistryuri":"{{expected}}"}"""));
+        await Check.Error(() => CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+            new(["http"], accessPolicy: allow ? _ => AdvertisementAccess.Allow : null,
+                expectedRegistryUri: request.ExpectedRegistryUri),
+            (_, _, _) => throw new InvalidOperationException("No endpoint may be contacted.")).AsTask(), code);
+    }
+
+    [Test]
+    [Arguments("""{"xid":"/","registryuri":"urn:expected"}""", null)]
+    [Arguments("""{"xid":"/","registryuri":"urn:Expected"}""", FederationErrorCode.IntegrityError)]
+    [Arguments("""{"xid":"/","registryuri":"urn:expected#fragment"}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"xid":"/"}""", FederationErrorCode.IntegrityError)]
+    public async Task SelectedRootMustReportExactIdentityAndRetainIntermediaryProvenance(string root, FederationErrorCode? error)
+    {
+        var description = CatalogDescription.Parse("""
+            {"registryuri":"urn:expected","versionid":"catalog-v2",
+             "federationprofiles":[{"binding":"http","endpoint":"https://target.example/registry","via":"urn:bridge"}]}
+            """u8.ToArray());
+        var source = new Source { Result = context => FederationReadResult.FromMetadata("/", context, RegistryJson.Parse(root).RootElement) };
+        var releases = 0;
+        ValueTask<FederationSourceLease> Open() => CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+            new(["http"], accessPolicy: ad => ad.Via == "urn:bridge" ? AdvertisementAccess.Allow : AdvertisementAccess.Deny),
+            (_, _, _) => ValueTask.FromResult(new FederationSourceLease(source,
+                () => { releases++; return ValueTask.CompletedTask; })));
+        if (error is { } failure)
+        {
+            await Check.Error(() => Open().AsTask(), failure);
+        }
+        else
+        {
+            await using var lease = await Open();
+            await Assert.That(lease.Source.Context.RegistryUri).IsEqualTo("urn:expected");
+            await Assert.That(lease.Source.Context.CatalogOrigin!.Advertisement.Via).IsEqualTo("urn:bridge");
+            await Check.Error(() => lease.Source.ReadAsync(new(FederationOperation.Entity, "/", expectedRegistryUri: "urn:different")).AsTask(),
+                FederationErrorCode.IntegrityError);
+        }
+        await Assert.That(source.Reads).IsEqualTo(1);
+        await Assert.That(releases).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task OpeningASelectedDescriptionRetainsAllThreeIdentityScopesOutsideCoreMetadata()
     {
         var description = Description();

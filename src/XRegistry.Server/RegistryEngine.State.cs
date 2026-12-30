@@ -484,6 +484,11 @@ public sealed partial class RegistryEngine
                 output[property.Key] = property.Value?.DeepClone();
             }
 
+            if (path.Kind == RegistryPathKind.Version && ResourceDefinition(path).Annotations.ModelCompatibleWith == RegistryDomainRules.MessageModelUri)
+            {
+                try { RegistryDomainRules.PrepareMessageWrite(output, _ct); }
+                catch (RegistryException exception) { throw MetadataError(exception, subject); }
+            }
             output[idName] = id;
             output["createdat"] = submitted.ContainsKey("createdat")
                 ? submitted["createdat"]?.DeepClone() ?? JsonValue.Create(_now)
@@ -774,26 +779,30 @@ public sealed partial class RegistryEngine
 
             var path = result.Path;
             var key = path.Kind == RegistryPathKind.Meta ? ResourceKey(path) : ServerJson.Key(path);
-            if (_operation.Action is RegistryAction.Replace or RegistryAction.Patch)
+            if (_operation.Action is RegistryAction.Replace or RegistryAction.Patch ||
+                _operation.Action == RegistryAction.Post && result.IsDocument)
             {
-                if (Find(key)?.IsNew == true && result.Kind != RegistryResultKind.SeeOther)
+                if (Find(key)?.IsNew == true)
                 {
                     result.Kind = RegistryResultKind.Created;
-                    result.Location = new Uri(_engine.Url(ServerJson.Key(path),
-                        path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
+                    result.Location = new Uri(EntityUrl(ServerJson.Key(path),
+                        !result.IsDocument && path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version &&
                         ResourceDefinition(path).HasDocument));
                 }
             }
 
-            if (_operation.Path.Kind is RegistryPathKind.Resource or RegistryPathKind.Version or RegistryPathKind.Meta)
+            if (_context.EncodeDocumentNavigation is not null && _operation.Path.Kind == RegistryPathKind.Resource)
             {
-                for (var index = _newVersions.Count - 1; index >= 0; index--)
-                {
-                    if (Find(_newVersions[index]) is not { IsNew: true }) { continue; }
-                    result.ContentLocation = new Uri(_engine.Url(_newVersions[index],
-                        ResourceDefinition(_operation.Path).HasDocument));
-                    break;
-                }
+                // MQTT also identifies a newly created Version on a Resource metadata write.
+                var surviving = _newVersions.LastOrDefault(key => Find(key) is { IsNew: true });
+                if (surviving is not null) { result.ContentLocation = new Uri(EntityUrl(surviving)); }
+            }
+            else if ((_operation.Path.Kind == RegistryPathKind.Version ||
+                _operation.Path.Kind == RegistryPathKind.Resource && (result.IsDocument || _operation.Action == RegistryAction.Post)) &&
+                _newVersions.Count == 1 && Find(_newVersions[0]) is { IsNew: true })
+            {
+                result.ContentLocation = new Uri(EntityUrl(_newVersions[0],
+                    !result.IsDocument && ResourceDefinition(_operation.Path).HasDocument));
             }
         }
 

@@ -31,6 +31,8 @@ public enum RegistryValueType
     /// <summary>A Unicode string, including the empty string.</summary>
     [SuppressMessage("Naming", "CA1720", Justification = "This is the normative xRegistry datatype name.")]
     String,
+    /// <summary>Unicode text with optional RFC 6570 Level 1 expressions, without URI encoding.</summary>
+    StringTemplate,
     /// <summary>An RFC3339 timestamp.</summary>
     Timestamp,
     /// <summary>A mathematically integral nonnegative JSON number.</summary>
@@ -288,6 +290,7 @@ internal static class ModelTypes
         RegistryValueType.Map => "map",
         RegistryValueType.Object => "object",
         RegistryValueType.String => "string",
+        RegistryValueType.StringTemplate => "stringtemplate",
         RegistryValueType.Timestamp => "timestamp",
         RegistryValueType.UInteger => "uinteger",
         RegistryValueType.Uri => "uri",
@@ -313,6 +316,7 @@ internal static class ModelTypes
         "map" => RegistryValueType.Map,
         "object" => RegistryValueType.Object,
         "string" => RegistryValueType.String,
+        "stringtemplate" => RegistryValueType.StringTemplate,
         "timestamp" => RegistryValueType.Timestamp,
         "uinteger" => RegistryValueType.UInteger,
         "uri" => RegistryValueType.Uri,

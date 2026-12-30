@@ -388,7 +388,7 @@ public static class RegistryHeaderMetadata
             }
 
             if (direction == RegistryHeaderMetadataDirection.Response && dot < 0 &&
-                attribute is "txid" or "xregcorrelationid" or "count" or "commit-outcome" &&
+                attribute is "txid" or "count" or "commit-outcome" or "detailsurl" &&
                 !definitions.IsDeclared(attribute))
             {
                 continue;

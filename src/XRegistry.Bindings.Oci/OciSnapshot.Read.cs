@@ -29,6 +29,7 @@ public sealed partial class OciSnapshot
     private async ValueTask<OciReadResult> ReadCoreAsync(FederationReadRequest request, bool returnExternalDescriptor,
         CancellationToken cancellationToken)
     {
+        Context.CheckIdentity(request.ExpectedRegistryUri);
         if (request.Representation != FederationRepresentation.DocumentView)
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "Native OCI provides Core document view, not synthetic API navigation.");
@@ -76,9 +77,11 @@ public sealed partial class OciSnapshot
                 ["kind"] = "external",
                 ["uri"] = OciJson.Text(record.Entity, resource.Singular + "url"),
             };
+            CopyExternalEvidence(record, descriptor);
             return new(request.Target, record.Xid, Context,
                 externalDocument: OciEncoding.Result(descriptor, session.Budget, cancellationToken));
         }
+
         session.Budget.CheckResultBytes(manifest.Layer!.Size);
         var bytes = await session.BytesAsync(manifest.Layer, cancellationToken).ConfigureAwait(false);
         var contentType = record.SemanticEntity.TryGetProperty("contenttype", out var mediaType) ? mediaType.GetString()! : "application/octet-stream";
@@ -88,9 +91,22 @@ public sealed partial class OciSnapshot
         return new(request.Target, record.Xid, Context, document: domain);
     }
 
+    private static void CopyExternalEvidence(OciRecord record, JsonObject descriptor)
+    {
+        var document = record.Data.GetProperty("document");
+        foreach (var name in new[] { "base", "size", "digest" })
+        {
+            if (document.TryGetProperty(name, out var value)) { descriptor[name] = OciJson.Copy(value); }
+        }
+    }
+
     private async ValueTask<(OciRecord Record, OciNode Manifest)> ResolveDocumentVersionAsync(string target, CancellationToken cancellationToken)
     {
         var parts = OciFormat.Xid(target);
+        if (!OciRecords.Resource(Model, parts).HasDocument)
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation, "The captured Resource has no domain document.");
+        }
         var encoded = target[1..].Split('/');
         var owner = "/" + string.Join('/', encoded.Take(4));
         var (state, alias) = await DocumentSourceAsync(owner, cancellationToken).ConfigureAwait(false);
@@ -128,6 +144,7 @@ public sealed partial class OciSnapshot
                 ["url"] = OciJson.Text(record.Entity, resource.Singular + "url"),
                 ["contenttype"] = record.SemanticEntity.TryGetProperty("contenttype", out var type) ? type.GetString() : "application/octet-stream",
             };
+            CopyExternalEvidence(record, descriptor);
             session.CheckContext();
             return new(target, record.Xid, Context,
                 externalDocument: OciEncoding.Result(descriptor, session.Budget, cancellationToken));

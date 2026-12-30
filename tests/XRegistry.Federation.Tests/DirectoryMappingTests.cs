@@ -15,6 +15,37 @@ public class DirectoryMappingTests
     private const string Version = Item + "/versions/v1";
 
     [Test]
+    [Arguments("urn:example:device", null)]
+    [Arguments("urn:example:Device", FederationErrorCode.IntegrityError)]
+    [Arguments(null, FederationErrorCode.IntegrityError)]
+    public async Task RegistryIdentityIsCheckedAtTheCapturedRootBeforeResolvingTargets(string? identity, FederationErrorCode? error)
+    {
+        var tree = MemoryTreeReader.Load();
+        var root = JsonNode.Parse(tree.Files["registry.json"])!;
+        if (identity is not null)
+        {
+            var source = root["entity"]!["modelsource"]!;
+            source["attributes"] ??= new JsonObject();
+            source["attributes"]!["registryuri"] = JsonNode.Parse("""{"type":"uriabsolute","readonly":true}""");
+            root["entity"]!["registryuri"] = identity;
+            tree.Files["registry.json"] = Encoding.UTF8.GetBytes(root.ToJsonString());
+        }
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var request = new FederationReadRequest(FederationOperation.Document, Item, expectedRegistryUri: "urn:example:device");
+        if (error is { } failure)
+        {
+            await Check.Error(() => mapping.ReadAsync(request).AsTask(), failure);
+            await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
+        }
+        else
+        {
+            var result = await mapping.ReadAsync(request);
+            await Assert.That(result.Context.RegistryUri).IsEqualTo(identity);
+            await Assert.That(result.OriginXid).IsEqualTo(Version);
+        }
+    }
+
+    [Test]
     public async Task FrozenVersionMetadataIsDetachedAndSelective()
     {
         var tree = MemoryTreeReader.Load();

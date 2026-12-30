@@ -83,7 +83,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 [("departments", "channels")] = OpcUaResourceTypeBinding.ForMetadataOnly(
                     new NodeId(ChannelMetadataType, server.GroupType.NamespaceIndex)),
                 [("departments", "artifacts")] = new(server.VersionedResourceType, server.ResourceVersionsType)
-            }, new NodeId("AttributesType", server.GroupType.NamespaceIndex));
+            }, new NodeId("AttributesType", server.GroupType.NamespaceIndex), server.GroupCollectionType,
+            server.ResourceCollectionType);
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
             await OpcUaPublicationReadBinding.OpenAsync(
                 wrongAccess, connection, typeMap, deadline.Token));
@@ -167,7 +168,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 [("departments", "channels")] = OpcUaResourceTypeBinding.ForMetadataOnly(
                     new NodeId(ChannelMetadataType, server.GroupType.NamespaceIndex)),
                 [("departments", "artifacts")] = new(server.VersionedResourceType, server.ResourceVersionsType)
-            }, ObjectTypeIds.BaseObjectType);
+            }, ObjectTypeIds.BaseObjectType, server.GroupCollectionType, server.ResourceCollectionType);
         var source = await OpcUaRegistryReadSource.OpenAsync(connection.Reader, connection.RegistryRoot,
             new("opcua", server.Endpoint), types, deadline.Token);
 
@@ -241,7 +242,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             server.GroupType, server.GroupCollectionType, deadline.Token);
         var groupNode = await connection.Reader.ResolveGroupNodeAsync(connection.RegistryRoot, "teams", "team-a",
             server.GroupType, server.GroupCollectionType, deadline.Token);
-        var resource = await connection.Reader.ReadResourcePropertiesAsync(groupNode, "/teams/team-a",
+        var collection = await connection.Reader.ResolveResourceCollectionNodeAsync(groupNode, "/teams/team-a",
+            "schemas", server.ResourceCollectionType, deadline.Token);
+        await Assert.That(collection).IsEqualTo(server.SchemaCollection);
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(collection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
 
         await Assert.That(groups.GetArrayLength()).IsEqualTo(1);
@@ -275,11 +279,11 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var registry = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
         var group = await connection.Reader.ReadGroupPropertiesAsync(connection.RegistryRoot, "teams", "team-a",
             server.GroupType, server.GroupCollectionType, deadline.Token);
-        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
-        var meta = await connection.Reader.ReadResourceMetaPropertiesAsync(server.GroupNode, "/teams/team-a",
+        var meta = await connection.Reader.ReadResourceMetaPropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, deadline.Token);
-        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
 
         await Assert.That(registry.GetProperty("vendorcode").GetString()).IsEqualTo("registry-vendor");
@@ -356,9 +360,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await using var connection = client.Connection;
         _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
 
-        var resource = await connection.Reader.ReadResourceProjectionAsync(server.GroupNode, "/teams/team-a",
+        var resource = await connection.Reader.ReadResourceProjectionAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
-        var version = await connection.Reader.ReadResourceProjectionAsync(server.GroupNode, "/teams/team-a",
+        var version = await connection.Reader.ReadResourceProjectionAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
 
         foreach (var projection in new[] { resource, version })
@@ -387,9 +391,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await using var connection = client.Connection;
         _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
 
-        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
-        var meta = await connection.Reader.ReadResourceMetaPropertiesAsync(server.GroupNode, "/teams/team-a",
+        var meta = await connection.Reader.ReadResourceMetaPropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, deadline.Token);
 
         await Assert.That(resource.GetProperty("policy").GetString()).IsEqualTo("version-policy");
@@ -410,7 +414,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
 
         var error = await Assert.ThrowsAsync<FederationException>(async () =>
-            await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+            await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
                 "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token));
 
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
@@ -426,9 +430,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await using var connection = client.Connection;
         _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
 
-        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
-        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
         var resourceBytes = await connection.Reader.ReadFileAsync(server.DocumentFile, deadline.Token);
         var versionBytes = await connection.Reader.ReadFileAsync(server.DocumentVersionFile, deadline.Token);
@@ -449,9 +453,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await using var connection = client.Connection;
         _ = await connection.Reader.ReadModelDefinitionAsync(connection.RegistryRoot, cancellationToken: deadline.Token);
 
-        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
-        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
 
         await Assert.That(resource.GetProperty("isdefault").GetBoolean()).IsTrue();
@@ -474,9 +478,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var rootReferences = await connection.Reader.BrowseAllAsync(connection.RegistryRoot, deadline.Token);
         var resourceReferences = await connection.Reader.BrowseAllAsync(server.DocumentFile, deadline.Token);
         var registry = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
-        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var resource = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, cancellationToken: deadline.Token);
-        var version = await connection.Reader.ReadResourcePropertiesAsync(server.GroupNode, "/teams/team-a",
+        var version = await connection.Reader.ReadResourcePropertiesAsync(server.SchemaCollection, "/teams/team-a",
             "schemas", "schema-a", ObjectTypeIds.FileType, "v1", server.ResourceVersionsType, deadline.Token);
 
         await Assert.That(rootReferences.Count(reference => reference.BrowseName.Name == "SpecVersion" &&
@@ -484,7 +488,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(rootReferences.Count(reference => reference.BrowseName.Name == "SpecVersion" &&
             reference.ReferenceType == ReferenceTypeIds.HasComponent)).IsEqualTo(1);
         await Assert.That(resourceReferences.Count(reference => reference.BrowseName.Name == "ResourceId" &&
-            reference.ReferenceType == ReferenceTypeIds.HasProperty)).IsEqualTo(1);
+            reference.ReferenceType == ReferenceTypeIds.HasProperty)).IsEqualTo(0);
         await Assert.That(resourceReferences.Count(reference => reference.BrowseName.Name == "ResourceId" &&
             reference.ReferenceType == ReferenceTypeIds.HasComponent)).IsEqualTo(1);
         await Assert.That(registry.GetProperty("specversion").GetString()).IsEqualTo("1.0");
@@ -562,6 +566,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             await Assert.That(server.ReadEventField(notification, "Epoch") is not null).IsEqualTo(hasEpoch);
             await Assert.That(server.ReadEventField(notification, "MetaEpoch") is not null).IsEqualTo(hasMetaEpoch);
             await Assert.That(server.ReadEventField(notification, "Changed") is not null).IsEqualTo(hasChanged);
+            await Assert.That(server.ReadEventField(notification, "TxId")).IsEqualTo(EventCorrelationId);
             await Assert.That(server.ReadEventField(notification, "CorrelationId")).IsNull();
         }
         await Assert.That(routes.Requests.Count).IsEqualTo(cases.Length);
@@ -776,6 +781,25 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task SinkOmitsTransientVersionsAndUnavailableDefaultEpochUpdatesButKeepsIndependentEvents()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var batch = Batch(
+            Event("io.xregistry.resource.updated", "target", "/teams/g/files/r", Data(epoch: 0u, metaEpoch: 4u)),
+            Event("io.xregistry.version.created", "create", "/teams/g/files/r/versions/1", Data(epoch: 0u)),
+            Event("io.xregistry.version.deleted", "prune", "/teams/g/files/r/versions/1"),
+            Event("io.xregistry.resource.updated", "alias", "/teams/g/files/alias", Data(epoch: 8u, metaEpoch: 8u)),
+            Event("io.xregistry.version.deleted", "alias-child", "/teams/g/files/alias/versions/2"));
+        var native = new RegistryEventBatch(batch.CorrelationId, batch.Events,
+            unavailableDefaultEpochs: [EncodedEventId("alias")]);
+        var reported = await server.CaptureEventsAsync(native, resolver);
+        await Assert.That(reported.Select(static item => item.SourceName!.Value).ToArray())
+            .IsEquivalentTo(["/teams/g/files/alias/versions/2", "/teams/g/files/r"], StringComparer.Ordinal);
+        await Assert.That(resolver.Requests.Count).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task SinkAllowsDeprecationWithAnUpdateAndDistinctSubjects()
     {
         await using var server = await InProcessRegistryServer.StartAsync();
@@ -836,10 +860,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         switch (invalidField)
         {
             case null:
-                envelope.Remove("xregcorrelationid");
                 break;
             case "omitted-transaction":
-                envelope.Remove("xregcorrelationid");
                 envelope.Remove("xregtxid");
                 data.Remove("txid");
                 break;
@@ -885,7 +907,6 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 break;
             case "null-transaction":
                 envelope["xregtxid"] = null;
-                envelope["xregcorrelationid"] = null;
                 data.Remove("txid");
                 break;
             case "non-json-content-type":
@@ -919,10 +940,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             var reported = await server.CaptureEventsAsync(batch, resolver);
             await Assert.That(reported.Count).IsEqualTo(2);
+            await Assert.That(server.ReadEventField(reported[1], "TxId"))
+                .IsEqualTo(invalidField is "omitted-transaction" or "null-transaction" ? null : EventCorrelationId);
             if (invalidField == "different-context-time")
             {
                 var second = resolver.Requests.Single(request => request.Subject == subject);
-                await Assert.That(second.Time).IsEqualTo(FixedEventTime.AddSeconds(1));
+                await Assert.That(second.Time).IsEqualTo(new DateTimeOffset(2026, 9, 15, 12, 30, 0, TimeSpan.Zero));
                 await Assert.That(second.Time.Offset).IsEqualTo(TimeSpan.Zero);
             }
             if (invalidField == "null-context-time")
@@ -1083,6 +1106,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         foreach (var eventState in reported)
         {
             await Assert.That(server.ReadEventField(eventState, "SourceUrl")).IsEqualTo(EventSourceUrl);
+            await Assert.That(server.ReadEventField(eventState, "TxId")).IsEqualTo(result.CorrelationId);
             await Assert.That(eventState.EventId!.Value.ToArray().Length).IsGreaterThan(0);
         }
         await Assert.That((await engine.ReadEventBatchesAsync(caller)).Count).IsEqualTo(0);
@@ -1264,12 +1288,15 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             ["source"] = source,
             ["subject"] = subject,
             ["time"] = time,
-            ["xregcorrelationid"] = correlationId,
+            ["xregtxid"] = correlationId,
         };
-        if (data is not null)
-        {
-            result["data"] = data;
-        }
+        data ??= new JsonObject();
+        data["action"] = type;
+        data["registry"] = source;
+        data["xid"] = subject;
+        data["txid"] = correlationId;
+        data["time"] ??= time;
+        result["data"] = data;
         return result;
     }
 
@@ -1509,7 +1536,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(notification.Epoch).IsEqualTo(0u);
         await Assert.That(notification.MetaEpoch).IsNull();
         await Assert.That(notification.Changed).IsNull();
-        await Assert.That(notification.CorrelationId).IsNull();
+        await Assert.That(notification.TxId).IsEqualTo(result.CorrelationId);
         if (deletionFailure == "cancel")
         {
             server.BlockSubscriptionDeletion();
@@ -1805,7 +1832,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     [Test]
     [Arguments(8, "MetaEpoch")]
     [Arguments(9, "Changed")]
-    [Arguments(10, "CorrelationId")]
+    [Arguments(10, "TxId")]
     public async Task OptionalEventFieldRejectionIsExposedWithoutDiscardingEvents(int index, string field)
     {
         await using var server = await InProcessRegistryServer.StartAsync();
@@ -1838,7 +1865,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(notification.Epoch).IsEqualTo(1u);
         await Assert.That(notification.MetaEpoch).IsNull();
         await Assert.That(notification.Changed).IsNull();
-        await Assert.That(notification.CorrelationId).IsNull();
+        await Assert.That(notification.TxId).IsEqualTo(EventCorrelationId);
     }
 
     [Test]
@@ -2734,7 +2761,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         _ = await sourceConnection.Reader.ReadModelDefinitionAsync(
             sourceConnection.RegistryRoot, cancellationToken: cancellation.Token);
         var identity = await sourceConnection.Reader.ReadExternalNodeIdAsync(
-            sourceServer.GroupNode,
+            await sourceConnection.Reader.ResolveResourceCollectionNodeAsync(sourceServer.GroupNode, "/teams/team-a",
+                "metadata", sourceServer.ResourceCollectionType, cancellation.Token),
             "/teams/team-a",
             "metadata",
             "metadata-a",
@@ -2747,7 +2775,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(identity.Identifier).IsEqualTo("Registry.MetadataResource");
 
         var versionIdentity = await sourceConnection.Reader.ReadExternalNodeIdAsync(
-            sourceServer.GroupNode,
+            await sourceConnection.Reader.ResolveResourceCollectionNodeAsync(sourceServer.GroupNode, "/teams/team-a",
+                "versioned", sourceServer.ResourceCollectionType, cancellation.Token),
             "/teams/team-a",
             "versioned",
             "versioned-a",
@@ -2933,7 +2962,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         _ = await connection.Reader.ReadModelDefinitionAsync(
             connection.RegistryRoot, cancellationToken: cancellation.Token);
         var groupEntity = await connection.Reader.ReadGroupPropertiesAsync(
-            connection.RegistryRoot, "teams", "team-a", server.GroupType, cancellation.Token);
+            connection.RegistryRoot, "teams", "team-a", server.GroupType, server.GroupCollectionType, cancellation.Token);
         await Assert.That(groupEntity.GetProperty("region").GetString()).IsEqualTo("west");
 
         var appendedReadHandle = await connection.Adapter.OpenAsync(
@@ -2976,10 +3005,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 () => writer.AddMetaAttributeAsync(server.MetaLabelsNode, "label", "value", 1, cancellation.Token),
                 () => writer.RemoveMetaAttributeAsync(server.MetaLabelsNode, "label", 1, cancellation.Token),
                 () => writer.ReplaceFileDocumentAsync(server.DocumentFile, new byte[] { 1 }, cancellation.Token),
-                () => writer.ReplaceResourceDocumentAsync(server.GroupNode, "/teams/team-a", "schemas", "schema-a",
+                () => writer.ReplaceResourceDocumentAsync(server.SchemaCollection, "/teams/team-a", "schemas", "schema-a",
                     ObjectTypeIds.FileType, new byte[] { 1 }, cancellationToken: cancellation.Token),
                 async () => { _ = await writer.CreateOrReplaceResourceDocumentAsync(
-                    server.GroupNode, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
+                    server.GroupNode, server.SchemaCollection, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
                     server.ResourceVersionsType, new byte[] { 1 }, cancellationToken: cancellation.Token); },
                 () => writer.CompleteCreatedResourceDocumentAsync(server.DocumentFile, 7,
                     new byte[] { 1 }, cancellation.Token)
@@ -3010,11 +3039,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await writer.DeleteAsync(connection.RegistryRoot, cancellationToken: cancellation.Token);
         await Assert.That(server.DeleteInvocations).IsEqualTo(2);
         await Assert.That(server.DeleteExpectedEpoch).IsEqualTo(0u);
-        await writer.DeleteAsync(connection.RegistryRoot, 0u, cancellation.Token);
-        await Assert.That(server.DeleteInvocations).IsEqualTo(3);
+        var unsupported = await Assert.ThrowsAsync<FederationException>(async () =>
+            await writer.DeleteAsync(connection.RegistryRoot, 0u, cancellation.Token));
+        await Assert.That(unsupported!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(server.DeleteInvocations).IsEqualTo(2);
         await Assert.That(server.DeleteExpectedEpoch).IsEqualTo(0u);
         await writer.DeleteAsync(connection.RegistryRoot, uint.MaxValue, cancellation.Token);
-        await Assert.That(server.DeleteInvocations).IsEqualTo(4);
+        await Assert.That(server.DeleteInvocations).IsEqualTo(3);
         await Assert.That(server.DeleteExpectedEpoch).IsEqualTo(uint.MaxValue);
 
         var group = await writer.CreateGroupAsync(connection.RegistryRoot, "team-a", cancellation.Token);
@@ -3050,7 +3081,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             byte[] replacement = requestedVersion is null ? "composed replacement"u8.ToArray() : "exact"u8.ToArray();
             var replaced = await writer.CreateOrReplaceResourceDocumentAsync(
-                group, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
+                group, server.SchemaCollection, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
                 server.ResourceVersionsType, replacement, requestedVersion, cancellation.Token);
             await Assert.That(replaced.ResourceNode).IsEqualTo(server.DocumentVersionFile);
             await Assert.That(replaced.VersionId).IsEqualTo("v1");
@@ -3063,20 +3094,20 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         }
 
         var absent = await Assert.ThrowsAsync<FederationException>(async () =>
-            await connection.Reader.ResolveResourceNodeAsync(group, "/teams/team-a", "schemas", "new-schema",
+            await connection.Reader.ResolveResourceNodeAsync(server.SchemaCollection, "/teams/team-a", "schemas", "new-schema",
                 ObjectTypeIds.FileType, cancellationToken: cancellation.Token));
         await Assert.That(absent!.Code).IsEqualTo(FederationErrorCode.NotFound);
         foreach (var firstCreation in new[] { true, false })
         {
             byte[] replacement = firstCreation ? "new resource document"u8.ToArray() : "new"u8.ToArray();
             var replaced = await writer.CreateOrReplaceResourceDocumentAsync(
-                group, "/teams/team-a", "schemas", "new-schema", ObjectTypeIds.FileType,
+                group, server.SchemaCollection, "/teams/team-a", "schemas", "new-schema", ObjectTypeIds.FileType,
                 server.ResourceVersionsType, replacement, cancellationToken: cancellation.Token);
             await Assert.That(replaced.Created).IsEqualTo(firstCreation);
             await Assert.That(replaced.VersionId).IsEqualTo("v1");
             await Assert.That(replaced.FileHandle).IsEqualTo(0u);
             var selected = await connection.Reader.ResolveResourceNodeAsync(
-                group, "/teams/team-a", "schemas", "new-schema", ObjectTypeIds.FileType, "v1",
+                server.SchemaCollection, "/teams/team-a", "schemas", "new-schema", ObjectTypeIds.FileType, "v1",
                 server.ResourceVersionsType, cancellation.Token);
             await Assert.That(replaced.ResourceNode).IsEqualTo(selected);
             var replacementReadback = await connection.Reader.ReadFileAsync(selected, cancellation.Token);
@@ -3094,7 +3125,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(server.AttributeMethodInvocations).IsEqualTo(4);
 
         byte[] resourceDocument = "resource document replacement"u8.ToArray();
-        await writer.ReplaceResourceDocumentAsync(group, "/teams/team-a", "schemas", "schema-a",
+        await writer.ReplaceResourceDocumentAsync(server.SchemaCollection, "/teams/team-a", "schemas", "schema-a",
             ObjectTypeIds.FileType, resourceDocument, cancellationToken: cancellation.Token);
         var resourceReadback = await connection.Reader.ReadFileAsync(server.DocumentFile, cancellation.Token);
         await Assert.That(Convert.ToHexString(resourceReadback)).IsEqualTo(Convert.ToHexString(resourceDocument));
@@ -3140,7 +3171,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 [(groupCollection, versionedCollection)] =
                     new(server.VersionedResourceType, server.ResourceVersionsType),
             },
-            new NodeId("AttributesType", server.GroupType.NamespaceIndex));
+            new NodeId("AttributesType", server.GroupType.NamespaceIndex), server.GroupCollectionType,
+            server.ResourceCollectionType);
     }
 
     private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler Handler, byte[] Password, byte[] OtherPassword,
@@ -3219,6 +3251,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public BaseObjectState RegistryRootState => server.RegistryRootState;
         public NodeId GroupType => server.GroupType;
         public NodeId GroupCollectionType => server.GroupCollectionType;
+        public NodeId ResourceCollectionType => new("ResourceCollectionType", GroupType.NamespaceIndex);
+        public NodeId SchemaCollection => new("Registry.Collection.schemas", GroupType.NamespaceIndex);
         public NodeId MetadataResourceType => server.MetadataResourceType;
         public NodeId MetadataResourceNode => server.MetadataResourceNode;
         public NodeId VersionedResourceType => server.VersionedResourceType;
@@ -4003,7 +4037,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddEventField(eventType, "Epoch", DataTypeIds.UInt32);
                 AddEventField(eventType, "MetaEpoch", DataTypeIds.UInt32);
                 AddEventField(eventType, "Changed", DataTypeIds.String, ValueRanks.OneDimension);
-                AddEventField(eventType, "CorrelationId", DataTypeIds.String);
+                AddEventField(eventType, "TxId", DataTypeIds.String);
                 registryType.AddReference(ReferenceTypeIds.GeneratesEvent, false, eventType.NodeId);
                 return eventType;
             }
@@ -4035,6 +4069,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 IsAbstract = false,
             };
             groupCollectionType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
+            var resourceCollectionType = new BaseObjectTypeState
+            {
+                NodeId = new NodeId("ResourceCollectionType", NamespaceIndex),
+                BrowseName = new QualifiedName("ResourceCollectionType", NamespaceIndex),
+                DisplayName = new LocalizedText("ResourceCollectionType")
+            };
+            resourceCollectionType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
             var domainCollectionType = new BaseObjectTypeState()
             {
                 NodeId = new NodeId("DomainGroupCollectionType", NamespaceIndex),
@@ -4171,38 +4212,28 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     outputs[1] = new Variant(true);
                     return ServiceResult.Good;
                 });
-            var groupParent = root;
-            if (useNamedGroupCollection)
+            var groupParent = new BaseObjectState(root)
             {
-                groupParent = new BaseObjectState(root)
-                {
-                    NodeId = new NodeId("Registry.GroupCollection", NamespaceIndex),
-                    BrowseName = new QualifiedName("domain-view", NamespaceIndex),
-                    DisplayName = new LocalizedText("domain-view"),
-                    ReferenceTypeId = ReferenceTypeIds.HasComponent,
-                    TypeDefinitionId = domainCollectionType.NodeId,
-                };
-                groupParent.AddReference(ReferenceTypeIds.HasTypeDefinition, false, domainCollectionType.NodeId);
-                root.AddChild(groupParent);
-                AddGroupProperty(groupParent, "CollectionName",
-                    alternateModelLayout ? "departments" : "teams", DataTypeIds.String);
-            }
+                NodeId = new NodeId("Registry.GroupCollection", NamespaceIndex),
+                BrowseName = new QualifiedName("domain-view", NamespaceIndex),
+                DisplayName = new LocalizedText("domain-view"),
+                ReferenceTypeId = ReferenceTypeIds.Organizes,
+                TypeDefinitionId = useNamedGroupCollection ? domainCollectionType.NodeId : GroupCollectionType,
+            };
+            groupParent.AddReference(ReferenceTypeIds.HasTypeDefinition, false, groupParent.TypeDefinitionId);
+            root.AddChild(groupParent);
+            AddGroupProperty(groupParent, "CollectionName",
+                alternateModelLayout ? "departments" : "teams", DataTypeIds.String);
             var group = new BaseObjectState(groupParent)
             {
                 NodeId = GroupNode,
                 BrowseName = new QualifiedName("team-a", NamespaceIndex),
                 DisplayName = new LocalizedText("team-a"),
-                ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                ReferenceTypeId = ReferenceTypeIds.Organizes,
                 TypeDefinitionId = GroupType,
             };
             group.AddReference(ReferenceTypeIds.HasTypeDefinition, false, GroupType);
             groupParent.AddChild(group);
-            AddGroupProperty(group, "GroupId", "team-a", DataTypeIds.String);
-            if (useNamedGroupCollection)
-            {
-                AddGroupProperty(group, "CollectionName",
-                    alternateModelLayout ? "departments" : "teams", DataTypeIds.String);
-            }
             var groupXid = alternateModelLayout ? "/departments/team-a" : "/teams/team-a";
             AddGroupProperty(group, "Xid", groupXid, DataTypeIds.String);
             AddGroupProperty(group, "Epoch", 1u, DataTypeIds.UInt32);
@@ -4220,16 +4251,33 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddGroupProperty(group, "VendorCode", "group-vendor", DataTypeIds.String);
                 AddGroupProperty(group, "Unrelated", "not-mapped", DataTypeIds.String);
             }
-            var metadataResource = new BaseObjectState(group)
+            BaseObjectState AddCollection(string key)
+            {
+                var folder = new BaseObjectState(group)
+                {
+                    NodeId = new NodeId($"Registry.Collection.{key}", NamespaceIndex),
+                    BrowseName = new QualifiedName($"folder-{key}", NamespaceIndex),
+                    DisplayName = new LocalizedText(key),
+                    ReferenceTypeId = ReferenceTypeIds.Organizes,
+                    TypeDefinitionId = resourceCollectionType.NodeId
+                };
+                folder.AddReference(ReferenceTypeIds.HasTypeDefinition, false, resourceCollectionType.NodeId);
+                group.AddChild(folder);
+                AddGroupProperty(folder, "CollectionName", key, DataTypeIds.String);
+                return folder;
+            }
+            var schemas = AddCollection("schemas");
+            var metadataCollection = AddCollection("metadata");
+            var metadataResource = new BaseObjectState(metadataCollection)
             {
                 NodeId = MetadataResourceNode,
                 BrowseName = new QualifiedName("metadata-a", NamespaceIndex),
                 DisplayName = new LocalizedText("metadata-a"),
-                ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                ReferenceTypeId = ReferenceTypeIds.Organizes,
                 TypeDefinitionId = MetadataResourceType,
             };
             metadataResource.AddReference(ReferenceTypeIds.HasTypeDefinition, false, MetadataResourceType);
-            group.AddChild(metadataResource);
+            metadataCollection.AddChild(metadataResource);
             AddGroupProperty(metadataResource, "ResourceId", "metadata-a", DataTypeIds.String);
             AddGroupProperty(metadataResource, "Xid", $"{groupXid}/metadata/metadata-a", DataTypeIds.String);
             if (includeDataVariableDecoys)
@@ -4263,16 +4311,17 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 };
                 channelType.AddReference(ReferenceTypeIds.HasSubtype, true, metadataResourceType.NodeId);
                 AddPredefinedNode(SystemContext, channelType);
-                var channel = new BaseObjectState(group)
+                var channels = AddCollection("channels");
+                var channel = new BaseObjectState(channels)
                 {
                     NodeId = new NodeId("Registry.Channel", NamespaceIndex),
                     BrowseName = new QualifiedName("stable", NamespaceIndex),
                     DisplayName = new LocalizedText("stable"),
-                    ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                    ReferenceTypeId = ReferenceTypeIds.Organizes,
                     TypeDefinitionId = channelType.NodeId,
                 };
                 channel.AddReference(ReferenceTypeIds.HasTypeDefinition, false, channelType.NodeId);
-                group.AddChild(channel);
+                channels.AddChild(channel);
                 AddGroupProperty(channel, "ResourceId", "stable", DataTypeIds.String);
                 AddGroupProperty(channel, "Xid", $"{groupXid}/channels/stable", DataTypeIds.String);
                 AddGroupProperty(channel, "Epoch", 17u, DataTypeIds.UInt32);
@@ -4286,17 +4335,18 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddReadOnlyFile(channel, new NodeId("Registry.Channel.Metadata", NamespaceIndex),
                     "Metadata", Encoding.UTF8.GetBytes(metadata));
             }
-            var versionedResource = new BaseObjectState(group)
+            var versionedCollection = AddCollection(alternateModelLayout ? "artifacts" : "versioned");
+            var versionedResource = new BaseObjectState(versionedCollection)
             {
                 NodeId = VersionedResourceNode,
                 BrowseName = new QualifiedName("versioned-a", NamespaceIndex),
                 DisplayName = new LocalizedText("versioned-a"),
-                ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                ReferenceTypeId = ReferenceTypeIds.Organizes,
                 TypeDefinitionId = VersionedResourceType,
             };
             versionedResource.AddReference(ReferenceTypeIds.HasTypeDefinition, false, VersionedResourceType);
-            group.AddChild(versionedResource);
-            AddResourceCoreProperties(versionedResource, "versioned-a",
+            versionedCollection.AddChild(versionedResource);
+            AddResourceCoreProperties(versionedResource,
                 $"{groupXid}/{(alternateModelLayout ? "artifacts" : "versioned")}/versioned-a", "Versioned A",
                 includePublicationChannel ? "v1" : null);
             if (includePublicationChannel)
@@ -4319,9 +4369,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             versionedResource.AddChild(versions);
             var version = AddReadOnlyFile(
                 versions, VersionNode, "v1", ExpectedVersionDocument, VersionedResourceType);
-            AddResourceCoreProperties(version, "versioned-a",
+            AddResourceCoreProperties(version,
                 $"{groupXid}/{(alternateModelLayout ? "artifacts" : "versioned")}/versioned-a/versions/v1",
-                "Versioned A v1", "v1");
+                "Versioned A v1");
             if (includeDataVariableDecoys)
             {
                 AddDataVariable(version, "Xid", "/wrong/version/identity");
@@ -4382,7 +4432,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                         if (createdDocumentResource is null)
                         {
                             createdDocumentResource = AddDocumentResource(
-                                group, new NodeId("Registry.CreatedDocument", NamespaceIndex), resourceId, groupXid);
+                                schemas, new NodeId("Registry.CreatedDocument", NamespaceIndex), resourceId, groupXid);
                             AddPredefinedNode(SystemContext, createdDocumentResource);
                         }
                         outputs[0] = new Variant(
@@ -4433,12 +4483,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddReadOnlyFile(root, new NodeId("Registry.Model", NamespaceIndex), "Model",
                 System.Text.Encoding.UTF8.GetBytes(modelJson));
             AddReadOnlyFile(root, new NodeId("Registry.Capabilities", NamespaceIndex), "Capabilities",
-                """{"flags":["doc"]}"""u8.ToArray());
+                """{"flags":["inline"]}"""u8.ToArray());
             if (includePublicationChannel)
             {
                 AddGroupProperty(root, "AuthoredModel", new Variant("{}"), DataTypeIds.String, writable: true);
             }
-            var documentResource = AddDocumentResource(group, DocumentFile, "schema-a", groupXid);
+            var documentResource = AddDocumentResource(schemas, DocumentFile, "schema-a", groupXid);
             if (includeResourceMetaExtensions || includeWildcardExtensions)
             {
                 AddResourceProperty(documentResource, "Policy", "version-policy");
@@ -4455,11 +4505,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddPredefinedNode(SystemContext, customHasProperty);
             }
             AddPredefinedNode(SystemContext, groupType);
-            if (useNamedGroupCollection)
-            {
-                AddPredefinedNode(SystemContext, groupCollectionType);
-                AddPredefinedNode(SystemContext, domainCollectionType);
-            }
+            AddPredefinedNode(SystemContext, groupCollectionType);
+            AddPredefinedNode(SystemContext, domainCollectionType);
+            AddPredefinedNode(SystemContext, resourceCollectionType);
             AddPredefinedNode(SystemContext, metadataResourceType);
             AddPredefinedNode(SystemContext, versionedResourceType);
             AddPredefinedNode(SystemContext, resourceVersionsType);
@@ -4559,10 +4607,13 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 NodeId = node,
                 BrowseName = new QualifiedName(browseName, NamespaceIndex),
                 DisplayName = new LocalizedText(browseName),
+                ReferenceTypeId = ReferenceTypeIds.Organizes,
                 TypeDefinitionId = ObjectTypeIds.FileType,
             };
-            AddResourceProperty(file, "ResourceId", resourceId);
-            AddResourceProperty(file, "VersionId", "v1");
+            if (browseName == resourceId)
+            {
+                AddResourceProperty(file, "VersionId", "v1");
+            }
             AddResourceProperty(file, "Name", "Schema A");
             if (includeResourceUrlPair)
             {
@@ -4763,12 +4814,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
         private void AddResourceCoreProperties(
             BaseObjectState resource,
-            string resourceId,
             string xid,
             string name,
             string? versionId = null)
         {
-            AddGroupProperty(resource, "ResourceId", resourceId, DataTypeIds.String);
             AddGroupProperty(resource, "Xid", xid, DataTypeIds.String);
             AddGroupProperty(resource, "Epoch", 1u, DataTypeIds.UInt32);
             AddGroupProperty(resource, "CreatedAt",
@@ -4825,6 +4874,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 NodeId = nodeId,
                 BrowseName = new QualifiedName(browseName, NamespaceIndex),
                 DisplayName = new LocalizedText(browseName),
+                ReferenceTypeId = typeDefinitionId.HasValue ? ReferenceTypeIds.Organizes : ReferenceTypeIds.HasComponent,
                 TypeDefinitionId = typeDefinitionId ?? ObjectTypeIds.FileType,
             };
             file.Size = PropertyState<ulong>.With<VariantBuilder>(file, (ulong)contents.Length);

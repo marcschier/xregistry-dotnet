@@ -11,6 +11,7 @@ public class WotIncrementalVersionResolverTests
 {
     private const string Line = "urn:example:line:a";
     private const string OtherLine = "urn:example:line:b";
+    private const string Digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     [Test]
     [Arguments(WotReferenceTargetKind.ThingModel)]
@@ -135,7 +136,7 @@ public class WotIncrementalVersionResolverTests
     [Test]
     public async Task UnknownStickyStatePreservesIncrementalValidationAndPins()
     {
-        var resource = Resource(Candidate("9"), Candidate("10")) with
+        var resource = Resource(Candidate("9"), Candidate("10") with { ContentDigest = Digest }) with
         {
             DefaultVersionId = "9",
             DefaultVersionSticky = null
@@ -148,33 +149,33 @@ public class WotIncrementalVersionResolverTests
         await Error(resource, request with { MinimumVersion = "not-numeric" }, "invalid-version");
         await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { VersionIdPin = "9" }))
             .IsEqualTo("9");
-        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { DigestPin = "sha256:10" }))
+        await Assert.That(WotVersionResolver.SelectVersionId(resource, request with { DigestPin = Digest }))
             .IsEqualTo("10");
     }
 
     [Test]
     public async Task ExplicitAndDigestPinsOverrideSelectionSyntaxButDigestTiesUseNumericOrder()
     {
-        var resource = Resource(Candidate("9", null) with { ContentDigest = "sha256:same" },
-            Candidate("10", OtherLine) with { ContentDigest = "sha256:same" }, Candidate("100")) with
+        var resource = Resource(Candidate("9", null) with { ContentDigest = Digest },
+            Candidate("10", OtherLine) with { ContentDigest = Digest }, Candidate("100")) with
         {
             DefaultVersionId = "missing",
             DefaultVersionSticky = true
         };
         var request = Request() with { MinimumVersion = "not numeric", CompatibilityLine = "not a URI" };
         var explicitPin = WotVersionResolver.Resolve(resource, request with { VersionIdPin = "9" });
-        var digestPin = WotVersionResolver.Resolve(resource, request with { DigestPin = "sha256:same" });
+        var digestPin = WotVersionResolver.Resolve(resource, request with { DigestPin = Digest });
         await Assert.That(explicitPin.VersionId).IsEqualTo("9");
         await Assert.That(explicitPin.CompatibilityLine).IsNull();
         await Assert.That(digestPin.VersionId).IsEqualTo("10");
         await Assert.That(digestPin.CompatibilityLine).IsEqualTo(OtherLine);
-        await Error(resource, request with { DigestPin = "sha256:missing" }, "pin-mismatch");
+        await Error(resource, request with { DigestPin = "sha256:" + new string('0', 64) }, "pin-mismatch");
         await Error(resource, request with { VersionIdPin = "missing" }, "not-found");
         await Error(resource, request with { VersionIdPin = "9", DigestPin = "sha256:same" }, "invalid-pin");
     }
 
     [Test]
-    public async Task TypeLinksDoNotInheritSemVerFloorsOrMultipleLinkAmbiguity()
+    public async Task IncrementalTypeLinksRejectDuplicatesAndIgnoreTheImplicitSemVerFloor()
     {
         var request = Request() with
         {
@@ -183,7 +184,9 @@ public class WotIncrementalVersionResolverTests
             ThingModelTypeLinkCount = 3,
             AllThingModelTypeLinksHaveMinimumVersion = false
         };
-        await Assert.That(WotVersionResolver.Resolve(Resource(Candidate("1")), request).VersionId).IsEqualTo("1");
+        await Error(Resource(Candidate("1")), request, "invalid-type-link");
+        await Assert.That(WotVersionResolver.Resolve(Resource(Candidate("1")), request with { ThingModelTypeLinkCount = 1 })
+            .VersionId).IsEqualTo("1");
     }
 
     [Test]
