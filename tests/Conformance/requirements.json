@@ -61949,17 +61949,19 @@
       "text": "Reading an Endpoint MUST NOT initiate a media connection or start capture. Connection, multicast membership, and signaling require a separate authorized action.",
       "review": {
         "status": "reviewed",
-        "note": "Authored Endpoint reads round-trip unresolved URI templates and materialization leaves native setup deferred. This does not qualify the authorization of each connector or multicast operation.",
+        "note": "Reading metadata alone leaves setup deferred. SRT checks the selected listener and ID together and SDP requests require a separate decision. Multicast and other connector-specific authorization still need verification.",
         "roles": [
-          "server",
-          "client"
+          "client",
+          "server"
         ]
       },
       "implementation": {
         "status": "pending",
         "testIds": [
           "EndpointAuthoredStorageTests.PackagedEndpointRoundTripsUnresolvedUriMapKeyAndEnumWithoutAcquisition",
-          "MediaEndpointDefinitionTests.MediaMaterializationDefersNativeSetupAndProducerCompatibility"
+          "MediaEndpointDefinitionTests.MediaMaterializationDefersNativeSetupAndProducerCompatibility",
+          "MediaEndpointDefinitionTests.SrtRoutePolicyCanRequireAPublicStreamIdWithoutUsingTheChannel",
+          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionRequestRequiresAuthorizationForTheAdvertisedUri"
         ],
         "nativeEvidence": []
       }
@@ -61985,8 +61987,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "SRT table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62018,20 +62020,24 @@
       "text": "An explicitly supplied `streamid` MUST satisfy the referenced implementation's Stream ID syntax and size limits and MUST NOT be a secret. Providers MUST include it when routing requires it. Omission means the caller supplies no Stream ID. The caller passes the value unchanged; `channel` is not a substitute for it. The [SRT access-control guidelines][srt-access] define the structured Stream ID convention used in the examples. Credentials and security configuration use native provisioning.",
       "review": {
         "status": "reviewed",
-        "note": "The caller route preserves the exact Stream ID, including omitted and empty values, independently of channel. Server and client apply the 512-byte limit. Provider routing and credential policies still require independent verification.",
+        "note": "The policy sees the exact listener and optional Stream ID, never channel as a substitute. The public route can be required or refused before setup. Live FFmpeg callers publish and receive AAC on the requested MediaMTX path. Native credentials are separate; the provider determines whether an ID is public.",
         "roles": [
           "client",
           "producer"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MediaEndpointDefinitionTests.SrtLiveCallerRoutePreservesTheSelectedListenerAndStreamId",
           "MediaEndpointDefinitionTests.SrtStreamIdPreservesOmissionAndEmptyValue",
           "MediaEndpointDefinitionTests.SrtStreamIdLengthUsesUtf8BytesAcrossValidationPaths",
           "MediaEndpointDefinitionTests.SrtStreamIdLengthIsCheckedAfterTemplateExpansion",
-          "EndpointAuthoredStorageTests.SrtStreamIdLimitPreservesStoredMetadataAndEvents"
+          "EndpointAuthoredStorageTests.SrtStreamIdLimitPreservesStoredMetadataAndEvents",
+          "MediaEndpointDefinitionTests.SrtLiveCallerPublishesAndReadsTheSelectedPublicRoute",
+          "MediaEndpointDefinitionTests.SrtRoutePolicyCanRequireAPublicStreamIdWithoutUsingTheChannel",
+          "MediaEndpointDefinitionTests.SrtLiveCallerRouteDoesNotReadNativeSetupFromUriQuery",
+          "MediaEndpointDefinitionTests.PublicMediaOptionsRejectRecognizedCredentialsWithoutEchoingValues"
         ],
         "nativeEvidence": []
       }
@@ -62057,8 +62063,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "WebRTC table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62158,13 +62164,20 @@
       ],
       "text": "SDP offers and answers, ICE credentials and candidates, negotiated fingerprints, SSRCs, session locations, and selected media details MUST NOT be stored as static Endpoint configuration. The selected native signaling protocol's rules apply.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "WebRTC options reject recognized SDP, ICE, fingerprint, SSRC, selected media and session location fields. A failed update cannot persist session state. Other extension values are preserved.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.WebRtcSessionStateIsNotStaticEndpointConfiguration",
+          "MediaEndpointDefinitionTests.PublicMediaOptionsRejectRecognizedCredentialsWithoutEchoingValues",
+          "EndpointAuthoredStorageTests.MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62190,7 +62203,7 @@
       "text": "`WHEP/draft-ietf-wish-whep-03` selects the [18 August 2025 Internet-Draft][whep03] for `consumer` usage, with an HTTPS entry point. That revision expired on 19 February 2026. It is an explicit draft dependency, not a claim about the latest WHEP publication status. Implementations MUST identify that dependency when claiming support. A successor revision does not silently replace it. The draft's offer/counter-offer and session procedures remain authoritative.",
       "review": {
         "status": "reviewed",
-        "note": "Media materialization identifies the exact expired revision and checks consumer usage and HTTPS addressing. The loopback HTTPS fixture verifies direct and counter-offer setup, explicit offer redirect, restart signaling, and teardown. Independent peers establish DTLS/SRTP and deliver video, including direct-answer WHEP over authenticated TURN on Linux x64. Full WebRTC transport restart and qualification remain pending.",
+        "note": "The exact expired draft is identified. Direct-answer and counter-offer paths deliver video with an independent peer, including authenticated TURN for direct answers. Restart preconditions are checked in signaling, not a complete WebRTC transport restart.",
         "roles": [
           "client"
         ]
@@ -62201,7 +62214,9 @@
           "XRegistry.Models.Tests.MediaEndpointDefinitionTests.MediaMaterializationDefersNativeSetupAndProducerCompatibility",
           "XRegistry.Models.Tests.MediaEndpointDefinitionTests.CanonicalMediaSignalingEnumEnforcesExactSpellingAndDirection",
           "XRegistry.AspNetCore.Tests.MediaSignalingHttpTests.SignalingRequestsInteroperateWithAnHttpsSessionEndpoint",
-          "XRegistry.AspNetCore.Tests.MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo"
+          "XRegistry.AspNetCore.Tests.MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo",
+          "MediaEndpointDefinitionTests.WhepConsumerPostsAnOfferAndChecksCounterOfferExpiry",
+          "MediaEndpointDefinitionTests.WhepIceUpdatesRequireAnEstablishedSessionAndUseTheRestartTag"
         ],
         "nativeEvidence": []
       }
@@ -62258,8 +62273,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "RTSP table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62320,8 +62335,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "RTP table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62520,8 +62535,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "MPEG-TS/UDP table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62582,8 +62597,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "RTMP table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62613,13 +62628,20 @@
       ],
       "text": "The client builds `tcUrl` from the entry URI and the application path, and passes `streamname` unchanged to the selected command. An application can contain slash-separated path segments; URI construction percent-encodes each segment. For example, application `live` and stream name `studio-main` select the public publishing route conventionally written as `rtmps://contribution.example.net:443/live/studio-main`. Secret publish keys and credentials MUST be supplied separately.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The application is encoded segment by segment in tcUrl. The application and stream command arguments retain their exact text. Recognized private publish keys are rejected as public options.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.RtmpRouteEscapesApplicationSegmentsButPreservesTheCommandArguments",
+          "MediaEndpointDefinitionTests.RtmpRouteDoesNotDiscardAnAuthoredPathOrQuery",
+          "MediaEndpointDefinitionTests.PublicMediaOptionsRejectRecognizedCredentialsWithoutEchoingValues"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62644,8 +62666,8 @@
       ],
       "text": "| Option | Type | REQUIRED | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "RIST table header. REQUIRED labels the column; the individual option rows and surrounding rules define applicability.",
         "roles": []
       },
       "implementation": {
@@ -62738,10 +62760,10 @@
       "text": "Validation checks the resulting entity after an update, not a partial patch in isolation. It MUST check permitted usage, attribute types, URI syntax, message-association prohibition, and the applicable selector rules. In particular, WHIP cannot be declared for `consumer` usage, HLS and DASH have no `producer` mapping here, and RTSP/2.0 has no recording mapping here.",
       "review": {
         "status": "reviewed",
-        "note": "Updates validate the resulting Endpoint, including retained options, URI syntax, selected direction and existing Message associations. Invalid changes preserve the prior representation and event stream.",
+        "note": "Validation uses the resulting Endpoint. A literal address must match the selected protocol before publication. Templates are checked again after binding. Invalid changes preserve prior state and events.",
         "roles": [
-          "server",
-          "client"
+          "client",
+          "server"
         ]
       },
       "implementation": {
@@ -62752,7 +62774,10 @@
           "EndpointAuthoredStorageTests.MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites",
           "MediaMessageAssociationTests.SwitchingMessagingEndpointToMediaPreservesItsMessagesOnRejection",
           "MediaEndpointDefinitionTests.ProtocolDirectionRestrictionsRejectInvalidRoles",
-          "MediaEndpointDefinitionTests.MediaDescriptionReferencesRequireAbsoluteHttpsWithoutCredentials"
+          "MediaEndpointDefinitionTests.MediaDescriptionReferencesRequireAbsoluteHttpsWithoutCredentials",
+          "MediaEndpointDefinitionTests.MediaProtocolCaseVariantsEnforceNativeAddressSchemes",
+          "MediaEndpointDefinitionTests.LiteralMediaAddressesAreCheckedBeforePublication",
+          "MediaEndpointDefinitionTests.TemplatedMediaAddressIsCheckedWhenBoundWithoutRewritingTheDeclaration"
         ],
         "nativeEvidence": []
       }
@@ -62892,13 +62917,22 @@
       ],
       "text": "Public metadata MUST NOT contain passwords, passphrases, bearer tokens, private keys, secret publish keys, SRTP keying material, ICE credentials, or access URLs whose possession authorizes a session. URI userinfo and secret-bearing path or query values are unsuitable for advertised addresses. Authentication material is supplied outside the catalog. Logging MUST NOT expose resolved credentials or session URLs.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Recognized credential fields, encoded carrier names and URI userinfo are rejected. WHIP and WHEP diagnostics omit session URLs. Determining whether opaque provider-specific values grant access remains a publisher obligation.",
+        "roles": [
+          "server",
+          "producer",
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MediaEndpointDefinitionTests.PublicMediaOptionsRejectRecognizedCredentialsWithoutEchoingValues",
+          "MediaEndpointDefinitionTests.MediaSessionDiagnosticsDoNotDiscloseSessionLocations",
+          "MediaEndpointDefinitionTests.LiteralMediaAddressesAreCheckedBeforePublication",
+          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63019,13 +63053,18 @@
       ],
       "text": "- [draft-ietf-wish-whep-03][whep03], WebRTC-HTTP Egress Protocol (WHEP), 18 August 2025; intended Standards Track, expired 19 February 2026. REQUIRED only for the named WHEP mapping.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Only the exact WHEP draft-03 spelling selects this consumer profile. Its deferred session check identifies the publication and expiry dates.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.MediaMaterializationDefersNativeSetupAndProducerCompatibility",
+          "MediaEndpointDefinitionTests.CanonicalMediaSignalingEnumEnforcesExactSpellingAndDirection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63083,7 +63122,7 @@
       "text": "The list of values for the arrays MUST be case-insensitive and MAY include extension values. When matching an ASCII token defined by this specification or a domain specification, fold ASCII `A` through `Z` to `a` through `z`. A string containing a non-ASCII character does not match that token.",
       "review": {
         "status": "reviewed",
-        "note": "Capability names accept mixed ASCII case but reject non-ASCII lookalikes of defined ASCII tokens.",
+        "note": "Defined capability tokens accept mixed ASCII case but not non-ASCII lookalikes. MQTT checks the original list before removing its binding-only doc flag.",
         "roles": [
           "server"
         ]
@@ -63093,7 +63132,8 @@
         "testIds": [
           "RegistryCapabilityTests.CapabilityArraysAcceptMixedCaseIncludingAHostProvidedFormat",
           "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents",
-          "RegistryCapabilityTests.UnsupportedOfferedCompatibilityCombinationsRejectWithoutChangingTheProfile"
+          "RegistryCapabilityTests.UnsupportedOfferedCompatibilityCombinationsRejectWithoutChangingTheProfile",
+          "MqttNativeGroupReadTests.CapabilityFlagsAreUniqueBeforeRemovingTheMqttDocumentView"
         ],
         "nativeEvidence": []
       }
@@ -64354,13 +64394,19 @@
       ],
       "text": "- OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Authorization may be absent or an empty array. Neither creates a credential or a default authorization alternative.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
+          "EndpointAuthoredStorageTests.AbstractEndpointsStayAbstractAndOptionDefaultsAreNotStored"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64385,13 +64431,19 @@
       ],
       "text": "- MUST be an array of objects if present.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An authorization value must be an array of objects. Null, scalar and array entries are rejected at the corresponding path.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration",
+          "EndpointClauseCompletionTests.OpaqueAuthorizationNullsAreRejectedBeforeEndpointPublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64416,13 +64468,20 @@
       ],
       "text": "- MUST only be used for authorization configuration.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Each alternative supplies configuration, not resolved credentials. The consumer preserves order and leaves provider-specific selection to the host.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64447,13 +64506,20 @@
       ],
       "text": "- MUST NOT be used for credential configuration.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The authoring and consumer paths reject recognized credential fields inside authorization alternatives, including nested fields. A rejected PATCH leaves no event.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointDefinitionAuthorizationTests.RecognizedCredentialCarriersAreNeverReturnedAsEndpointConfiguration",
+          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64633,13 +64699,19 @@
       ],
       "text": "- OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A vendor selection object or discovery URI can describe an alternative without an explicit type.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
+          "EndpointDefinitionAuthorizationTests.OptionalAuthorizationSelectorsAndPathTextAreNotInventedCredentials"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64664,13 +64736,20 @@
       ],
       "text": "- MUST be a non-empty string if used.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A supplied authorization type must be a nonempty string. Omission is distinct from an empty or null value.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration",
+          "EndpointDefinitionAuthorizationTests.AuthorizationUsesOnlyItsActualRequiredAndConditionalConstraints",
+          "MessageEndpointRuntimeTests.DomainStringConstraintsRejectOnlyOwnedFields"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64695,13 +64774,19 @@
       ],
       "text": "- OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A SASL alternative does not require a mechanism name.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
+          "EndpointDefinitionAuthorizationTests.OptionalAuthorizationSelectorsAndPathTextAreNotInventedCredentials"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64726,13 +64811,20 @@
       ],
       "text": "- MUST be a non-empty string if used.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A mechanism, if present, must be a nonempty string.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration",
+          "EndpointDefinitionAuthorizationTests.AuthorizationUsesOnlyItsActualRequiredAndConditionalConstraints",
+          "MessageEndpointRuntimeTests.DomainStringConstraintsRejectOnlyOwnedFields"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64757,13 +64849,20 @@
       ],
       "text": "- MUST only be used when `protocoloptions.authorization.type` is `SASL`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Only SASL accepts a mechanism. A template type defers that decision until binding, not a literal Plain or absent type.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationUsesOnlyItsActualRequiredAndConditionalConstraints",
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointDefinitionAuthorizationTests.TemplatedAuthorizationChecksTheResolvedTypeWithoutAssumingACredential"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64788,13 +64887,19 @@
       ],
       "text": "- OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An alternative can omit resourceuri; no address is inferred or fetched.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
+          "EndpointDefinitionAuthorizationTests.AuthorizationTemplatesRemainMetadataAndRelativeReferencesAreNotAcquired"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64819,13 +64924,20 @@
       ],
       "text": "- MUST be a non-empty URI if used.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Literal and materialized resourceuri values must be nonempty URI references. Relative references are preserved without acquisition.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration",
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointDefinitionAuthorizationTests.AuthorizationTemplatesRemainMetadataAndRelativeReferencesAreNotAcquired"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64850,13 +64962,19 @@
       ],
       "text": "- OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An alternative can omit authorityuri; no address is inferred or fetched.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
+          "EndpointDefinitionAuthorizationTests.AuthorizationTemplatesRemainMetadataAndRelativeReferencesAreNotAcquired"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64881,13 +64999,20 @@
       ],
       "text": "- MUST be a non-empty URI if used.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Literal and materialized authorityuri values must be nonempty URI references. Relative references are preserved without acquisition.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration",
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointDefinitionAuthorizationTests.AuthorizationTemplatesRemainMetadataAndRelativeReferencesAreNotAcquired"
+        ],
         "nativeEvidence": []
       }
     },
@@ -65225,13 +65350,18 @@
       ],
       "text": "The [endpoint URIs](#protocoloptionsendpoints) for \"HTTP\" endpoints MUST be valid HTTP URIs using the \"http\" or \"https\" scheme as defined in [HTTP Message Format].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "HTTP clients require a concrete HTTP or HTTPS address after template expansion. Neither an unsupported scheme nor a missing URI gives a usable endpoint.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionConsumerTests.HttpSelectorsRejectNonHttpAddressesAndMissingUris",
+          "EndpointDefinitionConsumerTests.PermittedEndpointAddressFormsRemainInAuthoredPreferenceOrder"
+        ],
         "nativeEvidence": []
       }
     },
@@ -65382,13 +65512,22 @@
       ],
       "text": "These options only define protocol-level placement and naming metadata. Credential values (API keys, usernames, passwords) MUST NOT be stored in endpoint metadata and MUST be supplied out-of-band.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "HTTP declarations describe carrier names and placement, not credentials. Recognized headers, query keys and userinfo are checked before storage and after substitution.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointDefinitionAuthorizationTests.RecognizedCredentialCarriersAreNeverReturnedAsEndpointConfiguration",
+          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents",
+          "EndpointDefinitionAuthorizationTests.SuppliedCredentialValuesDoNotLeakThroughFailuresOrMutateAuthoredInput",
+          "EndpointDefinitionConsumerTests.HttpSelectorsRejectCredentialCarriersAtTheirExactPaths"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70757,8 +70896,8 @@
       ],
       "text": "| `document.kind` | REQUIRED fields | Meaning |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
+        "status": "informative",
+        "note": "Column headings only. Required fields depend on the local, external or none Document descriptor in the following rows.",
         "roles": []
       },
       "implementation": {
@@ -79557,13 +79696,21 @@
       ],
       "text": "The client MUST use only the flag names defined in this section in the request's `flags` object. The Registry MUST reject unknown names with `bad_request` during shape validation. In the enabled capabilities map, `limit` in the `flags` array advertises [pagination](#a4-collection-pagination). The client MUST use `page.limit`, not `flags.limit`, to request a page size.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The native request parser rejects unknown flags and flags.limit during shape validation. The advertised limit flag corresponds to page.limit on the wire.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeGroupReadTests.GroupCollectionAndMixedResourceNavigationAreRetrievableWithoutPagination",
+          "MqttNativeRequestTests.NativePageRetainsAnExactLimitAndTheOriginalTargetForContinuation",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79715,13 +79862,19 @@
       ],
       "text": "If the Registry supports [Pagination][pagination] over MQTT, it MUST set [`pagination`][core-pagination] to `true` in the enabled capabilities map and MUST include `limit` in that map's [`flags` array][core-flags]. This binding strengthens Core's SHOULD for including `limit` to a MUST.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The MQTT projection advertises pagination and limit together only on a configured, enabled route. Disabling the MQTT route does not disable Core pagination.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeGroupReadTests.GroupCollectionAndMixedResourceNavigationAreRetrievableWithoutPagination",
+          "MqttNativePaginationTests.HostedPaginationRequiresOptInAndReplyTopicAuthorization",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79746,13 +79899,20 @@
       ],
       "text": "When requesting a page, the client MUST send exactly one member in `page`: `limit` for an initial collection read or `cursor` for a continuation. For example, `page: {\"limit\": 100}` requests at most 100 members per page.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Only an initial limit or a continuation cursor is accepted. Empty, combined and empty-cursor forms fail before target resolution.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.NativePageRetainsAnExactLimitAndTheOriginalTargetForContinuation",
+          "MqttShortReadSourceTests.ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79777,13 +79937,21 @@
       ],
       "text": "The request's `page.limit` and the reply links' `count`, `offset`, and `limit` MUST use unsigned decimal JSON number tokens: `0` or a token matching `[1-9][0-9]*` in its entirety. Signs, fractions, exponents, and JSON strings are not valid. The values MUST be represented exactly, without rounding. The request's `page.limit` ranges from 1 through 18446744073709551615.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Page numbers use exact unsigned decimal tokens. The maximum UInt64 is retained. Invalid signs, fractions, exponents, strings and out-of-range numbers fail in requests and replies.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.NativePageRetainsAnExactLimitAndTheOriginalTargetForContinuation",
+          "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
+          "MqttNativeCollectionReplyTests.ContinuationRecordPositionsFitWithinAnUnsigned64BitOffset"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79808,13 +79976,22 @@
       ],
       "text": "The client MUST request another page by sending the same read with `page: {\"cursor\": \"<token>\"}` in place of the initial `page` object. After request validation, the Registry MUST verify that the request topic matches the original read exactly and that the effective flags match, including `filter` and `sort`. The Registry MUST compare applicable flags even if they have no effect on the data in this read. For this comparison, omitted `flags` and `flags: {}` are equivalent.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The continuation preserves the authored target, original topic and effective flags, including sort and filter. Empty and omitted flags are equivalent.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.ContinuationComparesAuthoredTargetAndOrderedDecodedFlags",
+          "MqttNativePaginationTests.NativePagesUseCoreOrderAndCursorAuthorizationWithoutExposingHttpTokens",
+          "MqttNativePaginationTests.SortIsAppliedAndContinuationBindsDecodedFlagsWithoutDependingOnMemberOrder",
+          "MqttNativePaginationTests.FilterGroupsPreserveLiteralCommasAndCursorConjunctOrder",
+          "MqttShortReadSourceTests.ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79840,13 +80017,19 @@
       ],
       "text": "The Registry MUST compare effective flag values structurally after validating them and applying existing defaults. The Registry MUST ignore object member order, JSON whitespace outside strings, and differences in JSON string escaping. The Registry MUST compare array elements in order and decoded strings exactly. The Registry MUST NOT rewrite filter expressions to test logical equivalence. For example, reversing two distinct conjuncts in a `filter` group makes the continuation out of scope even if they select the same members.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Flag object order and JSON escaping are immaterial. Reordered filter terms, even when logically equivalent, do not match the retained request.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.ContinuationComparesAuthoredTargetAndOrderedDecodedFlags",
+          "MqttNativePaginationTests.SortIsAppliedAndContinuationBindsDecodedFlagsWithoutDependingOnMemberOrder",
+          "MqttNativePaginationTests.FilterGroupsPreserveLiteralCommasAndCursorConjunctOrder"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79871,13 +80054,17 @@
       ],
       "text": "The Registry MUST validate the `page` object during request shape validation and reject a malformed object with `bad_request`. The Registry MUST check a well-formed `page` object's applicability before checking support. The Registry MUST first reject `page` on a collection mutation, including a collection `delete`, with `bad_request`. The Registry MUST report Core [`pagination_noncollection`][pagination-error] for other operations with non-collection results.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Malformed page objects fail during shape validation. Collection mutations reject page; other noncollection targets report pagination_noncollection before support checks.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79903,13 +80090,20 @@
       ],
       "text": "The Registry MUST report `unsupported_operation` for an otherwise valid request for pagination that it does not support. The Registry MUST reject an invalid, expired, or out-of-scope continuation cursor with `bad_request` and MUST NOT silently start a new sequence.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Disabled pagination reports unsupported_operation. An expired cursor or changed caller, topic, target or effective flags returns bad_request without starting over.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.HostedPaginationRequiresOptInAndReplyTopicAuthorization",
+          "MqttNativePaginationTests.NativePagesUseCoreOrderAndCursorAuthorizationWithoutExposingHttpTokens",
+          "MqttNativePaginationTests.SortIsAppliedAndContinuationBindsDecodedFlagsWithoutDependingOnMemberOrder",
+          "MqttNativePaginationTests.NativePageLinksKeepTheirTimestampAndExpireAtTheOriginalDeadline"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79966,13 +80160,19 @@
       ],
       "text": "The serving Registry MUST paginate only when the client requests it. The Registry MUST include `page` in `result` for a successful collection read with `page.limit` or `page.cursor`, even for an empty or one-page sequence. The Registry MUST omit `result.page` from all other results. For a collection read without `page`, the Registry MUST return the complete collection or report the applicable failure under [Security and Reply Limits](#security-and-reply-limits).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unpaged reads omit page and return the whole result or a size error. Explicit limits return page even for empty and single-page collections.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.HostedUnpagedQueryUsesCoreWithoutStartingPagination",
+          "MqttNativePaginationTests.EmptyNativePageRetainsOnlyASelfCursorWhenEnabled",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79998,13 +80198,20 @@
       ],
       "text": "The Registry MUST include the page's members in `result.value` and MUST NOT return more than the original `limit` on any page.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The response includes only the captured members in the current page. The continuation retains the initial limit even after the live collection grows.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativePaginationTests.NativePagesUseCoreOrderAndCursorAuthorizationWithoutExposingHttpTokens",
+          "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -104462,7 +104669,7 @@
       "text": "- The adapter MUST reject a `head` update that omits the expected Meta `epoch` or supplies `null`, with `invalid_attribute` on `epoch`. Core treats both values as an unconditional update, which Publication does not permit for `head`. The adapter rejects a stale non-null value with Core's [`mismatched_epoch`](../../core/spec.md#mismatched_epoch).",
       "review": {
         "status": "reviewed",
-        "note": "A head update requires an expected Meta epoch. Rejection leaves the current head and epoch intact.",
+        "note": "Missing or null expected epochs produce invalid_attribute at /epoch. A stale update reports mismatched_epoch with the expected and actual values.",
         "roles": [
           "server"
         ]
@@ -104470,7 +104677,9 @@
       "implementation": {
         "status": "implemented",
         "testIds": [
-          "PublicationChannelStoreTests.MissingEpochCannotReplaceAnExistingHead"
+          "PublicationChannelStoreTests.MissingEpochCannotReplaceAnExistingHead",
+          "PublicationChannelStoreTests.StaleEpochIsRejectedWithoutMovingTheChannelHead",
+          "PublicationChannelStoreTests.ConcurrentPublishersWithTheSameEpochProduceOneUpdateAndOneCoreMismatch"
         ],
         "nativeEvidence": []
       }
@@ -104497,7 +104706,7 @@
       "text": "- On rejection, the adapter MUST leave `head` and the channel Meta's `epoch` unchanged.",
       "review": {
         "status": "reviewed",
-        "note": "A head update requires an expected Meta epoch. Rejection leaves the current head and epoch intact.",
+        "note": "After a rejected epoch or scope change the open record retains both the original epoch and the selected manifest digest.",
         "roles": [
           "server"
         ]
@@ -104505,7 +104714,9 @@
       "implementation": {
         "status": "implemented",
         "testIds": [
-          "PublicationChannelStoreTests.MissingEpochCannotReplaceAnExistingHead"
+          "PublicationChannelStoreTests.MissingEpochCannotReplaceAnExistingHead",
+          "PublicationChannelStoreTests.StaleEpochIsRejectedWithoutMovingTheChannelHead",
+          "PublicationChannelStoreTests.ScopeCannotChangeAfterChannelCreation"
         ],
         "nativeEvidence": []
       }
@@ -104531,13 +104742,18 @@
       ],
       "text": "- The adapter MUST make an accepted `head` update durable.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Closing and reopening file persistence retains the channel, exact manifest and all pinned object bytes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.DurablePersistenceReopensTheChannelAndRetainedObjects",
+          "PublicationChannelStoreTests.StoreReadBindingReopensPinnedDocumentsFromDurablePersistence"
+        ],
         "nativeEvidence": []
       }
     },
@@ -104562,13 +104778,18 @@
       ],
       "text": "- An implementation lacking atomic compare-and-update MUST NOT offer publication writes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Read-only persistence cannot publish or retire channels. Conditional writers competing on the same epoch have a single winner.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.ReadOnlyPersistenceCanOpenTheHeadButCannotPublishOrDeleteIt",
+          "PublicationChannelStoreTests.ConcurrentPublishersWithTheSameEpochProduceOneUpdateAndOneCoreMismatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -104593,13 +104814,18 @@
       ],
       "text": "The adapter MUST advance the channel Meta's `epoch` on every successful `head` update, including rollback. Rolling `stable` back from S13 to S12 moves the epoch from 17 to 21, not back to 12.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Rollback reselects the earlier manifest while advancing the current epoch, not restoring the earlier epoch.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.RollingBackToAPreviouslySelectedManifestAdvancesTheCurrentEpoch",
+          "PublicationChannelStoreTests.PublishRetainsExactBytesAndAdvancesTheChannelEpoch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -104656,13 +104882,18 @@
       ],
       "text": "A timeout does not tell the publisher whether its update to `head` took effect. Before retrying, the publisher MUST reread the same channel's Meta and reconcile the observed `head` and `epoch` with the intended update. A matching `head` can confirm the intended selection without showing which request set it. A different `head` can reflect an intervening authorized update. This read-back applies to updates to `head`, not to the underlying API's document-write retry semantics.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The store surfaces an unknown outcome without retrying. The publisher reads back the head and epoch, checks the selection and conditions any subsequent write on the observed epoch, including when another publisher intervenes.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.UnknownCommitOutcomeIsNotRetried",
+          "PublicationChannelLifecycleTests.UnknownPublishOutcomeCanBeReconciledByReadingBackHeadAndEpoch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -104687,13 +104918,19 @@
       ],
       "text": "An authorized reader opens a channel by reading its Meta once, verifying the manifest at `head`, and establishing the immutable context described in [Open Context and Discovery](#open-context-and-discovery). The reader uses that snapshot for every subsequent read and page request. The reader MUST NOT reread the channel to fill missing members. Refresh is a new open operation.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A single channel Meta read selects exact manifest and Registry Versions. Concurrent head movement or deletion does not change that selection, including replay of an older context.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationReadClientTests.OpenChannelReadsOneCoherentMetaAndSelectsExactBindingsAndVersions",
+          "PublicationChannelLifecycleTests.StoreReadBindingKeepsItsSelectionWhenTheChannelChangesDuringOpen",
+          "PublicationChannelLifecycleTests.PinnedOfflineReplaySurvivesChannelUpdateAndDeletion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -152192,13 +152429,18 @@
       ],
       "text": "After an ambiguous channel-head update timeout, the publisher MUST read back the head and epoch and reconcile the observed selection before retrying. A matching head confirms the selection, not which request set it.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The store surfaces an unknown outcome without retrying. The publisher reads back the head and epoch, checks the selection and conditions any subsequent write on the observed epoch, including when another publisher intervenes.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.UnknownCommitOutcomeIsNotRetried",
+          "PublicationChannelLifecycleTests.UnknownPublishOutcomeCanBeReconciledByReadingBackHeadAndEpoch"
+        ],
         "nativeEvidence": []
       }
     }
