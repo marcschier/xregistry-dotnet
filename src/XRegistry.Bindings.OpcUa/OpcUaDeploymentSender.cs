@@ -21,7 +21,7 @@ public sealed class OpcUaDeploymentSender : IDisposable
     /// <param name="grantIdentity">The stable non-secret identity of this grant incarnation.</param>
     /// <param name="equivalentValue">The field comparer for the applicable Registry model.</param>
     /// <param name="maxChunkBytes">The sender's native ByteString budget. Set this no higher than its UA transport budget.</param>
-    /// <param name="controlLimits">The sender's JSON budget for control and result strings.</param>
+    /// <param name="controlLimits">The sender's OPC UA Binary control byte budget and limits for embedded JSON values.</param>
     /// <param name="operationTimeout">The maximum duration of one operation.</param>
     public OpcUaDeploymentSender(OpcUaSessionConnection connection, string expectedApplicationUri, string journalDirectory,
         string grantIdentity, Func<string, JsonElement, JsonElement, bool> equivalentValue, int maxChunkBytes = 64 * 1024,

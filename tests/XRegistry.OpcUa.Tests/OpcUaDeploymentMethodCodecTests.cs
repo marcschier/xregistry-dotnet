@@ -44,7 +44,10 @@ public sealed class OpcUaDeploymentMethodCodecTests
             var recovered = (await reopened.RunAsync([mapping])).Items.Single();
             await Assert.That(recovered.Status).IsEqualTo(HttpsDeploymentSyncStatus.Converged);
             await Assert.That(recovered.Write).IsNull();
-            await Assert.That(requests[1] is DeploymentRequest.Abort abort && abort.Stage == stage.Id).IsTrue();
+            await Assert.That(requests[1] is DeploymentRequest.Abort abort && abort.Stage == stage.Id &&
+                abort.Target.ToXid() == target.ToXid()).IsTrue();
+            await Assert.That(requests[2] is DeploymentRequest.InspectTarget inspection &&
+                inspection.Target.ToXid() == target.ToXid()).IsTrue();
             await Assert.That(requests.OfType<DeploymentRequest.Commit>().Count()).IsEqualTo(0);
             await Assert.That(await journal.HasRecoveryInspectionAsync(attempt, CancellationToken.None)).IsTrue();
 

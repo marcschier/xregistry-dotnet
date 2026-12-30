@@ -146,6 +146,15 @@ notes below describe those snapshots.
 | Federation, bindings, Publication, Registry, WoT and OpenUSD | #571, including the deployment sections in Federation and the individual bindings |
 | Descriptor, API and Media Endpoints | #796, #715 and #716 respectively |
 
+At `e1584f3b`, #571 changes the OPC UA binding, Federation specification
+and design, and Registry specification. The previous selection at `351e3fb1`
+remains the clause source for unchanged documents. For a `retainedFrom`
+entry, the freezer compares the bytes acquired at both commits before
+writing the manifest. The verifier requires the earlier file at the same
+repository path, with the same owner, kind, length and digest. Only
+review-only entries can share that file. The draft runner uses the new
+commit's inventory, not a fallback to the previous revision.
+
 The query flag proposal #827 is retained for comparison with the selected
 view indicators. The #859 schema-generation note is informative. The
 OpenUSD model in #571 uses `ximportresources`, unlike the one in #796.

@@ -51,7 +51,26 @@ public class CatalogSelectionTests
         await Assert.That(selected.Priority).IsEqualTo(0UL);
         await Assert.That(selected.OriginalIndex).IsEqualTo(2);
         await Assert.That(selected.IsImplicit).IsTrue();
+        await Assert.That(selected.Parameters.GetRawText()).IsEqualTo("{}");
         await Assert.That(description.Advertisements.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task RegistryAndIntermediaryIdentitiesDoNotSupplyEndpointsOrGrants()
+    {
+        var identityOnly = Parse("""{"registryuri":"https://identity.example/registry"}""");
+        await Check.Error(() => identityOnly.Select(new(["http"])), FederationErrorCode.UnsupportedBinding);
+        var description = Parse("""
+            {"registryuri":"urn:target","federationprofiles":[
+              {"binding":"http","endpoint":"https://router.example/a","via":"urn:Bridge"},
+              {"binding":"http","endpoint":"https://router.example/b","via":"urn:\u0062ridge","priority":9}]}
+            """);
+        await Check.Error(() => description.Select(new(["http"])), FederationErrorCode.PolicyDenied);
+        var selected = description.Select(new(["http"], expectedRegistryUri: "urn:target",
+            accessPolicy: candidate => candidate.Via == "urn:bridge" ? AdvertisementAccess.Allow : AdvertisementAccess.Deny));
+        await Assert.That(selected.Endpoint).IsEqualTo("https://router.example/b");
+        await Assert.That(selected.Via).IsEqualTo("urn:bridge");
+        await Assert.That(description.RegistryUri).IsEqualTo("urn:target");
     }
 
     [Test]
@@ -156,7 +175,6 @@ public class CatalogSelectionTests
 
     [Test]
     [Arguments("""{"binding":"git","endpoint":"https://git.test/repo","parameters":{"revision":"HEAD"}}""")]
-    [Arguments("""{"binding":"oci","endpoint":"oci://host/team/name:tag","parameters":{"reference":"stable"}}""")]
     [Arguments("""{"binding":"oci","endpoint":"oci://host/team/name","parameters":{"reference":"bad/tag"}}""")]
     [Arguments("""{"binding":"file","endpoint":"file:///root","parameters":{"layout":"unknown"}}""")]
     public async Task SelectedInvalidBindingNeverFallsBack(string candidate)

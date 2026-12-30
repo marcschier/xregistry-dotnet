@@ -15,7 +15,7 @@ public static partial class RegistryDomainRules
     public static void ValidateCatalogMetadata(JsonElement metadata, CancellationToken cancellationToken = default) =>
         ValidateCatalogDescriptionCore(metadata, true, cancellationToken);
 
-    /// <summary>Checks common description fields before a consumer selects a binding; no binding parameters are interpreted.</summary>
+    /// <summary>Checks common fields and built-in endpoints before selection, without interpreting binding parameters.</summary>
     public static void ValidateCatalogDescription(JsonElement metadata, CancellationToken cancellationToken = default) =>
         ValidateCatalogDescriptionCore(metadata, false, cancellationToken);
 
@@ -71,7 +71,7 @@ public static partial class RegistryDomainRules
             }
             if (validateBindings)
             {
-                ValidateCatalogBinding(profile, path);
+                ValidateCatalogParameters(profile, path);
             }
             if (profile.GetProperty("binding").GetString() == "http")
             {
@@ -129,8 +129,8 @@ public static partial class RegistryDomainRules
     {
         CatalogFields(advertisement, path, "binding", "endpoint", "priority", "parameters", "via");
         if (advertisement.TryGetProperty("via", out var via)) { CatalogIdentity(via, At(path, "via")); }
-        _ = CatalogRequiredText(advertisement, "binding", path);
-        CatalogAbsoluteUri(CatalogRequiredText(advertisement, "endpoint", path), At(path, "endpoint"));
+        var binding = CatalogRequiredText(advertisement, "binding", path);
+        ValidateCatalogEndpoint(binding, CatalogRequiredText(advertisement, "endpoint", path), At(path, "endpoint"));
         if (advertisement.TryGetProperty("priority", out var priority))
         {
             if (priority.ValueKind != JsonValueKind.Number)

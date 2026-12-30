@@ -9,7 +9,7 @@ namespace XRegistry.Federation;
 internal static class OpcUaDeploymentRequest
 {
     internal const string Profile = "opcua-deploy/1";
-    internal const string NamespaceUri = "urn:xregistry:federation:deployment:v1";
+    internal const string NamespaceUri = "http://opcfoundation.org/UA/RegistryFederation/";
 
     internal static (string Method, object?[] Arguments) Encode(DeploymentRequest request, RegistryJsonLimits limits,
         int maxChunkBytes)
@@ -21,6 +21,7 @@ internal static class OpcUaDeploymentRequest
         if (request is DeploymentRequest.Append append)
         {
             ValidateAppend(append.Stage, append.Data.Length, maxChunkBytes);
+            CheckControlSize([append.Stage, append.Offset], limits.MaxBytes);
             return ("Append", [append.Stage, append.Offset, append.Data.ToArray()]);
         }
 
@@ -33,8 +34,7 @@ internal static class OpcUaDeploymentRequest
                 DeploymentMode.Create => "create",
                 DeploymentMode.Replace => "replace",
                 _ => throw new RegistryException(new("invalid_request", "/mode", "Invalid deployment mode."))
-            }, RegistryJson.Create(writer => DeploymentRequest.WriteDescriptorValue(writer, begin.Descriptor), limits)
-                .RootElement.GetRawText()]),
+            }, EncodeDescriptor(begin.Descriptor, limits)]),
             DeploymentRequest.InspectStage inspect => ("InspectStage", [inspect.Target.ToXid(), inspect.Stage ?? ""]),
             DeploymentRequest.Commit commit => ("Commit", [commit.Stage, commit.Token, commit.Metadata.GetRawText()]),
             DeploymentRequest.Abort abort => ("Abort", [abort.Target.ToXid(), abort.Stage]),
@@ -52,58 +52,42 @@ internal static class OpcUaDeploymentRequest
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
         ArgumentOutOfRangeException.ThrowIfLessThan(maxChunkBytes, 1);
+        CheckControlSize(inputs, limits.MaxBytes);
         return (method, inputs.Count) switch
         {
             ("GetLimits", 0) => new DeploymentRequest.Limits(),
             ("InspectTarget", 2) when inputs[0] is string target && inputs[1] is string[] fields =>
-                Control("inspectTarget", writer =>
-                {
-                    writer.WriteString("target", target);
-                    writer.WriteStartArray("fields");
-                    foreach (var field in fields) { writer.WriteStringValue(field); }
-                    writer.WriteEndArray();
-                }),
+                new DeploymentRequest.InspectTarget(DeploymentRequest.ParseTarget(target), DeploymentRequest.ParseFields(fields)),
             ("Begin", 3) when inputs[0] is string target && inputs[1] is string mode && inputs[2] is string descriptor =>
-                Control("begin", writer =>
-                {
-                    writer.WriteString("target", target);
-                    writer.WriteString("mode", mode);
-                    writer.WritePropertyName("descriptor");
-                    var value = Json(descriptor);
-                    if (value.ValueKind == JsonValueKind.Null && descriptor != "null")
-                    {
-                        throw new RegistryException(new("invalid_request", "/descriptor", "A metadata-only Descriptor must be the literal null."));
-                    }
-                    value.WriteTo(writer);
-                }),
+                new DeploymentRequest.Begin(DeploymentRequest.ParseTarget(target), DeploymentRequest.ParseMode(mode),
+                    Descriptor(descriptor)),
             ("InspectStage", 2) when inputs[0] is string target && inputs[1] is string stage =>
-                Control("inspectStage", writer =>
-                {
-                    writer.WriteString("target", target);
-                    if (stage.Length != 0) { writer.WriteString("stage", stage); }
-                }),
+                new DeploymentRequest.InspectStage(DeploymentRequest.ParseTarget(target),
+                    stage.Length == 0 ? null : DeploymentRequest.Opaque(stage, 128, "/stage")),
             ("Append", 3) when inputs[0] is string stage && inputs[1] is ulong offset && inputs[2] is byte[] data =>
                 Append(stage, offset, data, maxChunkBytes),
             ("Commit", 3) when inputs[0] is string stage && inputs[1] is string token && inputs[2] is string metadata =>
-                Control("commit", writer =>
-                {
-                    writer.WriteString("token", token);
-                    writer.WritePropertyName("metadata");
-                    Json(metadata).WriteTo(writer);
-                }, stage),
+                new DeploymentRequest.Commit(DeploymentRequest.Opaque(stage, 128, "/stage"),
+                    DeploymentRequest.Opaque(token, 512, "/token"), DeploymentRequest.ParseMetadata(Json(metadata))),
             ("Abort", 2) when inputs[0] is string target && inputs[1] is string stage =>
-                Control("abort", writer => writer.WriteString("target", target), stage),
+                new DeploymentRequest.Abort(DeploymentRequest.ParseTarget(target), DeploymentRequest.Opaque(stage, 128, "/stage")),
             ("GetLimits" or "InspectTarget" or "Begin" or "InspectStage" or "Append" or "Commit" or "Abort", _) =>
                 throw new RegistryException(new("invalid_request", "/arguments", "Incorrect OPC UA deployment Method inputs.")),
             _ => throw new RegistryException(new("unsupported_operation", "/method", "Unknown OPC UA deployment Method."))
         };
 
+        DeploymentDescriptor? Descriptor(string descriptor)
+        {
+            var value = Json(descriptor);
+            if (value.ValueKind == JsonValueKind.Null && descriptor != "null")
+            {
+                throw new RegistryException(new("invalid_request", "/descriptor", "A metadata-only Descriptor must be the literal null."));
+            }
+            return DeploymentRequest.ParseDescriptor(value);
+        }
+
         JsonElement Json(string value)
         {
-            if (value.Length > limits.MaxBytes || Encoding.UTF8.GetByteCount(value) > limits.MaxBytes)
-            {
-                throw new RegistryException(new("limit_exceeded", "/arguments", "The deployment JSON argument exceeds the control limit."));
-            }
             try
             {
                 return RegistryJson.Parse(value, limits).RootElement;
@@ -114,26 +98,56 @@ internal static class OpcUaDeploymentRequest
                     ? "limit_exceeded" : "invalid_request", "/arguments", "Invalid OPC UA deployment JSON argument."), exception);
             }
         }
+    }
 
-        DeploymentRequest Control(string operation, Action<Utf8JsonWriter> write, string? stage = null)
+    private static string EncodeDescriptor(DeploymentDescriptor? descriptor, RegistryJsonLimits limits)
+    {
+        try
         {
-            RegistryJson control;
-            try
-            {
-                control = RegistryJson.Create(writer =>
-                {
-                    writer.WriteStartObject();
-                    write(writer);
-                    writer.WriteEndObject();
-                }, limits);
-            }
-            catch (RegistryException exception) when (exception.Diagnostic.Code.EndsWith("_limit", StringComparison.Ordinal))
-            {
-                throw new RegistryException(new("limit_exceeded", "/arguments", "The deployment arguments exceed the control limit."),
-                    exception);
-            }
-            return DeploymentRequest.DecodeControl(operation, control.RootElement, stage);
+            return RegistryJson.Create(writer => DeploymentRequest.WriteDescriptorValue(writer, descriptor), limits)
+                .RootElement.GetRawText();
         }
+        catch (RegistryException exception) when (exception.Diagnostic.Code.EndsWith("_limit", StringComparison.Ordinal))
+        {
+            throw new RegistryException(new("limit_exceeded", "/descriptor", "The deployment descriptor exceeds the control limit."),
+                exception);
+        }
+    }
+
+    private static void CheckControlSize(IReadOnlyList<object?> inputs, int maxBytes)
+    {
+        long remaining = maxBytes;
+        foreach (var value in inputs)
+        {
+            switch (value)
+            {
+                case string text:
+                    CountString(text);
+                    break;
+                case string[] fields:
+                    remaining -= sizeof(int);
+                    foreach (var field in fields) { CountString(field); }
+                    break;
+                case ulong:
+                    remaining -= sizeof(ulong);
+                    break;
+                case byte[]: // Append.Chunk has a separate raw byte limit.
+                    break;
+            }
+            if (remaining < 0) { throw TooLarge(); }
+        }
+
+        void CountString(string? text)
+        {
+            remaining -= sizeof(int);
+            if (text is null) { throw new RegistryException(new("invalid_request", "/fields", "A field cannot be null.")); }
+            if (text.Length > remaining) { throw TooLarge(); }
+            remaining -= Encoding.UTF8.GetByteCount(text);
+            if (remaining < 0) { throw TooLarge(); }
+        }
+
+        static RegistryException TooLarge() =>
+            new(new("limit_exceeded", "/arguments", "The OPC UA Binary input arguments exceed the control limit."));
     }
 
     private static DeploymentRequest.Append Append(string stage, ulong offset, byte[] bytes, int maxChunkBytes)

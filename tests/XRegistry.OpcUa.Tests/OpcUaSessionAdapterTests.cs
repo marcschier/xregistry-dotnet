@@ -1407,6 +1407,9 @@ public class OpcUaSessionAdapterTests
     [Arguments("sign-only")]
     [Arguments("other-application")]
     [Arguments("decoy-only")]
+    [Arguments("old-namespace")]
+    [Arguments("subtype")]
+    [Arguments("wrong-ancestor")]
     [Arguments("session-changed")]
     [Arguments("bad-call")]
     [Arguments("qualified-good-call")]
@@ -1420,22 +1423,26 @@ public class OpcUaSessionAdapterTests
             SecurityMode = scenario == "sign-only" ? MessageSecurityMode.Sign : MessageSecurityMode.SignAndEncrypt,
             Server = new ApplicationDescription { ApplicationUri = scenario == "other-application" ? "urn:test:other" : application }
         };
-        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:test:registry", OpcUaDeploymentRequest.NamespaceUri];
+        proxy.NamespaceArray = ["http://opcfoundation.org/UA/", "urn:test:registry",
+            scenario == "old-namespace" ? "urn:xregistry:federation:deployment:v1" : "http://opcfoundation.org/UA/RegistryFederation/"];
         var root = new NodeId("Registry", 1);
         var component = new NodeId("deployment", qualified);
         var type = new NodeId("deployment-type", qualified);
+        var subtype = new NodeId("vendor-deployment-type", 1);
+        var derived = scenario is "subtype" or "wrong-ancestor";
         var method = new NodeId("deployment-commit", qualified);
         proxy.BrowseResultFactory = browse =>
         {
             if (browse.NodeId == root)
             {
-                proxy.ReadValue = new Variant(new QualifiedName("FederationDeploymentType", qualified));
+                proxy.ReadValue = new Variant(derived ? new QualifiedName("VendorDeploymentType", 1)
+                    : new QualifiedName("FederationDeploymentType", qualified));
                 var match = new ReferenceDescription
                 {
                     BrowseName = new QualifiedName("Deployment", qualified),
                     NodeClass = NodeClass.Object,
                     NodeId = new ExpandedNodeId(component),
-                    TypeDefinition = new ExpandedNodeId(type)
+                    TypeDefinition = new ExpandedNodeId(derived ? subtype : type)
                 };
                 var decoy = new ReferenceDescription
                 {
@@ -1444,6 +1451,19 @@ public class OpcUaSessionAdapterTests
                     NodeId = new ExpandedNodeId(new NodeId("decoy", 1))
                 };
                 return new BrowseResult { References = scenario == "decoy-only" ? [decoy] : [decoy, match] };
+            }
+            if (browse.NodeId == subtype && browse.BrowseDirection == BrowseDirection.Inverse &&
+                browse.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
+            {
+                var name = new QualifiedName("FederationDeploymentType", scenario == "subtype" ? qualified : (ushort)1);
+                proxy.ReadValue = new Variant(name);
+                return new BrowseResult
+                {
+                    References = [new ReferenceDescription
+                    {
+                        BrowseName = name, NodeClass = NodeClass.ObjectType, NodeId = new ExpandedNodeId(type)
+                    }]
+                };
             }
             if (browse.NodeId == type && browse.BrowseDirection == BrowseDirection.Inverse &&
                 browse.ReferenceTypeId == ReferenceTypeIds.HasSubtype)
@@ -1483,7 +1503,7 @@ public class OpcUaSessionAdapterTests
             if (scenario == "session-changed") { proxy.SessionId = new NodeId("replacement", 0); }
             return ValueTask.CompletedTask;
         }, CancellationToken.None);
-        if (scenario == "ok")
+        if (scenario is "ok" or "subtype")
         {
             await Assert.That(await Send() is HttpsDeploymentReply.Committed { Created: true, Epoch: 1 }).IsTrue();
         }
@@ -1497,13 +1517,14 @@ public class OpcUaSessionAdapterTests
             var failure = await Assert.That(async () => await Send()).Throws<FederationException>();
             await Assert.That(failure!.Code).IsEqualTo(scenario switch
             {
-                "decoy-only" => FederationErrorCode.NotFound,
+                "decoy-only" or "old-namespace" => FederationErrorCode.NotFound,
+                "wrong-ancestor" => FederationErrorCode.InvalidPackage,
                 "session-changed" => FederationErrorCode.Unavailable,
                 _ => FederationErrorCode.PolicyDenied
             });
         }
-        await Assert.That(recorded).IsEqualTo(scenario is "ok" or "bad-call" or "qualified-good-call" or "session-changed" ? 1 : 0);
-        if (scenario is "ok" or "bad-call" or "qualified-good-call")
+        await Assert.That(recorded).IsEqualTo(scenario is "ok" or "subtype" or "bad-call" or "qualified-good-call" or "session-changed" ? 1 : 0);
+        if (scenario is "ok" or "subtype" or "bad-call" or "qualified-good-call")
         {
             var call = proxy.MethodCalls.Single();
             await Assert.That(call.ObjectId).IsEqualTo(component);

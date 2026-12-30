@@ -43,7 +43,7 @@ var model = RegistryModel.Compile(RegistryJson.Parse(modelSource.ToJsonString())
 
 Catalog advertisements use `binding`, not `name`, as their required
 case-sensitive discriminator. The packaged Registry model is copied byte for
-byte from the selected `pr571-d757328e` artifact; `eng\sync_models.py --check`
+byte from the selected `pr571-351e3fb1` artifact; `eng\sync_models.py --check`
 verifies that source selection. Both that model and the selected draft prose
 use `binding`. Historical source snapshots remain unchanged.
 
@@ -57,8 +57,8 @@ it does not change the wire field. Existing descriptions using `name` require
 an explicit metadata update before they can be consumed under these rules.
 
 `RegistryDomainRules.ValidateCatalogMetadata` checks a completed description
-Version, including every explicitly advertised, known HTTP/Git/File/OCI/OPC UA
-binding's producer syntax. It accepts empty descriptions, website-only entries,
+Version, including the producer syntax for HTTP, Git, File, OCI, OPC UA
+and MQTT advertisements. It accepts empty descriptions, website-only entries,
 and well-formed extension-only entries. It does not require a binding that any
 particular consumer supports.
 
@@ -79,7 +79,12 @@ and exact `BigInteger` ordering avoid floating-point rounding or a digits-only
 token restriction. Original numeric tokens are retained; fractional, negative
 nonzero, string and boolean values remain invalid.
 
-`ValidateCatalogDescription` exposes just the common, pre-selection checks.
+`ValidateCatalogDescription` checks every advertisement's common fields,
+including the endpoint syntax of each built-in binding, before filtering or
+calling access policy. For example, a tag in an OCI repository endpoint
+invalidates the description even when the caller selects HTTP. A missing
+OCI `reference` is a parameter error and affects only selection of that
+OCI advertisement.
 `ValidateCatalogAdvertisement` checks one advertisement's common and known
 binding syntax. These methods inspect caller-owned `JsonElement` values, use
 Core diagnostics, and observe cancellation. They supplement, rather than
@@ -592,24 +597,44 @@ cached broker image. On Windows with Podman backed by Windows Subsystem for
 Linux (WSL), use `-PodmanWslLoopback` if the published port is not reachable
 from Windows.
 
-The internal `opcua-deploy/1` codec writes and checks the native argument
-shapes of all seven deployment Methods and preserves `UInt64` offsets and
-ByteString chunks. It checks the Call and operation statuses separately and
-requires the operation status to match the JSON result. The shared receiver
-can prepare a bounded result before publishing a Version. This does not
-create a UA node or establish native deployment conformance. The
-internal OPC UA client resolves qualified components beneath the configured
-Registry root on the verified `SignAndEncrypt` Session. It checks exact Variant
-types, so a `UInt32` cannot stand in for an operation `StatusCode`.
+For `opcua-deploy/1`, the sender resolves
+`http://opcfoundation.org/UA/RegistryFederation/` in the authenticated
+Server's `NamespaceArray`. It looks up the qualified `Deployment` component
+under the configured Registry root and verifies that its type is
+`FederationDeploymentType` or a subtype. The sender looks up the Methods
+in the same namespace and confirms the profile and limits with `GetLimits`.
+The profile name alone does not select a component. Deployment requires
+`SignAndEncrypt` and an authorized Session user.
+
+`MaxControlBytes` applies separately to the OPC UA Binary inputs and
+outputs, without Call or Service framing. Count String and array lengths
+and the encoded values of the array elements. `Append` counts the stage ID
+and `UInt64` offset against this limit and the raw `ByteString` data against
+`MaxChunkBytes`. A reply needs eight bytes for the operation `StatusCode`
+and String length in addition to the UTF-8 bytes of `Result`.
+Set `maxResultUtf8Bytes` to the capacity available after reserving space
+for the other fields and framing. If the negotiated capacity varies, pass
+`negotiatedResultUtf8Bytes` to `OpcUaDeploymentMethodHandler` to limit
+each invocation to the remaining capacity on its channel.
+
+If the success reply would exceed either limit, `Commit` leaves the Version
+and stage unchanged. The receiver returns `limit_exceeded` with operation
+status `Bad_EncodingLimitsExceeded` if that result fits. Otherwise the Call
+fails without outputs. A `Good` Call status alone does not establish success:
+the sender checks the operation `StatusCode` and JSON result separately.
+
 `OpcUaDeploymentSender` runs the shared batch and recovery workflow on a
 caller-owned verified connection. Configure the expected server Application
 URI and a private journal. Reopen on a fresh verified Session with the same
 endpoint, portable Registry root, and grant identity to recover a lost
-commit result.
+commit result. After an indeterminate `Commit`, the sender obtains an
+authorized `Abort` result for the original stage and calls `InspectTarget`
+on the same target before considering another write.
 The loopback fixture cancels a Call after publication while its reply is
 held, then recovers by inspection on a fresh encrypted Session without a
-second commit. It uses the fixture's address space, not the OPC 30460-1 RC2
-NodeSet.
+second commit. The fixture exercises the public binding summary. It does
+not verify the unpublished OPC 30460-5 deployment model or the separate
+OPC 30460-1 RC2 NodeSet.
 `OpcUaDeploymentMethodHandler.Bind` attaches a handler to a Method declared
 by the server on a configured Deployment Object. It checks the owning
 Object, qualified BrowseName, encrypted channel, and authenticated Session
@@ -708,8 +733,8 @@ uploads and other bindings untouched.
 `XRegistry.Bindings.OpcUa` validates a
 selected OPC UA advertisement, maps its portable Registry root into a supplied
 `NamespaceTable`, and selects one discovered endpoint only when caller policy
-permits it. `CatalogDescription.Parse` does not apply those binding-specific
-checks before selection.
+permits it. `CatalogDescription.Parse` checks the endpoint URL before
+selection. It does not resolve the Registry root or contact the Server.
 
 `OpcUaRegistryReader` applies the protocol rules over an abstract Session: it
 rejects a root that is not a Registry, pages Browse to completion and releases

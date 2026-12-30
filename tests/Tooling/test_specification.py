@@ -685,6 +685,23 @@ class ProvenanceAndReviewTests(unittest.TestCase):
             self.assertEqual((self.root / tool.SUCCESSORS).read_bytes(), before)
             self.assertEqual(tool.verify_corpus(self.root)["successorInventory"]["pinnedFiles"], 4)
 
+            later = copy.deepcopy(sources[0])
+            later.update(id="later", commit="d" * 40)
+            for entry in later["files"]:
+                entry.update(retainedFrom="pr571", role="review-only")
+
+            def changed_head(source, entry):
+                if source["id"] == "later" and entry["path"] == "model.json":
+                    return source, entry, b"changed model"
+                return source, entry, acquire(sources[0], entry)[2]
+
+            with mock.patch.object(freezer, "sources", return_value=[*sources, later]), \
+                    mock.patch.object(freezer, "acquire", side_effect=changed_head):
+                with self.assertRaisesRegex(freezer.tool.SpecificationError, "differs at the new head"):
+                    freezer.freeze(self.root)
+            self.assertEqual((self.root / tool.SUCCESSORS).read_bytes(), before)
+            self.assertFalse((self.root / tool.SUCCESSOR_CORPUS / "later").exists())
+
         def changed_acquisition(source, entry):
             return source, entry, b"changed bytes"
 
@@ -694,6 +711,28 @@ class ProvenanceAndReviewTests(unittest.TestCase):
                 freezer.freeze(self.root)
         self.assertEqual((self.root / tool.SUCCESSORS).read_bytes(), before)
         self.assertEqual(tool.verify_corpus(self.root)["successorInventory"]["pinnedFiles"], 4)
+
+    def test_shared_successor_bytes_require_matching_revisions_and_a_single_clause_source(self) -> None:
+        manifest = self.pin_successors()
+        previous = manifest["sources"][0]
+        shared = [{**entry, "retainedFrom": previous["id"]} for entry in previous["files"]]
+        manifest["sources"].append({**previous, "id": "later", "commit": "d" * 40, "files": shared})
+        manifest["composition"].extend({"source": "later", "path": entry["path"], "role": "review-only"}
+                                       for entry in shared)
+        self.write_successors(manifest)
+        selected = tool.successor_sources(self.root, self.scope)
+        self.assertEqual({item["file"] for item in selected if item["commit"] == "d" * 40},
+                         {item["file"] for item in selected if item["commit"] == "c" * 40})
+        for change in ({"sha256": "a" * 64}, {"retainedFrom": "missing"}, {"owner": "other"}):
+            with self.subTest(change=change), mock.patch.dict(shared[1], change):
+                self.write_successors(manifest)
+                with self.assertRaisesRegex(tool.SpecificationError, "match the earlier source"):
+                    tool.successor_sources(self.root, self.scope)
+        manifest["composition"][0]["role"] = "review-only"
+        manifest["composition"][5]["role"] = "normative"
+        self.write_successors(manifest)
+        with self.assertRaisesRegex(tool.SpecificationError, "second clause identity"):
+            tool.successor_sources(self.root, self.scope)
 
     def test_w25_successor_retains_prior_sources_and_explicitly_selects_reconciled_documents(self) -> None:
         spec = importlib.util.spec_from_file_location("freeze_successors", ROOT / "eng/specification/freeze_successors.py")
@@ -757,10 +796,14 @@ class ProvenanceAndReviewTests(unittest.TestCase):
         active = {
             "upstream-04cfc2b2": {"endpoint/spec.md", "pagination/spec.md"},
             "pr571-351e3fb1": {
-                "workingdrafts/federation/spec.md", "workingdrafts/publication/spec.md",
-                *(f"workingdrafts/models/{domain}/spec.md" for domain in ("openusd", "wot", "registry")),
+                "workingdrafts/publication/spec.md",
+                *(f"workingdrafts/models/{domain}/spec.md" for domain in ("openusd", "wot")),
                 *(f"workingdrafts/bindings/{binding}.md" for binding in
-                  ("file", "git", "oci", "mapping", "http-federation", "mqtt", "opcua")),
+                  ("file", "git", "oci", "mapping", "http-federation", "mqtt")),
+            },
+            "pr571-e1584f3b": {
+                "workingdrafts/federation/spec.md", "workingdrafts/bindings/opcua.md",
+                "workingdrafts/models/registry/spec.md",
             },
             "pr715-e86c3b4c": {"workingdrafts/models/api/spec.md"},
             "pr716-832c7f9a": {"workingdrafts/models/media-endpoints.md"},

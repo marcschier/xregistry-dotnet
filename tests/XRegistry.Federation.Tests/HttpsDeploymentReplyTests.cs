@@ -35,6 +35,22 @@ public sealed class HttpsDeploymentReplyTests
     }
 
     [Test]
+    public async Task OpcUaControlLimitIncludesStatusAndStringLengthOnBothSides()
+    {
+        const string json = """{"error":{"code":"limit_exceeded"}}""";
+        var exact = new RegistryJsonLimits { MaxBytes = 8 + Encoding.UTF8.GetByteCount(json) };
+        var shortByOne = exact with { MaxBytes = exact.MaxBytes - 1 };
+        var error = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
+        var encoded = OpcUaDeploymentReply.Encode(error, exact);
+        await Assert.That(encoded.Result).IsEqualTo(json);
+        await Assert.That(OpcUaDeploymentReply.Decode(s_commit, 0, 0x80080000U, json, exact)).IsEqualTo(error);
+        await Assert.That(() => OpcUaDeploymentReply.Encode(error, shortByOne)).Throws<RegistryException>();
+        var rejected = await Assert.That(() => OpcUaDeploymentReply.Decode(s_commit, 0, 0x80080000U, json, shortByOne))
+            .Throws<RegistryException>();
+        await Assert.That(rejected!.Diagnostic.Code).IsEqualTo("invalid_deployment_reply");
+    }
+
+    [Test]
     public async Task OpcUaDeploymentDistinguishesCallStatusFromItsOperationOutcome()
     {
         var limits = new HttpsDeploymentReply.Limits(1024, 128, 512, 2048, 2, 60, 10);
@@ -42,6 +58,10 @@ public sealed class HttpsDeploymentReplyTests
         await Assert.That(RegistryJson.Parse(wire.Result).RootElement.GetProperty("profile").GetString()).IsEqualTo("opcua-deploy/1");
         await Assert.That(OpcUaDeploymentReply.Decode(new DeploymentRequest.Limits(), 0, wire.StatusCode, wire.Result, new()))
             .IsEqualTo(limits);
+        var tooSmall = wire.Result.Replace("\"maxControlBytes\":\"512\"", "\"maxControlBytes\":\"128\"", StringComparison.Ordinal);
+        var impossible = await Assert.That(() =>
+            OpcUaDeploymentReply.Decode(new DeploymentRequest.Limits(), 0, wire.StatusCode, tooSmall, new())).Throws<RegistryException>();
+        await Assert.That(impossible!.Diagnostic.Code).IsEqualTo("invalid_deployment_reply");
         var noOutcome = await Assert.That(() =>
             OpcUaDeploymentReply.Decode(new DeploymentRequest.Limits(), 0x801f0000, 0, wire.Result, new()))
             .Throws<FederationException>();

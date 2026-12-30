@@ -46,6 +46,43 @@ public class CatalogPublicationTransactionTests
     }
 
     [Test]
+    public async Task IntermediaryRequiresTargetIdentityAndCannotAlsoBeTheImplicitHttpRoot()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(CatalogModelSource(), store);
+        const string profiles = """[{"binding":"http","endpoint":"https://registry.example/root","via":"urn:bridge"}]""";
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, Entry,
+            $$"""{"federationprofiles":{{profiles}}}"""), "invalid_attribute");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
+
+        var published = await Send(engine, RegistryAction.Replace, Entry,
+            $$"""{"registryuri":"urn:target","federationprofiles":{{profiles}}}""");
+        await Assert.That(published.Metadata!.RootElement.GetProperty("registryuri").GetString()).IsEqualTo("urn:target");
+        var before = await Capture(engine, store);
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, Entry,
+            """{"xregurl":"https://registry.example/root"}"""), "invalid_attribute");
+        await AssertUnchanged(engine, store, before);
+    }
+
+    [Test]
+    [Arguments("{}", """{"registryuri":"urn:target"}""")]
+    [Arguments("""{"registryuri":"urn:target"}""", "{}")]
+    [Arguments("""{"registryuri":"urn:target"}""", """{"registryuri":"urn:Target"}""")]
+    [Arguments("""{"registryuri":"https://EXAMPLE.test/"}""", """{"registryuri":"https://example.test/"}""")]
+    public async Task DescriptionIdentityMustMatchExactlyAcrossVersions(string initial, string changed)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(CatalogModelSource(), store);
+        await Send(engine, RegistryAction.Replace, Entry, initial);
+        var before = await Capture(engine, store);
+        await ExpectCode(() => Send(engine, RegistryAction.Post, Entry, changed), "mismatched_version_attribute");
+        await AssertUnchanged(engine, store, before);
+
+        var next = await Send(engine, RegistryAction.Post, Entry, initial.Replace("target", @"\u0074arget", StringComparison.Ordinal));
+        await Assert.That(next.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("2");
+    }
+
+    [Test]
     public async Task InvalidNestedDescriptionRollsBackValidSiblings()
     {
         var store = new InMemoryRegistryPersistence();

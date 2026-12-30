@@ -58,9 +58,6 @@ public class CatalogDeclarationValidationTests
     [Arguments("mqtts://broker.example", """{"topicbase":"factory//line"}""", FederationErrorCode.InvalidPackage)]
     [Arguments("mqtts://broker.example", """{"topicbase":"./factory"}""", FederationErrorCode.InvalidPackage)]
     [Arguments("mqtts://broker.example", """{"topicbase":"factory/.."}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtt://broker.example", """{"topicbase":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example/", """{"topicbase":"factory/read"}""", FederationErrorCode.InvalidPackage)]
-    [Arguments("mqtts://broker.example:0", """{"topicbase":"factory/read"}""", FederationErrorCode.InvalidPackage)]
     [Arguments("mqtts://broker.example", """{"topicbase":"factory/\u0000"}""", FederationErrorCode.InvalidPackage)]
     public async Task SelectedMqttAdvertisementRejectsInvalidDeclarationsWithoutFallingBack(
         string endpoint, string parameters, FederationErrorCode error)
@@ -82,16 +79,28 @@ public class CatalogDeclarationValidationTests
     }
 
     [Test]
-    [Arguments("oci://host/team/../repo")]
-    [Arguments("oci://host/team/%72epo")]
-    [Arguments("urn:x")]
-    public async Task OciDeclarationErrorsAreReportedOnlyAtSelectedBindingValidation(string endpoint)
+    [Arguments("http", "https://registry.example/root?")]
+    [Arguments("http", "urn:registry")]
+    [Arguments("oci", "oci://host/team/../repo")]
+    [Arguments("oci", "oci://host/team/%72epo")]
+    [Arguments("oci", "oci://host/team/name:tag")]
+    [Arguments("oci", "urn:x")]
+    [Arguments("git", "http://git.example/repo")]
+    [Arguments("file", "https://host/directory")]
+    [Arguments("opcua", "opc.tcp://host:4840/#")]
+    [Arguments("mqtt", "mqtt://broker.example")]
+    [Arguments("mqtt", "mqtts://broker.example/")]
+    [Arguments("mqtt", "mqtts://broker.example:0")]
+    public async Task InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy(string binding, string endpoint)
     {
-        var description = Description("oci", endpoint, """{"reference":"stable"}""");
-        await Assert.That(description.Advertisements[0].Endpoint).IsEqualTo(endpoint);
-        await Check.Error(description.Advertisements[0].ValidateBinding, FederationErrorCode.InvalidPackage);
-        await Check.Error(() => description.Select(new(["oci", "http"])), FederationErrorCode.InvalidPackage);
-        await Assert.That(description.Select(new(["http"])).OriginalIndex).IsEqualTo(1);
+        var calls = 0;
+        await Check.Error(() => Description(binding, endpoint, """{"future":true}""").Select(
+            new(["http"], originalIndex: 1, accessPolicy: _ =>
+            {
+                calls++;
+                return AdvertisementAccess.Allow;
+            })), FederationErrorCode.InvalidPackage);
+        await Assert.That(calls).IsEqualTo(0);
     }
 
     [Test]

@@ -270,8 +270,8 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         int maxResultUtf8Bytes, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResultUtf8Bytes);
-        var limits = _controlLimits with { MaxBytes = Math.Min(maxResultUtf8Bytes, _controlLimits.MaxBytes) };
-        return ExecuteCoreAsync(request, caller, principal, (reply, _, quota) => OpcUaDeploymentReply.Encode(reply, limits, quota),
+        return ExecuteCoreAsync(request, caller, principal,
+            (reply, _, quota) => OpcUaDeploymentReply.Encode(reply, _controlLimits, quota, maxResultUtf8Bytes),
             requiredGrant: null, cancellationToken);
     }
 

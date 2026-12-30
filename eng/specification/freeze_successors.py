@@ -405,8 +405,9 @@ def historical_sources() -> list[dict]:
 
 
 MAIN = "04cfc2b222d22809ccbf24a4c15c661c460a47fb"
+FEDERATION_BASE = "351e3fb1d5860c2c8c10ec0ec178958f9130d7bb"
 PROPOSALS = {
-    571: "351e3fb1d5860c2c8c10ec0ec178958f9130d7bb",
+    571: "e1584f3b90b507a79e17279a542378aaf2f6ccdc",
     715: "e86c3b4c63c85c68524cf5526a49a6745a9580f0",
     716: "832c7f9a94726d1b94ecf18b260be1f9559c551a",
     723: "6721bb38fec0b017fb662a6477dc9e825feeb142",
@@ -614,6 +615,21 @@ def sources() -> list[dict]:
     clauses(871, message, [[859, 865], [867, 873], [875, 883], [1211, 1213], [1215, 1221], [1305, 1306]],
             [([1206, 1211], 4), ([1295, 1297], 3), ([1305, 1307], 3), ([1315, 1317], 3), ([1338, 1340], 3)])
     clauses(872, http, [[371, 375], [376, 379], [1630, 1633]], [([431, 434], 0), ([1656, 1659], 2)])
+    # Retain the existing clause identities for byte-identical files. The draft
+    # oracle still requires an independent pin for every file at the new head.
+    current = heads[571]
+    previous = deepcopy(current)
+    previous.update(id=f"pr571-{FEDERATION_BASE[:8]}", commit=FEDERATION_BASE)
+    result[result.index(current)] = previous
+    result.append(current)
+    for old, new in zip(previous["files"], current["files"], strict=True):
+        if new["path"] in {
+            "workingdrafts/bindings/opcua.md", "workingdrafts/federation/spec.md",
+            "workingdrafts/federation/design/design.md", "workingdrafts/models/registry/spec.md",
+        }:
+            old["role"] = "review-only"
+        elif new["path"] != "LICENSE":
+            new.update(role="review-only", retainedFrom=previous["id"])
     return result
 
 
@@ -643,7 +659,10 @@ def freeze(root: Path = ROOT) -> None:
                 raise tool.SpecificationError(
                     f"Frozen merged normative source differs; select its composition explicitly: {entry['path']}"
                 )
+    acquired_bytes = {(source["id"], entry["path"]): data for source, entry, data in acquired}
     for source, entry, data in acquired:
+        if "retainedFrom" in entry and acquired_bytes[entry["retainedFrom"], entry["path"]] != data:
+            raise tool.SpecificationError(f"Retained file differs at the new head; review its selection: {entry['path']}")
         path = tool.contained(root / tool.SUCCESSOR_CORPUS, f"{source['id']}/{entry['path']}")
         if path.exists() and path.read_bytes() != data:
             raise tool.SpecificationError(f"Refusing to overwrite changed successor evidence: {path}")
@@ -653,10 +672,12 @@ def freeze(root: Path = ROOT) -> None:
     destinations = {source["id"]: source for source in manifest["sources"]}
     for source, entry, data in acquired:
         path = tool.contained(root / tool.SUCCESSOR_CORPUS, f"{source['id']}/{entry['path']}")
-        tool.write_output(path, data)
+        if "retainedFrom" not in entry:
+            tool.write_output(path, data)
         destinations[source["id"]]["files"].append({
             "path": entry["path"], "owner": entry["owner"], "kind": entry["kind"],
             "bytes": len(data), "sha256": tool.sha256(data),
+            **({"retainedFrom": entry["retainedFrom"]} if "retainedFrom" in entry else {}),
         })
         manifest["composition"].append({
             "source": source["id"], "path": entry["path"], "role": entry["role"],
@@ -669,7 +690,7 @@ def freeze(root: Path = ROOT) -> None:
         document["successorsSha256"] = tool.sha256(encoded)
         tool.write_output(path, tool.encoded(document))
     tool.verify_corpus(root)
-    print(f"Frozen {len(acquired)} successor files from {len(selected)} immutable sources.")
+    print(f"Frozen {len(acquired)} successor pins from {len(selected)} immutable sources.")
 
 
 if __name__ == "__main__":

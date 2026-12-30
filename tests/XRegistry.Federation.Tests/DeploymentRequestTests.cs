@@ -41,6 +41,38 @@ public sealed class DeploymentRequestTests
     }
 
     [Test]
+    public async Task OpcUaControlLimitCountsBinaryArgumentsNotAJsonEnvelope()
+    {
+        const string metadata = """{"x":"é"}""";
+        foreach (var (method, arguments, bytes) in new (string, object?[], int)[]
+        {
+            ("GetLimits", [], 0),
+            ("InspectTarget", [Target, Array.Empty<string>()], 4 + Target.Length + 4),
+            ("InspectTarget", [Target, new[] { "name", "é" }], 4 + Target.Length + 4 + 4 + 4 + 4 + 2),
+            ("Begin", [Target, "create", "null"], 4 + Target.Length + 4 + 6 + 4 + 4),
+            ("InspectStage", [Target, ""], 4 + Target.Length + 4),
+            ("Append", ["stage", ulong.MaxValue, new byte[] { 0, 1 }], 4 + 5 + 8),
+            ("Commit", ["stage", "token", metadata], 4 + 5 + 4 + 5 + 4 + 10),
+            ("Abort", [Target, "stage"], 4 + Target.Length + 4 + 5)
+        })
+        {
+            var exact = new RegistryJsonLimits { MaxBytes = bytes };
+            var request = OpcUaDeploymentRequest.Decode(method, arguments, exact, 2);
+            var encoded = OpcUaDeploymentRequest.Encode(request, exact, 2);
+            await Assert.That(encoded.Method).IsEqualTo(method);
+            if (bytes == 0) { continue; }
+
+            var shortByOne = exact with { MaxBytes = bytes - 1 };
+            var decode = await Assert.That(() => OpcUaDeploymentRequest.Decode(method, arguments, shortByOne, 2))
+                .Throws<RegistryException>();
+            await Assert.That(decode!.Diagnostic.Code).IsEqualTo("limit_exceeded");
+            var encode = await Assert.That(() => OpcUaDeploymentRequest.Encode(request, shortByOne, 2))
+                .Throws<RegistryException>();
+            await Assert.That(encode!.Diagnostic.Code).IsEqualTo("limit_exceeded");
+        }
+    }
+
+    [Test]
     public async Task OpcUaDeploymentMethodsRejectMalformedControlsAndOversizedChunks()
     {
         foreach (var (method, arguments, code) in new (string, object?[], string)[]

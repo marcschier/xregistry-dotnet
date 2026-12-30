@@ -188,6 +188,27 @@ public class CatalogSourceSelectionTests
     }
 
     [Test]
+    public async Task RootIdentityReadFailureIsNotAMismatchOrPermissionToTryAnotherAdvertisement()
+    {
+        var source = new Source { Result = _ => throw new FederationException(FederationErrorCode.Unavailable, "Root unavailable.") };
+        var opened = 0;
+        var released = 0;
+        await Check.Error(() => CatalogSourceSelection.OpenAsync(Description(), Catalog, DescriptionXid,
+            new(["http"], expectedRegistryUri: "urn:target"), (_, _, _) =>
+            {
+                opened++;
+                return ValueTask.FromResult(new FederationSourceLease(source, () =>
+                {
+                    released++;
+                    return ValueTask.CompletedTask;
+                }));
+            }).AsTask(), FederationErrorCode.Unavailable);
+        await Assert.That(opened).IsEqualTo(1);
+        await Assert.That(source.Reads).IsEqualTo(1);
+        await Assert.That(released).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task ASelectedAcquisitionFailureNeverTriesTheNextAdvertisement()
     {
         var opened = 0;

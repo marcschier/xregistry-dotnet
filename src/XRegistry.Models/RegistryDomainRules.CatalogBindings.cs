@@ -12,36 +12,68 @@ public static partial class RegistryDomainRules
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateCatalogCommonAdvertisement(advertisement, "", cancellationToken);
-        ValidateCatalogBinding(advertisement, "");
+        ValidateCatalogParameters(advertisement, "");
     }
 
-    private static void ValidateCatalogBinding(JsonElement advertisement, string path)
+    private static void ValidateCatalogEndpoint(string name, string endpoint, string endpointPath)
     {
-        var name = advertisement.GetProperty("binding").GetString();
-        if (name is not ("http" or "git" or "oci" or "file" or "opcua" or "mqtt"))
+        if (name == "http")
         {
+            CatalogHttpRoot(endpoint, endpointPath);
             return;
         }
-
-        var endpoint = advertisement.GetProperty("endpoint").GetString()!;
-        var endpointPath = At(path, "endpoint");
         var uri = CatalogAbsoluteUri(endpoint, endpointPath);
+        if (name is not ("git" or "oci" or "file" or "opcua" or "mqtt")) { return; }
         if (endpoint.Contains('?', StringComparison.Ordinal) || endpoint.Contains('#', StringComparison.Ordinal))
         {
             throw Invalid("A binding endpoint must not contain a query or fragment.", endpointPath);
         }
-        _ = advertisement.TryGetProperty("parameters", out var parameters);
-        var parametersPath = At(path, "parameters");
         switch (name)
         {
-            case "http":
-                CatalogHttpRoot(endpoint, endpointPath);
-                break;
             case "git":
                 if (uri.Scheme != "https" || uri.Host.Length == 0)
                 {
                     throw Invalid("Expected an absolute HTTPS Git repository URL.", endpointPath);
                 }
+                break;
+            case "oci":
+                var pathStart = uri.Scheme == "oci" && uri.Host.Length != 0
+                    ? endpoint.IndexOf('/', endpoint.IndexOf(':', StringComparison.Ordinal) + 3) : -1;
+                if (pathStart < 0 || !CatalogOciRepository(endpoint[pathStart..]))
+                {
+                    throw Invalid("Expected an OCI repository locator without a tag or digest.", endpointPath);
+                }
+                break;
+            case "file":
+                var filePath = uri.AbsolutePath;
+                var drivePath = filePath.Length >= 3 && char.IsAsciiLetter(filePath[0]) && filePath[1] == ':' && filePath[2] == '/';
+                if (uri.Scheme != "file" || filePath.Length == 0 || !(filePath.StartsWith('/') || drivePath))
+                {
+                    throw Invalid("Expected an absolute directory file URI.", endpointPath);
+                }
+                break;
+            case "opcua":
+                if (!CatalogBindingSyntax.IsNativeEndpoint(endpoint))
+                {
+                    throw Invalid("Expected an absolute OPC UA endpoint URL with a host.", endpointPath);
+                }
+                break;
+            case "mqtt":
+                if (!CatalogBindingSyntax.IsMqttTlsEndpoint(uri))
+                {
+                    throw Invalid("Expected an MQTT TLS broker URI with only a host and optional port.", endpointPath);
+                }
+                break;
+        }
+    }
+
+    private static void ValidateCatalogParameters(JsonElement advertisement, string path)
+    {
+        _ = advertisement.TryGetProperty("parameters", out var parameters);
+        var parametersPath = At(path, "parameters");
+        switch (advertisement.GetProperty("binding").GetString())
+        {
+            case "git":
                 if (!CatalogBindingSyntax.IsGitRevision(CatalogRequiredText(parameters, "revision", parametersPath)))
                 {
                     throw Invalid("A Git revision must be a complete ref or object ID.", At(parametersPath, "revision"));
@@ -53,21 +85,9 @@ public static partial class RegistryDomainRules
                 }
                 break;
             case "oci":
-                var pathStart = uri.Scheme == "oci" && uri.Host.Length != 0
-                    ? endpoint.IndexOf('/', endpoint.IndexOf(':', StringComparison.Ordinal) + 3) : -1;
-                if (pathStart < 0 || !CatalogOciRepository(endpoint[pathStart..]))
-                {
-                    throw Invalid("Expected an OCI repository locator without a tag or digest.", endpointPath);
-                }
                 CatalogOciReference(CatalogRequiredText(parameters, "reference", parametersPath), At(parametersPath, "reference"));
                 break;
             case "file":
-                var filePath = uri.AbsolutePath;
-                var drivePath = filePath.Length >= 3 && char.IsAsciiLetter(filePath[0]) && filePath[1] == ':' && filePath[2] == '/';
-                if (uri.Scheme != "file" || filePath.Length == 0 || !(filePath.StartsWith('/') || drivePath))
-                {
-                    throw Invalid("Expected an absolute directory file URI.", endpointPath);
-                }
                 var layout = CatalogRequiredText(parameters, "layout", parametersPath);
                 if (layout == "oci-layout")
                 {
@@ -86,10 +106,6 @@ public static partial class RegistryDomainRules
                 }
                 break;
             case "opcua":
-                if (!CatalogBindingSyntax.IsNativeEndpoint(endpoint))
-                {
-                    throw Invalid("Expected an absolute OPC UA endpoint URL with a host.", endpointPath);
-                }
                 if (!CatalogBindingSyntax.IsPortableNodeId(CatalogRequiredText(parameters, "registryroot", parametersPath)))
                 {
                     throw Invalid("The OPC UA Registry root must be a portable, non-null ExpandedNodeId.", At(parametersPath, "registryroot"));
@@ -103,10 +119,6 @@ public static partial class RegistryDomainRules
                 }
                 break;
             case "mqtt":
-                if (!CatalogBindingSyntax.IsMqttTlsEndpoint(uri))
-                {
-                    throw Invalid("Expected an MQTT TLS broker URI with only a host and optional port.", endpointPath);
-                }
                 if (!CatalogBindingSyntax.IsMqttTopicBase(CatalogRequiredText(parameters, "topicbase", parametersPath)))
                 {
                     throw Invalid("Expected a concrete MQTT topic base.", At(parametersPath, "topicbase"));

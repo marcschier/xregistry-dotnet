@@ -5,6 +5,7 @@ using System.Security.Claims;
 using Opc.Ua;
 using Opc.Ua.Server;
 using XRegistry.Federation;
+using XRegistry.Server;
 
 namespace XRegistry.Bindings.OpcUa.Server;
 
@@ -16,19 +17,24 @@ public sealed class OpcUaDeploymentMethodHandler
 {
     private readonly HttpsDeploymentReceiver _receiver;
     private readonly Func<IUserIdentity, CancellationToken, ValueTask<OpcUaDeploymentPrincipal?>> _resolvePrincipal;
-    private readonly RegistryJsonLimits _replyLimits;
+    private readonly int _maxResultUtf8Bytes;
+    private readonly Func<OperationContext, int>? _negotiatedResultUtf8Bytes;
 
     /// <summary>Configures trusted identity mapping and the maximum UTF-8 bytes for the result String.</summary>
-    /// <remarks>The result limit must account for the configured UA transport and message budgets.</remarks>
+    /// <remarks>The host must reserve UA framing and other Call results. For variable Session or channel
+    /// budgets, supply the remaining Result string capacity for each invocation. Otherwise the configured
+    /// limit must fit every accepted Session.</remarks>
     public OpcUaDeploymentMethodHandler(HttpsDeploymentReceiver receiver,
-        Func<IUserIdentity, CancellationToken, ValueTask<OpcUaDeploymentPrincipal?>> resolvePrincipal, int maxResultUtf8Bytes)
+        Func<IUserIdentity, CancellationToken, ValueTask<OpcUaDeploymentPrincipal?>> resolvePrincipal, int maxResultUtf8Bytes,
+        Func<OperationContext, int>? negotiatedResultUtf8Bytes = null)
     {
         ArgumentNullException.ThrowIfNull(receiver);
         ArgumentNullException.ThrowIfNull(resolvePrincipal);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxResultUtf8Bytes);
         _receiver = receiver;
         _resolvePrincipal = resolvePrincipal;
-        _replyLimits = receiver.ControlLimits with { MaxBytes = Math.Min(maxResultUtf8Bytes, receiver.ControlLimits.MaxBytes) };
+        _maxResultUtf8Bytes = maxResultUtf8Bytes;
+        _negotiatedResultUtf8Bytes = negotiatedResultUtf8Bytes;
     }
 
     /// <summary>Attaches one handler to a Method owned by the configured Deployment Object.</summary>
@@ -51,6 +57,7 @@ public sealed class OpcUaDeploymentMethodHandler
         var methodName = method.BrowseName.Name;
         method.OnCallMethod2Async = async (context, called, objectId, inputs, outputs, token) =>
         {
+            outputs.Clear();
             if (objectId != deploymentObject || called.BrowseName.Name != methodName ||
                 context.NamespaceUris?.GetString(called.BrowseName.NamespaceIndex) != OpcUaDeploymentRequest.NamespaceUri)
             {
@@ -64,13 +71,16 @@ public sealed class OpcUaDeploymentMethodHandler
                 return StatusCodes.BadUserAccessDenied;
             }
             var principal = await _resolvePrincipal(user, token).ConfigureAwait(false);
-            return await ExecuteAuthorizedAsync(methodName, inputs, outputs, principal, token).ConfigureAwait(false);
+            return await ExecuteAuthorizedAsync(methodName, inputs, outputs, principal, token,
+                _negotiatedResultUtf8Bytes?.Invoke(operation) ?? _maxResultUtf8Bytes).ConfigureAwait(false);
         };
     }
 
     internal async ValueTask<ServiceResult> ExecuteAuthorizedAsync(string methodName, ArrayOf<Variant> inputs,
-        List<Variant> outputs, OpcUaDeploymentPrincipal? principal, CancellationToken cancellationToken)
+        List<Variant> outputs, OpcUaDeploymentPrincipal? principal, CancellationToken cancellationToken,
+        int negotiatedResultUtf8Bytes = int.MaxValue)
     {
+        outputs.Clear();
         cancellationToken.ThrowIfCancellationRequested();
         if (principal?.Caller is not { } caller || string.IsNullOrWhiteSpace(principal.Principal) ||
             !caller.Identities.Any(static identity => identity.IsAuthenticated))
@@ -82,25 +92,53 @@ public sealed class OpcUaDeploymentMethodHandler
             return StatusCodes.BadInvalidArgument;
         }
 
+        var capacity = Math.Min(_maxResultUtf8Bytes, negotiatedResultUtf8Bytes);
+        if (capacity <= 0) { return StatusCodes.BadEncodingLimitsExceeded; }
         OpcUaDeploymentReply reply;
         try
         {
-            if (oversizedChunk)
-            {
-                throw new RegistryException(new("limit_exceeded", "/data", "The deployment chunk exceeds the byte limit."));
-            }
-            var request = OpcUaDeploymentRequest.Decode(methodName, arguments, _receiver.ControlLimits, _receiver.MaxChunkBytes);
-            reply = await _receiver.ExecuteOpcUaAsync(request, caller, principal.Principal,
-                _replyLimits.MaxBytes, cancellationToken).ConfigureAwait(false);
+            reply = await ExecuteAsync().ConfigureAwait(false);
         }
-        catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_request" or "limit_exceeded")
+        catch (RegistryException exception) when (exception.Diagnostic.Code == "byte_limit")
         {
-            reply = OpcUaDeploymentReply.Encode(new HttpsDeploymentReply.Error(exception.Diagnostic.Code, null, null, null), _replyLimits);
+            try
+            {
+                reply = EncodeError("limit_exceeded");
+            }
+            catch (RegistryException failure) when (failure.Diagnostic.Code == "byte_limit")
+            {
+                return StatusCodes.BadEncodingLimitsExceeded;
+            }
         }
-        outputs.Clear();
+        catch (Exception exception) when (methodName == "Commit" &&
+            exception is RegistryCommitOutcomeUnknownException or RegistryCommittedCleanupException)
+        {
+            return StatusCodes.BadUnexpectedError;
+        }
         outputs.Add(new Variant(new StatusCode(reply.StatusCode)));
         outputs.Add(new Variant(reply.Result));
         return ServiceResult.Good;
+
+        OpcUaDeploymentReply EncodeError(string code) => OpcUaDeploymentReply.Encode(
+            new HttpsDeploymentReply.Error(code, null, null, null), _receiver.ControlLimits, maxResultUtf8Bytes: capacity);
+
+        async ValueTask<OpcUaDeploymentReply> ExecuteAsync()
+        {
+            try
+            {
+                if (oversizedChunk)
+                {
+                    throw new RegistryException(new("limit_exceeded", "/data", "The deployment chunk exceeds the byte limit."));
+                }
+                var request = OpcUaDeploymentRequest.Decode(methodName, arguments, _receiver.ControlLimits, _receiver.MaxChunkBytes);
+                return await _receiver.ExecuteOpcUaAsync(request, caller, principal.Principal, capacity, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (RegistryException exception) when (exception.Diagnostic.Code is "invalid_request" or "limit_exceeded")
+            {
+                return EncodeError(exception.Diagnostic.Code);
+            }
+        }
     }
 
     private bool TryReadInputs(string method, ArrayOf<Variant> inputs, out object?[] values, out bool oversizedChunk)

@@ -11,12 +11,12 @@ not evidence that the client/server implements them. Keyword extraction can
 combine multiple obligations and miss procedural or artifact-only requirements;
 each family requires explicit semantic coverage review.
 
-Historical pinned files: **318**. Historical normative documents: **17**. Combined requirement rows: **4725**.
+Historical pinned files: **318**. Historical normative documents: **17**. Combined requirement rows: **4731**.
 
 Historical sources and their reviews are retained separately from the
 successor composition; new source-qualified requirements do not inherit
 historical implementation claims.
-Successor files: **493**. Successor normative documents: **24**. Selected informative designs: **1**. Individually selected normative blocks: **36**.
+Successor files: **498**. Successor normative documents: **24**. Selected informative designs: **1**. Individually selected normative blocks: **36**.
 
 A selected informative design is an implementation target, not an adopted
 standard. Its obligations still require explicit semantic review.
@@ -42,7 +42,7 @@ it does not transfer historical qualification to a successor.
 | descriptor | 37 | 3 | 0 |
 | endpoint | 187 | 116 | 0 |
 | events | 139 | 96 | 0 |
-| federation | 203 | 59 | 0 |
+| federation | 204 | 65 | 0 |
 | file | 49 | 21 | 0 |
 | git | 44 | 19 | 0 |
 | http | 536 | 295 | 0 |
@@ -53,11 +53,11 @@ it does not transfer historical qualification to a successor.
 | model | 500 | 259 | 0 |
 | mqtt | 113 | 23 | 0 |
 | oci | 153 | 63 | 0 |
-| opcua | 214 | 3 | 0 |
+| opcua | 219 | 17 | 0 |
 | openusd | 120 | 60 | 0 |
 | pagination | 91 | 40 | 0 |
 | publication | 90 | 9 | 0 |
-| registry | 154 | 4 | 0 |
+| registry | 154 | 62 | 0 |
 | schema | 48 | 29 | 0 |
 | wot | 163 | 5 | 0 |
 

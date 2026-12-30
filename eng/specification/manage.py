@@ -357,7 +357,7 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
         for entry in source["files"]:
             if (
                 not isinstance(entry, dict)
-                or set(entry) != {"path", "bytes", "sha256", "kind", "owner"}
+                or set(entry) - {"retainedFrom"} != {"path", "bytes", "sha256", "kind", "owner"}
                 or not isinstance(entry["path"], str)
                 or "\\" in entry["path"]
                 or entry["path"].casefold() in paths
@@ -370,7 +370,13 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
                 or not re.fullmatch(r"[a-z][a-z0-9-]*", entry["owner"])
             ):
                 raise SpecificationError(f"Invalid successor file entry: {source_id}")
-            relative = f"{source_id}/{entry['path']}"
+            origin = entry.get("retainedFrom", source_id)
+            if "retainedFrom" in entry:
+                prior = records.get((origin, entry["path"])) if isinstance(origin, str) else None
+                if (not prior or "retainedFrom" in prior or prior["repository"] != source["repository"]
+                        or any(prior[key] != entry[key] for key in ("sha256", "bytes", "kind", "owner"))):
+                    raise SpecificationError("A retained successor file must match the earlier source exactly.")
+            relative = f"{origin}/{entry['path']}"
             contained(root / SUCCESSOR_CORPUS, relative)
             try:
                 verify_source(root / SUCCESSOR_CORPUS, relative, entry)
@@ -411,6 +417,8 @@ def successor_sources(root: Path, scope: dict[str, Any]) -> list[dict[str, Any]]
         selected_keys.add(key)
         record = records[key]
         role = selection["role"]
+        if "retainedFrom" in record and (role != "review-only" or "selectedBlocks" in selection):
+            raise SpecificationError("A shared successor file cannot introduce a second clause identity.")
         if role == "normative":
             if record["kind"] != "normative" or record["path"] in normative_paths:
                 raise SpecificationError("Competing or non-normative successor selection.")
@@ -956,8 +964,8 @@ def generate_ledger(root: Path, lock: dict[str, Any], *, retire_superseded: bool
             row["implementation"] = old["implementation"]
         rows.append(row)
     if previous and retire_superseded:
-        candidates = {source["file"]: source for source in successors
-                      if source["role"] == "review-only" or "excludedBlocks" in source}
+        candidates = {source["file"]: source for source in successors if "retainedFrom" not in source
+                      and (source["role"] == "review-only" or "excludedBlocks" in source)}
         extracted_sources: dict[str, dict[str, Any]] = {}
         retired_semantics = {}
         if any("-semantic-" in row_id for row_id in previous):

@@ -1,6 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
+
 namespace XRegistry.Federation;
 
 internal sealed record OpcUaDeploymentReply(uint StatusCode, string Result)
@@ -14,9 +16,18 @@ internal sealed record OpcUaDeploymentReply(uint StatusCode, string Result)
     private const uint BadInvalidArgument = 0x80ab0000;
     private const uint BadInvalidState = 0x80af0000;
 
-    internal static OpcUaDeploymentReply Encode(HttpsDeploymentReply reply, RegistryJsonLimits limits, bool quotaExceeded = false) =>
+    private const int OutputOverhead = sizeof(uint) + sizeof(int); // StatusCode and the String length.
+
+    private static RegistryJsonLimits ResultLimits(RegistryJsonLimits limits, int maxResultUtf8Bytes)
+    {
+        limits.Validate();
+        return limits with { MaxBytes = Math.Min(maxResultUtf8Bytes, Math.Max(0, limits.MaxBytes - OutputOverhead)) };
+    }
+
+    internal static OpcUaDeploymentReply Encode(HttpsDeploymentReply reply, RegistryJsonLimits limits, bool quotaExceeded = false,
+        int maxResultUtf8Bytes = int.MaxValue) =>
         new(reply is HttpsDeploymentReply.Error error ? OperationStatus(error.Code, quotaExceeded) : Good,
-            HttpsDeploymentResponse.EncodeOpcUa(reply, limits));
+            HttpsDeploymentResponse.EncodeOpcUa(reply, ResultLimits(limits, maxResultUtf8Bytes)));
 
     internal static HttpsDeploymentReply Decode(DeploymentRequest request, uint callStatus, uint operationStatus,
         string? result, RegistryJsonLimits limits, HttpsDeploymentReply.Stage? commitStage = null)
@@ -33,10 +44,16 @@ internal sealed record OpcUaDeploymentReply(uint StatusCode, string Result)
         }
         try
         {
-            var value = RegistryJson.Parse(result, limits).RootElement;
+            var value = RegistryJson.Parse(result, ResultLimits(limits, int.MaxValue)).RootElement;
             if (operationStatus == Good)
             {
-                return HttpsDeploymentReply.DecodeResult(request, value, OpcUaDeploymentRequest.Profile, null, commitStage);
+                var reply = HttpsDeploymentReply.DecodeResult(request, value, OpcUaDeploymentRequest.Profile, null, commitStage);
+                if (reply is HttpsDeploymentReply.Limits bounds &&
+                    (ulong)Encoding.UTF8.GetByteCount(result) + OutputOverhead > bounds.MaxControlBytes)
+                {
+                    throw Invalid("The OPC UA GetLimits result exceeds the advertised control limit.");
+                }
+                return reply;
             }
 
             DeploymentRequest.RequireOnly(value, "error");

@@ -100,18 +100,8 @@ public sealed class CatalogAdvertisement
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "Unknown selected profile parameter.");
         }
-        var uri = FederationJson.AbsoluteUri(Name == "file" ? RegistryDomainRules.CatalogUriSyntaxText(Endpoint) : Endpoint);
-        if (Endpoint.Contains('?', StringComparison.Ordinal) || Endpoint.Contains('#', StringComparison.Ordinal))
-        {
-            throw FederationJson.Invalid("A binding endpoint must not contain a query or fragment.");
-        }
         if (Name == "git")
         {
-            if (uri.Scheme != "https" || uri.Host.Length == 0)
-            {
-                throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                    "Only HTTPS Git repository advertisements are supported.");
-            }
             GitBindingSyntax.ValidateRevision(FederationJson.String(Parameters, "revision"));
             if (Parameters.TryGetProperty("path", out _))
             {
@@ -168,7 +158,7 @@ public sealed class CatalogDescription
     /// <summary>The expected logical Registry identity, not a retrieval URL.</summary>
     public string? RegistryUri => Data.TryGetProperty("registryuri", out var value) ? value.GetString() : null;
 
-    /// <summary>Parses common advertisement fields before filtering or binding interpretation.</summary>
+    /// <summary>Checks all advertised endpoints before filtering and defers binding parameters to selection.</summary>
     public static CatalogDescription Parse(ReadOnlyMemory<byte> utf8Json, FederationReadBudget? budget = null,
         CancellationToken cancellationToken = default) =>
         new(FederationJson.Parse(utf8Json, budget, cancellationToken), cancellationToken);

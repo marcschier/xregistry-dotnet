@@ -159,15 +159,29 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         IsTypeOrSubtypeAsync(actualType, declaredType, NodeClass.ReferenceType, cancellationToken);
 
     private async ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
-        NodeClass nodeClass, CancellationToken cancellationToken)
+        NodeClass nodeClass, CancellationToken cancellationToken, QualifiedName? requiredType = null,
+        NodeId? expectedSession = null)
     {
         var current = actualType;
         var visited = new HashSet<NodeId>();
+        if (requiredType is not null)
+        {
+            if (current == declaredType) { return false; }
+            var response = await InvokeAsync(() => session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
+                [new ReadValueId { NodeId = current, AttributeId = Attributes.BrowseName }], cancellationToken)).ConfigureAwait(false);
+            if (expectedSession is { } id) { RequireFileSession(id); }
+            var result = Single(response.Results, static value => value.StatusCode, response.DiagnosticInfos, response.ResponseHeader);
+            if (!result.WrappedValue.TryGetValue(out QualifiedName name))
+            {
+                throw Invalid("The OPC UA type has no qualified BrowseName.");
+            }
+            if (name == requiredType) { requiredType = null; }
+        }
         for (var depth = 0; depth < MaxSubtypeDepth && !current.IsNull; depth++)
         {
             if (current == declaredType)
             {
-                return true;
+                return requiredType is null;
             }
             if (!visited.Add(current))
             {
@@ -175,7 +189,7 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
                     $"The OPC UA {nodeClass} hierarchy contains a cycle.");
             }
             var parents = await BrowseOnce(current, BrowseDirection.Inverse, ReferenceTypeIds.HasSubtype,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, expectedSession).ConfigureAwait(false);
             if (parents.Count == 0)
             {
                 if (nodeClass == NodeClass.ReferenceType && current != ReferenceTypeIds.References)
@@ -195,7 +209,15 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     $"The OPC UA {nodeClass} hierarchy contains a supertype of a different NodeClass.");
             }
+            if (expectedSession is not null && parents[0].NodeId.ServerIndex != 0)
+            {
+                throw Invalid("The OPC UA type hierarchy must be local to the verified Session.");
+            }
             current = Local(parents[0].NodeId);
+            if (requiredType is not null && parents[0].BrowseName == requiredType && current != declaredType)
+            {
+                requiredType = null;
+            }
         }
         if (!current.IsNull)
         {
