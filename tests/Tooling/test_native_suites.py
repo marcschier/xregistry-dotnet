@@ -102,6 +102,10 @@ class NativeSuiteRunnerTests(unittest.TestCase):
             log.write_bytes(tool.native_receipt.encoded({"schemaVersion": 1, "tests": entries}))
 
         def fake_run(arguments, log, environment, *, timeout):
+            if name == "XRegistry.Bridge.Tests" and "--report-trx" in arguments:
+                self.assertEqual(environment["XREGISTRY_BRIDGE_TEST_ROOT"], str(tool.ROOT))
+                self.assertEqual(environment.get("XREGISTRY_BRIDGE_REQUIRE_NATIVE"),
+                                 "1" if arguments[0] == str(executable) else None)
             log.write_text("Generating native code\n" if arguments[:2] == ["dotnet", "publish"] else "")
             if arguments[:2] == ["dotnet", "publish"]:
                 self.assertIn("-p:IlcTreatWarningsAsErrors=true", arguments)
@@ -159,6 +163,10 @@ class NativeSuiteRunnerTests(unittest.TestCase):
             environment = {setting: inputs[kind] for setting, kind in tool.FIXTURE_INPUTS.get(name, {}).items()}
             return tool.execute_suite(name, "net10.0", "win-x64", directory, environment,
                                       check_discovery=check_discovery)
+
+    def test_detached_bridge_runs_share_the_checkout_but_only_the_native_process_requires_aot(self) -> None:
+        report = self.execute_fixture(self.root / "detached", name="XRegistry.Bridge.Tests", check_discovery=True)
+        self.assertEqual(report["discovery"]["cases"], 3)
 
     def test_native_receipt_retains_actual_case_and_method_counts(self) -> None:
         snapshot = tool.verify_run(self.native, self.proof, "net10.0", "win-x64")

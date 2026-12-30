@@ -983,11 +983,20 @@ internal static class BridgeFixture
     {
         get
         {
+            if (Environment.GetEnvironmentVariable("XREGISTRY_BRIDGE_TEST_ROOT") is { } repository)
+            {
+                if (!Path.IsPathFullyQualified(repository) || !File.Exists(Path.Combine(repository, "XRegistry.slnx")) ||
+                    !Directory.Exists(Path.Combine(repository, "tests", "Conformance", "Sources")))
+                {
+                    throw new InvalidOperationException("XREGISTRY_BRIDGE_TEST_ROOT must identify the xRegistry checkout.");
+                }
+                return repository;
+            }
             for (var folder = new DirectoryInfo(AppContext.BaseDirectory); folder is not null; folder = folder.Parent)
             {
                 if (Directory.Exists(Path.Combine(folder.FullName, "tests", "Conformance", "Sources"))) { return folder.FullName; }
             }
-            throw new InvalidOperationException("Run bridge tests under the repository-contained artifacts path.");
+            throw new InvalidOperationException("Set XREGISTRY_BRIDGE_TEST_ROOT or use repository-contained artifacts.");
         }
     }
 

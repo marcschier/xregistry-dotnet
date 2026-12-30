@@ -81,8 +81,11 @@ python eng\run_native_suites.py --framework net10.0 --rid win-x64 --project XReg
 Omit `--project` to run all thirteen suites, or repeat it to select several.
 Use a separate invocation with `--supplemental` instead of `--project` to
 run the OPC UA tests on all three frameworks and the Bridge and SampleHosting
-tests on .NET 10 and 11. This invocation always checks discovery and records
-test identities. The `strict_conformance` workflow input enables these runs
+tests on .NET 10 and 11. The driver passes the verified checkout as
+`XREGISTRY_BRIDGE_TEST_ROOT` to both Bridge processes so detached builds
+read the same tracked configurations and fixtures. This invocation always
+checks discovery and records test identities. The `strict_conformance`
+workflow input enables these runs
 and the strict specification check. It does not change the ordinary CI gate.
 
 Keep `dotnet`, Git and Python on `PATH`; Windows link fixtures use both `pwsh`

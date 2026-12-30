@@ -654,6 +654,9 @@ def execute_suite(name: str, framework: str, rid: str, run: Path,
     executable_sha256 = digest(executable)
     managed_sha256 = digest(managed)
     run_recorded(["dotnet", "--info"], suite / "dotnet-info.log", environment, timeout=30)
+    if name == "XRegistry.Bridge.Tests":
+        # MTP changes the working directory to the test output, which can be outside the checkout.
+        environment = environment | {"XREGISTRY_BRIDGE_TEST_ROOT": str(ROOT)}
     discovery_paths = (suite / "native-discovery.json", suite / "managed-discovery.json")
     discovery_hashes = None
     if check_discovery:
