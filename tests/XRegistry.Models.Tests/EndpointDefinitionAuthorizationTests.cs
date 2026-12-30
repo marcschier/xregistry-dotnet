@@ -128,6 +128,47 @@ public class EndpointDefinitionAuthorizationTests
         Rejects(options, path, "endpoint_credentials");
 
     [Test]
+    [Arguments("""{"authorization":[{}]}""", "authorization/0")]
+    [Arguments("""{"authorization":[{"type":"Plain","mechanism":"PLAIN"}]}""", "authorization/0/mechanism")]
+    [Arguments("""{"authorization":[{"mechanism":"PLAIN"}]}""", "authorization/0/mechanism")]
+    [Arguments("""{"authorization":[{"authorityuri":"not an authority"}]}""", "authorization/0/authorityuri")]
+    [Arguments("""{"authorization":[{"resourceuri":"https://user:private-value@example.test/resource"}]}""", "authorization/0/resourceuri")]
+    [Arguments("""{"authorization":[{"authorityuri":"https://example.test/{tenant}?%74oken=private-value"}]}""", "authorization/0/authorityuri")]
+    [Arguments("""{"authorization":[{"type":"Vendor","config":{"credential":"private-value"}}]}""", "authorization/0/config/credential")]
+    [Arguments("""{"headers":[{"name":"Authorization","value":"Bearer private-value"}]}""", "headers/0/value")]
+    [Arguments("""{"apikeyname":"X-Vendor","headers":[{"name":"x-vendor","value":"private-value"}]}""", "headers/0/value")]
+    [Arguments("""{"apikeyname":"k","apikeyin":"query","query":{"k":"private-value"}}""", "query/k")]
+    [Arguments("""{"apikeyname":"k","apikeyin":"query","endpoints":[{"uri":"https://example.test/?%6B=private-value"}]}""", "endpoints/0/uri")]
+    [Arguments("""{"endpoints":[{"uri":"https://example.test/?%61ccess_token=private-value"}]}""", "endpoints/0/uri")]
+    [Arguments("""{"endpoints":[{"uri":"https://example.test/{tenant}?%61ccess_token=private-value"}]}""", "endpoints/0/uri")]
+    [Arguments("""{"endpoints":[{"uri":"https://example.test/?bad%=value"}]}""", "endpoints/0/uri")]
+    public async Task AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors(string options, string path)
+    {
+        var input = RegistryJson.Parse($$$"""{"usage":["producer"],"protocol":"HTTP","protocoloptions":{{{options}}}}""");
+        var failure = await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(input.RootElement))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/" + path);
+        await Assert.That(failure.Message).DoesNotContain("private-value");
+    }
+
+    [Test]
+    public async Task TemplatedAuthorizationChecksTheResolvedTypeWithoutAssumingACredential()
+    {
+        var input = RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{
+              "authorization":[{"type":"{kind}","mechanism":"PLAIN","authorityuri":"../{tenant}/issuer"}]}}
+            """);
+        await Assert.That(() => EndpointDefinition.ValidateAuthored(input)).ThrowsNothing();
+        var result = EndpointDefinition.Materialize(input, RegistryJson.Parse("""{"kind":"SASL","tenant":"devices"}"""));
+        await Assert.That(result.GetProtocolOption("authorization")[0].GetProperty("authorityuri").GetString())
+            .IsEqualTo("../devices/issuer");
+        var failure = await Assert.That(() => EndpointDefinition.Materialize(input,
+            RegistryJson.Parse("""{"kind":"Plain","tenant":"devices"}"""))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/0/mechanism");
+    }
+
+    [Test]
     public async Task SuppliedCredentialValuesDoNotLeakThroughFailuresOrMutateAuthoredInput()
     {
         var input = RegistryJson.Parse("""

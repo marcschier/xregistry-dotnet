@@ -135,10 +135,29 @@ internal static class MediaEndpointSemantics
         {
             throw Invalid("/protocoloptions", "Media protocol options must be an object.");
         }
+        else
+        {
+            EndpointDefinitionSemantics.RejectNestedCredentials(options, "/protocoloptions", cancellationToken);
+            if (protocol == "WebRTC")
+            {
+                foreach (var option in options.EnumerateObject())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (AsciiCase.ToUpper(option.Name) is "SDP" or "SDPOFFER" or "SDPANSWER" or
+                        "ICE-UFRAG" or "ICEUFRAG" or "ICECANDIDATE" or "ICECANDIDATES" or
+                        "FINGERPRINT" or "DTLSFINGERPRINT" or "SSRC" or "SSRCS" or
+                        "SESSIONURI" or "SESSIONURL" or "SESSIONLOCATION" or "SELECTEDMEDIA")
+                    {
+                        throw Invalid(EndpointTemplateExpansion.At("/protocoloptions", option.Name),
+                            "WebRTC session state must not be published as Endpoint configuration.");
+                    }
+                }
+            }
+        }
 
         ValidateStringOptions(options, cancellationToken);
         ValidateProducerOptions(options, protocol!, IsProducer(endpoint), resolved);
-        ValidateProtocolRequirements(options, protocol!, IsProducer(endpoint), resolved);
+        ValidateProtocolRequirements(options, protocol!, IsProducer(endpoint), resolved, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
     }
 
@@ -240,7 +259,8 @@ internal static class MediaEndpointSemantics
         _ => true
     };
 
-    private static void ValidateProtocolRequirements(JsonElement options, string protocol, bool producer, bool resolved)
+    private static void ValidateProtocolRequirements(JsonElement options, string protocol, bool producer, bool resolved,
+        CancellationToken cancellationToken)
     {
         var hasOptions = options.ValueKind == JsonValueKind.Object;
         if (hasOptions)
@@ -283,7 +303,7 @@ internal static class MediaEndpointSemantics
                 {
                     throw Invalid("/protocoloptions/signalingreference", "External signaling requires an HTTPS signaling reference.");
                 }
-                ValidateHttpsUri(reference, "/protocoloptions/signalingreference", resolved);
+                ValidateHttpsUri(reference, "/protocoloptions/signalingreference", resolved, cancellationToken);
             }
             else if (!signalingIsTemplate && reference is not null)
             {
@@ -300,12 +320,12 @@ internal static class MediaEndpointSemantics
             var description = RequiredText(options, "sessiondescription", resolved);
             if (description is not null)
             {
-                ValidateHttpsUri(description, "/protocoloptions/sessiondescription", resolved);
+                ValidateHttpsUri(description, "/protocoloptions/sessiondescription", resolved, cancellationToken);
             }
         }
         else if (hasOptions && options.TryGetProperty("sessiondescription", out var sessionDescription))
         {
-            ValidateHttpsUri(sessionDescription.GetString()!, "/protocoloptions/sessiondescription", resolved);
+            ValidateHttpsUri(sessionDescription.GetString()!, "/protocoloptions/sessiondescription", resolved, cancellationToken);
         }
     }
 
@@ -327,10 +347,11 @@ internal static class MediaEndpointSemantics
         return text;
     }
 
-    private static void ValidateHttpsUri(string value, string path, bool resolved)
+    private static void ValidateHttpsUri(string value, string path, bool resolved, CancellationToken cancellationToken)
     {
         if (!resolved && value.Contains('{', StringComparison.Ordinal))
         {
+            EndpointDefinitionSemantics.CheckReferenceCredentials(value, path, cancellationToken);
             return;
         }
         EndpointDefinitionSemantics.ValidateReference(value, path);
@@ -339,6 +360,7 @@ internal static class MediaEndpointSemantics
         {
             throw Invalid(path, "The value must be an absolute HTTPS URI without embedded credentials.");
         }
+        EndpointDefinitionSemantics.CheckReferenceCredentials(value, path, cancellationToken);
     }
 
     private static void ValidateMessageAssociations(JsonElement endpoint, CancellationToken cancellationToken)

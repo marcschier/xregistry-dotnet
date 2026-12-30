@@ -24,6 +24,10 @@ public class EndpointAuthoredStorageTests
     [Arguments("""{"usage":["producer"],"protocol":"hls","protocoloptions":{}}""")]
     [Arguments("""{"usage":["producer"],"protocol":"hls"}""")]
     [Arguments("""{"usage":["producer"],"protocol":"webrtc"}""")]
+    [Arguments("""{"usage":["consumer"],"protocol":"WebRTC","protocoloptions":{"signaling":"WHEP/draft-ietf-wish-whep-03","endpoints":[{"uri":"http://example.test/player"}]}}""")]
+    [Arguments("""{"usage":["producer"],"protocol":"SRT","protocoloptions":{"endpoints":[{"uri":"srt://example.test"}]}}""")]
+    [Arguments("""{"usage":["producer"],"protocol":"WebRTC","protocoloptions":{"signaling":"WHIP/RFC9725","ssrc":37}}""")]
+    [Arguments("""{"usage":["consumer"],"protocol":"SRT","protocoloptions":{"passphrase":"not-public"}}""")]
     public async Task MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites(string invalid)
     {
         foreach (var kind in new[] { RegistryModelKind.Endpoint, RegistryModelKind.Media })
@@ -268,6 +272,27 @@ public class EndpointAuthoredStorageTests
     {
         var expected = RegistryJson.Parse("""{"key+>":[9007199254740993,false,null,"orders.>"]}""");
         await Assert.That(MetadataEqual(RegistryJson.Parse(actual).RootElement, expected.RootElement)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("""{"authorization":[{"type":"Plain","password":"private-value"}]}""")]
+    [Arguments("""{"headers":[{"name":"Authorization","value":"Bearer private-value"}]}""")]
+    [Arguments("""{"apikeyin":"query","apikeyname":"device-key","query":{"device-key":"private-value"}}""")]
+    [Arguments("""{"authorization":[{"type":"OAuth2","authorityuri":"https://example.test/?access_token=private-value"}]}""")]
+    public async Task CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents(string options)
+    {
+        const string path = "/endpoints/public";
+        var persistence = new InMemoryRegistryPersistence();
+        var engine = Domain(RegistryModelKind.Endpoint, persistence);
+        await Send(engine, RegistryAction.Replace, path, Definition("HTTP",
+            """{"authorization":[{"type":"APIKey","authorityuri":"../docs"}],"apikeyname":"X-Device-Key"}"""));
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path, "{\"protocoloptions\":" + options + "}"),
+            "invalid_attribute");
+        var reopened = Domain(RegistryModelKind.Endpoint, persistence);
+        var after = (await Send(reopened, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(MetadataEqual(after, before)).IsTrue();
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(1);
     }
 
     [Test]

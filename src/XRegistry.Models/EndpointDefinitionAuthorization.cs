@@ -34,7 +34,8 @@ internal static partial class EndpointDefinitionSemantics
         }
     }
 
-    private static void ValidateAuthorization(JsonElement endpoint, JsonElement options, EndpointDefinitionEvaluation evaluation)
+    private static void ValidateAuthorization(JsonElement endpoint, JsonElement options, EndpointDefinitionEvaluation evaluation,
+        bool authored = false)
     {
         if (options.ValueKind != JsonValueKind.Object)
         {
@@ -58,7 +59,8 @@ internal static partial class EndpointDefinitionSemantics
                 }
                 RejectNestedCredentials(entry, path, evaluation.CancellationToken);
                 var type = Text(entry, "type", path, nonempty: true);
-                if (Text(entry, "mechanism", path, nonempty: true) is not null && type != "SASL")
+                var templatedType = authored && type?.Contains('{', StringComparison.Ordinal) == true;
+                if (Text(entry, "mechanism", path, nonempty: true) is not null && type != "SASL" && !templatedType)
                 {
                     throw Invalid(At(path, "mechanism"), "An authorization mechanism is only defined for type SASL.");
                 }
@@ -67,22 +69,18 @@ internal static partial class EndpointDefinitionSemantics
                     if (Text(entry, name, path, nonempty: true) is { } reference)
                     {
                         var uriPath = At(path, name);
-                        ValidateReference(reference, uriPath);
-                        if (ReferenceHasUserInfo(reference))
+                        if (!authored || !reference.Contains('{', StringComparison.Ordinal))
                         {
-                            throw Credentials(uriPath);
+                            ValidateReference(reference, uriPath);
                         }
-                        var query = reference.IndexOf('?', StringComparison.Ordinal);
-                        if (query >= 0)
-                        {
-                            var end = reference.IndexOf('#', query);
-                            RejectCredentialQuery(reference[(query + 1)..(end < 0 ? reference.Length : end)],
-                                uriPath, evaluation.CancellationToken);
-                        }
+                        CheckReferenceCredentials(reference, uriPath, evaluation.CancellationToken);
                     }
                 }
-                evaluation.Defer("authorization_configuration", path,
-                    "The consumer must select an authorization alternative, verify provider-specific metadata, and supply credentials separately.");
+                if (!authored)
+                {
+                    evaluation.Defer("authorization_configuration", path,
+                        "The consumer must select an authorization alternative, verify provider-specific metadata, and supply credentials separately.");
+                }
             }
         }
         if (!HttpProtocolSemantics.IsHttp(Protocol(endpoint)))
@@ -96,7 +94,8 @@ internal static partial class EndpointDefinitionSemantics
             {
                 evaluation.CancellationToken.ThrowIfCancellationRequested();
                 var path = At("/protocoloptions/headers", (index++).ToString(CultureInfo.InvariantCulture));
-                var name = header.GetProperty("name").GetString()!;
+                if (!header.TryGetProperty("name", out var field)) { continue; }
+                var name = field.GetString()!;
                 if (name.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
@@ -123,22 +122,11 @@ internal static partial class EndpointDefinitionSemantics
             var index = 0;
             foreach (var address in endpoints.EnumerateArray())
             {
-                var value = address.GetProperty("uri").GetString()!;
+                evaluation.CancellationToken.ThrowIfCancellationRequested();
                 var path = At(At("/protocoloptions/endpoints", (index++).ToString(CultureInfo.InvariantCulture)), "uri");
-                var query = value.IndexOf('?', StringComparison.Ordinal);
-                if (query >= 0)
-                {
-                    foreach (var part in value[(query + 1)..].Split('&'))
-                    {
-                        evaluation.CancellationToken.ThrowIfCancellationRequested();
-                        var end = part.IndexOf('=', StringComparison.Ordinal);
-                        var name = DecodeUriText(end < 0 ? part : part[..end], path, evaluation.CancellationToken);
-                        if (MatchesCarrier(endpoint, options, name, header: false))
-                        {
-                            throw Credentials(path);
-                        }
-                    }
-                }
+                if (!address.TryGetProperty("uri", out var field)) { continue; }
+                var value = field.GetString()!;
+                CheckReferenceCredentials(value, path, evaluation.CancellationToken, endpoint);
             }
         }
     }
@@ -160,18 +148,37 @@ internal static partial class EndpointDefinitionSemantics
             string.Equals(name, Text(options, "plainpasswordfield", OptionsPath), StringComparison.Ordinal);
     }
 
-    private static void RejectCredentialQuery(string query, string path, CancellationToken cancellationToken)
+    internal static void CheckReferenceCredentials(string reference, string path, CancellationToken cancellationToken,
+        JsonElement endpoint = default)
+    {
+        if (ReferenceHasUserInfo(reference)) { throw Credentials(path); }
+        var query = reference.IndexOf('?', StringComparison.Ordinal);
+        if (query < 0) { return; }
+        var end = reference.IndexOf('#', StringComparison.Ordinal);
+        if (end >= 0 && end < query) { return; }
+        RejectCredentialQuery(reference[(query + 1)..(end < 0 ? reference.Length : end)], path, cancellationToken, endpoint);
+    }
+
+    private static void RejectCredentialQuery(string query, string path, CancellationToken cancellationToken,
+        JsonElement endpoint = default)
     {
         foreach (var part in query.Split('&'))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var end = part.IndexOf('=', StringComparison.Ordinal);
-            var name = DecodeUriText(end < 0 ? part : part[..end], path, cancellationToken);
+            var rawName = end < 0 ? part : part[..end];
+            if (rawName.Contains('{', StringComparison.Ordinal)) { continue; }
+            var name = DecodeUriText(rawName, path, cancellationToken);
             RejectCredentialName(name, path);
+            if (endpoint.ValueKind == JsonValueKind.Object &&
+                MatchesCarrier(endpoint, endpoint.GetProperty("protocoloptions"), name, header: false))
+            {
+                throw Credentials(path);
+            }
         }
     }
 
-    private static void RejectNestedCredentials(JsonElement value, string path, CancellationToken cancellationToken)
+    internal static void RejectNestedCredentials(JsonElement value, string path, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (value.ValueKind == JsonValueKind.Object)
@@ -195,6 +202,8 @@ internal static partial class EndpointDefinitionSemantics
 
     private static bool IsCredentialName(string name) => name.ToUpperInvariant() is
         "USERNAME" or "PASSWORD" or "PASSWD" or "CREDENTIAL" or "CREDENTIALS" or "SECRET" or
+        "PASSPHRASE" or "PRIVATEKEY" or "PRIVATE_KEY" or "PRIVATE-KEY" or "PUBLISHKEY" or "SRTPKEY" or
+        "ICEPWD" or "ICE-PWD" or "ICEPASSWORD" or "ICECREDENTIALS" or
         "CLIENTSECRET" or "CLIENT_SECRET" or "CLIENT-SECRET" or "TOKEN" or "ACCESS_TOKEN" or "REFRESH_TOKEN" or "ID_TOKEN" or
         "APIKEY" or "API_KEY" or "API-KEY" or "X-API-KEY" or "X-AUTH-TOKEN" or "SASL.JAAS.CONFIG";
 

@@ -1106,6 +1106,20 @@ public class MediaEndpointDefinitionTests
     }
 
     [Test]
+    public async Task MediaSessionDiagnosticsDoNotDiscloseSessionLocations()
+    {
+        var location = new Uri("https://signal.example/private-session");
+        var whip = new MediaWhipSession(location, "v=0\r\n"u8.ToArray(), null);
+        var whep = new MediaWhepOfferResponse(location, whip.AnswerSdp, null, null);
+        await Assert.That(whip.ToString()).DoesNotContain("private-session");
+        await Assert.That(whep.ToString()).DoesNotContain("private-session");
+        using var whipDelete = MediaWhipSignaling.CreateTerminationRequest(whip);
+        using var whepDelete = MediaWhepSignaling.CreateTerminationRequest(whep);
+        await Assert.That(whipDelete.RequestUri).IsEqualTo(location);
+        await Assert.That(whepDelete.RequestUri).IsEqualTo(location);
+    }
+
+    [Test]
     public async Task WhipOfferUsesTheSelectedHttpsAddressAndOwnsTheSdpBytes()
     {
         var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", "producer",
@@ -1382,8 +1396,10 @@ public class MediaEndpointDefinitionTests
     {
         var input = Endpoint(protocol, "consumer",
             $$$"""{"endpoints":[{"uri":"{{{address}}}"}]}""");
-        await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(input.RootElement)).ThrowsNothing();
-        await Assert.That(() => RegistryDomainRules.ValidateMediaEndpointMetadata(input.RootElement)).ThrowsNothing();
+        await RejectsCanonicalMediaMetadata(input, "/protocoloptions/endpoints/0/uri");
+        var authored = await Assert.That(() => RegistryDomainRules.ValidateEndpointMetadata(input.RootElement))
+            .Throws<RegistryException>();
+        await Assert.That(authored!.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/uri");
         foreach (var materialize in new Func<EndpointDefinition>[]
         {
             () => EndpointDefinition.Materialize(input),
@@ -1395,6 +1411,79 @@ public class MediaEndpointDefinitionTests
             await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid_endpoint_address");
             await Assert.That(failure.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/uri");
         }
+    }
+
+    [Test]
+    [Arguments("SRT", "srt://example.test")]
+    [Arguments("RTP/2", "udp://example.test:0")]
+    [Arguments("MPEGTS-UDP", "udp://example.test:65536")]
+    [Arguments("HLS", "https://example.test/live#fragment")]
+    [Arguments("DASH", "https://example.test/manifest.mpd?%61ccess_token=private-value")]
+    [Arguments("HLS", "https://example.test/{tenant}/live.m3u8?token=private-value")]
+    [Arguments("RTSP/1.0", "rtsp://user:private-value@example.test/camera")]
+    [Arguments("HTTP", "file:///media.mp4")]
+    public async Task LiteralMediaAddressesAreCheckedBeforePublication(string protocol, string address)
+    {
+        var input = Endpoint(protocol, "consumer", $$$"""{"endpoints":[{"uri":"{{{address}}}"}]}""");
+        await RejectsCanonicalMediaMetadata(input, "/protocoloptions/endpoints/0/uri");
+        if (protocol == "HTTP")
+        {
+            await Assert.That(() => EndpointDefinition.ValidateAuthored(input)).ThrowsNothing();
+        }
+    }
+
+    [Test]
+    public async Task TemplatedMediaAddressIsCheckedWhenBoundWithoutRewritingTheDeclaration()
+    {
+        var input = Endpoint("SRT", "consumer", """{"endpoints":[{"uri":"srt://example.test:{port}"}]}""");
+        await Assert.That(() => EndpointDefinition.ValidateMediaAuthored(input)).ThrowsNothing();
+        var endpoint = EndpointDefinition.MaterializeMedia(input, RegistryJson.Parse("""{"port":"9000"}"""));
+        await Assert.That(endpoint.GetProtocolOption("endpoints")[0].GetProperty("uri").GetString())
+            .IsEqualTo("srt://example.test:9000");
+        var failure = await Assert.That(() => EndpointDefinition.MaterializeMedia(input,
+            RegistryJson.Parse("""{"port":"65536"}"""))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/uri");
+        await Assert.That(input.RootElement.GetProperty("protocoloptions").GetProperty("endpoints")[0]
+            .GetProperty("uri").GetString()).IsEqualTo("srt://example.test:{port}");
+    }
+
+    [Test]
+    [Arguments("SRT", """{"passphrase":"private-value"}""", "passphrase")]
+    [Arguments("RTMP/1.0", """{"application":"a","streamname":"b","publishkey":"private-value"}""", "publishkey")]
+    [Arguments("RTP/2", """{"srtpkey":"private-value"}""", "srtpkey")]
+    [Arguments("WebRTC", """{"signaling":"WHEP/draft-ietf-wish-whep-03","ice-pwd":"private-value"}""", "ice-pwd")]
+    [Arguments("RTP/2", """{"sessiondescription":"https://example.test/program?%74oken=private-value"}""", "sessiondescription")]
+    [Arguments("RTP/2", """{"sessiondescription":"https://example.test/{program}?%74oken=private-value"}""", "sessiondescription")]
+    [Arguments("WebRTC", """{"signaling":"external","signalingreference":"https://example.test/rtc?api_key=private-value"}""", "signalingreference")]
+    public async Task PublicMediaOptionsRejectRecognizedCredentialsWithoutEchoingValues(
+        string protocol, string options, string field)
+    {
+        var input = Endpoint(protocol, "consumer", options);
+        var path = "/protocoloptions/" + field;
+        await RejectsCanonicalMediaMetadata(input, path);
+        var failure = await Assert.That(() => EndpointDefinition.MaterializeMedia(input)).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo(path);
+        await Assert.That(failure.Message).DoesNotContain("private-value");
+    }
+
+    [Test]
+    [Arguments("sdp")]
+    [Arguments("sdpOffer")]
+    [Arguments("sdpanswer")]
+    [Arguments("iceCandidates")]
+    [Arguments("fingerprint")]
+    [Arguments("ssrc")]
+    [Arguments("sessionurl")]
+    public async Task WebRtcSessionStateIsNotStaticEndpointConfiguration(string field)
+    {
+        var options = new JsonObject { ["signaling"] = "WHIP/RFC9725", [field] = "runtime" };
+        var input = Endpoint("WebRTC", "producer", options.ToJsonString());
+        await RejectsCanonicalMediaMetadata(input, "/protocoloptions/" + field);
+        await Rejects(input, "/protocoloptions/" + field);
+        options.Remove(field);
+        options["vendor-description"] = new JsonObject { ["name"] = field };
+        var valid = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", "producer", options.ToJsonString()));
+        await Assert.That(valid.GetProtocolOption("vendor-description").GetProperty("name").GetString()).IsEqualTo(field);
     }
 
     [Test]
@@ -2734,19 +2823,19 @@ public class MediaEndpointDefinitionTests
         {
             directory.Delete(recursive: true);
         }
+    }
 
-        static Process StartPeer(string path, string[] arguments, bool redirectOutput)
+    private static Process StartPeer(string path, string[] arguments, bool redirectOutput)
+    {
+        var start = new ProcessStartInfo(path)
         {
-            var start = new ProcessStartInfo(path)
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = redirectOutput,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            foreach (var argument in arguments) { start.ArgumentList.Add(argument); }
-            return Process.Start(start) ?? throw new InvalidOperationException("The independent RTSP fixture did not start.");
-        }
+            UseShellExecute = false,
+            RedirectStandardOutput = redirectOutput,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var argument in arguments) { start.ArgumentList.Add(argument); }
+        return Process.Start(start) ?? throw new InvalidOperationException("The independent media fixture did not start.");
     }
 
     [Test]
@@ -5059,7 +5148,8 @@ public class MediaEndpointDefinitionTests
             input["protocoloptions"]!["streamid"] = "public-media";
             if (callerConsumes) { input["usage"] = new JsonArray("consumer"); }
             var definition = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
-            var route = definition.GetSrtLiveCallerRoute(0);
+            var route = definition.GetSrtLiveCallerRoute(0, (uri, id) =>
+                uri.Host == "127.0.0.1" && uri.Port == port && id == "public-media");
             var options = FormattableString.Invariant($"transtype=live&payload_size={payloadLimit}&latency=20000");
             var listener = FormattableString.Invariant($"srt://127.0.0.1:{port}?mode=listener&{options}");
             var caller = $"{route.Listener.OriginalString}?mode=caller&{options}&streamid={Uri.EscapeDataString(route.StreamId!)}";
@@ -5546,6 +5636,114 @@ public class MediaEndpointDefinitionTests
     }
 
     [Test]
+    [NotInParallel]
+    public async Task SrtLiveCallerPublishesAndReadsTheSelectedPublicRoute()
+    {
+        var executable = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MEDIAMTX");
+        var ffmpeg = Environment.GetEnvironmentVariable("XREGISTRY_TEST_FFMPEG");
+        if (string.IsNullOrEmpty(executable) || string.IsNullOrEmpty(ffmpeg))
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_MEDIAMTX and XREGISTRY_TEST_FFMPEG for independent SRT routing.");
+        }
+
+        int port;
+        using (var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        {
+            port = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+        }
+        var listener = FormattableString.Invariant($"srt://127.0.0.1:{port}");
+        var directory = Directory.CreateTempSubdirectory("xregistry-srt-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        try
+        {
+            var config = Path.Combine(directory.FullName, "mediamtx.yml");
+            await File.WriteAllTextAsync(config, FormattableString.Invariant($"""
+                logDestinations: [stdout]
+                rtsp: false
+                rtmp: false
+                hls: false
+                webrtc: false
+                moq: false
+                srt: true
+                srtAddress: 127.0.0.1:{port}
+                paths:
+                  studio-main:
+                    source: publisher
+                """), deadline.Token);
+            using var server = StartPeer(executable, [config], redirectOutput: true);
+            var serverError = server.StandardError.ReadToEndAsync();
+            try
+            {
+                await AwaitLogAsync("[SRT] started with listener on");
+                var producer = Route("producer", "#!::r=studio-main,m=publish");
+                using var sender = StartPeer(ffmpeg, ["-nostdin", "-hide_banner", "-loglevel", "error", "-re",
+                    "-f", "lavfi", "-i", "sine=sample_rate=48000", "-c:a", "aac", "-f", "mpegts",
+                    "-srt_streamid", producer.StreamId!, producer.Listener.OriginalString + "?mode=caller&transtype=live"],
+                    redirectOutput: false);
+                var senderError = sender.StandardError.ReadToEndAsync();
+                try
+                {
+                    await AwaitLogAsync("is publishing to path 'studio-main'");
+                    var consumer = Route("consumer", "#!::r=studio-main,m=request");
+                    using var receiver = StartPeer(ffmpeg, ["-nostdin", "-hide_banner", "-loglevel", "error",
+                        "-srt_streamid", consumer.StreamId!, "-f", "mpegts", "-analyzeduration", "200000",
+                        "-probesize", "8192", "-i", consumer.Listener.OriginalString + "?mode=caller&transtype=live",
+                        "-map", "0:a:0", "-frames:a", "3", "-ac", "1", "-f", "s16le", "pipe:1"], redirectOutput: true);
+                    try
+                    {
+                        var error = receiver.StandardError.ReadToEndAsync();
+                        var samples = new byte[3 * 1024 * 2];
+                        await receiver.StandardOutput.BaseStream.ReadExactlyAsync(samples, deadline.Token);
+                        await receiver.WaitForExitAsync(deadline.Token);
+                        await Assert.That(receiver.ExitCode).IsZero().Because(await error);
+                        await Assert.That(samples.AsSpan().IndexOfAnyExcept((byte)0)).IsGreaterThanOrEqualTo(0);
+                        await AwaitLogAsync("is reading from path 'studio-main'");
+                    }
+                    finally { await StopAsync(receiver); }
+                }
+                finally
+                {
+                    await StopAsync(sender);
+                    _ = await senderError;
+                }
+            }
+            finally
+            {
+                await StopAsync(server);
+                _ = await serverError;
+            }
+
+            async Task AwaitLogAsync(string marker)
+            {
+                while (await server.StandardOutput.ReadLineAsync(deadline.Token) is { } line)
+                {
+                    if (line.Contains(marker, StringComparison.Ordinal)) { return; }
+                }
+                throw new InvalidOperationException("MediaMTX exited before reporting " + marker + ": " + await serverError);
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+
+        (Uri Listener, string? StreamId) Route(string role, string streamId)
+        {
+            var options = new JsonObject
+            {
+                ["endpoints"] = new JsonArray(new JsonObject { ["uri"] = listener }),
+                ["streamid"] = streamId
+            };
+            if (role == "producer") { options["videocodec"] = "none"; }
+            var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("SRT", role, options.ToJsonString()));
+            return endpoint.GetSrtLiveCallerRoute(0, (uri, id) => uri.OriginalString == listener && id == streamId);
+        }
+
+        static async Task StopAsync(Process process)
+        {
+            if (!process.HasExited) { process.Kill(); }
+            await process.WaitForExitAsync();
+        }
+    }
+
+    [Test]
     [Arguments("producer", null)]
     [Arguments("consumer", "")]
     [Arguments("consumer", "#!::r=caf\u00e9/main,m=request")]
@@ -5558,7 +5756,8 @@ public class MediaEndpointDefinitionTests
         if (streamId is not null) { options["streamid"] = streamId; }
 
         var endpoint = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
-        var route = endpoint.GetSrtLiveCallerRoute(1);
+        var route = endpoint.GetSrtLiveCallerRoute(1, (uri, id) =>
+            uri.OriginalString == "srt://[2001:db8::1]:9001" && id == streamId);
         await Assert.That(route.Listener.OriginalString).IsEqualTo("srt://[2001:db8::1]:9001");
         await Assert.That(route.StreamId).IsEqualTo(streamId);
     }
@@ -5569,8 +5768,30 @@ public class MediaEndpointDefinitionTests
         var input = Endpoint("SRT", "consumer",
             """{"endpoints":[{"uri":"srt://media.example.test:9000?mode=listener"}],"streamid":"public"}""");
         var endpoint = EndpointDefinition.MaterializeMedia(input);
-        var failure = await Assert.That(() => endpoint.GetSrtLiveCallerRoute(0)).Throws<RegistryException>();
+        var failure = await Assert.That(() => endpoint.GetSrtLiveCallerRoute(0,
+            static (_, _) => throw new InvalidOperationException("Invalid listener reached authorization."))).Throws<RegistryException>();
         await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/protocoloptions/endpoints/0/uri");
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("")]
+    [Arguments("other-route")]
+    public async Task SrtRoutePolicyCanRequireAPublicStreamIdWithoutUsingTheChannel(string? id)
+    {
+        var input = JsonNode.Parse(ValidEndpoint("SRT", "producer").RootElement.GetRawText())!;
+        input["channel"] = "approved-route";
+        if (id is not null) { input["protocoloptions"]!["streamid"] = id; }
+        var endpoint = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
+        var calls = 0;
+        var failure = await Assert.That(() => endpoint.GetSrtLiveCallerRoute(0, (listener, value) =>
+        {
+            calls++;
+            return listener.Host == "media.example.test" && value == "approved-route";
+        })).Throws<UnauthorizedAccessException>();
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(failure!.Message).DoesNotContain("other-route");
+        await Assert.That(failure.Message).DoesNotContain("media.example.test");
     }
 
     [Test]

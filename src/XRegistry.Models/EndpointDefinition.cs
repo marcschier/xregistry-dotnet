@@ -110,21 +110,30 @@ public sealed class EndpointDefinition
         return (tcUrl, application, streamName, producer ? "publish" : "play", producer ? "live" : null);
     }
 
-    /// <summary>Gets the listener address and optional Stream ID for an SRT live caller.</summary>
+    /// <summary>Prepares the authorized listener address and optional Stream ID for an SRT live caller.</summary>
+    /// <param name="addressIndex">The selected address in the materialized Endpoint.</param>
+    /// <param name="authorizeRoute">Checks the listener and public Stream ID together, including any routing requirement.</param>
     /// <remarks>
     /// Both producers and consumers initiate the connection. A null Stream ID means the option
     /// was omitted; a present string is passed unchanged. No credentials or native options are inferred.
     /// </remarks>
-    public (Uri Listener, string? StreamId) GetSrtLiveCallerRoute(int addressIndex)
+    public (Uri Listener, string? StreamId) GetSrtLiveCallerRoute(int addressIndex, Func<Uri, string?, bool> authorizeRoute)
     {
+        ArgumentNullException.ThrowIfNull(authorizeRoute);
         if (Protocol != "SRT")
         {
             throw Error("invalid_attribute", "/protocol", "An SRT live caller route requires the SRT selector.");
         }
         var entry = GetMediaEntryUri(addressIndex);
-        var listener = EndpointDefinitionSemantics.GetMediaListenerAuthority(entry, addressIndex, "SRT");
+        var authority = EndpointDefinitionSemantics.GetMediaListenerAuthority(entry, addressIndex, "SRT");
+        var listener = new Uri(authority, UriKind.Absolute);
         var streamId = GetProtocolOption("streamid");
-        return (new Uri(listener, UriKind.Absolute), streamId.ValueKind == JsonValueKind.Undefined ? null : streamId.GetString());
+        var id = streamId.ValueKind == JsonValueKind.Undefined ? null : streamId.GetString();
+        if (!authorizeRoute(listener, id))
+        {
+            throw new UnauthorizedAccessException("The SRT listener and Stream ID are not authorized.");
+        }
+        return (listener, id);
     }
 
     internal string GetMediaEntryUri(int addressIndex)
@@ -639,8 +648,8 @@ public sealed class EndpointDefinition
     /// <summary>Checks bounded authored Endpoint metadata without bindings, substitution, defaults, or acquisition.</summary>
     /// <remarks>
     /// Applies common Endpoint rules, literal known option JSON kinds, structural record names, and Level-1
-    /// expression syntax. String enums, numeric protocol constraints, addresses and other consumer-only
-    /// obligations remain the responsibility of <see cref="Materialize"/>.
+    /// expression syntax. Media selectors also check literal addresses. Consumer protocol constraints
+    /// and addresses containing templates are checked by <see cref="Materialize"/>.
     /// </remarks>
     public static void ValidateAuthored(RegistryJson authored, EndpointTemplateOptions? options = null,
         CancellationToken cancellationToken = default)
@@ -654,12 +663,12 @@ public sealed class EndpointDefinition
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(authored);
-        ValidateAuthored(authored, options, cancellationToken);
+        ValidateAuthoredElement(authored.RootElement, options, cancellationToken, media: true);
         MediaEndpointSemantics.Validate(authored.RootElement, resolved: false, cancellationToken);
     }
 
     internal static void ValidateAuthoredElement(JsonElement authored, EndpointTemplateOptions? options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool media = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         options ??= new EndpointTemplateOptions();
@@ -670,8 +679,8 @@ public sealed class EndpointDefinition
         EndpointDefinitionSemantics.ValidateCommonEnvelopeOptions(bounded.RootElement);
         EndpointTemplateExpansion.ValidateAuthored(bounded, options, cancellationToken);
         EndpointDefinitionSemantics.ValidateOptionShapes(bounded.RootElement, options.JsonLimits, resolved: false, cancellationToken);
-        EndpointDefinitionSemantics.ValidateAuthoredAddressShapes(bounded.RootElement,
-            new EndpointDefinitionEvaluation(options, cancellationToken));
+        EndpointDefinitionSemantics.ValidateAuthoredConnectionOptions(bounded.RootElement,
+            new EndpointDefinitionEvaluation(options, cancellationToken), media);
         cancellationToken.ThrowIfCancellationRequested();
     }
 

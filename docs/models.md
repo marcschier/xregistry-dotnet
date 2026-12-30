@@ -203,10 +203,14 @@ and stream command arguments unchanged. It selects `publish` with type
 or non-root path is rejected by this helper. It does not connect or supply
 credentials.
 
-`GetSrtLiveCallerRoute(addressIndex)` returns the selected listener and
-authored Stream ID for either media role. It does not substitute `channel`
-or read native settings from the URI query. The caller still configures an
-SRT socket in live caller mode and supplies credentials separately.
+`GetSrtLiveCallerRoute(addressIndex, authorizeRoute)` checks the selected
+listener and resolved public Stream ID together before returning the route.
+The policy receives `null` for an omitted ID and `""` for an empty one. It can
+require a specific route for a listener that uses the ID to select a stream.
+Denial raises `UnauthorizedAccessException` without including either value.
+The helper does not substitute `channel`, read socket settings from the URI
+query or open a socket. Both media roles use a live SRT caller and supply
+credentials separately.
 
 `MediaRtspSignaling.CreateDescribeRequest` prepares a native `DESCRIBE` for
 RTSP/1.0 or RTSP/2.0 playback. `CreateAnnounceRequest` prepares RTSP/1.0
@@ -379,10 +383,12 @@ and after the pause, an RTCP Sender Report with the same stream identifier
 on the separate negotiated RTCP channel, and `TEARDOWN` on the same connection.
 The RTSP/2.0 teardown reader distinguishes a terminated session from a
 track-only teardown by checking whether the reply retains the session ID.
-With native SRT support in FFmpeg, an opt-in loopback fixture uses that
-route to verify both roles. The caller sends packet-selected MPEG-TS as a
-producer or receives and decodes audio as a consumer. FFmpeg owns the
-socket setup and transport in both directions.
+With native SRT support in FFmpeg, the loopback fixtures exercise both roles.
+FFmpeg sends packet-selected MPEG-TS as a producer or receives and decodes
+audio as a consumer. With MediaMTX configured, two FFmpeg callers supply the
+draft's `#!::r=studio-main,m=publish` and `#!::r=studio-main,m=request`
+Stream IDs as native options. The fixture checks the listener's selected
+path and decodes the received AAC audio.
 
 For `WHIP/RFC9725`, `MediaWhipSignaling` prepares the selected producer's
 `application/sdp` POST and reads the session URL and answer from `201 Created`.
@@ -621,7 +627,13 @@ timestamp by 960 units. In the reverse direction FFmpeg decodes audio
 from the xRegistry Opus packet writer.
 
 WebRTC `signalingreference` and RTP `sessiondescription` require absolute HTTPS
-URIs without embedded credentials. Both Media entry points reject malformed
+URIs without embedded credentials. The Registry rejects recognized credential
+fields and query names, including percent-encoded names. WebRTC options cannot
+store negotiated state such as SDP offers, ICE candidates, fingerprints, SSRCs
+or session URLs. The WHIP and WHEP session objects omit the session location
+and signaling data from `ToString()`. Providers still have to determine
+whether an otherwise opaque routing value grants access.
+Both Media entry points reject malformed
 URI text before platform URI parsing can normalize it, including raw spaces,
 control characters, backslashes and invalid percent escapes. Valid escaped
 references retain their authored spelling; validation does not fetch them.
@@ -646,8 +658,11 @@ in [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks the
 draft to define the size unit, the template rule, literal braces, U+0000 and
 empty values.
 
-Materialized Media addresses must use a scheme that matches their selector.
-Authored validation checks only the shape of each address record.
+Literal Media addresses must use a scheme that matches their selector and
+include an explicit port where required. These checks apply before publication
+and again after binding templates. An absent address list still leaves
+connection setup to the caller. An address record without a URI cannot
+be used as a materialized network address.
 
 | Selector | Address schemes | Explicit port |
 | --- | --- | --- |

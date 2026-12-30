@@ -13,6 +13,9 @@ public sealed record MediaWhepOfferResponse(Uri SessionUri, ReadOnlyMemory<byte>
 {
     internal bool IsCounterOfferSdp { get; init; }
     internal (string Username, string Password)? RestartCredentials { get; init; }
+
+    /// <summary>Omits session URLs, signaling data and credentials from diagnostic text.</summary>
+    public override string ToString() => nameof(MediaWhepOfferResponse);
 }
 
 /// <summary>Prepares and reads HTTP setup for draft-ietf-wish-whep-03 only.</summary>

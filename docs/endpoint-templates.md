@@ -6,16 +6,14 @@ and template syntax without bindings. The latter accepts explicit bindings,
 returns owned metadata, and checks resolved consumer semantics. Neither contacts
 a Registry, broker, authorization authority, or schema provider.
 
-The normative source is the active Endpoint 1.0-rc4 text at
-`tests\Conformance\Corrections\SPEC-012\endpoint\spec.md`
-(SHA-256 `9cc6d33141691b0ea91b011ffa728e4d3c0c0edb50aeaf641725171cdf051fa8`).
+The selected source is the [Endpoint 1.0-rc4 specification](../tests/Conformance/Successors/upstream-04cfc2b2/endpoint/spec.md).
 Its Protocol Options section explicitly makes MUST/MUST NOT/REQUIRED rules
 obligations of an evaluating client, **not mandatory passive-server checks**.
 Only authored validation is installed in server storage validation, not
 `Materialize` or its consumer-only protocol rules.
 
-**Storage admission is integrated with SPEC-012.** Its six `protocoloptions`
-definitions use an opaque Core `any` authoring boundary. The existing
+The six `protocoloptions` definitions in the packaged Endpoint model use
+Core `any` so the Registry can store unresolved declarations. The
 `RegistryEngine` Endpoint marker dispatch invokes
 `RegistryDomainRules.ValidateEndpointMetadata`, which now delegates authored
 checks to this module. Core URI, name and enum validation remains separate from
@@ -29,9 +27,6 @@ Core `uritemplate` scalar validation checks the
 reserved operators, without expanding templates. RFC 6570 does not define an
 expansion for those operators. Endpoint option materialization accepts only
 the Level-1 expressions described below.
-
-The source correction was captured separately by the parent; this implementation
-does not patch model sources, resources, manifests, locks, or the corpus.
 
 ## Authored storage validation
 
@@ -58,10 +53,13 @@ HTTP-header record names are literal; Map keys can contain expressions.
 The same option tables, structural location rules, and Level-1 parser serve both
 phases. The authored pass does not expand placeholders, check prospective key
 collisions, demand variable values, or inject defaults. It checks expression
-syntax without requiring literal URI text to be a valid resolved address.
+syntax without trying to resolve a URI containing a placeholder. For
+[Media Endpoints](models.md), it also checks the scheme and required port of
+each literal address. The shared `HTTP` selector uses these Media checks only
+when the caller explicitly selects the Media validation path.
 String-enum membership, numeric integrality/ranges, required resolved address
 members, HTTP token semantics, MQTT/NATS addressing, and Kafka role constraints
-remain consumer checks. Thus an invalid publish topic or literal URI can remain
+remain consumer checks. For example, an invalid MQTT publish topic can remain
 stored metadata while `Materialize` rejects it before consumer use.
 
 Existing usage, selectors, envelope, group relationships, and common nonempty
@@ -77,6 +75,11 @@ authored interface and for explicitly marked custom models; they do not depend o
 the packaged model's enum declarations. Known authorization string members cannot
 use an opaque JSON `null` as an omitted field: omit the member instead. Extension
 members keep their own JSON kinds, and unresolved string placeholders remain valid.
+A literal `mechanism` requires a SASL alternative. If the type is a template,
+the check runs after substitution. Authorization entries must be nonempty
+objects. The Registry checks literal discovery references and rejects recognized
+credentials, including HTTP headers or query values in the declared API key
+carrier. Supplying just the carrier name and placement is valid.
 
 `ValidateAuthored` reports precise authored diagnostic codes and paths. The
 server-facing domain adapter maps these to the existing `invalid_attribute`
@@ -173,7 +176,8 @@ fragments, malformed escapes, non-UTF-8 escaped path/query text, decoded control
 and explicit ports outside `1..65535`. Network-address parsing also requires a
 host supported by `System.Uri`; it is not a universal parser for every future URI
 address form. Relative nonempty authorization URI references remain permitted.
-These are consumer checks, not newly imposed storage rules.
+Materialization checks the resolved address even if the Registry has already
+checked the literal form.
 
 Kafka bootstrap values now follow the selected successor specification's client
 address format. Replace listener addresses such as `SSL://broker:9093` with
@@ -185,7 +189,7 @@ prefix or returns a `kafka_listener_security` deferral.
 Authorization alternatives remain configuration metadata. `type` and `mechanism`
 are not invented as universally required fields; a supplied mechanism requires
 `type=SASL`. Empty alternatives and invalid supplied fields fail. Provider-specific
-selection/discovery sufficiency is explicitly deferred. The module rejects
+selection/discovery sufficiency is explicitly deferred. Both validation phases reject
 recognized credential properties, URI userinfo/token queries, HTTP
 Authorization/Proxy-Authorization/cookie headers, and configured credential
 carriers. Diagnostics do not echo rejected values. This is not a general secret

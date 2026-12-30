@@ -14,13 +14,17 @@ internal static partial class EndpointDefinitionSemantics
 
     private readonly record struct AddressParts(string Scheme, string Path, string Query, int? Port);
 
-    internal static void ValidateAuthoredAddressShapes(JsonElement endpoint, EndpointDefinitionEvaluation evaluation)
+    internal static void ValidateAuthoredConnectionOptions(JsonElement endpoint, EndpointDefinitionEvaluation evaluation, bool media)
     {
         endpoint.TryGetProperty("protocoloptions", out var options);
-        ValidateAddresses(Protocol(endpoint), options, evaluation, authored: true);
+        var protocol = Protocol(endpoint);
+        ValidateAddresses(protocol, options, evaluation, authored: true,
+            media: media || MediaEndpointSemantics.IsDraftMediaProtocol(protocol));
+        ValidateAuthorization(endpoint, options, evaluation, authored: true);
     }
 
-    private static void ValidateAddresses(string? protocol, JsonElement options, EndpointDefinitionEvaluation evaluation, bool authored = false)
+    private static void ValidateAddresses(string? protocol, JsonElement options, EndpointDefinitionEvaluation evaluation,
+        bool authored = false, bool media = false)
     {
         const string path = "/protocoloptions/endpoints";
         if (options.ValueKind != JsonValueKind.Object || !options.TryGetProperty("endpoints", out var endpoints))
@@ -51,11 +55,16 @@ internal static partial class EndpointDefinitionSemantics
                 protocol is "AMQP/1.0" or "MQTT/3.1.1" or "MQTT/5.0" or "NATS" ||
                 MediaEndpointSemantics.IsDraftMediaProtocol(protocol);
             var text = Text(endpoint, "uri", itemPath, required: known && !authored);
-            if (text is null || authored)
+            if (text is null || authored && !media)
             {
                 continue;
             }
             var uriPath = At(itemPath, "uri");
+            if (authored && text.Contains('{', StringComparison.Ordinal))
+            {
+                CheckReferenceCredentials(text, uriPath, evaluation.CancellationToken);
+                continue;
+            }
             var address = ParseNetworkAddress(text, uriPath, evaluation.CancellationToken);
             var allowed = protocol switch
             {
@@ -236,6 +245,10 @@ internal static partial class EndpointDefinitionSemantics
             cancellationToken.ThrowIfCancellationRequested();
             if (text[index] == '%')
             {
+                if (index + 2 >= text.Length || !Uri.IsHexDigit(text[index + 1]) || !Uri.IsHexDigit(text[index + 2]))
+                {
+                    throw AddressError(path, "Percent-encoded endpoint text requires complete hexadecimal triplets.");
+                }
                 bytes[count++] = (byte)((Hex(text[index + 1]) << 4) | Hex(text[index + 2]));
                 index += 2;
             }
