@@ -87223,11 +87223,12 @@
         "roles": [
           "client"
         ],
-        "note": "TM links classify to model Resources or exact Versions. tm:ref has SemVer and Incremental exact-floor checks and a cross-major TM succeeds. Still need authored Incremental tm:extends and tm:submodel line/floor enforcement, not just classification."
+        "note": "TM extends, submodel and ordinary reference occurrences select the highest matching Incremental line at Resource scope and check the fixed revision at exact scope during composition. Optional numeric floor equality succeeds; missing line, wrong line and higher floors fail before fragment traversal. SemVer TM selection has no major cap."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "CapturedRegistryReadSourceTests.IncrementalOperatorsCheckTheContainingRevisionBeforeItsFragment",
           "WotRegistryResolverTests.DependencyLinkClassificationComposesAuthoredDiscoveryWithCapturedKindsAndScope",
           "CapturedRegistryReadSourceTests.ClosureChecksAuthoredRequirementsAgainstTheExactThingModelVersion",
           "CapturedRegistryReadSourceTests.ClosureChecksAuthoredIncrementalRequirementsAgainstTheExactVersion",
@@ -87299,11 +87300,12 @@
         "roles": [
           "client"
         ],
-        "note": "The TD link and reference terms parse, and all three SemVer operators exclude the next major prerelease only when constrained. Still need authored Incremental td:extends, td:subthing and td:ref exercising explicit line and optional numeric floor at Resource and exact targets."
+        "note": "TD extends, subthing and ordinary reference occurrences require explicit lines during Incremental composition for both Resource and exact Version targets. Numeric floors are optional and inclusive. SemVer TD operators exclude the next major prerelease only when constrained."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "CapturedRegistryReadSourceTests.IncrementalOperatorsCheckTheContainingRevisionBeforeItsFragment",
           "WotReferenceParserTests.LinkFloorIsNormalizedWithoutChangingSource",
           "WotReferenceParserTests.DefinitionReferenceUsesSiblingFloorAndRemovesFragment",
           "WotResolutionVectorTests.TdCaretExcludesNextMajorPrereleaseEvenWithOptIn",
@@ -95162,11 +95164,12 @@
         "roles": [
           "client"
         ],
-        "note": "Captured references enforce explicit lines and numeric floors without inheriting a source line. Verify selection before fragment traversal for every operator, including extends and submodel."
+        "note": "Captured tm:extends, tm:submodel and tm:ref retain the operator and authored href. With a newer revision on another line, the matching revision is selected before fragment access. A missing fragment cannot mask a missing line, mismatched line or unsatisfied numeric floor; valid constraints surface the fragment error."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "CapturedRegistryReadSourceTests.IncrementalOperatorsCheckTheContainingRevisionBeforeItsFragment",
           "CapturedRegistryReadSourceTests.AuthoredDependencyResolutionAppliesFloorsWithoutLiveFallbackOrWeakeningStickyDefaults",
           "CapturedRegistryReadSourceTests.IncrementalCapturedDependencyUsesExplicitLineAndNumericFloor"
         ],

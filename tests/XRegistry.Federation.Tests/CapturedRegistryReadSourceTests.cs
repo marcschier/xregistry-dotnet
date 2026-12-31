@@ -13180,6 +13180,91 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
+    [Arguments("tm:extends", false)]
+    [Arguments("tm:extends", true)]
+    [Arguments("tm:submodel", false)]
+    [Arguments("tm:submodel", true)]
+    [Arguments("tm:ref", false)]
+    [Arguments("tm:ref", true)]
+    [Arguments("td:extends", false)]
+    [Arguments("td:extends", true)]
+    [Arguments("td:subthing", false)]
+    [Arguments("td:subthing", true)]
+    [Arguments("td:ref", false)]
+    [Arguments("td:ref", true)]
+    public async Task IncrementalOperatorsCheckTheContainingRevisionBeforeItsFragment(string op, bool exact)
+    {
+        const string line = "urn:test:line:a";
+        const string address = "urn:graph:incremental";
+        var description = op.StartsWith("td:", StringComparison.Ordinal);
+        var link = !op.EndsWith(":ref", StringComparison.Ordinal);
+        var pointer = link ? "/links/0" : "/properties/a";
+        var fixture = IncrementalFixture();
+        if (description) { fixture.UseThingDescription(); }
+        fixture.SetDefault("45", false);
+        fixture.Documents[Fixture.Resource + "/versions/43"] = new(Encoding.UTF8.GetBytes(new JsonObject
+        {
+            ["id"] = Fixture.WotId,
+            ["version"] = new JsonObject { [description ? "instance" : "model"] = "43" },
+            ["properties"] = new JsonObject { ["value"] = new JsonObject { ["const"] = 43 } }
+        }.ToJsonString()));
+        var source = fixture.Open(context: new("incremental", "urn:test:incremental", "captured", true));
+        var identities = new WotCapturedUriIdentityIndex([
+            new(new(address), WotCapturedUriIdentityKind.DocumentView,
+                new(source, "/sets/team", Fixture.Collection, Fixture.Resource,
+                    description ? "thingdescription" : "thingmodel", Fixture.WotId, exact ? "43" : null))
+        ]);
+        await CheckBinding(line, null, "value", null);
+        await CheckBinding(line, "43", "value", null);
+        await CheckBinding(null, "42", "missing", "compatibility-required");
+        await CheckBinding("urn:test:line:b", null, "missing", "unsatisfied");
+        await CheckBinding(line, "44", "missing", "unsatisfied");
+        await CheckBinding(line, "43", "missing", "invalid-fragment");
+
+        async Task CheckBinding(string? selectedLine, string? floor, string member, string? error)
+        {
+            var href = link && error is null ? address : address + "#/properties/" + member;
+            var (entry, _) = await DependencyGraphFixture(description: description, configureFirst: root =>
+            {
+                root["@context"]!["uav"] = "http://opcfoundation.org/UA/WoT-Binding/";
+                var occurrence = new JsonObject();
+                if (link)
+                {
+                    occurrence["rel"] = op;
+                    occurrence["href"] = href;
+                    root["links"] = new JsonArray(occurrence);
+                }
+                else
+                {
+                    root["properties"]!["a"] = occurrence;
+                    occurrence[op] = href;
+                }
+                if (selectedLine is not null) { occurrence["uav:compatibilityLine"] = selectedLine; }
+                if (floor is not null) { occurrence["uav:minVersion"] = floor; }
+            });
+            var closure = WotPublicationClosure.Parse(Encoding.UTF8.GetBytes(GraphClosure(
+                ("1.0.0", pointer, op, href, "43")).ToJsonString()));
+            var contexts = new Dictionary<Uri, FederationDocument>();
+            if (error is not null)
+            {
+                var failure = await Assert.That(async () =>
+                    await closure.ValidateCapturedBindingsAsync([entry], contexts, identities)).Throws<RegistryException>();
+                await Assert.That(failure!.Diagnostic.Code).IsEqualTo(error);
+                await Assert.That(failure.Diagnostic.Path).IsEqualTo(pointer);
+                return;
+            }
+            var graph = await closure.ValidateCapturedBindingsAsync([entry], contexts, identities);
+            var edge = graph.Edges.Single();
+            await Assert.That(edge.Reference.Operator).IsEqualTo(op);
+            await Assert.That(edge.Reference.Href).IsEqualTo(href);
+            await Assert.That(edge.Target.Document.Version.VersionId).IsEqualTo("43");
+            await Assert.That(edge.Target.Document.Version.CompatibilityLine).IsEqualTo(line);
+            var selected = await WotRegistryResolver.CaptureDependencyGraphAsync([entry], contexts, identities);
+            await Assert.That(selected.Edges.Single().Target.VersionXid).IsEqualTo(Fixture.Resource + "/versions/43");
+        }
+    }
+
+    [Test]
     [Arguments("43", "urn:test:line:a", "42", null)]
     [Arguments("43", "urn:test:line:a", "44", "unsatisfied")]
     [Arguments("45", "urn:test:line:a", null, "unsatisfied")]

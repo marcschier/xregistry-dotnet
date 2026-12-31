@@ -60,6 +60,13 @@ A missing JSON Pointer target in a selected revision reports
 `invalid-fragment`, not a request to try another revision. A `tm:ref`
 import needs an explicit fragment, including `#` for the root.
 
+For Incremental closure bindings, `tm:extends`, `tm:submodel`, `tm:ref`,
+`td:extends`, `td:subthing` and `td:ref` each need their own compatibility
+line. The numeric floor is optional. Check the bound revision against both
+requirements before traversing any fragment, even when the captured URI
+already names an exact Version. A valid floor does not turn a fragment into
+a whole-model inheritance target.
+
 Parsing validates the authored floor's syntax and target kind. A malformed floor produces `invalid-version`; a wrong-kind term or coexistence of `uav:minVersion` with either legacy term produces `invalid-floor`. Any `uav:compatibilityLine` on this SemVer reference interface produces `invalid-line`, including an explicit null value. A decimal revision string does not select the Incremental profile.
 
 The parser's authored-reference checks are distinct from raw exact replay. Callers constructing normalized `WotReferenceRequest` values directly can supply `FloorTerm`; omitting it means the normalized floor belongs to the indicated reference kind. `Resolve` honors a raw exact pin before deriving floors, including TD type-link floors. Retrieving pinned bytes does not validate the authored references in those bytes.
