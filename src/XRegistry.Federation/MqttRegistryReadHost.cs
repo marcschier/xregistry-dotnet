@@ -80,6 +80,13 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(authorizeReply);
         ArgumentNullException.ThrowIfNull(originLabel);
         credentials?.Validate();
+        if (!enableNativeDocumentViewCollections && versionDeletion?.EnableRegistryServiceReads != true &&
+            source.Capabilities is { ValueKind: System.Text.Json.JsonValueKind.Object } profile &&
+            FederationCapabilities.GetResolutionOwner(profile) == FederationResolutionOwner.Producer)
+        {
+            throw new ArgumentException("A producer-resolved MQTT view must serve collection reads.",
+                nameof(enableNativeDocumentViewCollections));
+        }
         if (versionDeletion is not null)
         {
             ArgumentNullException.ThrowIfNull(versionDeletion.Engine);

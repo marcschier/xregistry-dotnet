@@ -171,7 +171,11 @@ def main():
                 if body["target"] == assigned:
                     value = {**version_metadata, "self": assigned_location}
                 elif body.get("view") == "document":
-                    value = {"metadata": version_metadata, "document": version_document}
+                    metadata = dict(version_metadata)
+                    if not body.get("flags", {}).get("doc"):
+                        root = f"mqtts://localhost:{endpoint.port}/{quote(requests)}"
+                        metadata.update(self=f"{root}/read{version}", documenturl=f"{root}/document/read{version}")
+                    value = {"metadata": metadata, "document": version_document}
                 else:
                     value = version_metadata
                 payload = {"result": {"value": value}}

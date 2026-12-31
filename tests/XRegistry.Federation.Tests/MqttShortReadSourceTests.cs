@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
@@ -320,6 +321,10 @@ public class MqttShortReadSourceTests
             await Assert.That(empty.Document!.Length).IsEqualTo(0L);
             await Assert.That(empty.Document.ContentType).IsEqualTo("application/octet-stream");
             var emptyMetadata = empty.Result.GetProperty("value").GetProperty("metadata");
+            await Assert.That(emptyMetadata.GetProperty("self").GetString()).IsEqualTo(
+                address + "/qualification/deployment/request/read" + version.ToXid());
+            await Assert.That(emptyMetadata.GetProperty("documenturl").GetString()).IsEqualTo(
+                address + "/qualification/deployment/request/document/read" + version.ToXid());
             await Assert.That(emptyMetadata.GetProperty("xid").GetString()).IsEqualTo(version.ToXid());
             await Assert.That(emptyMetadata.GetProperty("name").GetString()).IsEqualTo("updated by MQTT");
             var staleDelete = await client.DeleteVersionAsync(version, 5, trustRoot, token);
@@ -778,6 +783,10 @@ public class MqttShortReadSourceTests
                 source, (_, _) => ValueTask.FromResult(true), _ => "local", versionDeletion: route));
         await Assert.That(error!.Message).Contains("producer-resolved");
         await Assert.That(source.ReadCalls).IsZero();
+        var disabled = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await MqttRegistryReadHost.OpenAsync(new Uri("mqtts://not-contacted.invalid"), "host", "test/root",
+                source, (_, _) => ValueTask.FromResult(true), _ => "local", enableNativeDocumentViewCollections: false));
+        await Assert.That(disabled!.ParamName).IsEqualTo("enableNativeDocumentViewCollections");
         var response = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("capabilities/read", "{}", source, route);
         await Assert.That(response.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
     }
@@ -915,6 +924,41 @@ public class MqttShortReadSourceTests
         await Assert.That(source.Operation).IsEqualTo(FederationOperation.Entity);
         await Assert.That(resource!.HasDocument).IsFalse();
         await Assert.That(result.RootElement.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
+    }
+
+    [Test]
+    [Arguments("r", false)]
+    [Arguments("rbase64", true)]
+    [Arguments("rurl", false)]
+    public async Task SourceBackedDocumentWrapperOmitsTheSeparateRepresentation(string field, bool projection)
+    {
+        const string xid = "/gs/g/rs/r/versions/v1";
+        var metadata = new JsonObject
+        {
+            ["self"] = "#/entity", ["xid"] = xid, ["rid"] = "r", ["versionid"] = "v1",
+            ["documenturl"] = "https://example.test/source",
+            ["extension"] = new JsonObject { ["rbase64"] = "opaque" },
+            [field] = field switch { "r" => "a", "rbase64" => "YQ==", _ => "https://example.test/source" }
+        };
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}""")),
+            Document = new("a"u8),
+            MetadataOverride = new JsonObject { ["entity"] = metadata }.ToJsonString()
+        };
+        var request = MqttNativeRequest.Decode("test", "test/document/read" + xid,
+            projection ? """{"flags":{"doc":true}}"""u8 : "{}"u8, new());
+        var (reply, _) = await MqttShortReadSource.ReadAsync(source,
+            new("document", request.Target, null, null), new(), _ => "view", default,
+            native: request, broker: new("mqtts://broker.example"));
+        var parsed = MqttNativeReadReply.Parse(Encoding.UTF8.GetBytes("{\"result\":" + reply.RootElement.GetRawText() + "}"),
+            request, new(), request.ResolveAddress(source.Model));
+        var result = parsed.Result.GetProperty("value").GetProperty("metadata");
+        await Assert.That(parsed.Document!.ExactBytes.SequenceEqual("a"u8)).IsTrue();
+        await Assert.That(result.TryGetProperty(field, out _)).IsFalse();
+        await Assert.That(result.TryGetProperty("documenturl", out _)).IsEqualTo(!projection);
+        await Assert.That(result.GetProperty("extension").GetProperty("rbase64").GetString()).IsEqualTo("opaque");
     }
 
     [Test]

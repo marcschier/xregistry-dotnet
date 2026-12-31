@@ -8,7 +8,8 @@ using XRegistry.Models;
 namespace XRegistry.Federation;
 
 internal sealed record MqttNativePage(ulong? Limit, string? Cursor);
-internal sealed record MqttNativeAddress(RegistryPath Path, RegistryResourceDefinition? Resource, bool IsDocument);
+internal sealed record MqttNativeAddress(RegistryPath Path, RegistryResourceDefinition? Resource, bool IsDocument,
+    RegistryModel? Model = null);
 
 internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget, RegistryPath Target,
     string? Surface, bool DocumentView, JsonElement Flags, JsonElement Body, MqttNativePage? Page)
@@ -197,23 +198,23 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         }
         if (Surface is { } surface)
         {
-            return new(RegistryPath.Parse(surface == "discovery" ? "/.xregistry" : "/" + surface), null, false);
+            return new(RegistryPath.Parse(surface == "discovery" ? "/.xregistry" : "/" + surface), null, false, model);
         }
         if (Target.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version))
         {
-            return new(Target, resource, false);
+            return new(Target, resource, false, model);
         }
         ValidateDocumentAddress(resource);
         if (resource?.HasDocument != true)
         {
-            return new(Target, resource, false);
+            return new(Target, resource, false, model);
         }
         if (DocumentView)
         {
-            return new(Target, resource, true);
+            return new(Target, resource, true, model);
         }
         // DELETE is an entity operation even for a document-bearing Resource.
-        return new(Operation == "delete" ? Target : RegistryPath.Parse(Target.EscapedPath + "$details"), resource, false);
+        return new(Operation == "delete" ? Target : RegistryPath.Parse(Target.EscapedPath + "$details"), resource, false, model);
     }
 
     internal void ValidateDocumentAddress(RegistryResourceDefinition? resource)

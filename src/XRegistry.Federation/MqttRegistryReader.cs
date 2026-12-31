@@ -149,7 +149,8 @@ public sealed class MqttRegistryReader
             writer.WriteEndObject();
         }, selected._jsonLimits);
         return read.Target.Kind is RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection
-            ? selected.ReadNativeCollectionAsync(descriptor, trustRoot: trustRoot, cancellationToken: cancellationToken)
+            ? selected.ReadNativeCollectionAsync(descriptor, trustRoot: trustRoot, verifiedModel: verifiedModel,
+                cancellationToken: cancellationToken)
             : selected.ReadNativeAsync(descriptor, verifiedModel, trustRoot, cancellationToken);
     }
 
@@ -187,12 +188,13 @@ public sealed class MqttRegistryReader
     /// A broker or Registry may scope a cursor to a specific session; this reader does not resume a prior connection.</remarks>
     public ValueTask<MqttRegistryReadOutcome> ReadNativeCollectionAsync(RegistryJson request,
         RegistryJson? initialRequest = null, bool sortedByDefault = false, X509Certificate2? trustRoot = null,
-        CancellationToken cancellationToken = default)
+        RegistryModel? verifiedModel = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var payload = EncodeRequest(request);
-        var native = MqttNativeRequest.Parse(payload, _jsonLimits);
+        var native = MqttNativeRequest.Parse(payload, _jsonLimits) with { TopicBase = _requestTopic };
         MqttNativeCollectionReply.RequireRead(native);
+        var address = verifiedModel is null ? null : native.ResolveAddress(verifiedModel);
         ulong? continuationLimit = null;
         if (native.Page?.Cursor is not null)
         {
@@ -209,7 +211,7 @@ public sealed class MqttRegistryReader
         return ReadThroughSessionAsync<MqttRegistryReadOutcome>(async (session, seconds, token) =>
         {
             var result = await session.RequestNativeCollectionAsync(_requestTopic, payload, native, seconds,
-                _jsonLimits, continuationLimit, sortedByDefault, token).ConfigureAwait(false);
+                _jsonLimits, continuationLimit, sortedByDefault, address, token).ConfigureAwait(false);
             MqttCatalogOriginExpectation.Validate(result.Reply?.Result ?? default, native.Target, CatalogOriginExpectation, token);
             MqttCatalogOriginExpectation.ValidateIdentities(result.Reply?.Result ?? default, native.Target,
                 ExpectedRegistryUri, ProducerResolved, token);
@@ -223,6 +225,7 @@ public sealed class MqttRegistryReader
     /// absence or uniqueness. Completing a live traversal does not establish a snapshot.</remarks>
     public async IAsyncEnumerable<MqttRegistryReadOutcome> ReadNativePagesAsync(RegistryJson initialRequest,
         X509Certificate2? trustRoot = null, FederationReadBudget? budget = null,
+        RegistryModel? verifiedModel = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -241,7 +244,7 @@ public sealed class MqttRegistryReader
             cancellationToken.ThrowIfCancellationRequested();
             budget.ChargeRequest();
             var reply = await ReadNativeCollectionAsync(request, initialRequest, trustRoot: trustRoot,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                verifiedModel: verifiedModel, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (reply.Result.ValueKind == JsonValueKind.Undefined)
             {
                 yield return reply;
@@ -297,7 +300,8 @@ public sealed class MqttRegistryReader
         var request = SelectionRequest(collection, limit);
         budget ??= new();
         var selection = new NativeMemberSelection(collection, selector, budget);
-        await foreach (var page in ReadNativePagesAsync(request, trustRoot, budget, cancellationToken).ConfigureAwait(false))
+        await foreach (var page in ReadNativePagesAsync(request, trustRoot, budget,
+            cancellationToken: cancellationToken).ConfigureAwait(false))
         {
             if (page.Result.ValueKind == JsonValueKind.Undefined) { return (page, null); }
             selection.Inspect(page, cancellationToken);
@@ -366,7 +370,7 @@ public sealed class MqttRegistryReader
     {
         cancellationToken.ThrowIfCancellationRequested();
         var payload = EncodeRequest(request);
-        var native = MqttNativeRequest.Parse(payload, _jsonLimits);
+        var native = MqttNativeRequest.Parse(payload, _jsonLimits) with { TopicBase = _requestTopic };
         MqttNativeReadReply.RequireRead(native);
         var documentRead = native.Operation == "read" && native.DocumentView;
         var address = verifiedModel is null || documentRead ? null : native.ResolveAddress(verifiedModel);
@@ -391,7 +395,7 @@ public sealed class MqttRegistryReader
                     throw new FederationException(FederationErrorCode.UnsupportedOperation,
                         "The applicable model was not established for this MQTT document reply.");
                 }
-                MqttNativeReadReply.ValidateDocumentModel(successful.GetProperty("value"), native.ResolveAddress(model));
+                MqttNativeReadReply.ValidateKnownModel(successful.GetProperty("value"), native, native.ResolveAddress(model));
                 CheckDocumentLocator(native.Target, successful, token);
             }
             return new(result.Status, result.Reply?.Result ?? default, result.Reply?.Error ?? default)

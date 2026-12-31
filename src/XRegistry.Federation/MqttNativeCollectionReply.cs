@@ -11,7 +11,8 @@ internal sealed record MqttNativeCollectionReply(JsonElement Result, JsonElement
     // Called after MQTT envelope admission. Facts like sorting by default and the original
     // continuation limit must come from the caller's known request context.
     internal static MqttNativeCollectionReply Parse(ReadOnlySpan<byte> payload, MqttNativeRequest request,
-        RegistryJsonLimits limits, ulong? continuationLimit = null, bool sortedByDefault = false)
+        RegistryJsonLimits limits, ulong? continuationLimit = null, bool sortedByDefault = false,
+        MqttNativeAddress? verifiedAddress = null)
     {
         RequireRead(request);
         var (collectionKind, memberKind) = request.Target.Kind switch
@@ -46,7 +47,12 @@ internal sealed record MqttNativeCollectionReply(JsonElement Result, JsonElement
             {
                 throw Invalid("The collection reply repeats a member ID under Core's case-insensitive uniqueness rule.");
             }
-            MqttShortReadReply.ValidateCollectionMemberIdentity(member, request.Target);
+            var path = MqttShortReadReply.ValidateCollectionMemberIdentity(member, request.Target);
+            if (verifiedAddress is not null)
+            {
+                MqttNativeReadReply.ValidateKnownEntity(member.Value, path, request, verifiedAddress,
+                    "/" + DocumentViewNavigation.PointerToken(member.Name));
+            }
             keys.Add(member.Name);
         }
         if (result.TryGetProperty("origin", out var origin) && MqttShortReadReply.Origin(origin).Kind != collectionKind)

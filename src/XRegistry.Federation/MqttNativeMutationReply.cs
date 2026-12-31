@@ -424,7 +424,8 @@ internal static class MqttNativeMutationReply
             writer.WriteStartObject("result");
             writer.WritePropertyName("value");
             result.Value.WriteTo(writer);
-            if (!deletion && request.Flags.ValueKind == JsonValueKind.Object && request.Flags.TryGetProperty("sort", out _))
+            if (!deletion && request.Target.Kind is RegistryPathKind.GroupCollection or
+                RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection)
             {
                 writer.WriteStartArray("order");
                 foreach (var member in result.Value.EnumerateObject()) { writer.WriteStringValue(member.Name); }

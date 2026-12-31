@@ -117,7 +117,7 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
         }
     }
 
-    internal static void ValidateCollectionMemberIdentity(JsonProperty member, RegistryPath collection)
+    internal static RegistryPath ValidateCollectionMemberIdentity(JsonProperty member, RegistryPath collection)
     {
         RegistryPath memberTarget;
         try
@@ -127,6 +127,7 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
         }
         catch (RegistryException) { throw Invalid("The MQTT collection includes an invalid member path."); }
         ValidateMetadataIdentity(member.Value, memberTarget);
+        return memberTarget;
     }
 
     internal static void ValidateMetadataIdentity(JsonElement metadata, RegistryPath target)

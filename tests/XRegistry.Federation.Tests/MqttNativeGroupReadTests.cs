@@ -124,6 +124,8 @@ public sealed class MqttNativeGroupReadTests
         var groups = await Dispatch(groupCollection.Read.AuthoredTarget);
         var result = groups.GetProperty("result");
         await Assert.That(result.TryGetProperty("page", out _)).IsFalse();
+        await Assert.That(result.GetProperty("order").EnumerateArray().Select(id => id.GetString())
+            .SequenceEqual(result.GetProperty("value").EnumerateObject().Select(member => member.Name))).IsTrue();
         await Assert.That(result.GetProperty("value").EnumerateObject().Select(static member => member.Name)
             .Order(StringComparer.Ordinal).SequenceEqual(["a", "b"])).IsTrue();
         var a = result.GetProperty("value").GetProperty("a");
@@ -644,8 +646,10 @@ public sealed class MqttNativeGroupReadTests
             .IsEqualTo("b,a");
         await Assert.That(created.GetProperty("value").EnumerateObject().Select(static member => member.Name)
             .Order(StringComparer.Ordinal).SequenceEqual(["a", "b"])).IsTrue();
-        var updated = (await Dispatch("update", """{"a":{"name":"updated"},"b":{"name":"changed"}}""",
-            flags: """{"filter":[["name=updated"]]}""")).GetProperty("result").GetProperty("value");
+        var filtered = (await Dispatch("update", """{"a":{"name":"updated"},"b":{"name":"changed"}}""",
+            flags: """{"filter":[["name=updated"]]}""")).GetProperty("result");
+        await Assert.That(filtered.GetProperty("order").EnumerateArray().Single().GetString()).IsEqualTo("a");
+        var updated = filtered.GetProperty("value");
         await Assert.That(updated.EnumerateObject().Select(static member => member.Name).SequenceEqual(["a"])).IsTrue();
         await Assert.That(updated.GetProperty("a").GetProperty("name").GetString()).IsEqualTo("updated");
         await Assert.That(MqttNavigationAddress.Parse(updated.GetProperty("a").GetProperty("self").GetString()!).Read.AuthoredTarget)

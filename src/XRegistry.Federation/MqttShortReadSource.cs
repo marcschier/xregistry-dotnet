@@ -177,7 +177,7 @@ internal static class MqttShortReadSource
                 {
                     writer.WriteStartObject();
                     writer.WritePropertyName("metadata");
-                    documentMetadata.WriteTo(writer);
+                    MqttNativeResourceRoute.WriteMetadata(writer, documentMetadata, resource!.Singular, cancellationToken);
                     writer.WritePropertyName("document");
                 }
                 writer.WriteStartObject();
@@ -305,6 +305,10 @@ internal static class MqttShortReadSource
                 throw FederationJson.Invalid("The MQTT source metadata contradicts its selected XID.");
             }
             api?.Add((value, parts));
+            if (native?.UsesDocumentProjection == true && parts.Length is 4 or 6)
+            {
+                value.Remove("documenturl");
+            }
             var pointer = sourcePointer;
             foreach (var part in parts.AsSpan(rootParts.Length))
             {

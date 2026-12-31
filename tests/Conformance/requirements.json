@@ -80067,12 +80067,16 @@
           "client",
           "server"
         ],
-        "note": "The same source supplies root, model and capabilities even with optional query routes disabled and deletion configured. Real engine-backed and producer-owned broker reads exercise both clients. Additional origin and view-wide obligations remain pending for aggregate Federation conformance."
+        "note": "Core and source-backed hosts serve the three minimum reads. Producer views require collection support, preserve member origins and serve typed metadata and document reads without repeating resolution. Broker cases cover model applicability, retrieval outcomes and complete page traversal."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttShortReadSourceTests.MinimumReadsSurviveOptionalRouteConfiguration",
+          "MqttShortReadSourceTests.ProducerViewRejectsLocalReadOverridesBeforeBrokerConnection",
+          "MqttShortReadSourceTests.MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure",
+          "MqttShortReadSourceTests.SourceBackedDocumentWrapperOmitsTheSeparateRepresentation",
+          "MqttShortReadSourceTests.ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer",
           "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
           "MqttShortReadSourceTests.ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution",
           "MqttShortReadSourceTests.IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost"
@@ -80446,11 +80450,18 @@
           "client",
           "server"
         ],
-        "note": "The requester checks service object shapes, discovery locations, required export root fields, explicit inline replacement, collection maps, error diagnostics, supplied arguments, page order and mutation navigation. Core extensions remain opaque. Full coverage of all model-dependent Annex A restrictions remains open."
+        "note": "The client checks the one-of result/error envelope, services, export projection, collection shape, member order, page links, document wrappers, options and mutation navigation. With independent model evidence it checks nested identifiers, representation and API versus document-view links without interpreting unrelated extensions."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MqttNativeReadReplyTests.KnownMetadataMatchesTheModelDefinedEntityAndDocumentFields",
+          "MqttNativeReadReplyTests.KnownCollectionsOnlyExportChecksTypedDescendantsNotOpaqueExtensions",
+          "MqttNativeReadReplyTests.KnownCollectionChecksEachReturnedMemberWithoutInterpretingUnrelatedExtensions",
+          "MqttNativeReadReplyTests.KnownNavigationUsesTheConfiguredBaseEvenWhenItEndsInDocument",
+          "MqttNativeReadReplyTests.NativeOptionsRejectsOperationsForADifferentAddress",
+          "MqttNativeMutationReplyTests.DeleteReplyContainsOnlyNullAndNeverCreationNavigation",
+          "MqttNativeResourceReadTests.UpsertReplyRejectsAnotherResourceOrMissingCreationLink",
           "MqttNativeReadReplyTests.ProjectedCoreErrorFieldsAreCheckedOnBothReadPaths",
           "MqttNativeReadReplyTests.ProjectedErrorsRetainExtensionsAndAllowAbbreviatedDiagnostics",
           "MqttNativeReadReplyTests.HttpStatusIsNotAnMqttErrorName",
@@ -80495,11 +80506,18 @@
           "client",
           "server"
         ],
-        "note": "The requester checks service object shapes, discovery locations, required export root fields, explicit inline replacement, collection maps, error diagnostics, supplied arguments, page order and mutation navigation. Core extensions remain opaque. Full coverage of all model-dependent Annex A restrictions remains open."
+        "note": "Successful replies are checked against the operation, projection, sort and page state, known model and observed selection. Model-aware checks distinguish an ordinary extension from a domain representation and validate each nested collection under the owning model. Error results bypass success-only model checks."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MqttNativeReadReplyTests.KnownMetadataMatchesTheModelDefinedEntityAndDocumentFields",
+          "MqttNativeReadReplyTests.KnownCollectionsOnlyExportChecksTypedDescendantsNotOpaqueExtensions",
+          "MqttNativeReadReplyTests.KnownCollectionChecksEachReturnedMemberWithoutInterpretingUnrelatedExtensions",
+          "MqttNativeReadReplyTests.KnownMetadataOnlyTypeRejectsTheDocumentWrapper",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativeCollectionReplyTests.CollectionErrorsDoNotRequireSuccessPaginationFields",
+          "MqttNativeCollectionReplyTests.NativeCollectionMutationOriginsMatchProcessedMembersRatherThanSubmittedMembers",
           "MqttNativeReadReplyTests.ProjectedCoreErrorFieldsAreCheckedOnBothReadPaths",
           "MqttNativeReadReplyTests.ProjectedErrorsRetainExtensionsAndAllowAbbreviatedDiagnostics",
           "MqttNativeReadReplyTests.HttpStatusIsNotAnMqttErrorName",
@@ -81697,11 +81715,26 @@
           "client",
           "server"
         ],
-        "note": "A live engine and its captured source return matching exact Version metadata, document bytes and missing-Version errors. Native body, topic, model and disabled-route errors are checked on both paths. Complete parity for every implemented operation remains an aggregate review obligation."
+        "note": "Enabled native routes use Core Describe and Execute with typed targets, authenticated callers and model revision checks. Tests cover root, services, discovery, export, options, owner and collection mutations, Resource and Meta writes, exact Version changes, empty documents, rollback and pagination. Source-backed reads preserve Core identity and adapt only representation and provenance. Optional disabled operations remain unsupported."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MqttNativeGroupReadTests.GroupCollectionAndMixedResourceNavigationAreRetrievableWithoutPagination",
+          "MqttNativeGroupReadTests.OwnerMutationsReturnProcessedMembersAndKeepServiceWritesSeparate",
+          "MqttNativeResourceReadTests.ResourceNavigationReadsTheSelectedDefaultMetaAndAllVersions",
+          "MqttNativeResourceReadTests.ResourceProcessReturnsTheAssignedVersionAndPreparedNavigation",
+          "MqttNativeResourceReadTests.ResourceReplaceUpdateAndDeleteRespectViewsAndCreationNavigation",
+          "MqttNativeResourceReadTests.MetaReplaceAndUpdateUseRetrievableMetaAndDefaultVersionAddresses",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativeMutationReplyTests.BrokerDocumentBearingVersionMetadataWritesPreserveBytesAndKeepOptionsScopedToView",
+          "MqttNativeMutationReplyTests.BrokerDeleteRequiresOptInRouteAndAuthenticatedCaller",
+          "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
+          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged",
+          "MqttNativePaginationTests.NativeInlinePreservesLiteralNullBytesWithoutBinaryFlag",
+          "MqttNativePaginationTests.BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically",
+          "MqttShortReadSourceTests.SourceBackedDocumentWrapperOmitsTheSeparateRepresentation",
+          "MqttShortReadSourceTests.ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer",
           "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
           "MqttShortReadSourceTests.NativeMetadataValidatesModelBeforeCheckingDisabledRoutes",
           "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically",

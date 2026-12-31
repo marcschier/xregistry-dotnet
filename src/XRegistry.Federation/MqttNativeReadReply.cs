@@ -55,7 +55,10 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
         // A complete wrapper is distinguishable without guessing a model. A lone document
         // extension can be metadata on a type the caller has independently verified.
         var wrapped = request.DocumentView && IsWrapper(value);
-        if (request.DocumentView && verifiedAddress is not null) { ValidateDocumentModel(value, verifiedAddress); }
+        if (verifiedAddress is not null && request.Surface is null or "export")
+        {
+            ValidateKnownModel(value, request, verifiedAddress);
+        }
         if (!wrapped)
         {
             if (selectedOrigin is not null) { MqttShortReadReply.ValidateMetadataOrigin(selectedOrigin, request.Target); }
@@ -76,13 +79,141 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
     internal static bool IsWrapper(JsonElement value) => value.TryGetProperty("document", out _) &&
         value.TryGetProperty("metadata", out _) && !value.TryGetProperty("xid", out _);
 
-    internal static void ValidateDocumentModel(JsonElement value, MqttNativeAddress address)
+    internal static void ValidateKnownModel(JsonElement value, MqttNativeRequest request, MqttNativeAddress address)
     {
-        if (address.IsDocument != IsWrapper(value))
+        if (request.DocumentView && address.IsDocument != IsWrapper(value))
         {
             throw Invalid("The native Document reply does not match the applicable Resource type.");
         }
-        if (address.IsDocument) { ValidateMetadataFields(value.GetProperty("metadata"), address.Resource!); }
+        var metadata = address.IsDocument ? value.GetProperty("metadata") : value;
+        if (address.IsDocument) { ValidateMetadataFields(metadata, address.Resource!); }
+        ValidateKnownEntity(metadata, request.Target, request, address);
+    }
+
+    internal static void ValidateKnownEntity(JsonElement metadata, RegistryPath path, MqttNativeRequest request,
+        MqttNativeAddress address, string pointer = "")
+    {
+        var collectionsOnly = request.UsesCollectionsProjection && path == request.Target;
+        var projection = request.UsesDocumentProjection || request.Surface == "export";
+        if (!collectionsOnly && metadata.TryGetProperty("self", out var self))
+        {
+            if (self.ValueKind != JsonValueKind.String) { throw Invalid("The entity self must be a string."); }
+            var text = self.GetString()!;
+            if (projection)
+            {
+                if (!text.StartsWith('#') || !UriSyntax.IsReference(text, out _) ||
+                    Uri.UnescapeDataString(text[1..]) != pointer)
+                {
+                    throw Invalid("A document-view self must identify the returned entity.");
+                }
+            }
+            else { CheckNavigation(text, document: false); }
+        }
+        if (path.Kind == RegistryPathKind.Registry && address.Model is { } model)
+        {
+            foreach (var member in metadata.EnumerateObject())
+            {
+                if (model.Groups.ContainsKey(member.Name)) { CheckCollection(member, address); }
+                else if (collectionsOnly) { throw Invalid("The Registry projection includes an unknown collection."); }
+            }
+            return;
+        }
+        if (path.Kind == RegistryPathKind.Group && address.Model is { } groupModel)
+        {
+            var group = groupModel.Groups[path.GroupType!];
+            if (!collectionsOnly) { CheckId(group.Singular, path.GroupId!); }
+            foreach (var member in metadata.EnumerateObject())
+            {
+                if (group.Resources.TryGetValue(member.Name, out var type))
+                {
+                    CheckCollection(member, address with { Resource = type });
+                }
+                else if (collectionsOnly) { throw Invalid("The Group projection includes an unknown collection."); }
+            }
+            return;
+        }
+        if (address.Resource is not { } resource || path.ResourceId is null) { return; }
+        CheckId(resource.Singular, path.ResourceId);
+        if (path.Kind is not (RegistryPathKind.Resource or RegistryPathKind.Version)) { return; }
+        if (path.Kind == RegistryPathKind.Resource)
+        {
+            if (metadata.TryGetProperty("meta", out var meta))
+            {
+                if (meta.ValueKind != JsonValueKind.Object) { throw Invalid("An inlined Meta must be an object."); }
+                var metaPath = RegistryPath.Parse(path.ToXid() + "/meta");
+                MqttShortReadReply.ValidateMetadataIdentity(meta, metaPath);
+                ValidateKnownEntity(meta, metaPath, request, address, pointer + "/meta");
+            }
+            foreach (var member in metadata.EnumerateObject())
+            {
+                if (member.NameEquals("versions")) { CheckCollection(member, address); }
+            }
+        }
+        if (metadata.TryGetProperty("documenturl", out var navigation) &&
+            (!resource.HasDocument || projection ||
+                navigation.ValueKind != JsonValueKind.String ||
+                !IsDocumentUrl(navigation.GetString()!)))
+        {
+            throw Invalid("The returned documenturl is not valid for this view.");
+        }
+        if (!resource.HasDocument) { return; }
+        var inline = metadata.TryGetProperty(resource.Singular, out var plain);
+        var binary = metadata.TryGetProperty(resource.Singular + "base64", out var encoded);
+        var external = metadata.TryGetProperty(resource.Singular + "url", out var url);
+        if (!external && navigation.ValueKind == JsonValueKind.String && !address.IsDocument)
+        {
+            CheckNavigation(navigation.GetString()!, document: true);
+        }
+        if (inline && (binary || external || plain.ValueKind == JsonValueKind.Null ||
+                request.Flags.ValueKind == JsonValueKind.Object && request.Flags.TryGetProperty("binary", out _)) ||
+            binary && (external || encoded.ValueKind != JsonValueKind.String ||
+                !MqttShortReadReply.IsCanonicalBase64(encoded.GetString()!)) ||
+            external && (url.ValueKind != JsonValueKind.String || !IsDocumentUrl(url.GetString()!) ||
+                navigation.ValueKind == JsonValueKind.String && !navigation.ValueEquals(url.GetString())))
+        {
+            throw Invalid("The inlined document representation contradicts the request or model.");
+        }
+
+        void CheckId(string singular, RegistryId expected)
+        {
+            if (metadata.TryGetProperty(singular + "id", out var id) &&
+                (id.ValueKind != JsonValueKind.String || !id.ValueEquals(expected.Value)))
+            {
+                throw Invalid("The model-defined identifier contradicts the selected MQTT entity.");
+            }
+        }
+
+        void CheckNavigation(string text, bool document)
+        {
+            if (!IsDocumentUrl(text)) { throw Invalid("Expected an absolute API-view address."); }
+            if (!text.StartsWith("mqtts://", StringComparison.OrdinalIgnoreCase)) { return; }
+            var (_, topic) = MqttNavigationAddress.DecodeTopic(text);
+            var read = request.TopicBase is { } topicBase && topic.StartsWith(topicBase + "/", StringComparison.Ordinal)
+                ? MqttNavigationAddress.TryRead(topicBase, topic) ?? throw Invalid("Invalid MQTT navigation action.")
+                : MqttNavigationAddress.Parse(text).Read;
+            if (read.Surface is not null || read.DocumentView != document || read.Target.Kind != path.Kind ||
+                !FederationSyntax.SameXid(read.Target.ToXid(), path.ToXid()))
+            {
+                throw Invalid("The MQTT read address does not identify the returned entity and view.");
+            }
+        }
+
+        void CheckCollection(JsonProperty member, MqttNativeAddress childAddress)
+        {
+            if (member.Value.ValueKind != JsonValueKind.Object) { throw Invalid("An inlined collection must be a map."); }
+            var collection = RegistryPath.Parse(path.ToXid().TrimEnd('/') + "/" + member.Name);
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var child in member.Value.EnumerateObject())
+            {
+                if (!RegistryId.IsValid(child.Name) || !ids.Add(child.Name) || child.Value.ValueKind != JsonValueKind.Object)
+                {
+                    throw Invalid("An inlined collection has invalid or competing member IDs.");
+                }
+                var target = MqttShortReadReply.ValidateCollectionMemberIdentity(child, collection);
+                ValidateKnownEntity(child.Value, target, request, childAddress,
+                    pointer + "/" + member.Name + "/" + DocumentViewNavigation.PointerToken(child.Name));
+            }
+        }
     }
 
     private static void ValidateMetadataFields(JsonElement metadata, RegistryResourceDefinition resource)

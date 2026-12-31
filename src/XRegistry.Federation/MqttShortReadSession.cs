@@ -219,10 +219,11 @@ internal sealed partial class MqttShortReadSession
 
     internal ValueTask<(string Status, MqttNativeCollectionReply? Reply)> RequestNativeCollectionAsync(
         string requestTopic, ReadOnlyMemory<byte> payload, MqttNativeRequest request, uint expiry,
-        RegistryJsonLimits limits, ulong? continuationLimit, bool sortedByDefault, CancellationToken cancellationToken) =>
+        RegistryJsonLimits limits, ulong? continuationLimit, bool sortedByDefault, MqttNativeAddress? verifiedAddress,
+        CancellationToken cancellationToken) =>
         ExchangeAsync(requestTopic, payload, expiry, (status, data, _) => ValueTask.FromResult(
             (status, status == "200" ? MqttNativeCollectionReply.Parse(data.Span, request, limits,
-                continuationLimit, sortedByDefault) : null)), cancellationToken);
+                continuationLimit, sortedByDefault, verifiedAddress) : null)), cancellationToken);
 
     internal ValueTask<(string Status, MqttNativeReadReply? Reply)> RequestNativeReadAsync(
         string requestTopic, ReadOnlyMemory<byte> payload, MqttNativeRequest request, uint expiry,

@@ -398,6 +398,136 @@ public sealed class MqttNativeReadReplyTests
     }
 
     [Test]
+    public async Task KnownNavigationUsesTheConfiguredBaseEvenWhenItEndsInDocument()
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs/g/rs/r"}"""u8, new())
+            with { TopicBase = "base/document" };
+        var address = request.ResolveAddress(Model(true));
+        var reply = Read(request, """
+            {"result":{"value":{"self":"mqtts://broker.example/base/document/read/gs/g/rs/r",
+              "documenturl":"mqtts://broker.example/base/document/document/read/gs/g/rs/r"}}}
+            """, address);
+        await Assert.That(reply.Result.GetProperty("value").GetProperty("self").GetString())
+            .IsEqualTo("mqtts://broker.example/base/document/read/gs/g/rs/r");
+        var failure = await Assert.That(() => Read(request, """
+            {"result":{"value":{"self":"mqtts://broker.example/base/document/other/read/gs/g/rs/r"}}}
+            """, address)).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("/gs/g", """{"gid":"G"}""", false)]
+    [Arguments("/gs/g/rs/r", """{"rid":"R"}""", false)]
+    [Arguments("/gs/g/rs/r/meta", """{"rid":null}""", false)]
+    [Arguments(Target, """{"rid":"r","rbase64":"bnVsbA=="}""", true)]
+    [Arguments(Target, """{"rid":"other","versionid":"v1"}""", false)]
+    [Arguments(Target, """{"self":"mqtts://broker.example/base/read/gs/g/rs/r/versions/v2"}""", false)]
+    [Arguments(Target, """{"self":"#"}""", false)]
+    [Arguments(Target, """{"self":"mqtts://broker.example/base/document/read/gs/g/rs/r/versions/v1"}""", false)]
+    [Arguments(Target, """{"self":"mqtts://broker.example/base/read/gs/g/rs/r/versions/v1"}""", true)]
+    [Arguments(Target, """{"documenturl":"mqtts://broker.example/base/read/gs/g/rs/r/versions/v1"}""", false)]
+    [Arguments(Target, """{"documenturl":"mqtts://broker.example/base/document/read/gs/g/rs/r/versions/v1"}""", true)]
+    [Arguments(Target, """{"rbase64":"AB=="}""", false)]
+    [Arguments(Target, """{"r":null}""", false)]
+    [Arguments(Target, """{"r":{},"rbase64":""}""", false)]
+    [Arguments(Target, """{"rurl":"https://example.test/a","documenturl":"https://example.test/b"}""", false)]
+    [Arguments(Target, """{"rurl":"https://example.test/a","documenturl":"https://example.test/a"}""", true)]
+    public async Task KnownMetadataMatchesTheModelDefinedEntityAndDocumentFields(string target, string metadata, bool valid)
+    {
+        var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes($$"""{"operation":"read","target":"{{target}}"}"""), new());
+        var json = """{"result":{"value":""" + metadata + "}}";
+        var address = request.ResolveAddress(Model(true));
+        if (valid)
+        {
+            await Assert.That(Read(request, json, address).Result.GetProperty("value").GetRawText()).IsEqualTo(metadata);
+        }
+        else
+        {
+            var error = await Assert.That(() => Read(request, json, address)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    [Test]
+    [Arguments(true, """{"rid":"r","r":{"k":1}}""", false)]
+    [Arguments(true, """{"rid":"r","rbase64":""}""", true)]
+    [Arguments(true, """{"rid":"r","documenturl":"https://example.test/a"}""", false)]
+    [Arguments(false, """{"rid":"r","documenturl":"https://example.test/a"}""", false)]
+    [Arguments(false, """{"rid":"r","rbase64":"ordinary extension"}""", true)]
+    [Arguments(false, """{"rid":"other"}""", false)]
+    public async Task KnownCollectionChecksEachReturnedMemberWithoutInterpretingUnrelatedExtensions(
+        bool hasDocument, string metadata, bool valid)
+    {
+        var request = MqttNativeRequest.Parse(
+            """{"operation":"read","target":"/gs/g/rs","flags":{"binary":true,"doc":true}}"""u8, new());
+        var bytes = Encoding.UTF8.GetBytes("""{"result":{"value":{"r":""" + metadata + "}}}");
+        MqttNativeCollectionReply Parse() => MqttNativeCollectionReply.Parse(bytes, request, new(),
+            verifiedAddress: request.ResolveAddress(Model(hasDocument)));
+        if (valid)
+        {
+            await Assert.That(Parse().Result.GetProperty("value").GetProperty("r").GetRawText()).IsEqualTo(metadata);
+        }
+        else
+        {
+            var failure = await Assert.That(Parse).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    [Test]
+    [Arguments("valid")]
+    [Arguments("group-id")]
+    [Arguments("resource-id")]
+    [Arguments("meta-id")]
+    [Arguments("version-id")]
+    [Arguments("version-xid")]
+    [Arguments("version-pointer")]
+    [Arguments("case-sibling")]
+    [Arguments("bad-member")]
+    [Arguments("unknown-collection")]
+    [Arguments("binary")]
+    public async Task KnownCollectionsOnlyExportChecksTypedDescendantsNotOpaqueExtensions(string scenario)
+    {
+        var request = MqttNativeRequest.Parse("""
+            {"operation":"read","target":"/","surface":"export","flags":{"collections":true,"binary":true}}
+            """u8, new());
+        var value = JsonNode.Parse("""
+            {"gs":{"g":{"gid":"g","vendor":{"xid":"unrelated","rs":false},"rs":{"r":{
+             "rid":"r","meta":{"rid":"r"},"versions":{"v1":{"rid":"r","versionid":"v1","rbase64":"","self":"#/gs/g/rs/r/versions/v1"}}
+            }}}}}
+            """)!;
+        var group = value["gs"]!["g"]!;
+        var resource = group["rs"]!["r"]!;
+        var version = resource["versions"]!["v1"]!;
+        switch (scenario)
+        {
+            case "group-id": group["gid"] = "G"; break;
+            case "resource-id": resource["rid"] = "R"; break;
+            case "meta-id": resource["meta"]!["rid"] = "other"; break;
+            case "version-id": version["versionid"] = "v2"; break;
+            case "version-xid": version["xid"] = "/gs/g/rs/other/versions/v1"; break;
+            case "version-pointer": version["self"] = "#/gs/g/rs/r"; break;
+            case "case-sibling": resource["versions"]!["V1"] = new JsonObject(); break;
+            case "bad-member": group["rs"]!["other"] = false; break;
+            case "unknown-collection": value["unknown"] = new JsonObject(); break;
+            case "binary": version.AsObject().Remove("rbase64"); version["r"] = "plain"; break;
+        }
+        var json = new JsonObject { ["result"] = new JsonObject { ["value"] = value } }.ToJsonString();
+        var address = request.ResolveAddress(Model(true));
+        if (scenario == "valid")
+        {
+            var reply = Read(request, json, address);
+            await Assert.That(reply.Result.GetProperty("value").GetProperty("gs").GetProperty("g")
+                .GetProperty("vendor").GetProperty("rs").GetBoolean()).IsFalse();
+        }
+        else
+        {
+            var failure = await Assert.That(() => Read(request, json, address)).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    [Test]
     public async Task KnownMetadataOnlyTypeRejectsTheDocumentWrapper()
     {
         var request = DocumentRequest();

@@ -182,7 +182,11 @@ verified immutable snapshot binds the effective model to the reply. A model
 read from the same broker is not enough. `ReadNativeCollectionAsync` sends a
 native collection read and validates the reply. Short and native collection
 replies reject case-only duplicate member IDs. Any `order` or `memberorigins`
-entries must still match the member IDs exactly. Supply the original request
+entries must still match the member IDs exactly. Supply `verifiedModel` to
+`ReadNativeCollectionAsync` or `ReadNativePagesAsync` when the same model
+applies to the returned view. The reader checks model-defined IDs, nested
+collection membership, inline document representations and `documenturl`
+without interpreting unrelated extension objects. Supply the original request
 when continuing a page sequence; this API does not keep a broker session
 open between calls. `ReadNativePagesAsync` follows the `next` cursors with
 the original target and flags under a cumulative budget. It yields a failed
@@ -523,8 +527,9 @@ must name one value. A Resource `upsert` request can use
 `setdefaultversionid: "request"` to make its newly created Version the
 sticky default.
 Mutation requests also accept applicable Core response flags, including
-`inline` and `binary`. Sorted collection mutation replies include `order`
-for the processed members.
+`inline` and `binary`. Core-backed collection reads and non-delete
+collection mutations include `order` for the returned members, even
+without an explicit `sort` flag.
 With Resource reads enabled, `MqttVersionDeletion.EnableResourceUpsert`
 also serves unflagged `upsert` in each supported Resource view. Core
 selects or allocates the Version. A newly created Version has a

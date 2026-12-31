@@ -255,7 +255,7 @@ public sealed class MqttNativePaginationTests
         await Assert.That(invalidated.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
         var retainedCursor = ReadCursor(first, "next");
         var pageBudget = new FederationReadBudget(new(maxRequests: 2));
-        await using var pages = sender.ReadNativePagesAsync(initial, root, pageBudget, token).GetAsyncEnumerator();
+        await using var pages = sender.ReadNativePagesAsync(initial, root, pageBudget, captureModel, token).GetAsyncEnumerator();
         await Assert.That(await ExchangeNativeAsync(pages.MoveNextAsync)).IsTrue();
         await Assert.That(pages.Current.Result.GetProperty("order")[0].GetString()).IsEqualTo("a");
         clock.Elapsed = TimeSpan.FromMinutes(1);
@@ -268,7 +268,8 @@ public sealed class MqttNativePaginationTests
         await Assert.That(expired.Status).IsEqualTo("200");
         await Assert.That(expired.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(expired.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
-        await using var complete = sender.ReadNativePagesAsync(initial, root, cancellationToken: token).GetAsyncEnumerator();
+        await using var complete = sender.ReadNativePagesAsync(initial, root, verifiedModel: captureModel,
+            cancellationToken: token).GetAsyncEnumerator();
         foreach (var id in new[] { "a", "b", "c" })
         {
             await Assert.That(await ExchangeNativeAsync(complete.MoveNextAsync)).IsTrue();

@@ -374,6 +374,13 @@ internal static class MqttNativeResourceRoute
                     WriteMetadata(writer, member.Value, null, cancellationToken);
                 }
                 writer.WriteEndObject();
+                writer.WriteStartArray("order");
+                foreach (var member in metadata.EnumerateObject())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    writer.WriteStringValue(member.Name);
+                }
+                writer.WriteEndArray();
                 writer.WriteEndObject();
                 writer.WriteEndObject();
             }, limits);
@@ -509,7 +516,7 @@ internal static class MqttNativeResourceRoute
         writer.WriteEndObject();
     }
 
-    private static void WriteMetadata(Utf8JsonWriter writer, JsonElement metadata, string? documentAttribute,
+    internal static void WriteMetadata(Utf8JsonWriter writer, JsonElement metadata, string? documentAttribute,
         CancellationToken cancellationToken)
     {
         var binaryAttribute = documentAttribute is null ? null : documentAttribute + "base64";
