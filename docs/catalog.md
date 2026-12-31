@@ -815,6 +815,16 @@ the returned document without repeating the direct reader's observations.
 Raw `ReadFileAsync` remains a byte reader with Size checks, not a Version
 snapshot; neither path establishes a Registry-wide transaction or an immutable
 incarnation identity.
+
+`ReadNamespaceFileAsync` takes an explicitly selected NamespaceMetadata
+Object on the validated Session. It reads the existing namespace-zero
+`NamespaceFile` as XML bytes, not Registry metadata. `refresh: true` asks
+the adapter to call the optional `ExportNamespace()` Method before opening
+the file. The Method requires an encrypted channel and returns no document.
+`Refreshed` is true only after a successful Call. If the Method is absent,
+the reader returns the existing file with `Refreshed` false. A failed or
+denied Call stops the read. Registry discovery never requests this refresh.
+
 Before acquiring a handle, shared reads and replacement writes obtain the
 optional namespace-zero UInt32 `MaxByteStringLength` Property on the selected
 FileType Object. A file declaration overrides the ServerCapabilities
@@ -880,6 +890,13 @@ page succeeds. If that page still has a continuation, the reader reports
 `limit_exceeded` before requesting another page and attempts to release the
 outstanding continuation. A release failure remains attached to the limit
 error. This budget is separate from the returned-reference limit.
+The reader checks the Session on every Browse page, including the last.
+It never sends an outstanding continuation to a replacement Session, even
+to release it. An expired point fails the selection with
+`inconsistent_snapshot`; the reader does not restart the Browse. A label
+match on one page is not evidence of uniqueness. Label keys match exactly,
+and values use Core case folding without normalization. Empty strings and
+`*` are literal values.
 `OpcUaSessionAdapter` applies its own `maxBrowsePages` budget, also defaulting
 to 10,000, to internal type, encoding and Method discovery. These internal
 enumerations do not pass through the reader's budget. They count empty pages,
@@ -1012,7 +1029,10 @@ zero, erase the prior contents and always attempt to close an opened handle.
 `DeleteAsync` always sends the required UInt32 `ExpectedEpoch` argument.
 Omitting the optional .NET precondition sends `0`, as does an explicit zero;
 neither form omits the UA Method argument. Nonzero values are sent unchanged.
-Label and Meta label Methods also send their required epoch argument. The
+Projected label keys must be nonempty, fit 512 Unicode scalar values and
+contain no C0 or C1 controls. Empty string values are allowed. Typed
+extensions do not become string labels. Label and Meta label Methods also
+send their required epoch argument. The
 caller selects the applicable counter: `Epoch` for Groups, exact Versions and
 Metadata Resources, or `MetaEpoch` for document-backed logical Resource
 deletion and Meta labels. Sending the argument does not establish that the
@@ -1059,14 +1079,20 @@ transfer proceeds to an uncancelled Close. If positioning or writing fails,
 or cancellation interrupts the transfer, discard the owning Session to
 release the abandoned handle. Closing it could commit a truncated document.
 Never use a handle on a replacement Session, even with the same user.
-`CompleteCreatedResourceDocumentAsync` takes ownership of the supplied
-creation-time handle. It closes that handle unchanged, then reopens the same
+When requesting a file from `CreateResourceAsync` or `GetOrCreateResourceAsync`,
+pass the result's `OpenedFile` to `CompleteCreatedResourceDocumentAsync`.
+It binds the Object, handle and opening Session together. A second attempt,
+even after a failed Close, cannot consume the same handle again.
+The writer closes that handle unchanged, then reopens the same
 Object with mode 6 before writing, because a creation-time handle does not
 establish truncation semantics. Cancellation or an oversized document still
 closes the supplied handle without writing or reopening it. A failed initial
 Close prevents replacement. Close is a commit operation, not a rollback:
 if its response is lost, reconcile the stored Version before retrying.
 Separate create/Open/Write/Close Calls are not one atomic replacement.
+FileType has no `ExpectedEpoch` argument. If a caller requires an atomic
+epoch comparison, this writer does not support that replacement. Do not
+substitute a preceding Read or assume a domain lock covers metadata changes.
 
 The production adapter requires `SignAndEncrypt` before Property Writes,
 named registry/domain Calls, writable file Opens, file Writes and committing
@@ -1127,6 +1153,10 @@ notifier budget by staying within the depth limit. Budget exhaustion reports
 `limit_exceeded`, releases any outstanding continuation and retains release
 failures on the original error. `DiscoverEventTypesAsync` accepts caller limits;
 Subscription creation uses the defaults.
+To select notifications that report a change to `name`, check
+`notification.Changed?.Contains("name", StringComparer.Ordinal) == true`
+after decoding. Do not rely on array order, a fixed index or a server-side
+membership operator. An omitted list does not establish which fields changed.
 `CreateAsync` pins the Session identity before reading `NamespaceArray` and uses
 that identity through event discovery and Subscription setup. A changed Session
 is rejected rather than applying the previous Session's namespace mappings to

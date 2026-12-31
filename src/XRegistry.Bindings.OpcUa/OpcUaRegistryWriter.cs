@@ -86,13 +86,15 @@ public sealed class OpcUaRegistryWriter
         ArgumentException.ThrowIfNullOrEmpty(resourceId);
         reader.EnsureSpecVersionValidatedForWrite();
         cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionIdentity;
         var outputs = await session.CallMethodAsync(group, "CreateResource",
             [new Variant(resourceId), new Variant(versionId ?? string.Empty), new Variant(requestFileOpen)],
             cancellationToken).ConfigureAwait(false);
-        var result = await ReadResourceOutputsAsync(outputs, versionId, requestFileOpen, getOrCreate: false,
+        reader.RequireFileSession(identity);
+        var result = await ReadResourceOutputsAsync(outputs, identity, versionId, requestFileOpen, getOrCreate: false,
             cancellationToken)
             .ConfigureAwait(false);
-        return new(result.ResourceNode, result.VersionId, result.FileHandle);
+        return new(result.ResourceNode, result.VersionId, result.FileHandle) { OpenedFile = result.OpenedFile };
     }
 
     /// <summary>Gets or creates a resource or version by calling GetOrCreateResource on its Group.</summary>
@@ -102,16 +104,18 @@ public sealed class OpcUaRegistryWriter
         ArgumentException.ThrowIfNullOrEmpty(resourceId);
         reader.EnsureSpecVersionValidatedForWrite();
         cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionIdentity;
         var outputs = await session.CallMethodAsync(group, "GetOrCreateResource",
             [new Variant(resourceId), new Variant(versionId ?? string.Empty), new Variant(requestFileOpen)],
             cancellationToken).ConfigureAwait(false);
-        return await ReadResourceOutputsAsync(outputs, versionId, requestFileOpen, getOrCreate: true,
+        reader.RequireFileSession(identity);
+        return await ReadResourceOutputsAsync(outputs, identity, versionId, requestFileOpen, getOrCreate: true,
             cancellationToken)
             .ConfigureAwait(false);
     }
 
     private async ValueTask<OpcUaResourceResolution> ReadResourceOutputsAsync(IReadOnlyList<Variant> outputs,
-        string? requestedVersion, bool requestFileOpen, bool getOrCreate, CancellationToken cancellationToken)
+        NodeId? identity, string? requestedVersion, bool requestFileOpen, bool getOrCreate, CancellationToken cancellationToken)
     {
         var method = getOrCreate ? "GetOrCreateResource" : "CreateResource";
         try
@@ -125,8 +129,12 @@ public sealed class OpcUaRegistryWriter
                 throw new FederationException(FederationErrorCode.InvalidPackage,
                     $"{method} returned an empty or contradictory assigned Version identifier.");
             }
-            var result = new OpcUaResourceResolution(resource, version, ReadUInt32Output(outputs, 2, method),
-                !getOrCreate || ReadBooleanOutput(outputs, 3, method));
+            var fileHandle = ReadUInt32Output(outputs, 2, method);
+            var result = new OpcUaResourceResolution(resource, version, fileHandle,
+                !getOrCreate || ReadBooleanOutput(outputs, 3, method))
+            {
+                OpenedFile = requestFileOpen ? new(session, identity, resource, fileHandle) : null
+            };
             cancellationToken.ThrowIfCancellationRequested();
             return result;
         }
@@ -134,7 +142,7 @@ public sealed class OpcUaRegistryWriter
             outputs[0].AsBoxedObject() is NodeId { IsNull: false } file &&
             outputs[2].TryGetValue(out uint handle))
         {
-            await CloseFileAsync(file, handle, failure).ConfigureAwait(false);
+            await CloseFileAsync(file, handle, identity, failure).ConfigureAwait(false);
             throw;
         }
     }
@@ -153,46 +161,55 @@ public sealed class OpcUaRegistryWriter
             [new Variant(expectedEpoch ?? 0u)], cancellationToken);
     }
 
-    /// <summary>Adds or updates one label or extension attribute using optimistic concurrency.</summary>
+    /// <summary>Adds or updates one projected string label using optimistic concurrency.</summary>
     public ValueTask AddAttributeAsync(NodeId labels, string key, string value, uint expectedEpoch,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
+        ValidateLabelKey(key);
         ArgumentNullException.ThrowIfNull(value);
         reader.EnsureSpecVersionValidatedForWrite();
         return CallWithoutOutputsAsync(labels, "AddAttribute",
             [new Variant(key), new Variant(value), new Variant(expectedEpoch)], cancellationToken);
     }
 
-    /// <summary>Removes one label or extension attribute using optimistic concurrency.</summary>
+    /// <summary>Removes one projected string label using optimistic concurrency.</summary>
     public ValueTask RemoveAttributeAsync(NodeId labels, string key, uint expectedEpoch,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
+        ValidateLabelKey(key);
         reader.EnsureSpecVersionValidatedForWrite();
         return CallWithoutOutputsAsync(labels, "RemoveAttribute",
             [new Variant(key), new Variant(expectedEpoch)], cancellationToken);
     }
 
-    /// <summary>Adds or updates one Resource Meta label or extension attribute using MetaEpoch.</summary>
+    /// <summary>Adds or updates one projected Resource Meta string label using MetaEpoch.</summary>
     public ValueTask AddMetaAttributeAsync(NodeId metaLabels, string key, string value, uint expectedMetaEpoch,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
+        ValidateLabelKey(key);
         ArgumentNullException.ThrowIfNull(value);
         reader.EnsureSpecVersionValidatedForWrite();
         return CallWithoutOutputsAsync(metaLabels, "AddAttribute",
             [new Variant(key), new Variant(value), new Variant(expectedMetaEpoch)], cancellationToken);
     }
 
-    /// <summary>Removes one Resource Meta label or extension attribute using MetaEpoch.</summary>
+    /// <summary>Removes one projected Resource Meta string label using MetaEpoch.</summary>
     public ValueTask RemoveMetaAttributeAsync(NodeId metaLabels, string key, uint expectedMetaEpoch,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrEmpty(key);
+        ValidateLabelKey(key);
         reader.EnsureSpecVersionValidatedForWrite();
         return CallWithoutOutputsAsync(metaLabels, "RemoveAttribute",
             [new Variant(key), new Variant(expectedMetaEpoch)], cancellationToken);
+    }
+
+    private static void ValidateLabelKey(string key)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        if (!OpcUaRegistryReader.IsLabelKey(key))
+        {
+            throw new ArgumentException("A label key must fit an OPC UA QualifiedName.", nameof(key));
+        }
     }
 
     /// <summary>Replaces a document-bearing Resource's complete byte stream in the selected collection.</summary>
@@ -277,15 +294,17 @@ public sealed class OpcUaRegistryWriter
 
         // Mode 6 stages truncation at Open. Close only after every chunk succeeded.
         cancellationToken.ThrowIfCancellationRequested();
+        await CloseFileAsync(file, handle, identity, null).ConfigureAwait(false);
         reader.RequireFileSession(identity);
-        await CloseFileAsync(file, handle, null).ConfigureAwait(false);
     }
 
     /// <summary>Closes a creation-time handle unchanged and reopens with truncation before replacing its document.</summary>
-    public async ValueTask CompleteCreatedResourceDocumentAsync(NodeId resource, uint handle,
+    public async ValueTask CompleteCreatedResourceDocumentAsync(OpcUaCreationFile openedFile,
         ReadOnlyMemory<byte> contents, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(openedFile);
         reader.EnsureSpecVersionValidatedForWrite();
+        openedFile.Claim(session);
         Exception? failure = null;
         try
         {
@@ -299,14 +318,16 @@ public sealed class OpcUaRegistryWriter
         {
             failure = exception;
         }
-        await CloseFileAsync(resource, handle, failure).ConfigureAwait(false);
-        await ReplaceFileDocumentAsync(resource, contents, cancellationToken).ConfigureAwait(false);
+        await CloseFileAsync(openedFile.File, openedFile.Handle, openedFile.Identity, failure).ConfigureAwait(false);
+        reader.RequireFileSession(openedFile.Identity);
+        await ReplaceFileDocumentAsync(openedFile.File, contents, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask CloseFileAsync(NodeId file, uint handle, Exception? failure)
+    private async ValueTask CloseFileAsync(NodeId file, uint handle, NodeId? identity, Exception? failure)
     {
         try
         {
+            reader.RequireFileSession(identity);
             await session.CloseAsync(file, handle, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception closeFailure) when (failure is not null)
@@ -412,7 +433,47 @@ public sealed class OpcUaRegistryWriter
 public sealed record OpcUaGroupResolution(NodeId GroupNode, bool Created);
 
 /// <summary>An exact Version node and assigned identifier returned by CreateResource.</summary>
-public sealed record OpcUaResourceCreation(NodeId ResourceNode, string VersionId, uint FileHandle);
+public sealed record OpcUaResourceCreation(NodeId ResourceNode, string VersionId, uint FileHandle)
+{
+    /// <summary>Single-use file ownership when the caller requested an open file.</summary>
+    public OpcUaCreationFile? OpenedFile { get; internal init; }
+}
 
 /// <summary>An exact Version node and assigned identifier returned by GetOrCreateResource.</summary>
-public sealed record OpcUaResourceResolution(NodeId ResourceNode, string VersionId, uint FileHandle, bool Created);
+public sealed record OpcUaResourceResolution(NodeId ResourceNode, string VersionId, uint FileHandle, bool Created)
+{
+    /// <summary>Single-use file ownership when the caller requested an open file.</summary>
+    public OpcUaCreationFile? OpenedFile { get; internal init; }
+}
+
+/// <summary>A creation-time file handle bound to its exact Object and opening Session.</summary>
+public sealed class OpcUaCreationFile
+{
+    private readonly IOpcUaRegistrySession owner;
+    private int claimed;
+
+    internal OpcUaCreationFile(IOpcUaRegistrySession session, NodeId? identity, NodeId file, uint handle)
+    {
+        owner = session;
+        Identity = identity;
+        File = file;
+        Handle = handle;
+    }
+
+    internal NodeId? Identity { get; }
+    internal NodeId File { get; }
+    internal uint Handle { get; }
+
+    internal void Claim(IOpcUaRegistrySession session)
+    {
+        if (!ReferenceEquals(owner, session) || Identity != session.SessionIdentity)
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "A creation handle can only be used in its opening Session.");
+        }
+        if (Interlocked.Exchange(ref claimed, 1) != 0)
+        {
+            throw new InvalidOperationException("The creation handle has already been consumed.");
+        }
+    }
+}

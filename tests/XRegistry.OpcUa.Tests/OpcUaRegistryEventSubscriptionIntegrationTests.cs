@@ -2966,7 +2966,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 async () => { _ = await writer.CreateOrReplaceResourceDocumentAsync(
                     server.GroupNode, server.SchemaCollection, "/teams/team-a", "schemas", "schema-a", ObjectTypeIds.FileType,
                     server.ResourceVersionsType, new byte[] { 1 }, cancellationToken: cancellation.Token); },
-                () => writer.CompleteCreatedResourceDocumentAsync(server.DocumentFile, 7,
+                () => writer.CompleteCreatedResourceDocumentAsync(new(connection.Adapter, connection.Adapter.SessionIdentity, server.DocumentFile, 7),
                     new byte[] { 1 }, cancellation.Token)
             ];
             foreach (var mutation in mutations)
@@ -3018,7 +3018,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(createdResource.FileHandle).IsGreaterThan(0u);
         byte[] createdDocument = "created resource document"u8.ToArray();
         await writer.CompleteCreatedResourceDocumentAsync(
-            createdResource.ResourceNode, createdResource.FileHandle, createdDocument, cancellation.Token);
+            createdResource.OpenedFile!, createdDocument, cancellation.Token);
         var createdReadback = await connection.Reader.ReadFileAsync(server.DocumentFile, cancellation.Token);
         await Assert.That(Convert.ToHexString(createdReadback)).IsEqualTo(Convert.ToHexString(createdDocument));
 
@@ -3029,7 +3029,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(resolvedResource.Created).IsFalse();
         byte[] resolvedDocument = "short"u8.ToArray();
         await writer.CompleteCreatedResourceDocumentAsync(
-            resolvedResource.ResourceNode, resolvedResource.FileHandle, resolvedDocument, cancellation.Token);
+            resolvedResource.OpenedFile!, resolvedDocument, cancellation.Token);
         var resolvedReadback = await connection.Reader.ReadFileAsync(server.DocumentFile, cancellation.Token);
         await Assert.That(Convert.ToHexString(resolvedReadback)).IsEqualTo(Convert.ToHexString(resolvedDocument));
 

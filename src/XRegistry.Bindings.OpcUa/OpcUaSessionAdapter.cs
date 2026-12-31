@@ -230,9 +230,11 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
     /// <inheritdoc />
     public async ValueTask<OpcUaBrowsePage> BrowseAsync(NodeId node, CancellationToken cancellationToken)
     {
+        var identity = session.SessionId;
         var response = await InvokeAsync(() => session.BrowseAsync(new RequestHeader(), new ViewDescription(), maxReferencesPerNode,
             [Describe(node, BrowseDirection.Forward, ReferenceTypeIds.HierarchicalReferences)],
             cancellationToken)).ConfigureAwait(false);
+        RequireBrowseSession(identity, response.Results, response.DiagnosticInfos, response.ResponseHeader);
         return await ToPageAsync(response.Results, response.DiagnosticInfos, response.ResponseHeader)
             .ConfigureAwait(false);
     }
@@ -241,8 +243,10 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
     public async ValueTask<OpcUaBrowsePage> BrowseNextAsync(byte[] continuationPoint, bool release,
         CancellationToken cancellationToken)
     {
+        var identity = session.SessionId;
         var response = await InvokeAsync(() => session.BrowseNextAsync(new RequestHeader(), release,
             [new ByteString(continuationPoint)], cancellationToken)).ConfigureAwait(false);
+        RequireBrowseSession(identity, response.Results, response.DiagnosticInfos, response.ResponseHeader);
         if (release)
         {
             _ = Single(response.Results, static result => result.StatusCode,
@@ -251,6 +255,24 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         }
         return await ToPageAsync(response.Results, response.DiagnosticInfos, response.ResponseHeader,
             continuationPoint).ConfigureAwait(false);
+    }
+
+    private void RequireBrowseSession(NodeId identity, ArrayOf<BrowseResult> results,
+        ArrayOf<DiagnosticInfo> diagnostics, ResponseHeader? header)
+    {
+        if (session.SessionId == identity) { return; }
+        namespaceUris = null;
+        try
+        {
+            _ = Single(results, static result => result.StatusCode, diagnostics, header);
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The OPC UA Session changed during Browse.");
+        }
+        catch (FederationException failure) when (results.ToArray()?.Any(static result => result.ContinuationPoint.Length != 0) == true)
+        {
+            RetainUnavailableContinuation(failure);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -380,6 +402,34 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         return output;
     }
 
+    /// <inheritdoc />
+    public async ValueTask<bool> TryExportNamespaceAsync(NodeId file, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionId;
+        var references = await BrowseOnce(file, BrowseDirection.Forward, ReferenceTypeIds.HasComponent,
+            cancellationToken, identity).ConfigureAwait(false);
+        var methods = references.Where(static reference => reference.NodeClass == NodeClass.Method &&
+            reference.BrowseName.NamespaceIndex == 0 && reference.BrowseName.Name == BrowseNames.ExportNamespace).ToArray();
+        if (methods.Length == 0) { return false; }
+        if (methods.Length != 1 || methods[0].NodeId.ServerIndex != 0)
+        {
+            throw new FederationException(methods.Length != 1 ? FederationErrorCode.Ambiguous : FederationErrorCode.InvalidPackage,
+                "ExportNamespace must identify one local Method.");
+        }
+        RequireMutationSecurity(cancellationToken);
+        if (namespaceUris is null || namespaceSession != identity)
+        {
+            _ = await ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
+        }
+        RequireFileSession(identity);
+        RequireMutationSecurity(cancellationToken);
+        var output = await CallAsync(file, Local(methods[0].NodeId), [], cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        RequireNoFileOutputs(output, BrowseNames.ExportNamespace);
+        return true;
+    }
+
     private async ValueTask<IReadOnlyList<Variant>> CallFileMethodAsync(NodeId file, string methodBrowseName,
         Variant[] input, bool mutation, CancellationToken cancellationToken)
     {
@@ -453,7 +503,7 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
         }
     }
 
-    private static void RetainUnavailableContinuation(Exception failure) =>
+    internal static void RetainUnavailableContinuation(Exception failure) =>
         failure.Data["OpcUa.ContinuationReleaseFailure"] = new FederationException(
             FederationErrorCode.Unavailable,
             "The OPC UA continuation cannot be released in a replacement Session.");

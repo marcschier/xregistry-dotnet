@@ -146189,11 +146189,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Replacement has no epoch guard, does not automatically retry and propagates failed Close. No scoped locking or ordinary writer reconciliation protocol located. Open check: Document refusal when a guard is required and prove state reconciliation, pinned Version commit, same-byte epoch advance, abandonment and failed-Close semantics."
+        "note": "The client never retries an uncertain Close or claims an atomic epoch comparison for FileType. A failed transfer abandons the handle. The host must reconcile before retry. Full server commit, identical-byte epoch advance and independent reconciliation still require evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteCloseFailureAfterSuccessIsReported",
+          "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",
+          "OpcUaRegistryReaderTests.CreationFileCannotMigrateBetweenSessions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146260,11 +146265,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Replacement has no epoch guard, does not automatically retry and propagates failed Close. No scoped locking or ordinary writer reconciliation protocol located. Open check: Document refusal when a guard is required and prove state reconciliation, pinned Version commit, same-byte epoch advance, abandonment and failed-Close semantics."
+        "note": "The client never retries an uncertain Close or claims an atomic epoch comparison for FileType. A failed transfer abandons the handle. The host must reconcile before retry. Full server commit, identical-byte epoch advance and independent reconciliation still require evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteCloseFailureAfterSuccessIsReported",
+          "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",
+          "OpcUaRegistryReaderTests.CreationFileCannotMigrateBetweenSessions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146294,11 +146304,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Replacement has no epoch guard, does not automatically retry and propagates failed Close. No scoped locking or ordinary writer reconciliation protocol located. Open check: Document refusal when a guard is required and prove state reconciliation, pinned Version commit, same-byte epoch advance, abandonment and failed-Close semantics."
+        "note": "The client never retries an uncertain Close or claims an atomic epoch comparison for FileType. A failed transfer abandons the handle. The host must reconcile before retry. Full server commit, identical-byte epoch advance and independent reconciliation still require evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
+          "OpcUaRegistryReaderTests.ResourceDocumentWriteCloseFailureAfterSuccessIsReported",
+          "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",
+          "OpcUaRegistryReaderTests.CreationFileCannotMigrateBetweenSessions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146504,11 +146519,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): String keys must be nonempty and values may be empty. Client Methods target supplied containers; no server key representability checks located. Open check: Assert 512-character boundary, C0/C1 rejection, empty values, Bad_InvalidArgument before commit and container deletion with owner."
+        "note": "Both label containers enforce the 512-scalar QualifiedName boundary, C0/C1 and invalid Unicode rejection. Empty strings round-trip. Writes target the correct container with the applicable epoch. Server-side import rollback, Bad_InvalidArgument and deletion with owner still require serving evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ProjectedLabelsUseQualifiedNameLimitsAndPreserveAnEmptyValue",
+          "OpcUaRegistryReaderTests.WriterAlwaysSuppliesRequiredUInt32EpochOnDeleteAndLabelCalls",
+          "OpcUaRegistryReaderTests.PropertyWriteMapsEverySupportedScalarBuiltInType"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146538,11 +146557,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): String keys must be nonempty and values may be empty. Client Methods target supplied containers; no server key representability checks located. Open check: Assert 512-character boundary, C0/C1 rejection, empty values, Bad_InvalidArgument before commit and container deletion with owner."
+        "note": "Both label containers enforce the 512-scalar QualifiedName boundary, C0/C1 and invalid Unicode rejection. Empty strings round-trip. Writes target the correct container with the applicable epoch. Server-side import rollback, Bad_InvalidArgument and deletion with owner still require serving evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ProjectedLabelsUseQualifiedNameLimitsAndPreserveAnEmptyValue",
+          "OpcUaRegistryReaderTests.WriterAlwaysSuppliesRequiredUInt32EpochOnDeleteAndLabelCalls",
+          "OpcUaRegistryReaderTests.PropertyWriteMapsEverySupportedScalarBuiltInType"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146605,11 +146628,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Reader drains Browse pages and releases outstanding continuations on failure. Adapter maps BadContinuationPointInvalid to inconsistent_snapshot; the fake expired test injects unavailable instead. Open check: Drive a paged selector through real invalid-continuation status and assert no restart, no unique result and bounded cleanup."
+        "note": "Sequential FileType reads continue through short chunks to EOF. The label selector obtains Property values on later Browse pages and distinguishes empty from missing. No random access optimization is required."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.FileReadContinuesPastShortReadsUntilAnEmptyChunkThenCloses",
+          "OpcUaRegistryReaderTests.FileReadConfirmsKnownSizeThroughEofAndCloses",
+          "OpcUaRegistryReaderTests.LabelContainersReadOnlyPropertyVariables",
+          "OpcUaRegistryReaderTests.FederationSelectorReadsLiteralLabelsOnTheLastBrowsePage"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146640,11 +146668,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Reader drains Browse pages and releases outstanding continuations on failure. Adapter maps BadContinuationPointInvalid to inconsistent_snapshot; the fake expired test injects unavailable instead. Open check: Drive a paged selector through real invalid-continuation status and assert no restart, no unique result and bounded cleanup."
+        "note": "The SDK adapter maps Bad_ContinuationPointInvalid on BrowseNext to inconsistent_snapshot with native status retained. An apparent match does not escape, the read never restarts and only one release is attempted. Budget and cleanup failures preserve the original failure."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.ExpiredLabelPageInvalidatesAnApparentMatchWithoutRestarting",
+          "OpcUaRegistryReaderTests.OrdinaryBrowseNeverContinuesOrReleasesInAReplacementSession",
+          "OpcUaSessionAdapterTests.ChangedSessionDoesNotReceiveCleanupForAnInvalidBrowseResponse",
+          "OpcUaRegistryReaderTests.BudgetOverrunReleasesTheOutstandingContinuationPoint",
+          "OpcUaRegistryReaderTests.BrowseFailureRetainsContinuationReleaseFailureDiagnostic",
+          "OpcUaRegistryReaderTests.DoesNotReleaseContinuationAlreadyConsumedBySuccessfulBrowseNext"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147972,17 +148007,25 @@
       "text": "The Client MUST NOT use a handle on another Object, in another Session or after `Close`. It MUST retain the original read error if cleanup also fails and report the cleanup failure as additional diagnostic information. A Client MUST NOT report unsuccessful cleanup as an entirely successful sequence. A range read via `SetPosition` is not a complete export unless every needed byte has been accounted for. [\u00a711](#11-error-handling) maps StatusCodes and [\u00a711.1](#111-federation-resolver-outcomes) maps resolver outcomes without treating a denied, locked or interrupted file as an absent or empty document.",
       "review": {
         "status": "reviewed",
-        "note": "Session changes interrupt transfer and cleanup errors preserve the primary read failure. Independent range export and native failure translation need additional evidence.",
+        "note": "The full reader checks EOF and Size, never exports a partial range, retains primary and cleanup failures and stops on replacement. Creation-file ownership binds Object and Session and is consumed once even if Close fails. Real Server readback checks creation and replacement. No random-access export is offered.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "OpcUaRegistryReaderTests.ReplacementSessionNeverReceivesAnEarlierFileHandle",
           "OpcUaRegistryReaderTests.ReadFailureIsRetainedWhenCloseAlsoFails",
-          "OpcUaRegistryReaderTests.FileReadPreservesClassifiedCloseFailureAndOriginalOperationError"
+          "OpcUaRegistryReaderTests.FileReadPreservesClassifiedCloseFailureAndOriginalOperationError",
+          "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",
+          "OpcUaRegistryReaderTests.CreationFileCannotMigrateBetweenSessions",
+          "OpcUaRegistryReaderTests.FileReadConfirmsKnownSizeThroughEofAndCloses",
+          "OpcUaRegistryReaderTests.FileReadRejectsEofOrBytesThatContradictKnownSize",
+          "OpcUaRegistryReaderTests.CloseFailureAfterCompleteReadIsReported",
+          "OpcUaSessionAdapterTests.FileTransferReadHandleExemptionDoesNotCrossSessionChangeDuringDiscovery",
+          "OpcUaSessionAdapterTests.FileTransferNativeFailurePrecedesMalformedOutputs",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.WriterWritesPropertiesDeleteAndFileDocumentsOnARealServer"
         ],
         "nativeEvidence": []
       }
@@ -148676,11 +148719,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Resolver checks the complete collection and compares exact label keys with shared full-fold value comparison, including ambiguous alias candidates. Open check: Add UA-specific Unicode expansion, no-normalization, literal star, empty and absent value cases split across pages."
+        "note": "An independent later page supplies the exact label Property. Full folding matches sharp s with SS but does not normalize composed text or apply Turkish locale rules. Star and empty are literal, absence and a different key do not match. Competing alias candidates remain ambiguous."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.FederationSelectorReadsLiteralLabelsOnTheLastBrowsePage",
+          "OpcUaRegistryReaderTests.ExpiredLabelPageInvalidatesAnApparentMatchWithoutRestarting",
+          "OpcUaRegistryReaderTests.FederationAliasSelectorReportsCompetingSourceAndTargetMatches",
+          "OpcUaRegistryReaderTests.FederationAliasSelectorUsesOneHopDefaultVersionLabels"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148816,11 +148864,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Continuations remain transient bytes. Internal method discovery checks Session changes, but the general reader's BrowseNext and release loop does not bind each continuation to its originating Session. Open check: Test Session replacement between ordinary collection pages; never reuse or release old points in the new Session."
+        "note": "Pin ordinary Browse sequences to their initial Session through the final page. Never advance or release a point on a replacement Session. Preserve native denials and cleanup diagnostics without exposing continuations as stable IDs."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.OrdinaryBrowseNeverContinuesOrReleasesInAReplacementSession",
+          "OpcUaSessionAdapterTests.ChangedSessionDoesNotReceiveCleanupForAnInvalidBrowseResponse",
+          "OpcUaSessionAdapterTests.FileTransferDoesNotReuseOrReleaseContinuationInReplacementSession"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150514,11 +150566,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Filter selects Changed without IndexRange or membership extensions and exposes the array to callers. No local membership selection helper demonstrated. Open check: Verify a client selecting the same change under different Changed element orders and omitted fields."
+        "note": "The filter requests the full Changed array without IndexRange. After event type decoding, the client checks exact name membership locally in both orders, distinguishing meta.name and missing Changed. No native membership operator is used."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventDecoderTests.ClientSelectsChangedNamesLocallyWithoutAssumingArrayOrder",
+          "OpcUaRegistryEventSubscriptionTests.EventFilterSelectsCanonicalFieldsInDecoderOrder"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151625,11 +151680,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic file reading exists; no explicit NamespaceFile discovery or ExportNamespace refresh path located. Open check: Record optional exclusion or demonstrate a separate refresh Call, existing-file-only fallback and no false refresh claim."
+        "note": "A caller-selected NamespaceMetadata Object exposes the standard NamespaceFile by HasComponent or subtype. Only explicit refresh invokes the local namespace-zero parameterless ExportNamespace with no document output. Absence reads the existing file without claiming refresh. Denial, ambiguity, unexpected output or Session replacement stops the operation. Read mode, chunks, EOF and Close are checked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.NamespaceExportRefreshIsExplicitAndSeparateFromFileReading",
+          "OpcUaSessionAdapterTests.NamespaceRefreshCallsOnlyTheLocalStandardMethodWithoutArguments"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151658,11 +151716,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic file reading exists; no explicit NamespaceFile discovery or ExportNamespace refresh path located. Open check: Record optional exclusion or demonstrate a separate refresh Call, existing-file-only fallback and no false refresh claim."
+        "note": "A caller-selected NamespaceMetadata Object exposes the standard NamespaceFile by HasComponent or subtype. Only explicit refresh invokes the local namespace-zero parameterless ExportNamespace with no document output. Absence reads the existing file without claiming refresh. Denial, ambiguity, unexpected output or Session replacement stops the operation. Read mode, chunks, EOF and Close are checked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.NamespaceExportRefreshIsExplicitAndSeparateFromFileReading",
+          "OpcUaSessionAdapterTests.NamespaceRefreshCallsOnlyTheLocalStandardMethodWithoutArguments"
+        ],
         "nativeEvidence": []
       }
     },

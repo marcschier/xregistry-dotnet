@@ -2528,6 +2528,78 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ChangedSessionDoesNotReceiveCleanupForAnInvalidBrowseResponse(bool next, bool denied)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.BrowseStatus = denied ? StatusCodes.BadUserAccessDenied : StatusCodes.Good;
+        proxy.BrowseContinuation = [9];
+        proxy.AfterBrowse = proxy.AfterBrowseNext = () => proxy.SessionId = new NodeId("replacement", 1);
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (next) { await adapter.BrowseNextAsync([1], false, default); }
+            else { await adapter.BrowseAsync(new NodeId("collection", 1), default); }
+        });
+        await Assert.That(error!.Code).IsEqualTo(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(error.Data.Contains("OpcUa.ContinuationReleaseFailure")).IsTrue();
+        await Assert.That(proxy.ReleasedContinuations).IsEmpty();
+    }
+
+    [Test]
+    [Arguments("present")]
+    [Arguments("absent")]
+    [Arguments("ambiguous")]
+    [Arguments("output")]
+    [Arguments("denied")]
+    [Arguments("insecure")]
+    public async Task NamespaceRefreshCallsOnlyTheLocalStandardMethodWithoutArguments(string scenario)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var file = new NodeId("xml", 1);
+        ReferenceDescription Method(ushort ns, string id) => new()
+        {
+            NodeId = new ExpandedNodeId(new NodeId(id, 1)),
+            NodeClass = NodeClass.Method,
+            BrowseName = new QualifiedName("ExportNamespace", ns),
+            ReferenceTypeId = ReferenceTypeIds.HasComponent,
+            IsForward = true
+        };
+        var references = new List<ReferenceDescription> { Method(1, "vendor") };
+        if (scenario != "absent") { references.Add(Method(0, "standard")); }
+        if (scenario == "ambiguous") { references.Add(Method(0, "another")); }
+        proxy.BrowseResultFactory = _ => new BrowseResult { References = new ArrayOf<ReferenceDescription>(references.ToArray()) };
+        if (scenario == "denied") { proxy.CallStatus = StatusCodes.BadUserAccessDenied; }
+        if (scenario == "insecure") { proxy.Endpoint = new() { SecurityMode = MessageSecurityMode.Sign }; }
+        proxy.MethodOutputs = _ => scenario == "output" ? [new Variant("not a document")] : [];
+        if (scenario is "absent" or "present")
+        {
+            await Assert.That(await adapter.TryExportNamespaceAsync(file, default)).IsEqualTo(scenario == "present");
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await adapter.TryExportNamespaceAsync(file, default));
+            await Assert.That(failure!.Code).IsEqualTo(scenario switch
+            {
+                "ambiguous" => FederationErrorCode.Ambiguous,
+                "output" => FederationErrorCode.InvalidPackage,
+                _ => FederationErrorCode.PolicyDenied
+            });
+        }
+        await Assert.That(proxy.BrowseRequests.Single().NodeId).IsEqualTo(file);
+        if (scenario is "present" or "output" or "denied")
+        {
+            var call = proxy.MethodCalls.Single();
+            await Assert.That(call.ObjectId).IsEqualTo(file);
+            await Assert.That(call.MethodId).IsEqualTo(new NodeId("standard", 1));
+            await Assert.That(call.InputArguments.Count).IsZero();
+        }
+        else { await Assert.That(proxy.MethodCalls).IsEmpty(); }
+    }
+
+    [Test]
     public async Task ExplicitContinuationReleaseRejectsNonGoodStatus()
     {
         var (adapter, proxy) = CreateAdapter();

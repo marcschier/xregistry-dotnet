@@ -25,6 +25,20 @@ public class OpcUaRegistryEventDecoderTests
     private static readonly string[] s_duplicateChanged = ["name", "name"];
 
     [Test]
+    [Arguments("name,description", true)]
+    [Arguments("description,name", true)]
+    [Arguments("description,meta.name", false)]
+    [Arguments(null, false)]
+    public async Task ClientSelectsChangedNamesLocallyWithoutAssumingArrayOrder(string? changed, bool expected)
+    {
+        var decoder = Decoder((s_resourceUpdated, "io.xregistry.resource.updated"));
+        var notification = Notification(s_resourceUpdated, "/teams/g/files/f", eventId: [1],
+            epoch: 1u, metaEpoch: 2u, changed: changed?.Split(','));
+        await Assert.That(decoder.TryDecode(notification, out var decoded)).IsTrue();
+        await Assert.That(decoded!.Changed?.Contains("name", StringComparer.Ordinal) == true).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task ResourceUpdatedDecodesNativeFieldsAndCloudEventIdentity()
     {
         var decoder = Decoder(

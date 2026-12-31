@@ -20,6 +20,9 @@ public sealed record OpcUaJsonValue(JsonElement Value, BuiltInType BuiltInType, 
 /// <summary>One Browse or BrowseNext page; a continuation point means more results remain.</summary>
 public sealed record OpcUaBrowsePage(IReadOnlyList<OpcUaReference> References, byte[]? ContinuationPoint = null);
 
+/// <summary>Namespace XML bytes and whether this read refreshed the exposed file first.</summary>
+public sealed record OpcUaNamespaceFile(ReadOnlyMemory<byte> Bytes, bool Refreshed);
+
 /// <summary>The session operations used by Registry reads and document replacement.</summary>
 public interface IOpcUaRegistrySession
 {
@@ -58,6 +61,10 @@ public interface IOpcUaRegistrySession
     /// <summary>Calls a Method selected by its BrowseName on an Object.</summary>
     ValueTask<IReadOnlyList<Variant>> CallMethodAsync(NodeId target, string methodBrowseName,
         IReadOnlyList<Variant> inputArguments, CancellationToken cancellationToken);
+    /// <summary>Calls the optional namespace-zero ExportNamespace Method. Returns false only if absent.</summary>
+    ValueTask<bool> TryExportNamespaceAsync(NodeId file, CancellationToken cancellationToken) =>
+        throw new FederationException(FederationErrorCode.UnsupportedOperation,
+            "This Session cannot discover the namespace export Method.");
     /// <summary>Reads the Value attribute of a String Variable.</summary>
     ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken);
     /// <summary>Reads a Variable Value and converts supported OPC UA scalar values to JSON.</summary>
@@ -188,14 +195,18 @@ public sealed class OpcUaRegistryReader
         var budget = sharedBudget ?? new BrowseBudget(maxReferences, maxBrowsePages);
         var all = new List<OpcUaReference>();
         budget.ConsumePage();
+        var identity = session.SessionIdentity;
         var page = await session.BrowseAsync(node, cancellationToken).ConfigureAwait(false);
         while (true)
         {
             var continuation = page.ContinuationPoint is { Length: > 0 } c ? c : null;
             try
             {
+                RequireBrowseSession();
+                cancellationToken.ThrowIfCancellationRequested();
                 budget.ConsumeReferences(page.References.Count);
                 all.AddRange(page.References);
+                RequireBrowseSession();
                 if (continuation is null)
                 {
                     return all;
@@ -211,9 +222,25 @@ public sealed class OpcUaRegistryReader
             {
                 if (exception.Data[ContinuationConsumedKey] is not true)
                 {
-                    await ReleaseAsync(continuation, exception).ConfigureAwait(false);
+                    if (session.SessionIdentity == identity)
+                    {
+                        await ReleaseAsync(continuation, exception).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        OpcUaSessionAdapter.RetainUnavailableContinuation(exception);
+                    }
                 }
                 throw;
+            }
+        }
+
+        void RequireBrowseSession()
+        {
+            if (session.SessionIdentity != identity)
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The OPC UA Session changed during Browse.");
             }
         }
     }
@@ -2130,6 +2157,23 @@ public sealed class OpcUaRegistryReader
             .ConfigureAwait(false);
     }
 
+    internal static bool IsLabelKey(string? key)
+    {
+        if (string.IsNullOrEmpty(key)) { return false; }
+        var remaining = key.AsSpan();
+        var count = 0;
+        while (!remaining.IsEmpty)
+        {
+            if (++count > 512 || System.Text.Rune.DecodeFromUtf16(remaining, out var scalar, out var consumed) !=
+                System.Buffers.OperationStatus.Done || System.Text.Rune.IsControl(scalar))
+            {
+                return false;
+            }
+            remaining = remaining[consumed..];
+        }
+        return true;
+    }
+
     private async ValueTask<JsonElement?> ReadAttributeContainerAsync(NodeId entity, string containerName,
         NodeId attributesType, CancellationToken cancellationToken)
     {
@@ -2161,15 +2205,15 @@ public sealed class OpcUaRegistryReader
         var container = Unique(labels, containerName);
         var attributes = await BrowseMappedReferencesAsync(container.Target, cancellationToken).ConfigureAwait(false);
         var variables = attributes.Where(reference => reference.NodeClass == NodeClass.Variable).ToArray();
-        if (variables.Any(reference => string.IsNullOrEmpty(reference.BrowseName.Name)))
-        {
-            throw new FederationException(FederationErrorCode.InvalidPackage,
-                $"A {containerName} Property has an empty BrowseName.");
-        }
         var properties = new Dictionary<string, List<OpcUaReference>>(StringComparer.Ordinal);
         foreach (var variable in variables)
         {
             var name = variable.BrowseName.Name!;
+            if (!IsLabelKey(name))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    $"A {containerName} Property has an invalid BrowseName.");
+            }
             if (!properties.TryGetValue(name, out var matches))
             {
                 matches = [];
@@ -2203,6 +2247,42 @@ public sealed class OpcUaRegistryReader
             }
         }
         return Unique(matches, browseName).Target;
+    }
+
+    /// <summary>Reads the NamespaceFile of a caller-selected NamespaceMetadata Object.</summary>
+    /// <remarks>Refresh is opt-in. An absent ExportNamespace Method leaves the existing file unchanged.
+    /// A denied or failed Call is not treated as an absent Method. This is not a Registry export.</remarks>
+    public async ValueTask<OpcUaNamespaceFile> ReadNamespaceFileAsync(NodeId namespaceMetadata,
+        bool refresh = false, CancellationToken cancellationToken = default)
+    {
+        EnsureSpecVersionValidated();
+        cancellationToken.ThrowIfCancellationRequested();
+        var identity = session.SessionIdentity;
+        var references = await BrowseAllAsync(namespaceMetadata, cancellationToken).ConfigureAwait(false);
+        var components = new List<OpcUaReference>();
+        foreach (var reference in references)
+        {
+            if (reference.BrowseName.NamespaceIndex == 0 && reference.BrowseName.Name == BrowseNames.NamespaceFile &&
+                reference.ReferenceType is { } relation &&
+                (relation == ReferenceTypeIds.HasComponent || await session.IsReferenceTypeOrSubtypeAsync(
+                    relation, ReferenceTypeIds.HasComponent, cancellationToken).ConfigureAwait(false)))
+            {
+                components.Add(reference);
+            }
+        }
+        RequireFileSession(identity);
+        var file = Unique(components, BrowseNames.NamespaceFile);
+        if (file.NodeClass != NodeClass.Object || file.TypeDefinition is not { } type ||
+            !await session.IsTypeOrSubtypeAsync(type, ObjectTypeIds.AddressSpaceFileType, cancellationToken).ConfigureAwait(false))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "NamespaceFile must be an AddressSpaceFileType Object.");
+        }
+        RequireFileSession(identity);
+        cancellationToken.ThrowIfCancellationRequested();
+        var refreshed = refresh && await session.TryExportNamespaceAsync(file.Target, cancellationToken).ConfigureAwait(false);
+        RequireFileSession(identity);
+        return new(await ReadFileAsync(file.Target, cancellationToken).ConfigureAwait(false), refreshed);
     }
 
     /// <summary>Reads the authoritative <c>Capabilities</c> JSON document through its FileType Object.</summary>
