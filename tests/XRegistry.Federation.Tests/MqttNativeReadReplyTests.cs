@@ -29,6 +29,8 @@ public sealed class MqttNativeReadReplyTests
     [Arguments("""{"source":""}""")]
     [Arguments("""{"subject":42}""")]
     [Arguments("""{"detail":false}""")]
+    [Arguments("""{"message":null}""")]
+    [Arguments("""{"txid":null}""")]
     [Arguments("""{"args":[]}""")]
     [Arguments("""{"args":{"subject":"/"}}""")]
     [Arguments("""{"args":{"bad-key":"value"}}""")]
@@ -63,6 +65,8 @@ public sealed class MqttNativeReadReplyTests
     [Test]
     [Arguments("model", """{"groups":[]}""")]
     [Arguments("modelsource", """{"attributes":{"name":1}}""")]
+    [Arguments("modelsource", """{"attributes":{"custom":"unknown"}}""")]
+    [Arguments("modelsource", """{"attributes":{"custom":"map"}}""")]
     [Arguments("capabilities", """{"pagination":"true"}""")]
     [Arguments("capabilities", """{"pagination":true}""")]
     [Arguments("capabilities", """{"pagination":true,"flags":["doc"]}""")]
@@ -70,6 +74,12 @@ public sealed class MqttNativeReadReplyTests
     [Arguments("capabilities", """{"flags":["filter",false]}""")]
     [Arguments("capabilities", """{"compatibilities":{"JsonSchema":true}}""")]
     [Arguments("capabilitiesoffered", """{"flags":["filter"]}""")]
+    [Arguments("discovery", """{}""")]
+    [Arguments("discovery", """{"registries":"https://example.test"}""")]
+    [Arguments("discovery", """{"registries":["https://example.test",null]}""")]
+    [Arguments("discovery", """{"registries":["/relative"]}""")]
+    [Arguments("discovery", """{"registries":["https://user@example.test"]}""")]
+    [Arguments("export", """{}""")]
     public async Task KnownServiceShapesAreCheckedWithoutInterpretingExtensions(string surface, string value)
     {
         var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(
@@ -86,6 +96,59 @@ public sealed class MqttNativeReadReplyTests
     }
 
     [Test]
+    public async Task DiscoveryRetainsDuplicateAbsoluteLocationsWithoutDereferencingThem()
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/","surface":"discovery"}"""u8, new());
+        var reply = Read(request, """
+            {"result":{"value":{"registries":["mqtts://broker.example/read/","https://example.test","https://example.test"],"vendor":42}}}
+            """);
+        var value = reply.Result.GetProperty("value");
+        await Assert.That(value.GetProperty("registries").GetArrayLength()).IsEqualTo(3);
+        await Assert.That(value.GetProperty("vendor").GetInt32()).IsEqualTo(42);
+        await Assert.That(Read(request, """{"result":{"value":{"registries":[]}}}""").Result
+            .GetProperty("value").GetProperty("registries").GetArrayLength()).IsZero();
+    }
+
+    [Test]
+    [Arguments("self", "\"https://registry.example/\"")]
+    [Arguments("xid", "\"/gs/g\"")]
+    [Arguments("registryid", "\"\"")]
+    [Arguments("createdat", "\"invalid\"")]
+    [Arguments("epoch", "-1")]
+    [Arguments("modelsource", null)]
+    [Arguments("capabilities", null)]
+    [Arguments("capabilities", """{"flags":[false]}""")]
+    public async Task ExportChecksDocumentIdentityAndDefaultConfiguration(string field, string? replacement)
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/","surface":"export"}"""u8, new());
+        var value = JsonNode.Parse("""
+            {"registryid":"r","specversion":"1.0-rc4","xid":"/","self":"#","epoch":1,
+             "createdat":"2026-01-01T00:00:00Z","modifiedat":"2026-01-01T00:00:00Z",
+             "modelsource":{"attributes":{"site":"string"}},"capabilities":{},"site":"west"}
+            """)!.AsObject();
+        var envelope = new JsonObject { ["result"] = new JsonObject { ["value"] = value } };
+        await Assert.That(Read(request, envelope.ToJsonString()).Result.GetProperty("value").GetProperty("site").GetString())
+            .IsEqualTo("west");
+        if (replacement is null) { value.Remove(field); }
+        else { value[field] = JsonNode.Parse(replacement); }
+        var failure = await Assert.That(() => Read(request, envelope.ToJsonString())).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    public async Task CollectionsOnlyExportDoesNotRequireConfigurationOrRegistryMetadata()
+    {
+        var request = MqttNativeRequest.Parse("""
+            {"operation":"read","target":"/","surface":"export","flags":{"collections":true}}
+            """u8, new());
+        var result = Read(request, """{"result":{"value":{"gs":{}}}}""");
+        await Assert.That(result.Result.GetProperty("value").GetProperty("gs").EnumerateObject()).IsEmpty();
+        var failure = await Assert.That(() => Read(request, """{"result":{"value":{"gs":{},"epoch":1}}}"""))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
     public async Task EnabledAndOfferedCapabilitiesUseDifferentRepresentations()
     {
         var read = MqttNativeRequest.Parse("""{"operation":"read","target":"/","surface":"capabilities"}"""u8, new());
@@ -95,6 +158,19 @@ public sealed class MqttNativeReadReplyTests
         var definitions = Read(offered, """{"result":{"value":{"flags":{"type":"array","item":{"type":"string"}}}}}""");
         await Assert.That(definitions.Result.GetProperty("value").GetProperty("flags").GetProperty("type").GetString())
             .IsEqualTo("array");
+    }
+
+    [Test]
+    [Arguments("relative")]
+    [Arguments("urn:example:view#fragment")]
+    [Arguments("")]
+    public async Task OriginIdentityMustBeAbsoluteAndFragmentFreeEvenWithoutAnExpectation(string identity)
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/"}"""u8, new());
+        var failure = await Assert.That(() => Read(request, $$$"""
+            {"result":{"value":{},"origin":{"source":"view","selectedxid":"/","revision":null,"registryuri":"{{{identity}}}"} } }
+            """)).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
     }
 
     [Test]

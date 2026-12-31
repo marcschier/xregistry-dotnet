@@ -64,6 +64,7 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
         {
             if (selectedOrigin is not null) { MqttShortReadReply.ValidateMetadataOrigin(selectedOrigin, request.Target); }
             if (request.Surface is null) { MqttShortReadReply.ValidateMetadataIdentity(value, request.Target); }
+            else if (request.Surface == "export") { ValidateExport(value, request); }
             else { MqttShortReadReply.ValidateServiceValue(request.Surface, value); }
             return new(result, default, null);
         }
@@ -129,6 +130,40 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
                 RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection)
         {
             throw new ArgumentException("Expected a native options or noncollection read request.", nameof(request));
+        }
+    }
+
+    private static void ValidateExport(JsonElement value, MqttNativeRequest request)
+    {
+        if (request.UsesCollectionsProjection)
+        {
+            if (value.EnumerateObject().Any(static member => member.Value.ValueKind != JsonValueKind.Object))
+            {
+                throw Invalid("A collections-only MQTT export must contain collection maps.");
+            }
+            return;
+        }
+        if (!value.TryGetProperty("self", out var self) || self.ValueKind != JsonValueKind.String || !self.ValueEquals("#") ||
+            !value.TryGetProperty("xid", out var xid) || xid.ValueKind != JsonValueKind.String || !xid.ValueEquals("/") ||
+            !value.TryGetProperty("registryid", out var id) || id.ValueKind != JsonValueKind.String || !RegistryId.IsValid(id.GetString()) ||
+            !value.TryGetProperty("specversion", out var version) || version.ValueKind != JsonValueKind.String || version.ValueEquals("") ||
+            !value.TryGetProperty("epoch", out var epoch) || !ScalarValues.Matches(RegistryValueType.UInteger, epoch) ||
+            !value.TryGetProperty("createdat", out var created) || !ScalarValues.Matches(RegistryValueType.Timestamp, created) ||
+            !value.TryGetProperty("modifiedat", out var modified) || !ScalarValues.Matches(RegistryValueType.Timestamp, modified))
+        {
+            throw Invalid("An MQTT export requires a complete document-view Registry root.");
+        }
+        JsonElement inline = default;
+        if (request.Flags.ValueKind == JsonValueKind.Object) { request.Flags.TryGetProperty("inline", out inline); }
+        foreach (var name in new[] { "capabilities", "modelsource", "model" })
+        {
+            var expected = inline.ValueKind == JsonValueKind.Undefined
+                ? name != "model" : inline.EnumerateArray().Any(item => item.ValueEquals(name));
+            if (value.TryGetProperty(name, out var configuration) != expected)
+            {
+                throw Invalid("The MQTT export configuration does not match the requested inline paths.");
+            }
+            if (expected) { MqttShortReadReply.ValidateServiceValue(name, configuration); }
         }
     }
 

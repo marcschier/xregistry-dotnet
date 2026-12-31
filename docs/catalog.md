@@ -184,7 +184,12 @@ native collection read and validates the reply. Short and native collection
 replies reject case-only duplicate member IDs. Any `order` or `memberorigins`
 entries must still match the member IDs exactly. Supply the original request
 when continuing a page sequence; this API does not keep a broker session
-open between calls. When a reply supplies a page offset, all records on that
+open between calls. `ReadNativePagesAsync` follows the `next` cursors with
+the original target and flags under a cumulative budget. It yields a failed
+reply unchanged and stops, including `bad_request` for an expired cursor.
+Repeated member IDs, case siblings across pages, repeated next cursors or
+conflicting counts and offsets raise `inconsistent_snapshot`. Never infer a
+unique match from a partial traversal. When a reply supplies a page offset, all records on that
 page must fit in the unsigned 64-bit offset range. `ReadNativeAsync` sends a
 native noncollection read or `options` request. An exact Version read
 reply, short or native, must not contradict the requested Version in its metadata,
@@ -199,6 +204,14 @@ verified serving-side evidence establishes a catalog selection (or its
 absence). The reader checks reported result and member origins against that
 evidence. It does not use opaque labels as identity and still permits
 omitted native origins.
+Set `ProducerResolved` to require result and collection member origins on
+reads. `ExpectedRegistryUri` checks the exact identity for the result or
+member, even when the peer omitted it. The host's `discloseRegistryUri`
+policy can suppress the identity in source-backed origins for an authorized
+Response Topic. Without a policy the host forwards the identity already
+disclosed by the source. This does not redact Core metadata or change the
+serving Registry's catalog evidence. Keep the client's own advertisement
+selection separate from the supplier advertisement reported by the host.
 An origin revision is either an opaque nonempty pin or `null` when the
 source has no pin. The reader does not interpret it as a Version ID.
 The same check applies to native mutation replies. A contradiction after
@@ -303,6 +316,18 @@ reports broker acknowledgment separately from whether a reply was published.
 Configure broker ACLs for both topics: MQTT delivery metadata does not
 authenticate the original publisher. The source must serve `read/`,
 `model/read` and `capabilities/read` even with optional routes disabled.
+Assign each view a disjoint request subtree. For example, `site/east`
+and `site/west` can share a broker, but `site` and `site/east` overlap
+because the host subscribes below its base. Topic levels and entity IDs
+are case-sensitive. A host cannot detect another deployment's subscriptions.
+Use `MqttRegistryReader.SelectNativeMemberAsync` for one authorized Registry
+view. It reads the complete API collection without a filter or page limit,
+checks member identities and origins, then compares exact label keys and
+case-folded values without Unicode normalization. It returns the member ID
+alongside the original collection. An RPC failure is not an empty collection.
+If any Resource lacks its default Version projection, selection fails rather
+than assuming it has no labels. For multiple sources, apply precedence and
+shadowing before selecting, not once per source.
 Enable `enableNativeModelReads` to add model `options` on a source that
 supports model reads. This is not a full native RPC profile; other native
 operations are not executed by default. `enableNativeDocumentViewCollections`
@@ -315,7 +340,9 @@ do not advertise the upstream Registry's pagination capability.
 The internal native request decoder checks wire shape before target syntax
 and preserves the authored target and exact page limit. Native address mapping
 uses the effective model to distinguish metadata from document paths without
-looking up entities. A read-only source with an effective model rejects
+looking up entities. Both source-backed and Core-backed routes check the
+Group and Resource types before reporting that an operation is disabled.
+A read-only source with an effective model rejects
 document writes and document `options` on metadata-only types with `bad_request`.
 It also rejects misplaced document fields before checking operation support.
 A valid but disabled operation returns `unsupported_operation`.
@@ -430,6 +457,11 @@ can select the collection-only view of a Registry or Group.
 `discovery` reads and `options`. Each service
 uses its own Core authorization path. Default discovery lists the served
 MQTT Registry root; explicit discovery peers remain data and are not fetched.
+The requester checks that discovery returns an array of absolute Registry
+URLs without user information. It accepts an empty list and preserves
+duplicates. For an export, it checks the document-local Registry identity,
+timestamps, epoch and selected configuration objects. A collections-only
+export returns maps instead of Registry attributes.
 The native, short, and inlined enabled capability objects omit unsupported
 MQTT flags and disable HTTP-only short links. Pagination is advertised only
 when both the host route and Core pagination are enabled. These projections
@@ -458,6 +490,12 @@ before committing.
 typed Group, Resource, and Version collections. Processing and updating
 return only the submitted members. A delete body can select members and
 provide an `epoch` for each; a mismatched epoch rejects the entire batch.
+Omit the delete body to remove all members. An empty object selects none.
+For Groups and Versions, supply `body[ID].epoch`. For Resources, supply
+`body[ID].meta.epoch`. A top-level Resource epoch alone yields
+`misplaced_epoch`; with both present, only the Meta epoch is checked.
+Use `flags.epoch` only for a single-entity delete. Successful deletes
+return `result.value: null` without `memberorigins`.
 Native mutations accept enabled `ignore`, `setdefaultversionid`, and
 `specversion` flags where Core permits them. Each `ignore` array entry
 must name one value. A Resource `upsert` request can use

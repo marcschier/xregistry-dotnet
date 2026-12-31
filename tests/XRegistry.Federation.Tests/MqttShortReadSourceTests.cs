@@ -108,6 +108,89 @@ public class MqttShortReadSourceTests
 
     [Test]
     [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    public async Task BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure()
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        if (address is null)
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_MQTT_BROKER to run the dedicated broker fixture.");
+        }
+        const string requests = "qualification/deployment/request";
+        const string replies = "qualification/deployment/reply";
+        const string identity = "urn:example:Plant";
+        const string version = "/categories/public/registries/source/versions/v2";
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = lifetime.Token;
+        using var root = X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(Setting("CA"), token));
+        var clientSelection = CatalogDescription.Parse(Encoding.UTF8.GetBytes($$$"""
+            {"federationprofiles":[{"binding":"mqtt","endpoint":"{{{address}}}","parameters":{"topicbase":"{{{requests}}}"}}]}
+            """)).Select(new(["mqtt"]));
+        var supplier = CatalogDescription.Parse("""
+            {"federationprofiles":[{"binding":"http","endpoint":"https://source.example/"}]}
+            """u8.ToArray()).Select(new(["http"]));
+        var catalog = new NativeRegistryContext("git", "https://catalog.example/repo", "catalog-pin", true);
+        var source = new Source
+        {
+            Context = new("http", supplier.Endpoint, "source-pin", true)
+            {
+                RegistryUri = identity, CatalogOrigin = new(catalog, version, supplier)
+            },
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement
+        };
+        var disclose = false;
+        await using var host = await MqttRegistryReadHost.OpenAsync(new Uri(address), "originHost", requests, source,
+            (topic, _) => ValueTask.FromResult(topic == replies), context => context == catalog ? "catalog" : "supplier",
+            trustRoot: root, credentials: new("xregreceiver", Encoding.UTF8.GetBytes(Setting("RECEIVER_PASSWORD"))),
+            discloseRegistryUri: (topic, context) => disclose && topic == replies && context == source.Context,
+            cancellationToken: token);
+        var expected = MqttCatalogOriginExpectation.ForCatalog(version, supplier);
+        var checkIdentity = false;
+        var reader = new MqttRegistryReader(new Uri(clientSelection.Endpoint),
+            clientSelection.Parameters.GetProperty("topicbase").GetString()!, replies,
+            credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("SENDER_PASSWORD"))))
+        {
+            ProducerResolved = true,
+            CatalogOriginExpectation = (_, _) => expected,
+            ExpectedRegistryUri = (_, member) => checkIdentity && member is not null ? identity : null
+        };
+        var collection = RegistryJson.Parse("""{"operation":"collection","target":"/gs/g/rs"}""");
+        async Task<JsonElement> Exchange(RegistryJson request)
+        {
+            var serving = host.ProcessNextAsync(5, token).AsTask();
+            var reading = reader.ReadAsync(request, root, token).AsTask();
+            await Task.WhenAll(serving, reading);
+            await Assert.That(serving.Result.Replied).IsTrue();
+            return reading.Result.Result;
+        }
+
+        var hidden = await Exchange(collection);
+        await Assert.That(hidden.GetRawText()).DoesNotContain(identity);
+        await Assert.That((await Exchange(RegistryJson.Parse("""{"operation":"model","target":"/"}""")))
+            .GetRawText()).DoesNotContain(identity);
+        checkIdentity = true;
+        await Check.Error(async () => await Exchange(collection), FederationErrorCode.InconsistentSnapshot);
+        disclose = true;
+        var visible = await Exchange(collection);
+        foreach (var origin in new[] { visible.GetProperty("origin"), visible.GetProperty("memberorigins").GetProperty("r~1") })
+        {
+            await Assert.That(origin.GetProperty("registryuri").GetString()).IsEqualTo(identity);
+            await Assert.That(origin.GetProperty("revision").GetString()).IsEqualTo("source-pin");
+            var reported = origin.GetProperty("catalog");
+            await Assert.That(reported.GetProperty("source").GetString()).IsEqualTo("catalog");
+            await Assert.That(reported.GetProperty("selectedxid").GetString()).IsEqualTo(version);
+            await Assert.That(reported.GetProperty("advertisement").GetRawText()).IsEqualTo(supplier.Data.GetRawText());
+        }
+        await Assert.That(visible.GetProperty("value").GetRawText()).DoesNotContain(identity);
+        expected = MqttCatalogOriginExpectation.ForCatalog(version, clientSelection);
+        await Check.Error(async () => await Exchange(collection), FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(source.ReadCalls).IsEqualTo(5);
+
+        static string Setting(string name) => Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_" + name) ??
+            throw new InvalidOperationException("The broker fixture is missing a required setting.");
+    }
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
     public async Task ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer()
     {
         var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
@@ -1327,6 +1410,28 @@ public class MqttShortReadSourceTests
         var operations = reply.GetProperty("result").GetProperty("value").GetProperty("operations");
         await Assert.That(operations.EnumerateArray().Select(item => item.GetString()).Order(StringComparer.Ordinal)
             .SequenceEqual(["options", "read"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("read/unknown/g", "{}", "unknown_group_type")]
+    [Arguments("read/gs/g/unknown", "{}", "unknown_resource_type")]
+    [Arguments("options/gs/g/unknown/r", "{}", "unknown_resource_type")]
+    [Arguments("update/gs/g/unknown/r", """{"body":{"name":"test"}}""", "unknown_resource_type")]
+    [Arguments("upsert/unknown/g", """{"body":{}}""", "unknown_group_type")]
+    [Arguments("update/gs/g/rs/r", """{"body":{"name":"test"}}""", "unsupported_operation")]
+    [Arguments("replace/gs/g/rs/r/versions/v", """{"body":{}}""", "unsupported_operation")]
+    public async Task NativeMetadataValidatesModelBeforeCheckingDisabledRoutes(string topic, string arguments, string code)
+    {
+        var fixture = new MqttNativeMutationReplyTests.MqttDispatchFixture(false);
+        foreach (var route in new MqttVersionDeletion?[] { null, fixture.Route })
+        {
+            var source = new Source();
+            var reply = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send(topic, arguments, source, route);
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(code)
+                .Because(route is null ? "source-backed" : "engine-backed");
+            await Assert.That(source.ReadCalls).IsZero();
+        }
+        await fixture.AssertUnchanged("/gs/g");
     }
 
     [Test]

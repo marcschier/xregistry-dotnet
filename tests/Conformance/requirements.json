@@ -80024,13 +80024,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Original spelling survives routing; syntax, model and topic constraints are checked. Each host subscribes independently. Open check: Prove nonoverlapping deployments and case-sensitive target lookup across two views sharing a broker."
+        "note": "Two simultaneous Registry views under disjoint case-sensitive topic bases expose distinct case-sensitive IDs. A wrong-case lookup is a miss in that view, never a lookup in its sibling. The full UTF-8 route accepts exactly 65535 bytes without rewriting escapes. Deployment owners must reserve disjoint subtrees; the client does not discover unrelated broker subscriptions."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeRequestTests.RoutingRetainsTheExactTargetAndOmitsEmptyArguments",
-          "MqttNativeRequestTests.NativeTopicsRejectMisplacedServiceTargetsAndHttpSuffixes"
+          "MqttNativeRequestTests.NativeTopicsRejectMisplacedServiceTargetsAndHttpSuffixes",
+          "MqttNativeRequestTests.NativeTopicLimitCountsTheCompleteUtf8RouteWithoutReencodingTheTarget",
+          "MqttNativeRequestTests.NativeAddressComesFromTheModelAndDoesNotLookUpEntities",
+          "MqttNativePaginationTests.CaseDistinctBrokerViewsServeOnlyTheirOwnTopicsAndExactIds",
+          "MqttNavigationAddressTests.BrokerTopicAndCoreTargetAreDecodedIndependently"
         ],
         "nativeEvidence": []
       }
@@ -80322,7 +80326,7 @@
           "client",
           "server"
         ],
-        "note": "Check supplied error fields, argument names and values, service map and list shapes, distinct offered and enabled capabilities, escaped duplicates, page order and mutation navigation. Still verify completeness of service objects and constraints across export, discovery and all applicable Annex A outcomes."
+        "note": "The requester checks service object shapes, discovery locations, required export root fields, explicit inline replacement, collection maps, error diagnostics, supplied arguments, page order and mutation navigation. Core extensions remain opaque. Full coverage of all model-dependent Annex A restrictions remains open."
       },
       "implementation": {
         "status": "pending",
@@ -80336,7 +80340,11 @@
           "MqttShortReadReplyTests.EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers",
           "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
           "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
-          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation"
+          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation",
+          "MqttNativeReadReplyTests.DiscoveryRetainsDuplicateAbsoluteLocationsWithoutDereferencingThem",
+          "MqttNativeReadReplyTests.ExportChecksDocumentIdentityAndDefaultConfiguration",
+          "MqttNativeReadReplyTests.CollectionsOnlyExportDoesNotRequireConfigurationOrRegistryMetadata",
+          "MqttNativeGroupReadTests.GroupCollectionAndMixedResourceNavigationAreRetrievableWithoutPagination"
         ],
         "nativeEvidence": []
       }
@@ -80367,7 +80375,7 @@
           "client",
           "server"
         ],
-        "note": "Check supplied error fields, argument names and values, service map and list shapes, distinct offered and enabled capabilities, escaped duplicates, page order and mutation navigation. Still verify completeness of service objects and constraints across export, discovery and all applicable Annex A outcomes."
+        "note": "The requester checks service object shapes, discovery locations, required export root fields, explicit inline replacement, collection maps, error diagnostics, supplied arguments, page order and mutation navigation. Core extensions remain opaque. Full coverage of all model-dependent Annex A restrictions remains open."
       },
       "implementation": {
         "status": "pending",
@@ -80381,7 +80389,11 @@
           "MqttShortReadReplyTests.EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers",
           "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
           "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
-          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation"
+          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation",
+          "MqttNativeReadReplyTests.DiscoveryRetainsDuplicateAbsoluteLocationsWithoutDereferencingThem",
+          "MqttNativeReadReplyTests.ExportChecksDocumentIdentityAndDefaultConfiguration",
+          "MqttNativeReadReplyTests.CollectionsOnlyExportDoesNotRequireConfigurationOrRegistryMetadata",
+          "MqttNativeGroupReadTests.GroupCollectionAndMixedResourceNavigationAreRetrievableWithoutPagination"
         ],
         "nativeEvidence": []
       }
@@ -80642,11 +80654,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Reader validates reported identity and catalog against supplied expectations. Catalog checks visit reported origins only. The source writer includes a known URI without a distinct disclosure decision here. Open check: Assert undisclosed URI, omitted required origin, and separate client versus producer catalog selections end-to-end."
+        "note": "The host evaluates identity disclosure for the authorized reply route and supplying context. The authenticated exchange exercises omitted and exact identity on result and member origins. The client rejects missing expected identity, case changes, malformed URIs and missing mandatory origins."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativeReadReplyTests.MemberOriginChecksTheReportedRegistryIdentityExactly",
+          "MqttNativeReadReplyTests.OriginIdentityMustBeAbsoluteAndFragmentFreeEvenWithoutAnExpectation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80676,11 +80693,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Reader validates reported identity and catalog against supplied expectations. Catalog checks visit reported origins only. The source writer includes a known URI without a distinct disclosure decision here. Open check: Assert undisclosed URI, omitted required origin, and separate client versus producer catalog selections end-to-end."
+        "note": "The client selects a broker advertisement independently of the serving Registry selecting its HTTP supplier. The latter catalog label, exact description Version and selected advertisement accompany result and member origins, not metadata. Revision is the source pin rather than catalog pin. No-catalog source and live null revisions are checked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
+          "MqttShortReadSourceTests.PacketDispatchAlwaysServesTheMandatoryNativeModelRead",
+          "MqttShortReadSourceTests.CompleteCollectionRebasesPointersToTheWireValueAndUsesAnOpaqueOriginLabel",
+          "MqttShortReadReplyTests.OriginRequiresAValidXidAndAUsableOpaqueRevision"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80710,11 +80732,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Reader validates reported identity and catalog against supplied expectations. Catalog checks visit reported origins only. The source writer includes a known URI without a distinct disclosure decision here. Open check: Assert undisclosed URI, omitted required origin, and separate client versus producer catalog selections end-to-end."
+        "note": "A known serving catalog selection must agree with the reported description Version and advertisement, including on individual members. Unexpected and missing catalog objects fail independently of label spelling. Reusing the client selection as evidence for the supplier fails on the authenticated broker."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadReplyTests.KnownCatalogEvidenceChecksReportedOriginsWithoutTrustingLabels",
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81532,11 +81558,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Native bridge dispatches to Core, not an HTTP tunnel, and unsupported features can return named failures. Alternate source route and model-dependent ordering have separate gaps. Open check: Compare identical operations and error precedence across both route families and Core."
+        "note": "A live engine and its captured source return matching exact Version metadata, document bytes and missing-Version errors. Native body, topic, model and disabled-route errors are checked on both paths. Complete parity for every implemented operation remains an aggregate review obligation."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttShortReadSourceTests.NativeMetadataValidatesModelBeforeCheckingDisabledRoutes",
+          "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically",
+          "MqttShortReadSourceTests.MqttDispatchNativeTopicBeforeSupport",
+          "MqttShortReadSourceTests.MqttDispatchDocumentBodyBeforeXid"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81567,11 +81599,18 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Native bridge dispatches to Core, not an HTTP tunnel, and unsupported features can return named failures. Alternate source route and model-dependent ordering have separate gaps. Open check: Compare identical operations and error precedence across both route families and Core."
+        "note": "The dispatcher sends native writes to the Core engine and uses the authorized source for source-backed reads without any HTTP tunnel. Unavailable native mappings and disabled features report unsupported_operation instead of substituting an operation. The mandatory root, model and capability reads are separate from optional access."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttShortReadSourceTests.NativeMetadataValidatesModelBeforeCheckingDisabledRoutes",
+          "MqttShortReadSourceTests.MinimumReadsSurviveOptionalRouteConfiguration",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyDocumentFallback",
+          "MqttNativeMutationReplyTests.MqttDispatchAuthorizedVersionOptions",
+          "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81767,11 +81806,20 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Native bridge dispatches to Core, not an HTTP tunnel, and unsupported features can return named failures. Alternate source route and model-dependent ordering have separate gaps. Open check: Compare identical operations and error precedence across both route families and Core."
+        "note": "Binding shape, target syntax, model applicability and operation support are checked in order. Unknown types precede disabled route checks on the source and authenticated engine. Known but disabled operations fail without writes. Supported routes preserve Core outcomes, including conditional mutation failures and processed subsets."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttShortReadSourceTests.NativeMetadataValidatesModelBeforeCheckingDisabledRoutes",
+          "MqttShortReadSourceTests.MqttDispatchDocumentBodyBeforeXid",
+          "MqttShortReadSourceTests.MqttDispatchNativeTopicBeforeSupport",
+          "MqttShortReadSourceTests.MqttDispatchRejectsMisplacedDocumentFieldsBeforeSourceOnlyFallback",
+          "MqttNativeMutationReplyTests.MqttDispatchDocumentApplicabilityBeforeSwitches",
+          "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically",
+          "MqttNativePaginationTests.BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82069,11 +82117,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core receives service, container and Version mutation bodies, document metadata and body epochs. Flag epoch is limited to single delete. Open check: Cross-check nested omission and null behavior, supplied versus assigned Version ID, and body-plus-flag conflict on wire."
+        "note": "The packet dispatcher passes root, Group, collection, Resource and service mutation shapes to Core. Nested updates preserve omitted fields, remove explicit nulls and replace maps. A named Version upsert replaces rather than patches; omission allocates a new ID and retains the original."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeMutationReplyTests.NestedMetadataMutationsDistinguishOmissionNullAndReplacement",
+          "MqttNativeGroupReadTests.OwnerMutationsReturnProcessedMembersAndKeepServiceWritesSeparate",
+          "MqttNativeResourceReadTests.ResourceProcessReturnsTheAssignedVersionAndPreparedNavigation",
+          "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82104,11 +82158,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Delete maps validate misplaced Resource epoch; processed subsets and null deletes have assertions. Open check: Prove omitted versus empty collection delete, both epoch locations with conflicting values and atomic rollback in a multi-Resource exchange."
+        "note": "Single delete rejects a body and applies the flag epoch. Collection delete distinguishes omitted and empty maps. Group and Version epoch checks and Resource Meta checks reject a stale second member atomically. A misplaced Resource guard fails; conflicting top-level values never override Meta, including on the authenticated broker."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically",
+          "MqttNativePaginationTests.BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82138,11 +82197,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core receives service, container and Version mutation bodies, document metadata and body epochs. Flag epoch is limited to single delete. Open check: Cross-check nested omission and null behavior, supplied versus assigned Version ID, and body-plus-flag conflict on wire."
+        "note": "The wire decoder rejects flags.epoch before support checks for replaces, updates, upserts and collection deletes, even with conflicting metadata or body epochs. Actual authorized writes check body epochs and single deletes use the flag."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeMutationReplyTests.EpochFlagNeverCompetesWithBodyPreconditions",
+          "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82480,11 +82544,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Delete maps validate misplaced Resource epoch; processed subsets and null deletes have assertions. Open check: Prove omitted versus empty collection delete, both epoch locations with conflicting values and atomic rollback in a multi-Resource exchange."
+        "note": "Collection mutation replies contain just the processed members, with matching origin keys when present. Successful selected, empty and all-member deletes carry null and omit member origins and creation links."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeGroupReadTests.CollectionMutationsReturnOnlySelectedMembersAndApplyEpochsAtomically",
+          "MqttNativePaginationTests.BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically",
+          "MqttNativeMutationReplyTests.DeleteReplyContainsOnlyNullAndNeverCreationNavigation",
+          "MqttNativeCollectionReplyTests.NativeCollectionMutationOriginsMatchProcessedMembersRatherThanSubmittedMembers"
+        ],
         "nativeEvidence": []
       }
     },
@@ -83004,11 +83073,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Native filter groups reach Core; short requester requires local selection from complete results. Shared selector folds decoded values, but the MQTT call alone does not implement resolver precedence. Open check: Trace a complete MQTT resolver selection with case siblings, exact label keys, multiple matches and Unicode folding."
+        "note": "SelectNativeMemberAsync obtains one complete unfiltered API view and checks sibling IDs before comparing literal labels with the shared Unicode 17 comparer. An authenticated broker verifies exact dotted keys, full folding without normalization, retained failures, unique matches, ambiguity and misses. A native filter can return multiple results. Multi-source shadowing precedes comparison in the shared resolver."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativePaginationTests.FilterGroupsPreserveLiteralCommasAndCursorConjunctOrder",
+          "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
+          "ResourceFederationResolverTests.CollectionShadowingPrecedesLabelsAndLaterSourcesStillAffectUniqueness",
+          "ResourceFederationResolverTests.CaseCollidingOriginsCannotFormAValidConsumerCollection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -83347,11 +83422,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Single-page requester preserves application errors instead of converting them to absence. No end-to-end MQTT Federation chain resolver established. Open check: Assert safe diagnostic retention, no retry on bad_request, and distinct proven snapshot conflict across pages."
+        "note": "ReadNativePagesAsync follows the same target and flags with a finite cumulative budget. A broker-expired cursor yields the original bad_request and terminates without restarting or reporting absence. A supplied diagnostic is preserved. Individually valid pages with conflicting counts, offsets, duplicate IDs or a repeated next cursor instead report inconsistent_snapshot."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativeCollectionReplyTests.CollectionErrorsDoNotRequireSuccessPaginationFields",
+          "MqttNativeCollectionReplyTests.IndividuallyValidPagesCanContradictEarlierMembersOrLinks"
+        ],
         "nativeEvidence": []
       }
     },

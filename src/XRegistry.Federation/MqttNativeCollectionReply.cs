@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
 using System.Text.Json;
 
 namespace XRegistry.Federation;
@@ -233,6 +234,61 @@ internal sealed record MqttNativeCollectionReply(JsonElement Result, JsonElement
 
         ulong? OffsetOf(string relation) => relations.TryGetValue(relation, out var cursor) &&
             offsetsByCursor.TryGetValue(cursor, out var value) ? value : null;
+    }
+
+    // Only receives successful pages after the individual reply and origin checks.
+    internal sealed class PageChain
+    {
+        private readonly HashSet<string> _members = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _cursors = new(StringComparer.Ordinal);
+        private ulong? _count;
+
+        internal string? Accept(JsonElement result, FederationReadBudget budget, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var bytes = Encoding.UTF8.GetByteCount(result.GetRawText());
+            budget.CheckObjectBytes(bytes);
+            budget.ReserveObject(bytes);
+            FederationJson.CountWork(result, budget, cancellationToken);
+            var start = (ulong)_members.Count;
+            foreach (var member in result.GetProperty("value").EnumerateObject())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_members.Add(member.Name)) { throw Conflict("The page chain repeats a member ID or its case sibling."); }
+            }
+            var end = (ulong)_members.Count;
+            string? next = null;
+            foreach (var link in result.GetProperty("page").GetProperty("links").EnumerateArray())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ReadNumber(link, "count") is { } count)
+                {
+                    if (_count.HasValue && _count != count) { throw Conflict("The page chain changed its total count."); }
+                    _count = count;
+                }
+                var relation = Text(link, "rel");
+                var offset = ReadNumber(link, "offset");
+                if (relation.Equals("self", StringComparison.OrdinalIgnoreCase) && offset.HasValue && offset != start)
+                {
+                    throw Conflict("The page does not start after the preceding members.");
+                }
+                if (relation.Equals("next", StringComparison.OrdinalIgnoreCase))
+                {
+                    next = Text(link, "cursor");
+                    if (!_cursors.Add(next) || offset.HasValue && offset != end)
+                    {
+                        throw Conflict("The next cursor repeats or skips members.");
+                    }
+                }
+            }
+            if (_count is { } total && (end > total || (next is null) != (end == total)))
+            {
+                throw Conflict("The page chain contradicts its advertised total.");
+            }
+            return next;
+        }
+
+        private static FederationException Conflict(string message) => new(FederationErrorCode.InconsistentSnapshot, message);
     }
 
     private static bool IsRelationType(string relation) =>

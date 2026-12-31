@@ -195,7 +195,40 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
             {
                 if (member.Name is not ("groups" or "attributes") || member.Value.ValueKind == JsonValueKind.Null) { continue; }
                 Object(member.Value);
-                foreach (var definition in member.Value.EnumerateObject()) { Object(definition.Value); }
+                foreach (var definition in member.Value.EnumerateObject())
+                {
+                    if (surface == "modelsource" && member.Name == "attributes" &&
+                        definition.Value.ValueKind == JsonValueKind.String)
+                    {
+                        try
+                        {
+                            if (ModelTypes.Parse(definition.Value.GetString()!, "") is not
+                                (RegistryValueType.Array or RegistryValueType.Map)) { continue; }
+                        }
+                        catch (RegistryException exception) when (exception.Diagnostic.Code == "model_error")
+                        {
+                            throw Invalid("An MQTT model source contains an unknown attribute type.");
+                        }
+                    }
+                    Object(definition.Value);
+                }
+            }
+        }
+        else if (surface == "discovery")
+        {
+            var registries = Field(value, "registries");
+            if (registries.ValueKind != JsonValueKind.Array)
+            {
+                throw Invalid("An MQTT discovery reply requires a registries array.");
+            }
+            foreach (var entry in registries.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.String ||
+                    !Uri.TryCreate(entry.GetString(), UriKind.Absolute, out var registry) ||
+                    !registry.IsWellFormedOriginalString() || DocumentUriReference.HasAuthoredUserInfo(registry.OriginalString))
+                {
+                    throw Invalid("An MQTT discovery entry must be an absolute Registry URL without user information.");
+                }
             }
         }
         else if (surface == "capabilitiesoffered")

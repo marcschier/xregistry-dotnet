@@ -11,6 +11,28 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttNativeCollectionReplyTests
 {
     [Test]
+    [Arguments("a", """[]""")]
+    [Arguments("A", """[]""")]
+    [Arguments("b", """[{"rel":"self","cursor":"second","offset":2}]""")]
+    [Arguments("b", """[{"rel":"self","cursor":"second","count":3}]""")]
+    [Arguments("b", """[{"rel":"next","cursor":"second"}]""")]
+    public async Task IndividuallyValidPagesCanContradictEarlierMembersOrLinks(string key, string links)
+    {
+        var initial = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"limit":1}}"""u8, new());
+        var continuation = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"cursor":"second"}}"""u8, new());
+        var first = MqttNativeCollectionReply.Parse("""
+            {"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"next","cursor":"second","count":2,"offset":1}]}}}
+            """u8, initial, new());
+        var second = MqttNativeCollectionReply.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"result":{"value":{"{{{{key}}}}":{}},"order":["{{{{key}}}}"],"page":{"links":{{{{links}}}}}}}
+            """), continuation, new(), continuationLimit: 1);
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var budget = new FederationReadBudget();
+        await Assert.That(chain.Accept(first.Result, budget, default)).IsEqualTo("second");
+        await Check.Error(() => chain.Accept(second.Result, budget, default), FederationErrorCode.InconsistentSnapshot);
+    }
+
+    [Test]
     [Arguments("returned", true)]
     [Arguments("whole-collection", false)]
     [Arguments("other-member", false)]
@@ -405,6 +427,7 @@ public sealed class MqttNativeCollectionReplyTests
     {
         var error = Parse("""{"error":{"code":"bad_request","message":"Cursor expired."}}""");
         await Assert.That(error.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await Assert.That(error.Error.GetProperty("message").GetString()).IsEqualTo("Cursor expired.");
         await Assert.That(error.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
     }
 

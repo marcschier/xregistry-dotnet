@@ -97,7 +97,12 @@ public sealed class MqttNativeGroupReadTests
                 envelope.Topic, 23, 5, maxPacket, new(), new(), static (_, _) => ValueTask.FromResult(true),
                 operation == "capabilities" ? new CoreCapabilitiesSource(engine, context, effectiveModel) : new NoReadSource(),
                 static _ => "local", CancellationToken.None, versionDeletion: route, metadataBroker: broker, pagination: pagination);
-            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload.Span).RootElement;
+            var payload = MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload;
+            if (surface is "export" or "discovery")
+            {
+                _ = MqttNativeReadReply.Parse(payload.Span, MqttNativeRequest.Parse(input, new()), new());
+            }
+            return RegistryJson.Parse(payload.Span).RootElement;
         }
 
         if (!enableGroupReads)

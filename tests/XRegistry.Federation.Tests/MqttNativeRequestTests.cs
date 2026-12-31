@@ -26,6 +26,23 @@ public sealed class MqttNativeRequestTests
     }
 
     [Test]
+    public async Task NativeTopicLimitCountsTheCompleteUtf8RouteWithoutReencodingTheTarget()
+    {
+        const string suffix = "/read/gs/g/rs/%41/versions/v";
+        var prefix = "\u00e9/" + new string('a', ushort.MaxValue - 3 - suffix.Length);
+        var target = "/gs/g/rs/%41/versions/v";
+        var exact = MqttNativeRequest.Topic(prefix, "read", target, null, false);
+        await Assert.That(exact).IsEqualTo(prefix + suffix);
+        await Assert.That(Encoding.UTF8.GetByteCount(exact)).IsEqualTo(ushort.MaxValue);
+        var failure = await Assert.That(() => MqttNativeRequest.Topic(prefix, "read", target + "1", null, false))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("bad_request");
+    }
+
+    [Test]
+    [Arguments("read/gs/.", "malformed_xid")]
+    [Arguments("read/gs/..", "malformed_xid")]
+    [Arguments("read/gs/g#fragment", "malformed_xid")]
     [Arguments("read/gs/g$doc", "malformed_xid")]
     [Arguments("read/gs/g?doc", "malformed_xid")]
     [Arguments("read/gs/g/", "malformed_xid")]

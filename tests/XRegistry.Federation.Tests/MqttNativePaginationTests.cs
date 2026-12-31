@@ -73,6 +73,7 @@ public sealed class MqttNativePaginationTests
             {
                 [exactDocument] = new(capturedBytes, "application/octet-stream")
             }, cancellationToken: token);
+        await CompareReadRoutesAsync(engine, caller, capture, exactDocument, capturedBytes, token);
         await using var receiver = await MqttRegistryReadHost.OpenAsync(endpoint, "paginationReceiver", requests,
             capture, (topic, _) => ValueTask.FromResult(topic == replies), static _ => "broker-capture",
             trustRoot: root, maxPacketBytes: packetBudget,
@@ -145,11 +146,27 @@ public sealed class MqttNativePaginationTests
         await Assert.That(invalidated.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(invalidated.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
         var retainedCursor = ReadCursor(first, "next");
+        var pageBudget = new FederationReadBudget(new(maxRequests: 2));
+        await using var pages = sender.ReadNativePagesAsync(initial, root, pageBudget, token).GetAsyncEnumerator();
+        await Assert.That(await ExchangeNativeAsync(pages.MoveNextAsync)).IsTrue();
+        await Assert.That(pages.Current.Result.GetProperty("order")[0].GetString()).IsEqualTo("a");
         clock.Elapsed = TimeSpan.FromMinutes(1);
+        await Assert.That(await ExchangeNativeAsync(pages.MoveNextAsync)).IsTrue();
+        await Assert.That(pages.Current.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await Assert.That(pages.Current.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(await pages.MoveNextAsync()).IsFalse();
+        await Assert.That(pageBudget.Requests).IsEqualTo(2L);
         var expired = await ExchangeOutcomeAsync(RegistryJson.Parse(ContinuationJson("/gs/g/rs", retainedCursor)), initial);
         await Assert.That(expired.Status).IsEqualTo("200");
         await Assert.That(expired.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(expired.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await using var complete = sender.ReadNativePagesAsync(initial, root, cancellationToken: token).GetAsyncEnumerator();
+        foreach (var id in new[] { "a", "b", "c" })
+        {
+            await Assert.That(await ExchangeNativeAsync(complete.MoveNextAsync)).IsTrue();
+            await Assert.That(complete.Current.Result.GetProperty("order")[0].GetString()).IsEqualTo(id);
+        }
+        await Assert.That(await complete.MoveNextAsync()).IsFalse();
 
         var rootRead = await ReadRootAsync("""{"operation":"read","target":"/"}""");
         await Assert.That(rootRead.GetProperty("registryid").GetString()).IsEqualTo("mqtt-test");
@@ -285,6 +302,49 @@ public sealed class MqttNativePaginationTests
             await Assert.That(rejected.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         }
 
+        await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/gs/g/rs"))
+        {
+            Metadata = RegistryJson.Parse("""
+                {"a":{"labels":{"stage.name":"Stra\u00dfe","site":"\u00e9"}},
+                 "b":{"labels":{"stage:name":"STRASSE","site":"e\u0301"}}}
+                """)
+        }, context, token);
+        var collection = RegistryPath.Parse("/gs/g/rs");
+        policy.DenyRead(collection.EscapedPath);
+        var deniedSelection = await ExchangeNativeAsync(() => sender.SelectNativeMemberAsync(
+            collection, new("stage.name", "STRASSE"), root, token));
+        await Assert.That(deniedSelection.MemberId).IsNull();
+        await Assert.That(deniedSelection.Collection.Error.GetProperty("code").GetString()).IsEqualTo("forbidden");
+        policy.DenyRead(null);
+        var strictReader = new MqttRegistryReader(endpoint, requests, replies, maxPacketBytes: packetBudget,
+            credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_SENDER_PASSWORD"))))
+        {
+            ProducerResolved = true
+        };
+        var servingPage = receiver.ProcessNextAsync(5, token).AsTask();
+        await Check.Error(async () => await strictReader.ReadNativeCollectionAsync(initial,
+            trustRoot: root, cancellationToken: token), FederationErrorCode.InvalidPackage);
+        await Assert.That((await servingPage).Replied).IsTrue();
+        var selectedMember = await ExchangeNativeAsync(() => sender.SelectNativeMemberAsync(
+            collection, new("stage.name", "STRASSE"), root, token));
+        await Assert.That(selectedMember.MemberId).IsEqualTo("a");
+        await Assert.That(selectedMember.Collection.Result.GetProperty("value").TryGetProperty("b", out _)).IsTrue();
+        var decomposed = await ExchangeNativeAsync(() => sender.SelectNativeMemberAsync(
+            collection, new("site", "e\u0301"), root, token));
+        await Assert.That(decomposed.MemberId).IsEqualTo("b");
+        await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/gs/g/rs/b"))
+        {
+            Metadata = RegistryJson.Parse("""{"labels":{"stage.name":"STRASSE"}}""")
+        }, context, token);
+        foreach (var (label, code) in new[] { ("stage.name", FederationErrorCode.Ambiguous), ("stage", FederationErrorCode.NotFound) })
+        {
+            var serving = receiver.ProcessNextAsync(5, token).AsTask();
+            var failed = await Assert.That(async () => await sender.SelectNativeMemberAsync(
+                collection, new(label, "strasse"), root, token)).Throws<FederationException>();
+            await Assert.That((await serving).Replied).IsTrue();
+            await Assert.That(failed!.Code).IsEqualTo(code);
+        }
+
         async Task<JsonElement> ReadShortAsync(string request)
         {
             var outcome = await ExchangeNativeAsync(() => sender.ReadAsync(RegistryJson.Parse(request),
@@ -336,6 +396,173 @@ public sealed class MqttNativePaginationTests
             page.GetProperty("page").GetProperty("links").EnumerateArray()
                 .Single(link => link.GetProperty("rel").GetString() == relation).GetProperty("cursor").GetString()!;
 
+    }
+
+    private static async Task CompareReadRoutesAsync(RegistryEngine engine, ClaimsPrincipal caller,
+        CapturedRegistryReadSource capture, string exactDocument, byte[] bytes, CancellationToken token)
+    {
+        var route = new MqttVersionDeletion(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
+        {
+            EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true, EnableGroupReads = true
+        };
+        const string version = "/gs/g/rs/a/versions/1";
+        var core = (await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(version)), new(caller), token))
+            .Metadata!.RootElement;
+        foreach (var configuration in new MqttVersionDeletion?[] { null, route })
+        {
+            var metadata = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("read" + version,
+                """{"flags":{"doc":true}}""", capture, configuration);
+            var value = metadata.GetProperty("result").GetProperty("value");
+            foreach (var field in new[] { "name", "versionid", "xid", "epoch", "isdefault" })
+            {
+                await Assert.That(value.GetProperty(field).GetRawText()).IsEqualTo(core.GetProperty(field).GetRawText());
+            }
+            await Assert.That(value.GetProperty("self").GetString()).IsEqualTo("#");
+            var document = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("document/read" + exactDocument,
+                """{"flags":{"doc":true}}""", capture, configuration);
+            var wrapper = document.GetProperty("result").GetProperty("value");
+            await Assert.That(wrapper.GetProperty("metadata").GetProperty("xid").GetString()).IsEqualTo(exactDocument);
+            await Assert.That(wrapper.GetProperty("document").GetProperty("base64").GetString()).IsEqualTo(Convert.ToBase64String(bytes));
+            var missing = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("read/gs/g/rs/a/versions/missing",
+                "{}", capture, configuration);
+            await Assert.That(missing.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("not_found");
+        }
+    }
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    public async Task CaseDistinctBrokerViewsServeOnlyTheirOwnTopicsAndExactIds()
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        if (address is null)
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_MQTT_BROKER to run the dedicated broker fixture.");
+        }
+        var endpoint = new Uri(address);
+        const string prefix = "qualification/deployment/request/";
+        const string replies = "qualification/deployment/reply";
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = lifetime.Token;
+        using var root = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(
+            await File.ReadAllTextAsync(Setting("XREGISTRY_TEST_MQTT_CA"), token));
+        var caller = Principal("tenant-reader");
+        async Task<MqttRegistryReadHost> Open(string view, string id)
+        {
+            var engine = await SeedAsync(caller, populate: false);
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/gs/g/rs/" + id))
+            {
+                Metadata = RegistryJson.Parse($$"""{"name":"{{view}}"}""")
+            }, new(caller), token);
+            return await MqttRegistryReadHost.OpenAsync(endpoint, "reader" + view, prefix + view,
+                new NoReadSource(), (topic, _) => ValueTask.FromResult(topic == replies), static _ => "local",
+                trustRoot: root, versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
+                {
+                    EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
+                    EnableGroupReads = true, EnableRegistryReads = true, EnableRegistryServiceReads = true
+                },
+                credentials: new("xregreceiver", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_RECEIVER_PASSWORD"))),
+                cancellationToken: token);
+        }
+        await using var upper = await Open("Plant", "A");
+        await using var lower = await Open("plant", "a");
+        foreach (var (host, view, id, found) in new[]
+        {
+            (upper, "Plant", "A", true), (lower, "plant", "A", false),
+            (upper, "Plant", "a", false), (lower, "plant", "a", true)
+        })
+        {
+            var path = "/gs/g/rs/" + id;
+            var reader = new MqttRegistryReader(endpoint, prefix + view, replies,
+                credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_SENDER_PASSWORD"))));
+            var serving = host.ProcessNextAsync(5, token).AsTask();
+            var reply = await reader.ReadNativeAsync(RegistryJson.Parse($$"""{"operation":"read","target":"{{path}}"}"""),
+                trustRoot: root, cancellationToken: token);
+            await Assert.That((await serving).Replied).IsTrue();
+            await Assert.That(reply.Status).IsEqualTo("200");
+            if (!found)
+            {
+                await Assert.That(reply.Error.GetProperty("code").GetString()).IsEqualTo("not_found");
+                continue;
+            }
+            var value = reply.Result.GetProperty("value");
+            await Assert.That(value.GetProperty("name").GetString()).IsEqualTo(view);
+            await Assert.That(value.GetProperty("xid").GetString()).IsEqualTo(path);
+            var navigation = MqttNavigationAddress.Parse(value.GetProperty("self").GetString()!);
+            await Assert.That(navigation.RequestTopic).IsEqualTo(prefix + view);
+            await Assert.That(navigation.Read.AuthoredTarget).IsEqualTo(path);
+        }
+    }
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    public async Task BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically()
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        if (address is null)
+        {
+            throw new TUnit.Core.Exceptions.SkipTestException("Set XREGISTRY_TEST_MQTT_BROKER to run the dedicated broker fixture.");
+        }
+        var endpoint = new Uri(address);
+        const string requests = "qualification/deployment/request";
+        const string replies = "qualification/deployment/reply";
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = lifetime.Token;
+        using var root = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(
+            await File.ReadAllTextAsync(Setting("XREGISTRY_TEST_MQTT_CA"), token));
+        var caller = Principal("collection-writer");
+        var store = new InMemoryRegistryPersistence();
+        var engine = await SeedAsync(caller, populate: true, persistence: store);
+        var context = new RegistryOperationContext(caller);
+        await using var receiver = await MqttRegistryReadHost.OpenAsync(endpoint, "collectionReceiver", requests,
+            new NoReadSource(), (topic, _) => ValueTask.FromResult(topic == replies), static _ => "local",
+            trustRoot: root, versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
+            {
+                EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
+                EnableGroupReads = true, EnableCollectionMutations = true
+            },
+            credentials: new("xregreceiver", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_RECEIVER_PASSWORD"))),
+            cancellationToken: token);
+        var sender = new MqttRegistryReader(endpoint, requests, replies,
+            credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_SENDER_PASSWORD"))));
+
+        async Task<MqttContainerMutationOutcome> Delete(string? body)
+        {
+            var request = new JsonObject { ["operation"] = "delete", ["target"] = "/gs/g/rs" };
+            if (body is not null) { request["body"] = JsonNode.Parse(body); }
+            var serving = receiver.ProcessNextAsync(5, token).AsTask();
+            var outcome = await sender.MutateContainerAsync(RegistryJson.Parse(request.ToJsonString()), root, token);
+            await Assert.That((await serving).Replied).IsTrue();
+            await Assert.That(outcome.Status).IsEqualTo("200");
+            return outcome;
+        }
+
+        async Task Deleted(string? body)
+        {
+            var outcome = await Delete(body);
+            await Assert.That(outcome.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+            await Assert.That(outcome.Result.GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
+            await Assert.That(outcome.Result.TryGetProperty("memberorigins", out _)).IsFalse();
+        }
+
+        await Deleted("{}");
+        using var before = await store.ReadSnapshotAsync(token);
+        await Assert.That(before.Find("/gs/g/rs/a")).IsNotNull();
+        await Assert.That(before.Find("/gs/g/rs/b")).IsNotNull();
+        var events = (await engine.ReadEventBatchesAsync(context, cancellationToken: token)).Count;
+        var stale = await Delete("""{"a":{"meta":{"epoch":0}},"b":{"epoch":0,"meta":{"epoch":999}}}""");
+        await Assert.That(stale.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        await Assert.That(stale.Error.GetProperty("code").GetString()).IsEqualTo("mismatched_epoch");
+        using var unchanged = await store.ReadSnapshotAsync(token);
+        await Assert.That(unchanged.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(context, cancellationToken: token)).Count).IsEqualTo(events);
+        await Deleted("""{"b":{"epoch":999,"meta":{"epoch":0}}}""");
+        using var selected = await store.ReadSnapshotAsync(token);
+        await Assert.That(selected.Find("/gs/g/rs/a")).IsNotNull();
+        await Assert.That(selected.Find("/gs/g/rs/b")).IsNull();
+        await Deleted(null);
+        using var empty = await store.ReadSnapshotAsync(token);
+        await Assert.That(empty.Find("/gs/g/rs/a")).IsNull();
+        await Assert.That(empty.Find("/gs/g")).IsNotNull();
     }
 
     [Test]
@@ -537,7 +764,8 @@ public sealed class MqttNativePaginationTests
         {
             var answer = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, Encoding.UTF8.GetBytes(payload)),
                 "tenant/registry", 23, 5, 8192, new(), new(),
-                (_, _) => ValueTask.FromResult(scenario != "route-denied"), new NoReadSource(),
+                (_, _) => ValueTask.FromResult(scenario != "route-denied"),
+                scenario == "disabled" ? new MqttNativeMutationReplyTests.ModelOnlySource() : new NoReadSource(),
                 static _ => throw new InvalidOperationException("Native pages cannot label a short-read source."),
                 CancellationToken.None, pagination: scenario == "disabled" ? null : route);
             await Assert.That(MqttPubAckPacket.Decode(answer.Acknowledgment!, 17, 4, 0).Accepted).IsTrue();
@@ -594,7 +822,8 @@ public sealed class MqttNativePaginationTests
             """;
         var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(s_request, Encoding.UTF8.GetBytes(payload)),
             "tenant/registry", 23, 5, maxPacketBytes, new(), new(), static (_, _) => ValueTask.FromResult(true),
-            new NoReadSource(), static _ => throw new InvalidOperationException("The selected source is not the Core query route."),
+            enableCollections ? new NoReadSource() : new MqttNativeMutationReplyTests.ModelOnlySource(),
+            static _ => throw new InvalidOperationException("The selected source is not the Core query route."),
             CancellationToken.None, enableNativeDocumentViewCollections: enableCollections, pagination: route);
         var outcome = MqttNativeCollectionReply.Parse(
             MqttPublishPacket.Decode(exchange.Reply!, maxPacketBytes, 2).Payload.Span, Parse(payload), new());

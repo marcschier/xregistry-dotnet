@@ -13,7 +13,7 @@ internal static class MqttShortReadSource
         IFederationReadSource source, MqttShortReadRequest request, RegistryJsonLimits limits,
         Func<NativeRegistryContext, string> originLabel,
         CancellationToken cancellationToken, string? requestedSpecVersion = null,
-        MqttNativeRequest? native = null, Uri? broker = null)
+        MqttNativeRequest? native = null, Uri? broker = null, Func<NativeRegistryContext, bool>? discloseRegistryUri = null)
     {
         var operation = request.Operation switch
         {
@@ -197,13 +197,14 @@ internal static class MqttShortReadSource
                 else { metadata.WriteTo(writer); }
             }
             // The authorized label describes the selected view, not its upstream suppliers.
-            WriteOrigin(writer, "origin", collection ? target : read.SelectedXid, context, label);
+            var disclose = discloseRegistryUri?.Invoke(context) != false;
+            WriteOrigin(writer, "origin", collection ? target : read.SelectedXid, context, label, disclose);
             if (collection)
             {
                 writer.WriteStartObject("memberorigins");
                 foreach (var member in members)
                 {
-                    WriteOrigin(writer, member.Name, member.Xid, read.Context, label);
+                    WriteOrigin(writer, member.Name, member.Xid, read.Context, label, disclose);
                 }
                 writer.WriteEndObject();
             }
@@ -461,13 +462,13 @@ internal static class MqttShortReadSource
     }
 
     internal static void WriteOrigin(Utf8JsonWriter writer, string name, string xid, NativeRegistryContext context,
-        Func<NativeRegistryContext, string> originLabel)
+        Func<NativeRegistryContext, string> originLabel, bool discloseRegistryUri)
     {
         writer.WriteStartObject(name);
         writer.WriteString("source", originLabel(context));
         writer.WriteString("selectedxid", xid);
         writer.WriteString("revision", context.IsImmutable ? context.Revision : null);
-        if (context.RegistryUri is { } identity)
+        if (discloseRegistryUri && context.RegistryUri is { } identity)
         {
             writer.WriteString("registryuri", FederationSyntax.RegistryIdentity(identity));
         }

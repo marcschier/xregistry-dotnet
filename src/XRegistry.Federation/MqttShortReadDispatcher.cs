@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using XRegistry.Server;
 
 namespace XRegistry.Federation;
 
@@ -18,7 +19,8 @@ internal static class MqttShortReadDispatcher
         Func<string, CancellationToken, ValueTask<bool>> authorizeReply, IFederationReadSource source,
         Func<NativeRegistryContext, string> originLabel, CancellationToken cancellationToken,
         bool enableNativeModelReads = false, bool enableNativeDocumentViewCollections = false,
-        MqttVersionDeletion? versionDeletion = null, Uri? metadataBroker = null, MqttPaginationRoute? pagination = null)
+        MqttVersionDeletion? versionDeletion = null, Uri? metadataBroker = null, MqttPaginationRoute? pagination = null,
+        Func<string, NativeRegistryContext, bool>? discloseRegistryUri = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfZero(replyPacketIdentifier);
@@ -56,6 +58,7 @@ internal static class MqttShortReadDispatcher
             return ApplicationLimitFailure();
         }
         var jsonLimits = replyLimits with { MaxBytes = available };
+        var engineOnly = versionDeletion is not null && !enableNativeModelReads && !enableNativeDocumentViewCollections;
         var capabilityProjection = versionDeletion?.EnableRegistryServiceReads == true
             ? new MqttCapabilityProjection(pagination is not null,
                 enableNativeDocumentViewCollections || versionDeletion.GroupReadRoutesEnabled && metadataBroker is not null,
@@ -69,6 +72,7 @@ internal static class MqttShortReadDispatcher
                 cancellationToken, ReadNative,
                 versionDeletion is null ? null : PrepareResourceRoute,
                 pagination is null ? null : PrepareCollection, enableNativeDocumentViewCollections, versionDeletion,
+                engineOnly ? CheckDisabledAddress : null,
                 requestTopic, publish.Topic)
                 .ConfigureAwait(false);
             if (result.Frame is not null) { return new(acknowledgment, result.Frame); }
@@ -86,11 +90,26 @@ internal static class MqttShortReadDispatcher
         }
 
         ValueTask<RegistryJson?> ReadNative(MqttNativeRequest request, CancellationToken token) =>
-            versionDeletion is not null && !enableNativeModelReads && !enableNativeDocumentViewCollections &&
+            engineOnly &&
                 request is not { Operation: "read", Target.Kind: RegistryPathKind.Registry, Surface: null or "model" or "capabilities" }
                 ? ValueTask.FromResult<RegistryJson?>(null)
                 : ReadNativeAsync(request, source, jsonLimits, originLabel, enableNativeModelReads,
-                enableNativeDocumentViewCollections, metadataBroker, token);
+                enableNativeDocumentViewCollections, metadataBroker,
+                discloseRegistryUri is null ? null : context => discloseRegistryUri(publish.ResponseTopic!, context), token);
+
+        async ValueTask<byte[]?> CheckDisabledAddress(MqttNativeRequest request, CancellationToken token)
+        {
+            var caller = await versionDeletion!.ResolveCaller(publish.ResponseTopic!, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (caller is null) { return null; }
+            MqttNativeResourceRoute.RequireAuthenticatedCaller(caller);
+            var action = request.Operation == "read" ? RegistryAction.Read : RegistryAction.Options;
+            var route = await versionDeletion.Engine.DescribeAsync(action, request.Target,
+                new(caller), token).ConfigureAwait(false);
+            request.ValidateDocumentAddress(route.ResourceDefinition);
+            throw new RegistryException(new("unsupported_operation", request.AuthoredTarget,
+                "The native MQTT route is disabled."));
+        }
 
         async ValueTask<byte[]?> PrepareResourceRoute(MqttNativeRequest request, CancellationToken token)
         {
@@ -182,6 +201,7 @@ internal static class MqttShortReadDispatcher
         Func<MqttNativeRequest, CancellationToken, ValueTask<byte[]?>>? resourceRoute = null,
         Func<MqttNativeRequest, CancellationToken, ValueTask<byte[]?>>? readCoreCollection = null,
         bool enableUnpagedCoreCollections = false, MqttVersionDeletion? versionConfiguration = null,
+        Func<MqttNativeRequest, CancellationToken, ValueTask<byte[]?>>? checkDisabledAddress = null,
         string? topicBase = null, string? topic = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -212,32 +232,18 @@ internal static class MqttShortReadDispatcher
             {
                 var prepare = native switch
                 {
-                    { Operation: "delete", Target.Kind: RegistryPathKind.Version } or
+                    // Core checks model applicability before the individual write switches.
+                    { Operation: "replace" or "update" or "upsert" or "delete", Target.GroupType: not null } or
                     { Operation: "options", Target.Kind: RegistryPathKind.Version, DocumentView: false } => resourceRoute,
-                    { Operation: "options" or "replace" or "upsert", DocumentView: true } => resourceRoute,
+                    { Operation: "options", DocumentView: true } => resourceRoute,
                     { Operation: "read", Target.Kind: RegistryPathKind.Version }
                         when versionConfiguration is { EnableMetadataReads: true } or { EnableDocumentReads: true } => resourceRoute,
-                    { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Version, DocumentView: false }
-                        when versionConfiguration is { MetadataWritesEnabled: true } or { DocumentMetadataWritesEnabled: true } => resourceRoute,
-                    { Operation: "upsert", Target.Kind: RegistryPathKind.Resource }
-                        when versionConfiguration is { EnableResourceUpsert: true, EnableResourceReads: true } => resourceRoute,
-                    { Operation: "replace" or "update" or "delete", Target.Kind: RegistryPathKind.Resource }
-                        when versionConfiguration is { EnableResourceMutations: true, EnableResourceReads: true } => resourceRoute,
-                    { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Meta }
-                        when versionConfiguration is { EnableMetaMutations: true, EnableResourceReads: true } => resourceRoute,
-                    { Operation: "replace" or "update" or "upsert" or "delete", Target.Kind: RegistryPathKind.Group }
-                        when versionConfiguration is { EnableGroupMutations: true, EnableGroupReads: true } => resourceRoute,
                     { Operation: "replace" or "update" or "upsert", Target.Kind: RegistryPathKind.Registry, Surface: null }
                         when versionConfiguration is { EnableRegistryMutations: true, EnableRegistryReads: true } => resourceRoute,
                     { Operation: "replace", Target.Kind: RegistryPathKind.Registry, Surface: "modelsource" }
                         when versionConfiguration is { EnableModelSourceMutation: true, EnableRegistryServiceReads: true } => resourceRoute,
                     { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Registry, Surface: "capabilities" }
                         when versionConfiguration is { EnableCapabilityMutations: true, EnableRegistryServiceReads: true } => resourceRoute,
-                    {
-                        Operation: "update" or "upsert" or "delete", Target.Kind: RegistryPathKind.GroupCollection or
-                        RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection
-                    }
-                        when versionConfiguration is { EnableCollectionMutations: true, GroupReadRoutesEnabled: true } => resourceRoute,
                     { Operation: "read", Page: not null } => readCoreCollection,
                     {
                         Operation: "read" or "options", Target.Kind: RegistryPathKind.Resource or RegistryPathKind.Meta or
@@ -260,6 +266,7 @@ internal static class MqttShortReadDispatcher
                     { } unpaged when versionConfiguration?.GroupReadRoutesEnabled == true &&
                         MqttNativePagination.IsCollectionRead(unpaged) && !MqttNativePagination.IsDocumentCollectionRead(unpaged) &&
                         !MqttNativeResourceRoute.HasNoFlags(unpaged) => readCoreCollection,
+                    { Target.GroupType: not null } => checkDisabledAddress,
                     _ => null
                 };
                 if (prepare is not null)
@@ -332,18 +339,20 @@ internal static class MqttShortReadDispatcher
 
     private static async ValueTask<RegistryJson?> ReadNativeAsync(MqttNativeRequest request,
         IFederationReadSource source, RegistryJsonLimits limits, Func<NativeRegistryContext, string> originLabel,
-        bool modelReads, bool documentViewCollections, Uri? broker, CancellationToken cancellationToken)
+        bool modelReads, bool documentViewCollections, Uri? broker, Func<NativeRegistryContext, bool>? discloseRegistryUri,
+        CancellationToken cancellationToken)
     {
-        if (request.DocumentView && request.Operation != "read" && source.Model is { } model)
+        if (request.Target.GroupType is not null && source.Model is { } model)
         {
-            // Even a read-only source must reject an inapplicable document address before reporting support.
+            // Model applicability precedes route support, even when this source is read-only.
             _ = request.ResolveAddress(model);
         }
         if (request.Surface is "model" or "modelsource" &&
             (request.Operation == "read" && MqttNativeResourceRoute.HasOnlyVersionNegotiation(request) ||
              modelReads && request.Operation == "options" && MqttNativeResourceRoute.HasNoFlags(request)))
         {
-            return await ReadNativeModelAsync(request, source, limits, originLabel, cancellationToken).ConfigureAwait(false);
+            return await ReadNativeModelAsync(request, source, limits, originLabel, discloseRegistryUri, cancellationToken)
+                .ConfigureAwait(false);
         }
         if (request.Operation == "read" && request.Page is null && request.Surface is null or "capabilities" &&
             request.Target.Kind is not (RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or
@@ -354,7 +363,7 @@ internal static class MqttShortReadDispatcher
             var operation = request.Surface ?? (request.DocumentView ? "document" : "entity");
             var (read, _) = await MqttShortReadSource.ReadAsync(source, new(operation, request.Target, null, null),
                 limits, originLabel, cancellationToken, RequestedSpecVersion(request), request,
-                broker).ConfigureAwait(false);
+                broker, discloseRegistryUri).ConfigureAwait(false);
             return RegistryJson.Create(writer =>
             {
                 writer.WriteStartObject();
@@ -373,7 +382,7 @@ internal static class MqttShortReadDispatcher
         if (source.Model is null) { return null; }
 
         var (result, _) = await MqttShortReadSource.ReadAsync(source, new("collection", request.Target, null, null),
-            limits, originLabel, cancellationToken, RequestedSpecVersion(request), request, broker).ConfigureAwait(false);
+            limits, originLabel, cancellationToken, RequestedSpecVersion(request), request, broker, discloseRegistryUri).ConfigureAwait(false);
         return RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -393,7 +402,7 @@ internal static class MqttShortReadDispatcher
 
     private static async ValueTask<RegistryJson> ReadNativeModelAsync(MqttNativeRequest request,
         IFederationReadSource source, RegistryJsonLimits limits, Func<NativeRegistryContext, string> originLabel,
-        CancellationToken cancellationToken)
+        Func<NativeRegistryContext, bool>? discloseRegistryUri, CancellationToken cancellationToken)
     {
         if (request.Operation == "options")
         {
@@ -420,7 +429,8 @@ internal static class MqttShortReadDispatcher
             writer.WriteStartObject("result");
             writer.WritePropertyName("value");
             value.WriteTo(writer);
-            MqttShortReadSource.WriteOrigin(writer, "origin", read.SelectedXid, evidence.Context, label);
+            MqttShortReadSource.WriteOrigin(writer, "origin", read.SelectedXid, evidence.Context, label,
+                discloseRegistryUri?.Invoke(evidence.Context) != false);
             writer.WriteEndObject();
             writer.WriteEndObject();
         }, limits);

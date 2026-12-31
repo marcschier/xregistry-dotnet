@@ -77,7 +77,8 @@ internal sealed partial class MqttShortReadSession
         RegistryJsonLimits replyLimits, Func<string, CancellationToken, ValueTask<bool>> authorizeReply,
         IFederationReadSource source, Func<NativeRegistryContext, string> originLabel, CancellationToken cancellationToken,
         bool enableNativeModelReads = false, bool enableNativeDocumentViewCollections = false,
-        MqttVersionDeletion? versionDeletion = null, Uri? broker = null, MqttPaginationRoute? pagination = null)
+        MqttVersionDeletion? versionDeletion = null, Uri? broker = null, MqttPaginationRoute? pagination = null,
+        Func<string, NativeRegistryContext, bool>? discloseRegistryUri = null)
     {
         BeginExchange(cancellationToken);
         try
@@ -86,7 +87,7 @@ internal sealed partial class MqttShortReadSession
             var identifier = _nextPacketId;
             var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(packet, _topic, identifier, replyExpiry,
                 _maxOutboundBytes, requestLimits, replyLimits, authorizeReply, source, originLabel, cancellationToken,
-                enableNativeModelReads, enableNativeDocumentViewCollections, versionDeletion, broker, pagination)
+                enableNativeModelReads, enableNativeDocumentViewCollections, versionDeletion, broker, pagination, discloseRegistryUri)
                 .ConfigureAwait(false);
             if (exchange.Acknowledgment is { } acknowledgment)
             {

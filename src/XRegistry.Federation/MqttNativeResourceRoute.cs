@@ -533,7 +533,7 @@ internal static class MqttNativeResourceRoute
     internal static bool HasOnlyVersionNegotiation(MqttNativeRequest request) =>
         HasNoFlags(request) || !request.Flags.EnumerateObject().Any(static flag => flag.Name != "specversion");
 
-    private static void RequireAuthenticatedCaller(ClaimsPrincipal caller)
+    internal static void RequireAuthenticatedCaller(ClaimsPrincipal caller)
     {
         if (!caller.Identities.Any(static identity => identity.IsAuthenticated))
         {

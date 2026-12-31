@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -204,6 +205,106 @@ public sealed class MqttRegistryReader
                 ExpectedRegistryUri, ProducerResolved, token);
             return new(result.Status, result.Reply?.Result ?? default, result.Reply?.Error ?? default);
         }, trustRoot, cancellationToken);
+    }
+
+    /// <summary>Follows next links from an initial native collection read with a page limit.</summary>
+    /// <remarks>Each request uses this reader's authorized route and a fresh connection. A failed
+    /// exchange is yielded unchanged as the final outcome. Do not use partial results to infer
+    /// absence or uniqueness. Completing a live traversal does not establish a snapshot.</remarks>
+    public async IAsyncEnumerable<MqttRegistryReadOutcome> ReadNativePagesAsync(RegistryJson initialRequest,
+        X509Certificate2? trustRoot = null, FederationReadBudget? budget = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var initial = MqttNativeRequest.Parse(EncodeRequest(initialRequest), _jsonLimits);
+        MqttNativeCollectionReply.RequireRead(initial);
+        if (initial.Page?.Limit is null)
+        {
+            throw new ArgumentException("A page traversal must start with a limit.", nameof(initialRequest));
+        }
+        budget ??= new();
+        budget.ChargeSource();
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var request = initialRequest;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.ChargeRequest();
+            var reply = await ReadNativeCollectionAsync(request, initialRequest, trustRoot: trustRoot,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (reply.Result.ValueKind == JsonValueKind.Undefined)
+            {
+                yield return reply;
+                yield break;
+            }
+            var next = chain.Accept(reply.Result, budget, cancellationToken);
+            yield return reply;
+            if (next is null) { yield break; }
+            request = RegistryJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                foreach (var field in initialRequest.RootElement.EnumerateObject())
+                {
+                    if (!field.NameEquals("page")) { field.WriteTo(writer); }
+                }
+                writer.WriteStartObject("page");
+                writer.WriteString("cursor", next);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }, _jsonLimits);
+        }
+    }
+
+    /// <summary>Selects one member from an unfiltered, unpaged API view of a single authorized Registry.</summary>
+    /// <remarks>Retains the complete reply, including all member origins. A failed exchange returns
+    /// its original outcome and no member ID. A complete collection with zero or multiple matches
+    /// raises NotFound or Ambiguous. Compose multiple sources before selecting across them.</remarks>
+    public async ValueTask<(MqttRegistryReadOutcome Collection, string? MemberId)> SelectNativeMemberAsync(
+        RegistryPath collection, FederationLabelSelector selector, X509Certificate2? trustRoot = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(collection);
+        ArgumentNullException.ThrowIfNull(selector);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (collection.HasView || collection.Kind is not (RegistryPathKind.GroupCollection or
+            RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
+        {
+            throw new ArgumentException("A typed collection path is required.", nameof(collection));
+        }
+        var request = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("operation", "read");
+            writer.WriteString("target", collection.EscapedPath);
+            writer.WriteEndObject();
+        }, _jsonLimits);
+        var reply = await ReadNativeCollectionAsync(request, trustRoot: trustRoot,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (reply.Result.ValueKind == JsonValueKind.Undefined) { return (reply, null); }
+        var budget = new FederationReadBudget();
+        string? match = null;
+        var ambiguous = false;
+        foreach (var member in reply.Result.GetProperty("value").EnumerateObject())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (collection.Kind == RegistryPathKind.ResourceCollection &&
+                (!member.Value.TryGetProperty("versionid", out var version) ||
+                    version.ValueKind != JsonValueKind.String || !RegistryId.IsValid(version.GetString())))
+            {
+                throw new FederationException(FederationErrorCode.Unavailable,
+                    "Resource label selection requires the default Version projection of every member.");
+            }
+            member.Value.TryGetProperty("labels", out var labels);
+            if (!selector.Matches(labels, budget, cancellationToken)) { continue; }
+            ambiguous |= match is not null;
+            match = member.Name;
+        }
+        if (match is null || ambiguous)
+        {
+            throw new FederationException(ambiguous ? FederationErrorCode.Ambiguous : FederationErrorCode.NotFound,
+                "The complete MQTT collection did not contain exactly one label match.");
+        }
+        return (reply, match);
     }
 
     /// <summary>Sends a native noncollection read or options request and validates the reply.</summary>
