@@ -693,12 +693,16 @@ public sealed partial class RegistryEngine
                         result.Metadata.RootElement, owningGroupMetadata, _ct);
                 }
 
-                if (path.Kind == RegistryPathKind.Group &&
-                    string.Equals(group!.Annotations.ModelCompatibleWith,
-                        "https://xregistry.io/xreg/domains/endpoint/specs/model.json", StringComparison.Ordinal))
+                var explicitMedia = path.Kind == RegistryPathKind.Group && _engine._options.IsMediaEndpoint?.Invoke(path) == true;
+                if (explicitMedia && group!.Annotations.ModelCompatibleWith != RegistryDomainRules.EndpointModelUri)
+                {
+                    throw ServerErrors.With("invalid_attribute", entityKey, "A Media Endpoint requires an Endpoint Group.",
+                        ("name", "protocol"));
+                }
+                if (path.Kind == RegistryPathKind.Group && group!.Annotations.ModelCompatibleWith == RegistryDomainRules.EndpointModelUri)
                 {
                     var endpointGroup = group!;
-                    if (MediaEndpointSemantics.IsDraftMediaEndpoint(result.Metadata.RootElement))
+                    if (explicitMedia || MediaEndpointSemantics.IsDraftMediaEndpoint(result.Metadata.RootElement))
                     {
                         foreach (var messageType in endpointGroup.Resources.Values)
                         {
@@ -710,7 +714,8 @@ public sealed partial class RegistryEngine
                             }
                         }
                     }
-                    RegistryDomainRules.ValidateEndpointMetadata(result.Metadata.RootElement, _ct);
+                    if (explicitMedia) { RegistryDomainRules.ValidateMediaEndpointMetadata(result.Metadata.RootElement, _ct); }
+                    else { RegistryDomainRules.ValidateEndpointMetadata(result.Metadata.RootElement, _ct); }
                 }
                 else if (path.Kind == RegistryPathKind.Group &&
                     string.Equals(group!.Annotations.ModelCompatibleWith,

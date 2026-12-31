@@ -141,6 +141,8 @@ public sealed class MediaSignalingHttpTests
 
             async ValueTask<HttpRequestMessage> CompleteWhipAsync(MediaWhipSession session)
             {
+                _ = endpoint.ValidateMediaInput("srtp", ["H264"], [], static input =>
+                    input is { Protocol: "WebRTC", VideoCodec: "H264", AudioCodec: null });
                 var mappings = MediaWhipSignaling.ReadReceivingMappings(endpoint, session, offerSdp, deadline.Token);
                 await Assert.That(mappings.Any(static mapping => mapping.CanReceive && mapping.Encoding == "H264")).IsTrue();
                 await SendPeerSdpAsync(session.AnswerSdp);

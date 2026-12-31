@@ -61891,14 +61891,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Draft-only selectors reject envelopes, message groups, direct and alias Messages, including nested writes. The generic server predicate excludes shared HTTP; only explicit Media validation distinguishes HTTP media from messaging. Open check: Provide an explicit server-side HTTP Media context and demonstrate rejection of direct and aliased Messages there without changing messaging HTTP."
+        "note": "A host selects Media by Group path, including mixed-case HTTP. Reject direct, nested, referenced and aliased Messages and envelopes before external acquisition or publication. After reopen the selected Group has zero Messages; the neighboring HTTP messaging Group retains both direct and aliased Messages."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "XRegistry.Models.Tests.MediaEndpointDefinitionTests.MediaEndpointsRejectEnvelopeAndMessageAssociations",
           "XRegistry.Server.Tests.MediaMessageAssociationTests.MediaEndpointRejectsDirectAndAliasMessageCreationAtomically",
-          "XRegistry.Server.Tests.MediaMessageAssociationTests.NestedMediaMessageCreationRollsBackTheWholeGroup"
+          "XRegistry.Server.Tests.MediaMessageAssociationTests.NestedMediaMessageCreationRollsBackTheWholeGroup",
+          "MediaMessageAssociationTests.ExplicitHttpMediaContractChecksMergedStateAndMessageOwnership",
+          "MediaEndpointDefinitionTests.HttpMediaSelectorsRejectProducerUsageWithoutRestrictingMessageEndpoints"
         ],
         "nativeEvidence": []
       }
@@ -62118,11 +62120,17 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact open codec names and individual none values survive, wrong-kind codecs and two none values fail. A declaration does not prove an extension has native carriage, receiver approval or exactly one actual stream per required kind. SDP mapping flags establish presence, not a stream count. Open check: Exercise extension definitions, disabled and duplicate source streams, and publisher overrides on a configured receiver."
+        "note": "Admission compares exact case-sensitive codec identifiers and requires a positive host decision for the complete carriage. The example receiver explicitly admits MP2 in MPEG-TS, rejects it on an AAC-only path and never equates lowercase names with the predefined codecs. The built-in RTP reader rejects unknown mappings."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.ReceiverRequiresAnExplicitExtensionMappingAndRejectsDisabledTracks",
+          "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup",
+          "MediaEndpointDefinitionTests.UnmappedRtpCodecsCannotSilentlyDropARequiredTrack",
+          "MediaEndpointDefinitionTests.KnownCodecsCannotBeDeclaredForTheOtherMediaKind",
+          "MediaEndpointDefinitionTests.CodecIdentifiersRemainCaseSensitiveAndOpenEnded"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62153,11 +62161,17 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact open codec names and individual none values survive, wrong-kind codecs and two none values fail. A declaration does not prove an extension has native carriage, receiver approval or exactly one actual stream per required kind. SDP mapping flags establish presence, not a stream count. Open check: Exercise extension definitions, disabled and duplicate source streams, and publisher overrides on a configured receiver."
+        "note": "Check actual stream counts before consulting the receiver: one per enabled kind, zero for none. Omitted settings select protocol defaults. Test duplicate and absent streams and an explicit audio-only override for a real AAC-LC sender."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup",
+          "MediaEndpointDefinitionTests.ReceiverRequiresAnExplicitExtensionMappingAndRejectsDisabledTracks",
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.ProducerDefaultsMatchTheMediaDraft",
+          "MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62187,11 +62201,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Setup and encoder compatibility remain deferred; matching metadata does not imply transcoding or egress admission. No receiver admission or relay implementation was established by the catalog checks. Open check: Demonstrate a configured provider admitting matching input and rejecting incompatible egress, including a shared-channel ingest and egress pair."
+        "note": "The provider supplies a same-channel SRT ingest and WebRTC egress policy without a transcoder. It rejects default AAC before session start and accepts an explicitly declared Opus path. This is an admission decision, not evidence of remuxing or transcoding."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.ASharedChannelDoesNotPromiseAudioTranscoding",
+          "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62222,11 +62239,18 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Supported mappings have specific checks, but unrecognized codecs map to no required encoding in the SDP reader. Encoder agreement remains a caller responsibility. The optional UDP fixture encodes MP2 audio while using the default H264 and AAC Endpoint, so decoding it does not show requirement agreement. Open check: Exercise an actual connector that refuses unknown or mismatched input before sending. Make producer fixture declarations match the encoded streams and assert against the negotiated contract."
+        "note": "The FFmpeg sender declares actual elementary tracks and muxer carriage. Reject conflicting or unsupported inventories before setup. The RTP writer checks AAC-LC object type, clock, channel count and receiver parameters. WHIP verifies negotiated directions before the peer receives its answer."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup",
+          "MediaEndpointDefinitionTests.UnmappedRtpCodecsCannotSilentlyDropARequiredTrack",
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.WhipProducerDoesNotStartUntilTheAnswerAcceptsBothRequiredKinds",
+          "MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo",
+          "MediaEndpointDefinitionTests.AacContradictionsRejectBeforeWritingAnyPacket"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62252,19 +62276,23 @@
       "text": "Reading an Endpoint MUST NOT initiate a media connection or start capture. Connection, multicast membership, and signaling require a separate authorized action.",
       "review": {
         "status": "reviewed",
-        "note": "Reading metadata alone leaves setup deferred. SRT checks the selected listener and ID together and SDP requests require a separate decision. Multicast and other connector-specific authorization still need verification.",
+        "note": "Reading materialized metadata does not authorize a route. The connector denies a multicast join before membership and only joins on an explicit loopback authorization. SRT, RTSP and signaling acquisition have independent host decisions. The library never starts capture.",
         "roles": [
           "client",
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "EndpointAuthoredStorageTests.PackagedEndpointRoundTripsUnresolvedUriMapKeyAndEnumWithoutAcquisition",
           "MediaEndpointDefinitionTests.MediaMaterializationDefersNativeSetupAndProducerCompatibility",
           "MediaEndpointDefinitionTests.SrtRoutePolicyCanRequireAPublicStreamIdWithoutUsingTheChannel",
-          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionRequestRequiresAuthorizationForTheAdvertisedUri"
+          "MediaEndpointDefinitionTests.PublicRtpSessionDescriptionRequestRequiresAuthorizationForTheAdvertisedUri",
+          "MediaEndpointDefinitionTests.UdpAddressSelectionRequiresAnExplicitDecisionBeforeSetup",
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.RtspRequestRejectsWrongUsageAndRequiresDestinationApproval",
+          "MediaEndpointDefinitionTests.RedirectedMediaOfferAuthorizesTheResolvedDestinationBeforePreparingARequest"
         ],
         "nativeEvidence": []
       }
@@ -62327,10 +62355,10 @@
           "client",
           "producer"
         ],
-        "note": "Baseline review (2d4289d): SRT checks the 512-byte UTF-8 bound, including expanded values, and authorizes the exact listener and optional ID without substituting channel. The optional live route fixture does not establish general implementation syntax or whether an arbitrary provider ID is public. Open check: Demonstrate the provider's public-ID and native syntax rules, including omission, empty values and a required route, with the selected native implementation."
+        "note": "The MediaMTX provider permits only its two public structured routes at the configured listener. Absent, empty, unstructured, wrong-role and other-path IDs fail before sending. FFmpeg supplies the approved publish/request IDs unchanged; MediaMTX reports the selected path and the receiver decodes AAC. Other providers must define their own public routing policy."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MediaEndpointDefinitionTests.SrtLiveCallerRoutePreservesTheSelectedListenerAndStreamId",
           "MediaEndpointDefinitionTests.SrtStreamIdPreservesOmissionAndEmptyValue",
@@ -62441,11 +62469,16 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): WHIP checks protected receiving mappings and corresponding offer sections; a separate opt-in peer fixture checks DTLS and decoded video. The helper explicitly does not establish full WebRTC or encoder agreement. Open check: Demonstrate that no media starts after a contradictory answer, including required audio and video, and close the AAC mapping issue in ID 78."
+        "note": "Producer admission verifies selected streams. WHIP checks protected offer and answer mappings before media startup. With both tracks required, rejecting either blocks startup. The live aiortc fixture only hands off the accepted video-only answer before observing a protected frame."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.WhipProducerDoesNotStartUntilTheAnswerAcceptsBothRequiredKinds",
+          "MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo",
+          "MediaEndpointDefinitionTests.WhipChecksAnswerMappingsAgainstTheCorrespondingSendingMediaSection",
+          "MediaEndpointDefinitionTests.WhipAnswerChecksReceivingCodecAndProtectedRtp"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62553,11 +62586,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): External signaling keeps a deferred specification reference. The fixed WHIP and WHEP entry points require their own exact selectors, not merely an HTTPS address. No external signaling specification is interpreted. Open check: Supply a mapping with entry semantics, direction, trust and lifecycle, and test unsupported signaling refusal."
+        "note": "HTTPS external signaling cannot silently use WHIP or WHEP. A connector still needs the provider\u2019s independent direction, trust and lifecycle agreement. No external protocol is inferred from the URL."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MediaEndpointDefinitionTests.ExternalHttpsSignalingDoesNotSelectWhipOrWhep",
+          "MediaEndpointDefinitionTests.CanonicalMediaSignalingEnumEnforcesExactSpellingAndDirection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62724,18 +62760,23 @@
       "text": "The `rtp-mpegts` carriage requirements defined for RTSP also apply. A `producer` Endpoint MUST provide `sessiondescription`. Its SDP describes the receiver's configured RTP session, including destination ports, payload types, clock rates, and format parameters. Producers MUST use those mappings; codec defaults alone do not determine RTP payload numbers. The description MUST agree with the effective input options. For example, an H.264 input requires the receiver's payload type and RFC 6184 parameters even when `videocodec` is omitted.",
       "review": {
         "status": "reviewed",
-        "note": "Producer SDP must match effective receiving mappings. AAC over RTP requires MPEG4-GENERIC rather than MP4A-LATM. End-to-end enforcement by independent encoders remains to be verified.",
+        "note": "Direct RTP producers require the public description, use receiver payload assignments and reject LATM as AAC. For supported AAC-hbr the packetizer checks AudioSpecificConfig, profile, clock, channel count and size/index fields before writing. FFmpeg decodes the caller-generated H264, Opus, AAC-LC and MPEG-TS RTP packets.",
         "roles": [
           "client",
           "producer"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MediaEndpointDefinitionTests.RtpProducerRequiresReceivingMappingsForItsEffectiveCarriage",
           "MediaEndpointDefinitionTests.RtpDescriptionRequiresMediaScopedDynamicMappingsAndNoInlineKeying",
-          "MediaEndpointDefinitionTests.RtpDescriptionRejectsMissingOrInvalidMediaConnections"
+          "MediaEndpointDefinitionTests.RtpDescriptionRejectsMissingOrInvalidMediaConnections",
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.UnmappedRtpCodecsCannotSilentlyDropARequiredTrack",
+          "MediaEndpointDefinitionTests.AacHighBitRateWritesOneCompleteAccessUnitWithReceiverPayloadType",
+          "MediaEndpointDefinitionTests.AacContradictionsRejectBeforeWritingAnyPacket",
+          "MediaEndpointDefinitionTests.RequiredAndProducerInputRulesFailAtTheOption"
         ],
         "nativeEvidence": []
       }
@@ -62838,11 +62879,17 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): UDP addresses require a port. Helpers enforce one to seven whole 188-byte packets within the caller's limit. The optional loopback test waits for a listener; packet sync and a PAT PID check do not establish a single valid program, PMT, multicast arrangement or actual path MTU. Open check: Assert program tables, stream inventory and destination agreement with configured unicast and multicast receivers and a reduced MTU."
+        "note": "The caller authorizes the declared destination, waits for a unicast listener or joins the loopback multicast group first. Independent FFmpeg audio uses a single PAT program, matching PMT and one ADTS AAC-LC stream. Whole 188-byte packets respect the seven-packet cap and reduced limits of four or five packets. The multicast receiver verifies the source and exact payload."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.UdpAddressSelectionRequiresAnExplicitDecisionBeforeSetup",
+          "MediaEndpointDefinitionTests.MpegTsUdpConsumerReadsAnIndependentFfmpegStream",
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.MpegTsPayloadKeepsPacketsWholeAndInOrder",
+          "MediaEndpointDefinitionTests.MpegTsPayloadRejectsABudgetTooSmallForOnePacketAndInvalidFraming"
+        ],
         "nativeEvidence": []
       }
     },
@@ -62903,11 +62950,17 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): UDP addresses require a port. Helpers enforce one to seven whole 188-byte packets within the caller's limit. The optional loopback test waits for a listener; packet sync and a PAT PID check do not establish a single valid program, PMT, multicast arrangement or actual path MTU. Open check: Assert program tables, stream inventory and destination agreement with configured unicast and multicast receivers and a reduced MTU."
+        "note": "The caller authorizes the declared destination, waits for a unicast listener or joins the loopback multicast group first. Independent FFmpeg audio uses a single PAT program, matching PMT and one ADTS AAC-LC stream. Whole 188-byte packets respect the seven-packet cap and reduced limits of four or five packets. The multicast receiver verifies the source and exact payload."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.UdpAddressSelectionRequiresAnExplicitDecisionBeforeSetup",
+          "MediaEndpointDefinitionTests.MpegTsUdpConsumerReadsAnIndependentFfmpegStream",
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.MpegTsPayloadKeepsPacketsWholeAndInOrder",
+          "MediaEndpointDefinitionTests.MpegTsPayloadRejectsABudgetTooSmallForOnePacketAndInvalidFraming"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63070,11 +63123,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Setup and encoder compatibility remain deferred; matching metadata does not imply transcoding or egress admission. No receiver admission or relay implementation was established by the catalog checks. Open check: Demonstrate a configured provider admitting matching input and rejecting incompatible egress, including a shared-channel ingest and egress pair."
+        "note": "An explicit provider policy rejects incompatible same-channel SRT ingest before a WebRTC session starts. The peer fixture checks actual protected video delivery separately. End-to-end delivery across a common ingest and negotiated egress still requires integration evidence."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MediaEndpointDefinitionTests.ASharedChannelDoesNotPromiseAudioTranscoding",
+          "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup",
+          "MediaSignalingHttpTests.SignalsAnIndependentWebRtcPeerThatReceivesVideo"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63104,10 +63161,10 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Completed draft-selector metadata is checked after merging, including retained fields, role, schemes, associations and options. Templates are rechecked when bound. The server's ordinary Endpoint path does not select the explicit HTTP Media rules. Open check: Close the HTTP context issue from ID 55 and repeat merged-state rejection tests for an HTTP Media Group."
+        "note": "The selected HTTP Media Group validates the resulting metadata after a name-only patch, then rejects role, URI, envelope and association changes. Reopen verifies the same metadata, generation and outbox. Other draft-only selectors retain their own direction and template rules."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "EndpointAuthoredStorageTests.ChangingMediaUsageChecksRetainedProducerOptions",
           "EndpointAuthoredStorageTests.MediaPatchRetainsOmittedOptionsAndDeletesOnlyOptionalDeclarations",
@@ -63117,7 +63174,10 @@
           "MediaEndpointDefinitionTests.MediaDescriptionReferencesRequireAbsoluteHttpsWithoutCredentials",
           "MediaEndpointDefinitionTests.MediaProtocolCaseVariantsEnforceNativeAddressSchemes",
           "MediaEndpointDefinitionTests.LiteralMediaAddressesAreCheckedBeforePublication",
-          "MediaEndpointDefinitionTests.TemplatedMediaAddressIsCheckedWhenBoundWithoutRewritingTheDeclaration"
+          "MediaEndpointDefinitionTests.TemplatedMediaAddressIsCheckedWhenBoundWithoutRewritingTheDeclaration",
+          "MediaMessageAssociationTests.ExplicitHttpMediaContractChecksMergedStateAndMessageOwnership",
+          "MediaEndpointDefinitionTests.HttpMediaSelectorsRejectNonHttpAddressSchemes",
+          "MediaEndpointDefinitionTests.MediaOptionTemplatesAreCheckedAfterBinding"
         ],
         "nativeEvidence": []
       }
@@ -63195,11 +63255,18 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Supported mappings have specific checks, but unrecognized codecs map to no required encoding in the SDP reader. Encoder agreement remains a caller responsibility. The optional UDP fixture encodes MP2 audio while using the default H264 and AAC Endpoint, so decoding it does not show requirement agreement. Open check: Exercise an actual connector that refuses unknown or mismatched input before sending. Make producer fixture declarations match the encoded streams and assert against the negotiated contract."
+        "note": "Explicit input admission checks the actual encoder and carriage before transport. Unrecognized RTP codecs fail as unsupported, incompatible AAC mappings leave the packet untouched and an external WebRTC selector does not create a WHIP or WHEP request. Real RTP tests use the negotiated payload types."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MediaEndpointDefinitionTests.MediaProducerSendsMediaDecodableByFfmpeg",
+          "MediaEndpointDefinitionTests.ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup",
+          "MediaEndpointDefinitionTests.UnmappedRtpCodecsCannotSilentlyDropARequiredTrack",
+          "MediaEndpointDefinitionTests.ExternalHttpsSignalingDoesNotSelectWhipOrWhep",
+          "MediaEndpointDefinitionTests.AacContradictionsRejectBeforeWritingAnyPacket",
+          "MediaEndpointDefinitionTests.WhipProducerDoesNotStartUntilTheAnswerAcceptsBothRequiredKinds"
+        ],
         "nativeEvidence": []
       }
     },

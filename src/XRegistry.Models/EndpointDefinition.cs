@@ -9,6 +9,9 @@ using static XRegistry.Models.EndpointTemplateExpansion;
 
 namespace XRegistry.Models;
 
+/// <summary>Effective encoder and carriage requirements. A null codec means no stream of that kind.</summary>
+public sealed record MediaProducerInput(string Protocol, string StreamFormat, string? VideoCodec, string? AudioCodec);
+
 /// <summary>An authored Endpoint definition and its independently owned, consumer-resolved metadata.</summary>
 public sealed class EndpointDefinition
 {
@@ -207,6 +210,64 @@ public sealed class EndpointDefinition
         return (listener, id);
     }
 
+    /// <summary>Checks the actual outgoing stream inventory against the materialized producer and host admission policy.</summary>
+    /// <remarks>Supply one identifier per elementary stream. The policy must recognize each identifier and
+    /// confirm native carriage, receiver support and downstream compatibility. It must not substitute codecs.
+    /// This does not negotiate signaling, open a connection or inspect encoded bytes.</remarks>
+    public MediaProducerInput ValidateMediaInput(string streamFormat, IReadOnlyList<string> videoStreams,
+        IReadOnlyList<string> audioStreams, Func<MediaProducerInput, bool> admit)
+    {
+        ArgumentNullException.ThrowIfNull(streamFormat);
+        ArgumentNullException.ThrowIfNull(videoStreams);
+        ArgumentNullException.ThrowIfNull(audioStreams);
+        ArgumentNullException.ThrowIfNull(admit);
+        var protocol = Protocol;
+        if (protocol is null || !MediaEndpointSemantics.IsDraftMediaProtocol(protocol) ||
+            !MediaEndpointSemantics.IsProducer(Resolved.RootElement))
+        {
+            throw Error("invalid_attribute", "/usage", "A Media producer Endpoint is required.");
+        }
+        if (!GetProtocolOption("streamformat").ValueEquals(streamFormat))
+        {
+            throw Error("invalid_attribute", "/protocoloptions/streamformat", "The configured carriage differs from the Endpoint.");
+        }
+        var input = new MediaProducerInput(protocol, streamFormat,
+            Check("videocodec", videoStreams), Check("audiocodec", audioStreams));
+        if (!admit(input))
+        {
+            throw Error("unsupported_operation", "/protocoloptions", "The configured media input is not supported by this path.");
+        }
+        return input;
+
+        string? Check(string option, IReadOnlyList<string> streams)
+        {
+            var codec = GetProtocolOption(option).GetString()!;
+            if (codec == "none" ? streams.Count != 0 : streams.Count != 1 || streams[0] != codec)
+            {
+                throw Error("invalid_attribute", "/protocoloptions/" + option,
+                    "The stream count or codec differs from the effective producer declaration.");
+            }
+            return codec == "none" ? null : codec;
+        }
+    }
+
+    /// <summary>Authorizes the selected MPEG-TS UDP destination without opening a socket or joining a group.</summary>
+    public Uri GetMpegTsUdpDestination(int addressIndex, Func<Uri, bool> authorizeDestination)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeDestination);
+        if (Protocol != "MPEGTS-UDP")
+        {
+            throw Error("invalid_attribute", "/protocol", "A UDP transport stream requires the MPEGTS-UDP selector.");
+        }
+        var address = EndpointDefinitionSemantics.GetMediaListenerAuthority(GetMediaEntryUri(addressIndex), addressIndex, Protocol);
+        var destination = new Uri(address, UriKind.Absolute);
+        if (!authorizeDestination(destination))
+        {
+            throw new UnauthorizedAccessException("The MPEG-TS UDP destination is not authorized.");
+        }
+        return destination;
+    }
+
     internal string GetMediaEntryUri(int addressIndex)
     {
         var addresses = GetProtocolOption("endpoints");
@@ -373,6 +434,37 @@ public sealed class EndpointDefinition
         BinaryPrimitives.WriteUInt16BigEndian(destination[2..4], sequenceNumber);
         BinaryPrimitives.WriteUInt32BigEndian(destination[4..8], timestamp);
         BinaryPrimitives.WriteUInt32BigEndian(destination[8..12], synchronizationSource);
+    }
+
+    /// <summary>Writes one complete AAC-LC access unit in a clear RFC 3640 AAC-hbr packet.</summary>
+    /// <remarks>Pass raw encoded audio without ADTS headers and the encoder's two-byte AudioSpecificConfig.
+    /// Supports mono or stereo, 1024 samples per frame and no interleaving or fragmentation.</remarks>
+    public int WriteAacRtpPacket(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> audioSpecificConfig,
+        ReadOnlySpan<byte> accessUnit, Span<byte> destination, ushort sequenceNumber, uint timestamp, uint synchronizationSource,
+        byte? profileLevelId = null)
+    {
+        ArgumentNullException.ThrowIfNull(mapping);
+        if (Protocol != "RTP/2" || !MediaEndpointSemantics.IsProducer(Resolved.RootElement) ||
+            GetProtocolOption("streamformat").GetString() != "rtp" || GetProtocolOption("audiocodec").GetString() != "AAC")
+        {
+            throw Error("invalid_attribute", "/protocoloptions/audiocodec", "This operation requires an RTP/2 AAC producer.");
+        }
+        var clockRate = MediaRtpSessionDescription.ValidateAacHighBitRate(mapping, audioSpecificConfig, profileLevelId);
+        if (!mapping.CanReceive || mapping.MediaKind != "audio" || mapping.PayloadType < 96 ||
+            !IsClearRtpMapping(mapping, "MPEG4-GENERIC", clockRate))
+        {
+            throw new ArgumentException("The receiver must advertise an active clear MPEG4-GENERIC audio mapping.", nameof(mapping));
+        }
+        if (accessUnit.Length is 0 or > 8191) { throw new ArgumentOutOfRangeException(nameof(accessUnit)); }
+        if (destination.Length < 16 + accessUnit.Length)
+        {
+            throw new ArgumentException("The destination must fit one complete AAC access unit and its headers.", nameof(destination));
+        }
+        accessUnit.CopyTo(destination[16..]);
+        WriteRtpHeader(destination, mapping.PayloadType, sequenceNumber, timestamp, synchronizationSource, true);
+        BinaryPrimitives.WriteUInt16BigEndian(destination[12..], 16);
+        BinaryPrimitives.WriteUInt16BigEndian(destination[14..], (ushort)(accessUnit.Length << 3));
+        return 16 + accessUnit.Length;
     }
 
     /// <summary>Writes one clear RTP packet carrying one encoded Opus packet.</summary>

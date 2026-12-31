@@ -227,6 +227,12 @@ internal static class MediaRtpSessionDescription
         (string? PacketTime, string? MaxPacketTime, string? FrameRate) timing = default;
         var requiredVideo = CodecEncoding(videoCodec);
         var requiredAudio = CodecEncoding(audioCodec);
+        if (streamFormat == "rtp" && (videoCodec is not (null or "none") && requiredVideo is null ||
+            audioCodec is not (null or "none") && requiredAudio is null))
+        {
+            throw new RegistryException(new("unsupported_operation", "/protocoloptions/sessiondescription",
+                "The built-in SDP reader has no RTP mapping for a required codec."));
+        }
         var hasVideo = false;
         var hasAudio = false;
         var hasTransportStream = false;
@@ -984,6 +990,52 @@ internal static class MediaRtpSessionDescription
     private const uint DefaultH264ProfileLevelId = 0x42000a;
 
     internal static int ValidateH264Parameters(string parameters) => ReadH264Parameters(parameters).PacketizationMode;
+
+    internal static int ValidateAacHighBitRate(MediaRtpPayloadMapping mapping, ReadOnlySpan<byte> audioSpecificConfig,
+        byte? profileLevelId)
+    {
+        if (mapping.FormatParameters is not { Length: > 0 and <= MaximumDescriptionLength } text ||
+            audioSpecificConfig.Length != 2)
+        {
+            throw Invalid("AAC-hbr needs a receiving format declaration and a two-byte AAC-LC AudioSpecificConfig.");
+        }
+        var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in text.Split(';'))
+        {
+            var separator = item.IndexOf('=');
+            if (separator <= 0 || !fields.TryAdd(item[..separator].Trim(), item[(separator + 1)..].Trim()))
+            {
+                throw Invalid("An AAC format parameter is malformed or repeated.");
+            }
+        }
+        if (!string.Equals(fields.GetValueOrDefault("mode"), "AAC-hbr", StringComparison.OrdinalIgnoreCase) ||
+            fields.GetValueOrDefault("sizelength") != "13" || fields.GetValueOrDefault("indexlength") != "3" ||
+            fields.GetValueOrDefault("indexdeltalength") != "3" ||
+            fields.GetValueOrDefault("streamtype") is not (null or "5") ||
+            fields.TryGetValue("profile-level-id", out var level) && level != profileLevelId?.ToString(CultureInfo.InvariantCulture) ||
+            !string.Equals(fields.GetValueOrDefault("config"), Convert.ToHexString(audioSpecificConfig), StringComparison.OrdinalIgnoreCase))
+        {
+            throw Invalid("The receiving AAC-hbr format does not match the encoder configuration.");
+        }
+        foreach (var name in fields.Keys)
+        {
+            if (name.ToLowerInvariant() is not ("mode" or "sizelength" or "indexlength" or "indexdeltalength" or
+                "streamtype" or "config" or "profile-level-id"))
+            {
+                throw new NotSupportedException("The packetizer does not implement this AAC format parameter.");
+            }
+        }
+        ReadOnlySpan<int> rates = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+        var config = System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(audioSpecificConfig);
+        var frequency = (config >> 7) & 15;
+        var channels = (config >> 3) & 15;
+        if (config >> 11 != 2 || (config & 7) != 0 || frequency >= rates.Length ||
+            channels is not (1 or 2) || (mapping.EncodingParameters ?? "1") != channels.ToString(CultureInfo.InvariantCulture))
+        {
+            throw Invalid("The AAC-LC object type, frame size, sampling rate or channel count is not supported by this mapping.");
+        }
+        return rates[frequency];
+    }
 
     private static (int PacketizationMode, uint ProfileLevelId) ReadH264Parameters(
         string parameters, Dictionary<string, string>? additional = null)

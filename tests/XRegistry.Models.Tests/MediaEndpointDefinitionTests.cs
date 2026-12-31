@@ -242,7 +242,7 @@ public class MediaEndpointDefinitionTests
         int payload, string profile, string encoding, string parameters, string feedback, string? error)
     {
         var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", "producer", """
-            {"signaling":"WHIP/RFC9725","videocodec":"vp8","audiocodec":"none","endpoints":[{"uri":"https://media.example/ingest"}]}
+            {"signaling":"WHIP/RFC9725","videocodec":"VP8","audiocodec":"none","endpoints":[{"uri":"https://media.example/ingest"}]}
             """));
         byte[] Sdp(string direction, bool offer) => Encoding.ASCII.GetBytes(
             "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=Media\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\na=group:BUNDLE camera slides\r\n" + MidExtension + "\r\n" +
@@ -354,7 +354,7 @@ public class MediaEndpointDefinitionTests
     public async Task WhipBundledPayloadNumbersMustAgreeOnRtpTiming(bool video, string secondTiming, string? error)
     {
         var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", "producer", $$"""
-            {"signaling":"WHIP/RFC9725","videocodec":"{{(video ? "h264" : "none")}}","audiocodec":"{{(video ? "none" : "opus")}}",
+            {"signaling":"WHIP/RFC9725","videocodec":"{{(video ? "H264" : "none")}}","audiocodec":"{{(video ? "none" : "Opus")}}",
              "endpoints":[{"uri":"https://media.example/ingest"}]}
             """));
         var timing = video ? "a=framerate:29.97\r\n" : "a=ptime:0.125\r\na=maxptime:20\r\n";
@@ -1590,6 +1590,177 @@ public class MediaEndpointDefinitionTests
             : $$"""{"audiocodec":"{{codec}}"}""";
 
         await Rejects(Endpoint("SRT", "producer", options), path);
+    }
+
+    [Test]
+    [Arguments("mpegts", "H264", "AAC", true)]
+    [Arguments("mpegts", "H264,H264", "AAC", false)]
+    [Arguments("mpegts", "H264", "AAC,AAC", false)]
+    [Arguments("mpegts", "", "AAC", false)]
+    [Arguments("mpegts", "H264", "", false)]
+    [Arguments("mpegts", "h264", "AAC", false)]
+    [Arguments("mpegts", "H264", "aac", false)]
+    [Arguments("flv", "H264", "AAC", false)]
+    public async Task ProducerAdmissionChecksCarriageAndEveryElementaryStreamBeforeSetup(
+        string format, string video, string audio, bool valid)
+    {
+        var endpoint = EndpointDefinition.MaterializeMedia(ValidEndpoint("SRT", "producer"));
+        var calls = 0;
+        MediaProducerInput Check() => endpoint.ValidateMediaInput(format, video.Split(',', StringSplitOptions.RemoveEmptyEntries),
+            audio.Split(',', StringSplitOptions.RemoveEmptyEntries), input =>
+            {
+                calls++;
+                return input is { Protocol: "SRT", StreamFormat: "mpegts", VideoCodec: "H264", AudioCodec: "AAC" };
+            });
+        if (valid)
+        {
+            await Assert.That(Check()).IsEqualTo(new MediaProducerInput("SRT", "mpegts", "H264", "AAC"));
+        }
+        else
+        {
+            var failure = await Assert.That(Check).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        }
+        await Assert.That(calls).IsEqualTo(valid ? 1 : 0);
+    }
+
+    [Test]
+    public async Task ReceiverRequiresAnExplicitExtensionMappingAndRejectsDisabledTracks()
+    {
+        var producer = EndpointDefinition.MaterializeMedia(Endpoint("MPEGTS-UDP", "producer",
+            """{"videocodec":"none","audiocodec":"MP2"}"""));
+        var rejected = await Assert.That(() => producer.ValidateMediaInput("mpegts", [], ["MP2"],
+            static input => input.AudioCodec == "AAC")).Throws<RegistryException>();
+        await Assert.That(rejected!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+        var input = producer.ValidateMediaInput("mpegts", [], ["MP2"], static input =>
+            input is { Protocol: "MPEGTS-UDP", StreamFormat: "mpegts", VideoCodec: null, AudioCodec: "MP2" });
+        await Assert.That(input.AudioCodec).IsEqualTo("MP2");
+        await Assert.That(() => producer.ValidateMediaInput("mpegts", ["none"], ["MP2"], static _ => true))
+            .Throws<RegistryException>();
+        await Assert.That(() => producer.ValidateMediaInput("mpegts", ["H264"], ["MP2"], static _ => true))
+            .Throws<RegistryException>();
+        var consumer = EndpointDefinition.MaterializeMedia(ValidEndpoint("MPEGTS-UDP", "consumer"));
+        await Assert.That(() => consumer.ValidateMediaInput("mpegts", [], ["MP2"], static _ => true))
+            .Throws<RegistryException>();
+    }
+
+    [Test]
+    public async Task ASharedChannelDoesNotPromiseAudioTranscoding()
+    {
+        var receiver = EndpointDefinition.MaterializeMedia(RegistryJson.Parse("""
+            {"channel":"studio","usage":["consumer"],"protocol":"WebRTC",
+             "protocoloptions":{"signaling":"WHEP/draft-ietf-wish-whep-03"}}
+            """));
+        var sessions = 0;
+        void Connect(string? codec)
+        {
+            var declaration = JsonNode.Parse("""
+                {"channel":"studio","usage":["producer"],"protocol":"SRT","protocoloptions":{"videocodec":"none"}}
+                """)!;
+            if (codec is not null) { declaration["protocoloptions"]!["audiocodec"] = codec; }
+            var ingest = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(declaration.ToJsonString()));
+            _ = ingest.ValidateMediaInput("mpegts", [], [codec ?? "AAC"], input =>
+                ingest.Resolved.RootElement.GetProperty("channel").ValueEquals(receiver.Resolved.RootElement.GetProperty("channel").GetString()) &&
+                input is { Protocol: "SRT", AudioCodec: "Opus" } && receiver.Protocol == "WebRTC");
+            sessions++;
+        }
+        var rejected = await Assert.That(() => Connect(null)).Throws<RegistryException>();
+        await Assert.That(rejected!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+        await Assert.That(sessions).IsZero();
+        Connect("Opus");
+        await Assert.That(sessions).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("239.10.20.30", "consumer")]
+    [Arguments("127.0.0.1", "producer")]
+    public async Task UdpAddressSelectionRequiresAnExplicitDecisionBeforeSetup(string host, string role)
+    {
+        var decisions = 0;
+        var address = $"udp://{host}:5004";
+        var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("MPEGTS-UDP", role,
+            $$$"""{"endpoints":[{"uri":"{{{address}}}"}]}"""));
+        await Assert.That(endpoint.GetProtocolOption("endpoints")[0].GetProperty("uri").GetString()).IsEqualTo(address);
+        await Assert.That(decisions).IsZero();
+        await Assert.That(() => endpoint.GetMpegTsUdpDestination(0, uri =>
+        {
+            decisions++;
+            return uri.Port == 5005;
+        })).Throws<UnauthorizedAccessException>();
+        await Assert.That(decisions).IsEqualTo(1);
+        var authorized = endpoint.GetMpegTsUdpDestination(0, uri => uri.Host == host && uri.Port == 5004);
+        await Assert.That(authorized.OriginalString).IsEqualTo(address);
+    }
+
+    [Test]
+    [Arguments("videocodec", "h264")]
+    [Arguments("audiocodec", "UnknownAudio")]
+    public async Task UnmappedRtpCodecsCannotSilentlyDropARequiredTrack(string field, string codec)
+    {
+        var input = ProducerOptions("RTP/2");
+        input["protocoloptions"]![field] = codec;
+        var endpoint = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
+        var failure = await Assert.That(() => endpoint.ReadPublicRtpSessionDescription(
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=Media\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n" +
+            "m=video 5004 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\nm=audio 5006 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/48000/2\r\n"))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+    }
+
+    [Test]
+    [Arguments("producer")]
+    [Arguments("consumer")]
+    public async Task ExternalHttpsSignalingDoesNotSelectWhipOrWhep(string role)
+    {
+        var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", role, """
+            {"signaling":"external","signalingreference":"https://provider.example/spec/1",
+             "endpoints":[{"uri":"https://provider.example/session"}]}
+            """));
+        var offers = 0;
+        void Start()
+        {
+            using var offer = role == "producer"
+                ? MediaWhipSignaling.CreateOfferRequest(endpoint, 0, "v=0\r\n"u8.ToArray())
+                : MediaWhepSignaling.CreateOfferRequest(endpoint, 0, "v=0\r\n"u8.ToArray());
+            offers++;
+        }
+        var failure = await Assert.That(Start).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/protocoloptions/signaling");
+        await Assert.That(offers).IsZero();
+        await Assert.That(endpoint.DeferredChecks.Any(check => check.Code == "media_description" &&
+            check.Path == "/protocoloptions/signalingreference")).IsTrue();
+    }
+
+    [Test]
+    [Arguments("audio", false)]
+    [Arguments("video", false)]
+    [Arguments("both", true)]
+    public async Task WhipProducerDoesNotStartUntilTheAnswerAcceptsBothRequiredKinds(string accepted, bool canStart)
+    {
+        var endpoint = EndpointDefinition.MaterializeMedia(ValidEndpoint("WebRTC", "producer"));
+        var offer = Sdp("sendonly", true, true);
+        var session = new MediaWhipSession(new("https://media.example/session"),
+            Sdp("recvonly", accepted != "audio", accepted != "video"), null);
+        var starts = 0;
+        void Start()
+        {
+            _ = endpoint.ValidateMediaInput("srtp", ["H264"], ["Opus"], static input =>
+                input is { Protocol: "WebRTC", VideoCodec: "H264", AudioCodec: "Opus" });
+            _ = MediaWhipSignaling.ReadReceivingMappings(endpoint, session, offer);
+            starts++;
+        }
+        if (canStart) { Start(); }
+        else
+        {
+            var failure = await Assert.That(Start).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Message).Contains("effective producer codec");
+        }
+        await Assert.That(starts).IsEqualTo(canStart ? 1 : 0);
+
+        static byte[] Sdp(string direction, bool video, bool audio) => Encoding.ASCII.GetBytes(
+            "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=Media\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n" +
+            $"m=video {(video ? 5004 : 0)} UDP/TLS/RTP/SAVPF 96\r\na={direction}\r\na=rtcp-mux\r\na=rtpmap:96 H264/90000\r\n" +
+            $"m=audio {(audio ? 5006 : 0)} UDP/TLS/RTP/SAVPF 111\r\na={direction}\r\na=rtcp-mux\r\na=rtpmap:111 opus/48000/2\r\n");
     }
 
     [Test]
@@ -3174,7 +3345,7 @@ public class MediaEndpointDefinitionTests
     public async Task WhipBundledOffersExcludePayloadsThatCollideWithRtcp(int payload, bool bundleOnly)
     {
         var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("WebRTC", "producer", """
-            {"signaling":"WHIP/RFC9725","audiocodec":"opus","endpoints":[{"uri":"https://media.example/ingest"}]}
+            {"signaling":"WHIP/RFC9725","audiocodec":"Opus","endpoints":[{"uri":"https://media.example/ingest"}]}
             """));
         var offer = Sdp("sendonly", bundleOnly ? 0 : 5006, payload, bundleOnly ? "a=bundle-only\r\n" : "a=rtcp-mux\r\n");
         var session = new MediaWhipSession(new("https://media.example/session"), Sdp("recvonly", 5004, 96, ""), null);
@@ -4934,7 +5105,9 @@ public class MediaEndpointDefinitionTests
         const int limit = 188 * 7;
         using var receiver = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var port = ((IPEndPoint)receiver.Client.LocalEndPoint!).Port;
-        var endpoint = EndpointDefinition.MaterializeMedia(ValidEndpoint("MPEGTS-UDP", "consumer"));
+        var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("MPEGTS-UDP", "consumer",
+            FormattableString.Invariant($$$"""{"endpoints":[{"uri":"udp://127.0.0.1:{{{port}}}"}]}""")));
+        var destination = endpoint.GetMpegTsUdpDestination(0, uri => uri.Host == "127.0.0.1" && uri.Port == port);
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
@@ -4942,8 +5115,8 @@ public class MediaEndpointDefinitionTests
             CreateNoWindow = true
         };
         string[] arguments = ["-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
-            "-i", "sine=sample_rate=48000", "-t", "0.5", "-c:a", "mp2", "-f", "mpegts",
-            FormattableString.Invariant($"udp://127.0.0.1:{port}?pkt_size={limit}&localaddr=127.0.0.1")];
+            "-i", "sine=sample_rate=48000", "-t", "0.5", "-c:a", "aac", "-profile:a", "aac_low", "-f", "mpegts",
+            FormattableString.Invariant($"{destination.OriginalString}?pkt_size={limit}&localaddr=127.0.0.1")];
         foreach (var argument in arguments) { start.ArgumentList.Add(argument); }
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         using var process = Process.Start(start) ?? throw new InvalidOperationException("FFmpeg did not start.");
@@ -4959,7 +5132,7 @@ public class MediaEndpointDefinitionTests
             var second = (await receiver.ReceiveAsync(deadline.Token)).Buffer;
             await Assert.That(endpoint.ReadMpegTsPayload(first, limit).Length).IsEqualTo(limit);
             await Assert.That(endpoint.ReadMpegTsPayload(second, limit).Length).IsEqualTo(second.Length);
-            await Assert.That(first.Chunk(188).Any(static packet => (packet[1] & 0x1f) == 0 && packet[2] == 0)).IsTrue();
+            await VerifySingleAacProgramAsync(first);
         }
         finally
         {
@@ -4971,12 +5144,123 @@ public class MediaEndpointDefinitionTests
         }
     }
 
+    private static async Task VerifySingleAacProgramAsync(byte[] bytes)
+    {
+        // The fixture emits one complete PAT and PMT section per payload-unit start.
+        var packets = bytes.Chunk(188).ToArray();
+        await Assert.That(packets.All(static packet => packet.Length == 188 && packet[0] == 0x47)).IsTrue();
+        var pat = Section(0);
+        await Assert.That(pat[0]).IsEqualTo((byte)0);
+        await Assert.That(pat.Length).IsEqualTo(16);
+        var program = BinaryPrimitives.ReadUInt16BigEndian(pat.AsSpan(8));
+        await Assert.That(program).IsNotEqualTo((ushort)0);
+        var pmt = Section(BinaryPrimitives.ReadUInt16BigEndian(pat.AsSpan(10)) & 0x1fff);
+        await Assert.That(pmt[0]).IsEqualTo((byte)2);
+        await Assert.That(BinaryPrimitives.ReadUInt16BigEndian(pmt.AsSpan(3))).IsEqualTo(program);
+        var stream = 12 + (BinaryPrimitives.ReadUInt16BigEndian(pmt.AsSpan(10)) & 0xfff);
+        await Assert.That(pmt[stream]).IsEqualTo((byte)0x0f);
+        var end = stream + 5 + (BinaryPrimitives.ReadUInt16BigEndian(pmt.AsSpan(stream + 3)) & 0xfff);
+        await Assert.That(end).IsEqualTo(pmt.Length - 4);
+        var audio = Payload(BinaryPrimitives.ReadUInt16BigEndian(pmt.AsSpan(stream + 1)) & 0x1fff);
+        await Assert.That(audio.AsSpan(0, 3).SequenceEqual(new byte[] { 0, 0, 1 })).IsTrue();
+        var adts = 9 + audio[8];
+        await Assert.That(audio.AsSpan(adts, 3).SequenceEqual(new byte[] { 0xff, 0xf1, 0x4c })).IsTrue();
+
+        byte[] Section(int pid)
+        {
+            var payload = Payload(pid);
+            var start = payload[0] + 1;
+            var length = 3 + (BinaryPrimitives.ReadUInt16BigEndian(payload.AsSpan(start + 1)) & 0xfff);
+            return payload.AsSpan(start, length).ToArray();
+        }
+
+        byte[] Payload(int pid)
+        {
+            var packet = packets.First(p => (p[1] & 0x40) != 0 && (BinaryPrimitives.ReadUInt16BigEndian(p.AsSpan(1)) & 0x1fff) == pid);
+            return packet[((packet[3] & 0x20) == 0 ? 4 : 5 + packet[4])..];
+        }
+    }
+
+    private const string AacParameters =
+        "streamtype=5;profile-level-id=41;mode=AAC-hbr;config=1188;SizeLength=13;IndexLength=3;IndexDeltaLength=3";
+
+    [Test]
+    [Arguments(1)]
+    [Arguments(8191)]
+    public async Task AacHighBitRateWritesOneCompleteAccessUnitWithReceiverPayloadType(int size)
+    {
+        var endpoint = AacProducer();
+        var mapping = new MediaRtpPayloadMapping(0, "audio", 5004, "RTP/AVP", true, 107, "mpeg4-generic", 48000, "1", AacParameters);
+        var bytes = Enumerable.Repeat((byte)0x43, size).ToArray();
+        var packet = new byte[16 + size];
+        var written = endpoint.WriteAacRtpPacket(mapping, [0x11, 0x88], bytes, packet, 0x1234, 1024, 42, 41);
+        await Assert.That(written).IsEqualTo(packet.Length);
+        await Assert.That(Convert.ToHexString(packet.AsSpan(0, 14))).IsEqualTo("80EB1234000004000000002A0010");
+        await Assert.That((int)BinaryPrimitives.ReadUInt16BigEndian(packet.AsSpan(14))).IsEqualTo(size << 3);
+        await Assert.That(packet.AsSpan(16).SequenceEqual(bytes)).IsTrue();
+        await Assert.That(() => endpoint.WriteAacRtpPacket(mapping, [0x11, 0x88], bytes, packet.AsSpan(1), 1, 2, 3, 41))
+            .Throws<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments("clock")]
+    [Arguments("channels")]
+    [Arguments("mode")]
+    [Arguments("length")]
+    [Arguments("duplicate")]
+    [Arguments("config")]
+    [Arguments("object")]
+    [Arguments("level")]
+    [Arguments("missing")]
+    [Arguments("disabled")]
+    [Arguments("protected")]
+    [Arguments("latm")]
+    [Arguments("empty")]
+    [Arguments("oversize")]
+    public async Task AacContradictionsRejectBeforeWritingAnyPacket(string scenario)
+    {
+        var endpoint = AacProducer();
+        var parameters = scenario switch
+        {
+            "mode" => AacParameters.Replace("AAC-hbr", "AAC-lbr", StringComparison.Ordinal),
+            "length" => AacParameters.Replace("13", "6", StringComparison.Ordinal),
+            "duplicate" => AacParameters + ";CONFIG=1188",
+            "object" => AacParameters.Replace("1188", "0988", StringComparison.Ordinal),
+            "missing" => null,
+            _ => AacParameters
+        };
+        var mapping = new MediaRtpPayloadMapping(0, "audio", 5004, scenario == "protected" ? "RTP/SAVP" : "RTP/AVP",
+            scenario != "disabled", 107, scenario == "latm" ? "MP4A-LATM" : "MPEG4-GENERIC",
+            scenario == "clock" ? 44100 : 48000, scenario == "channels" ? "2" : "1", parameters);
+        var data = new byte[scenario == "oversize" ? 8192 : scenario == "empty" ? 0 : 5];
+        var packet = new byte[8208];
+        int Write() => endpoint.WriteAacRtpPacket(mapping, Convert.FromHexString(scenario switch
+        {
+            "config" => "1190",
+            "object" => "0988",
+            _ => "1188"
+        }), data, packet, 1, 2, 3, scenario == "level" ? (byte)42 : (byte)41);
+        if (scenario is "empty" or "oversize") { await Assert.That(Write).Throws<ArgumentOutOfRangeException>(); }
+        else if (scenario is "clock" or "disabled" or "protected" or "latm") { await Assert.That(Write).Throws<ArgumentException>(); }
+        else { await Assert.That(Write).Throws<RegistryException>(); }
+        await Assert.That(packet.All(static b => b == 0)).IsTrue();
+    }
+
+    private static EndpointDefinition AacProducer()
+    {
+        var input = ProducerOptions("RTP/2");
+        input["protocoloptions"]!["videocodec"] = "none";
+        return EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
+    }
+
     [Test]
     [NotInParallel]
     [Arguments("MP2T")]
     [Arguments("H264")]
     [Arguments("opus")]
+    [Arguments("AAC")]
     [Arguments("MPEGTS-UDP")]
+    [Arguments("MPEGTS-UDP-multicast")]
     [Arguments("SRT")]
     [Arguments("SRT-consumer")]
     public async Task MediaProducerSendsMediaDecodableByFfmpeg(string encoding)
@@ -4989,6 +5273,7 @@ public class MediaEndpointDefinitionTests
         var h264 = encoding == "H264";
         var opus = encoding == "opus";
         var srt = encoding is "SRT" or "SRT-consumer";
+        var aac = encoding == "AAC";
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         using var media = new MemoryStream();
         string[] encode = encoding switch
@@ -4997,10 +5282,14 @@ public class MediaEndpointDefinitionTests
                 "-preset", "ultrafast", "-tune", "zerolatency", "-f", "h264", "pipe:1"],
             "opus" => ["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "0.5", "-c:a", "libopus",
                 "-frame_duration", "20", "-f", "opus", "pipe:1"],
-            _ => ["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "1.5", "-c:a", "mp2", "-f", "mpegts", "pipe:1"]
+            "AAC" => ["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "0.75", "-c:a", "aac",
+                "-profile:a", "aac_low", "-f", "adts", "pipe:1"],
+            _ => ["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "1.5", "-c:a", "aac", "-profile:a", "aac_low",
+                "-f", "mpegts", "pipe:1"]
         };
         await RunFfmpegAsync(encode, media);
         var encoded = media.ToArray();
+        if (!h264 && !opus && !aac) { await VerifySingleAacProgramAsync(encoded); }
         var nalUnits = h264 ? SplitAnnexBNals(encoded) : [];
         var opusPackets = opus ? ReadOggOpusPackets(encoded) : [];
         if (h264)
@@ -5019,8 +5308,14 @@ public class MediaEndpointDefinitionTests
             await VerifyMpegTsUdpAsync(port);
             return;
         }
+        if (encoding == "MPEGTS-UDP-multicast")
+        {
+            await VerifyMulticastAsync();
+            return;
+        }
         var input = ProducerOptions("RTP/2");
-        input["protocoloptions"]!["streamformat"] = h264 || opus ? "rtp" : "rtp-mpegts";
+        input["protocoloptions"]!["streamformat"] = h264 || opus || aac ? "rtp" : "rtp-mpegts";
+        if (!h264 && !opus) { input["protocoloptions"]!["videocodec"] = "none"; }
         if (h264) { input["protocoloptions"]!["audiocodec"] = "none"; }
         if (opus)
         {
@@ -5028,12 +5323,19 @@ public class MediaEndpointDefinitionTests
             input["protocoloptions"]!["videocodec"] = "none";
         }
         var endpoint = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
-        var payload = opus ? 111 : h264 ? 103 : 33;
-        var kind = opus ? "audio" : "video";
+        _ = endpoint.ValidateMediaInput(h264 || opus || aac ? "rtp" : "rtp-mpegts", h264 ? ["H264"] : [],
+            h264 ? [] : [opus ? "Opus" : "AAC"], static input => input is
+            { Protocol: "RTP/2", StreamFormat: "rtp", VideoCodec: "H264", AudioCodec: null } or
+            { Protocol: "RTP/2", StreamFormat: "rtp", VideoCodec: null, AudioCodec: "Opus" } or
+            { Protocol: "RTP/2", StreamFormat: "rtp", VideoCodec: null, AudioCodec: "AAC" } or
+            { Protocol: "RTP/2", StreamFormat: "rtp-mpegts", VideoCodec: null, AudioCodec: "AAC" });
+        var payload = opus ? 111 : h264 ? 103 : aac ? 107 : 33;
+        var kind = opus || aac ? "audio" : "video";
         var session = FormattableString.Invariant(
             $"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=Loopback\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm={kind} {port} RTP/AVP {payload}\r\na=recvonly\r\na=rtcp:{controlPort}\r\n");
         if (h264) { session += "a=rtpmap:103 H264/90000\r\na=fmtp:103 packetization-mode=1\r\n"; }
         if (opus) { session += "a=rtpmap:111 opus/48000/2\r\n"; }
+        if (aac) { session += "a=rtpmap:107 MPEG4-GENERIC/48000/1\r\na=fmtp:107 " + AacParameters + "\r\n"; }
         var mapping = endpoint.ReadPublicRtpSessionDescription(session).Single();
         using var decoded = new MemoryStream();
         if (h264)
@@ -5047,13 +5349,13 @@ public class MediaEndpointDefinitionTests
             await Assert.That(decoded.Length).IsEqualTo(4_096L);
             await Assert.That(decoded.ToArray().AsSpan().SequenceEqual(reference.ToArray())).IsTrue();
         }
-        else if (opus)
+        else if (opus || aac)
         {
             await RunFfmpegAsync(["-protocol_whitelist", "pipe,udp,rtp", "-localaddr", "127.0.0.1",
                 "-threads", "1", "-analyzeduration", "200000", "-probesize", "2048", "-f", "sdp", "-i", "pipe:0",
                 "-map", "0:a:0", "-ac", "1", "-frames:a", "3", "-f", "s16le", "pipe:1"], decoded,
                 SendPacketsAsync, Encoding.UTF8.GetBytes(session));
-            await Assert.That(decoded.Length).IsEqualTo(5_760L);
+            await Assert.That(decoded.Length).IsEqualTo(aac ? 6_144L : 5_760L);
             await Assert.That(decoded.ToArray().Any(static sample => sample != 0)).IsTrue();
         }
         else
@@ -5061,7 +5363,7 @@ public class MediaEndpointDefinitionTests
             await RunFfmpegAsync(["-f", "rtp", "-analyzeduration", "200000", "-probesize", "8192", "-i",
                 FormattableString.Invariant($"rtp://127.0.0.1:{port}?localrtpport={port}&localrtcpport={controlPort}&localaddr=127.0.0.1"),
                 "-map", "0:a:0", "-frames:a", "3", "-f", "s16le", "pipe:1"], decoded, SendPacketsAsync);
-            await Assert.That(decoded.Length).IsEqualTo(6_912L);
+            await Assert.That(decoded.Length).IsEqualTo(6_144L);
             await Assert.That(decoded.ToArray().Any(static sample => sample != 0)).IsTrue();
         }
 
@@ -5077,26 +5379,71 @@ public class MediaEndpointDefinitionTests
             return true;
         }
 
+        async Task VerifyMulticastAsync()
+        {
+            using var receiver = new UdpClient(new IPEndPoint(IPAddress.Any, 0));
+            var destinationPort = ((IPEndPoint)receiver.Client.LocalEndPoint!).Port;
+            var group = IPAddress.Parse("239.255.17.42");
+            var address = FormattableString.Invariant($"udp://{group}:{destinationPort}");
+            var consumer = EndpointDefinition.MaterializeMedia(Endpoint("MPEGTS-UDP", "consumer",
+                $$$"""{"endpoints":[{"uri":"{{{address}}}"}]}"""));
+            var producer = EndpointDefinition.MaterializeMedia(Endpoint("MPEGTS-UDP", "producer",
+                $$$"""{"videocodec":"none","endpoints":[{"uri":"{{{address}}}"}]}"""));
+            var joins = 0;
+            void Join(bool allowed)
+            {
+                var destination = consumer.GetMpegTsUdpDestination(0, uri => allowed && uri.OriginalString == address);
+                receiver.JoinMulticastGroup(IPAddress.Parse(destination.Host), IPAddress.Loopback);
+                joins++;
+            }
+            await Assert.That(() => Join(false)).Throws<UnauthorizedAccessException>();
+            await Assert.That(joins).IsZero();
+            Join(true);
+            await Assert.That(joins).IsEqualTo(1);
+            var target = producer.GetMpegTsUdpDestination(0, uri => uri.OriginalString == address);
+            _ = producer.ValidateMediaInput("mpegts", [], ["AAC"], static input =>
+                input is { VideoCodec: null, AudioCodec: "AAC", Protocol: "MPEGTS-UDP" });
+            using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            sender.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, IPAddress.Loopback.GetAddressBytes());
+            sender.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 0);
+            sender.MulticastLoopback = true;
+            var sent = producer.SelectMpegTsPayload(encoded, 1000).ToArray();
+            await Assert.That(sent.Length).IsEqualTo(5 * 188);
+            _ = await sender.SendAsync(sent, new IPEndPoint(IPAddress.Parse(target.Host), target.Port), deadline.Token);
+            var received = await receiver.ReceiveAsync(deadline.Token);
+            await Assert.That(received.RemoteEndPoint).IsEqualTo((IPEndPoint)sender.Client.LocalEndPoint!);
+            await Assert.That(consumer.ReadMpegTsPayload(received.Buffer, 1000).SequenceEqual(sent)).IsTrue();
+            await VerifySingleAacProgramAsync(received.Buffer);
+        }
+
         async Task VerifyMpegTsUdpAsync(int listenerPort)
         {
-            const int limit = 188 * 7;
-            var direct = EndpointDefinition.MaterializeMedia(ValidEndpoint("MPEGTS-UDP", "producer"));
+            const int limit = 188 * 4 + 17;
+            var input = ProducerOptions("MPEGTS-UDP");
+            input["protocoloptions"]!["endpoints"]![0]!["uri"] = FormattableString.Invariant($"udp://127.0.0.1:{listenerPort}");
+            input["protocoloptions"]!["videocodec"] = "none";
+            var direct = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
+            _ = direct.ValidateMediaInput("mpegts", [], ["AAC"], static value =>
+                value is { Protocol: "MPEGTS-UDP", VideoCodec: null, AudioCodec: "AAC" });
+            var approved = direct.GetMpegTsUdpDestination(0, uri => uri.Host == "127.0.0.1" && uri.Port == listenerPort);
             using var samples = new MemoryStream();
             await RunFfmpegAsync(["-f", "mpegts", "-analyzeduration", "200000", "-probesize", "8192", "-i",
                 FormattableString.Invariant($"udp://127.0.0.1:{listenerPort}?localaddr=127.0.0.1"),
                 "-map", "0:a:0", "-frames:a", "3", "-f", "s16le", "pipe:1"], samples, SendDirectAsync);
-            await Assert.That(samples.Length).IsEqualTo(6_912L);
+            await Assert.That(samples.Length).IsEqualTo(6_144L);
             await Assert.That(samples.ToArray().Any(static sample => sample != 0)).IsTrue();
 
             async Task SendDirectAsync(Process process)
             {
                 if (!await WaitForUdpListenerAsync(process, listenerPort)) { return; }
                 using var sender = new UdpClient(AddressFamily.InterNetwork);
-                var destination = new IPEndPoint(IPAddress.Loopback, listenerPort);
+                var destination = new IPEndPoint(IPAddress.Parse(approved.Host), approved.Port);
                 var offset = 0;
                 while (offset < encoded.Length && !process.HasExited)
                 {
                     var count = direct.SelectMpegTsPayload(encoded.AsSpan(offset), limit).Length;
+                    await Assert.That(count % 188).IsZero();
+                    await Assert.That(count).IsLessThanOrEqualTo(188 * 4);
                     _ = await sender.SendAsync(encoded.AsMemory(offset, count), destination, deadline.Token);
                     offset += count;
                     await Task.Delay(2, deadline.Token);
@@ -5110,6 +5457,29 @@ public class MediaEndpointDefinitionTests
             using var sender = new UdpClient(AddressFamily.InterNetwork);
             var destination = new IPEndPoint(IPAddress.Loopback, port);
             ushort sequence = 1;
+            if (aac)
+            {
+                var packet = new byte[1400];
+                uint timestamp = 0;
+                for (var start = 0; start < encoded.Length && !process.HasExited;)
+                {
+                    // FFmpeg emits one raw AAC-LC access unit per unprotected ADTS frame.
+                    var header = encoded.AsSpan(start, 7);
+                    if (header[0] != 0xff || header[1] != 0xf1 || header[2] != 0x4c ||
+                        header[3] >> 6 != 1 || (header[6] & 3) != 0)
+                    {
+                        throw new InvalidDataException("Expected mono 48 kHz AAC-LC without an ADTS CRC.");
+                    }
+                    var length = ((header[3] & 3) << 11) | (header[4] << 3) | (header[5] >> 5);
+                    var written = endpoint.WriteAacRtpPacket(mapping, [0x11, 0x88], encoded.AsSpan(start + 7, length - 7),
+                        packet, sequence++, timestamp, 0x11223344, 41);
+                    _ = await sender.SendAsync(packet.AsMemory(0, written), destination, deadline.Token);
+                    timestamp += 1024;
+                    start += length;
+                    await Task.Delay(5, deadline.Token);
+                }
+                return;
+            }
             if (opus)
             {
                 var audioPacket = new byte[600];
@@ -5165,7 +5535,13 @@ public class MediaEndpointDefinitionTests
             input["protocoloptions"]!["endpoints"]![0]!["uri"] = FormattableString.Invariant($"srt://127.0.0.1:{port}");
             input["protocoloptions"]!["streamid"] = "public-media";
             if (callerConsumes) { input["usage"] = new JsonArray("consumer"); }
+            else { input["protocoloptions"]!["videocodec"] = "none"; }
             var definition = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
+            if (!callerConsumes)
+            {
+                _ = definition.ValidateMediaInput("mpegts", [], ["AAC"], static value =>
+                    value is { Protocol: "SRT", VideoCodec: null, AudioCodec: "AAC" });
+            }
             var route = definition.GetSrtLiveCallerRoute(0, (uri, id) =>
                 uri.Host == "127.0.0.1" && uri.Port == port && id == "public-media");
             var options = FormattableString.Invariant($"transtype=live&payload_size={payloadLimit}&latency=20000");
@@ -5201,7 +5577,7 @@ public class MediaEndpointDefinitionTests
             {
                 await RunFfmpegAsync(SrtReceiverArguments(listener), samples, SendSrtAsync);
             }
-            await Assert.That(samples.Length).IsEqualTo(6_912L);
+            await Assert.That(samples.Length).IsEqualTo(6_144L);
             await Assert.That(samples.ToArray().Any(static sample => sample != 0)).IsTrue();
 
             static string[] SrtSenderArguments(string address) =>
@@ -5693,6 +6069,11 @@ public class MediaEndpointDefinitionTests
             try
             {
                 await AwaitLogAsync("[SRT] started with listener on");
+                foreach (var invalid in new string?[] { null, "", "studio-main", "#!::r=studio-main,m=request", "#!::r=other,m=publish" })
+                {
+                    var denied = await Assert.That(() => Route("producer", invalid)).Throws<UnauthorizedAccessException>();
+                    await Assert.That(denied!.Message).DoesNotContain("studio-main");
+                }
                 var producer = Route("producer", "#!::r=studio-main,m=publish");
                 using var sender = StartPeer(ffmpeg, ["-nostdin", "-hide_banner", "-loglevel", "error", "-re",
                     "-f", "lavfi", "-i", "sine=sample_rate=48000", "-c:a", "aac", "-f", "mpegts",
@@ -5742,16 +6123,17 @@ public class MediaEndpointDefinitionTests
         }
         finally { directory.Delete(recursive: true); }
 
-        (Uri Listener, string? StreamId) Route(string role, string streamId)
+        (Uri Listener, string? StreamId) Route(string role, string? streamId)
         {
             var options = new JsonObject
             {
-                ["endpoints"] = new JsonArray(new JsonObject { ["uri"] = listener }),
-                ["streamid"] = streamId
+                ["endpoints"] = new JsonArray(new JsonObject { ["uri"] = listener })
             };
+            if (streamId is not null) { options["streamid"] = streamId; }
             if (role == "producer") { options["videocodec"] = "none"; }
             var endpoint = EndpointDefinition.MaterializeMedia(Endpoint("SRT", role, options.ToJsonString()));
-            return endpoint.GetSrtLiveCallerRoute(0, (uri, id) => uri.OriginalString == listener && id == streamId);
+            var allowed = role == "producer" ? "#!::r=studio-main,m=publish" : "#!::r=studio-main,m=request";
+            return endpoint.GetSrtLiveCallerRoute(0, (uri, id) => uri.OriginalString == listener && id == allowed);
         }
 
         static async Task StopAsync(Process process)

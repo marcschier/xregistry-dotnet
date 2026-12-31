@@ -338,6 +338,10 @@ public sealed record RegistryEngineOptions
     public bool AllowAnonymousReads { get; init; }
     /// <summary>Gets whether authenticated, authorized clients may edit capabilities. Defaults to false and cannot be enabled by capability data.</summary>
     public bool AllowCapabilityUpdates { get; init; }
+    /// <summary>Identifies Endpoint Groups that must satisfy the Media Endpoint contract, including HTTP.</summary>
+    /// <remarks>Use a stable, local decision by Group path across restarts. Media-only protocols always
+    /// receive these checks. An unselected HTTP Endpoint retains its messaging semantics.</remarks>
+    public Func<RegistryPath, bool>? IsMediaEndpoint { get; init; }
     /// <summary>Treats committed Descriptor Versions as published for use and retains their identities and entries after deletion.</summary>
     /// <remarks>Enable before exposing a Descriptor Registry to catalog readers and keep enabled across restarts.</remarks>
     public bool ProtectPublishedDescriptors { get; init; }

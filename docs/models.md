@@ -210,6 +210,11 @@ valid media behavior: use `EndpointDefinition.MaterializeMedia` or
 `RegistryDomainRules.ValidateMediaEndpointMetadata` for the draft's
 single producer/consumer role, message-association and protocol-specific rules.
 Successful metadata validation does not establish receiver compatibility.
+For a mixed HTTP Registry, set `RegistryEngineOptions.IsMediaEndpoint` to
+a stable host predicate such as `path => path.ToXid() == "/endpoints/live"`.
+The engine applies the Media rules to the completed Group, including retained
+fields, direct Messages and aliases. Use the same predicate after restart.
+Other HTTP Endpoints retain their messaging roles.
 Tests across all eleven Media protocols check the common option types,
 deployment defaults and explicit flags, ordered addresses, authorization
 records and open extensions through both Media entry points. Absent or empty
@@ -223,7 +228,12 @@ the 18 August 2025 Internet-Draft and its 19 February 2026 expiration; the
 selector does not follow newer WHEP revisions. Producers also retain
 `media_input_compatibility` at `/protocoloptions`: the receiving path and
 encoder must support the effective format and codecs without silently
-substituting defaults. Supplied signaling
+substituting defaults. Before starting a producer, call `ValidateMediaInput`
+with the configured carriage, one codec identifier per actual video and
+audio stream, and a host admission policy. A disabled kind requires an empty
+list, not a stream named `none`. The policy must confirm codec definitions,
+receiver support and downstream compatibility. Sharing a `channel` does
+not imply a transcoder. Supplied signaling
 and SDP references retain `media_description` at their option paths. These
 checks require connector or deployment evidence; materialization does not
 perform them. Missing addresses and `deployed: false` do not discharge them.
@@ -537,6 +547,9 @@ They also check the signaling response's TURN Link parameters, but configure
 the relay before the offer rather than discovering it dynamically.
 Packet loss and ICE transport restart are not exercised.
 
+`GetMpegTsUdpDestination` requires a local decision for the selected
+destination. It does not bind a socket or join a multicast group. Authorize
+any source selection and group membership separately before setup.
 `SelectMpegTsPayload` prepares one payload for an `MPEGTS-UDP` or `SRT`
 producer. It selects at most seven whole 188-byte packets within the
 caller's UDP payload limit or SRT live transport limit and checks each
@@ -546,9 +559,12 @@ using the selected transport.
 For a consumer, `ReadMpegTsPayload` checks a whole received datagram or SRT
 live message against the same packet count, alignment, sync-byte and byte
 limits. It rejects an invalid payload without returning a partial result.
-The opt-in FFmpeg fixtures verify both directions over loopback UDP:
-the consumer accepts FFmpeg datagrams and FFmpeg decodes audio from producer
-datagrams.
+The opt-in FFmpeg fixtures verify both directions over loopback UDP.
+They check the PAT, PMT and the single AAC-LC stream with ADTS framing.
+The unicast receiver listens before the producer sends. The multicast
+fixture joins only after authorization and uses the loopback interface
+with a zero multicast TTL. Both producer paths exercise payload limits
+below seven transport packets.
 
 Use `CreatePublicRtpSessionDescriptionRequest` to prepare a GET for an
 authorized, advertised HTTPS URI. Send it with `ResponseHeadersRead` and
@@ -610,12 +626,22 @@ advertisement as a negotiated result. It rejects
 SDP key and inline crypto fields and requires
 each dynamic payload type to have a mapping in its own media section.
 For producers, it checks that a receiving media section maps each
-recognized effective codec or the MPEG-TS carriage. For AAC over RTP,
+required codec or the MPEG-TS carriage. An unknown elementary RTP codec
+requires another connector; the built-in reader reports `unsupported_operation`
+instead of ignoring that track. For AAC over RTP,
 `MPEG4-GENERIC` is required; `MP4A-LATM` is not a substitute. It checks the standard
 RTP clock rates for H.264, Opus and MPEG-TS, Opus's channel signaling, and
 the syntax of H.264 `packetization-mode` and `profile-level-id`. It does
 not fetch SDP, verify encoder agreement or MPEG-TS elementary streams,
 interpret extension codecs, or negotiate a session.
+
+`WriteAacRtpPacket` sends no network traffic. It writes one raw AAC-LC
+access unit per clear RTP packet using the receiver's dynamic payload type.
+It supports mono and stereo AAC-hbr with 13/3/3 size and index fields,
+1024 samples per frame and a two-byte AudioSpecificConfig. Supply the
+encoder's profile-level ID when the receiver declares one. The writer
+checks the configuration, clock and channels before writing. Strip ADTS
+framing first. Fragmentation and interleaving are not supported.
 
 For `RTP/2` producers using `rtp-mpegts`, `WriteMpegTsRtpPacket` writes a
 clear RTP header and whole MPEG-TS packets within the caller's UDP payload
