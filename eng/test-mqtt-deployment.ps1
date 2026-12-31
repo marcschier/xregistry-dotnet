@@ -214,13 +214,14 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
     $methods = @(
         'BrokerEnforcesPublisherRolesAndDeploymentConvergesAfterLostCommitReply',
         'NativePagesTraverseAnAuthenticatedBroker',
+        'CommittedEventsUseDedicatedStructuredPublicationsAndNativeReadAddresses',
         'CaseDistinctBrokerViewsServeOnlyTheirOwnTopicsAndExactIds',
         'BrokerResourceDeleteDistinguishesEmptyAndOmittedMapsAndChecksMetaEpochAtomically',
         'BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure',
         'PublicationSnapshotReplaysExactObjectsThroughAnAuthenticatedBroker',
         'ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution'
     )
-    $cases = 8
+    $cases = 9
     if ($env:XREGISTRY_TEST_MQTT_PAHO) {
         $methods += @('ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer',
             'IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost',
