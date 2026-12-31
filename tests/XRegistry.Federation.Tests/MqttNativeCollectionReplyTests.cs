@@ -33,6 +33,35 @@ public sealed class MqttNativeCollectionReplyTests
     }
 
     [Test]
+    public async Task ProducerPagesKeepTheViewPinSeparateFromEachSupplyingRegistry()
+    {
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var budget = new FederationReadBudget();
+        foreach (var first in new[] { true, false })
+        {
+            var page = first ? """{"limit":1}""" : """{"cursor":"second"}""";
+            var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(
+                $$"""{"operation":"read","target":"/gs/g/rs","page":{{page}} }"""), new());
+            var id = first ? "a" : "b";
+            var label = first ? "first-source" : "second-source";
+            var links = first ? """[{"rel":"next","cursor":"second","offset":1}]""" : "[]";
+            var payload = Encoding.UTF8.GetBytes($$$$"""
+                {"result":{"value":{"{{{{id}}}}":{}},"order":["{{{{id}}}}"],"page":{"links":{{{{links}}}}},
+                 "origin":{"source":"view","selectedxid":"/gs/g/rs","revision":"view-pin"},
+                 "memberorigins":{"{{{{id}}}}":{"source":"{{{{label}}}}","revision":"same-spelling",
+                 "registryuri":"urn:test:shared","selectedxid":"/sources/{{{{id}}}}/items/item"}}} }
+                """);
+            var result = MqttNativeCollectionReply.Parse(payload, request, new(), continuationLimit: first ? null : 1UL).Result;
+            MqttCatalogOriginExpectation.ValidateIdentities(result, request.Target,
+                (_, member) => member is null ? null : "urn:test:shared", true, default);
+            await Assert.That(chain.Accept(result, budget, default)).IsEqualTo(first ? "second" : null);
+            var origin = result.GetProperty("memberorigins").GetProperty(id);
+            await Assert.That(origin.GetProperty("source").GetString()).IsEqualTo(label);
+            await Assert.That(origin.GetProperty("selectedxid").GetString()).IsEqualTo($"/sources/{id}/items/item");
+        }
+    }
+
+    [Test]
     [Arguments("source-a", "pin-2")]
     [Arguments("source-b", "pin-1")]
     public async Task PageChainRejectsChangedCollectionOriginOrPin(string source, string pin)

@@ -221,6 +221,14 @@ Response Topic. Without a policy the host forwards the identity already
 disclosed by the source. This does not redact Core metadata or change the
 serving Registry's catalog evidence. Keep the client's own advertisement
 selection separate from the supplier advertisement reported by the host.
+For a mixed-source collection, return `FederationReadResult.FromCollection`
+with a `FederationMemberOrigin` per exact exposed ID. The host applies the
+opaque label and disclosure policy to each supplying context independently.
+The collection retains the view's own origin. Single-source collections can
+use `FromMetadata` to report the view context throughout. Source-backed
+producer views do not offer pagination. Do not combine producer capabilities
+with local Core read overrides. The Core service and pager expose a local
+Registry, not a producer-resolved view.
 An origin revision is either an opaque nonempty pin or `null` when the
 source has no pin. The reader does not interpret it as a Version ID.
 The same check applies to native mutation replies. A contradiction after

@@ -80705,11 +80705,18 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Source-backed results emit contextual origins and the reader can require producer evidence. Core pager and Core read writer emit no origins; source collection members reuse the read context. Open check: Prove or prevent producer views using those routes. Assert per-member source, exact selected Version and pin scope across mixed-source pages."
+        "note": "Producer sources emit a view origin and complete member origins. Explicit mixed-source maps must cover exactly the returned IDs. Source-only producer views disable pagination and cannot delegate reads to local Core while advertising producer resolution. Clients require supplier evidence on each producer page."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure",
+          "MqttShortReadSourceTests.ProducerViewRejectsLocalReadOverridesBeforeBrokerConnection",
+          "MqttShortReadSourceTests.ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution",
+          "MqttNativeCollectionReplyTests.ProducerPagesKeepTheViewPinSeparateFromEachSupplyingRegistry",
+          "MqttNativeCollectionReplyTests.NativePageOriginsDescribeExactlyTheReturnedSubset",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80740,11 +80747,18 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Source-backed results emit contextual origins and the reader can require producer evidence. Core pager and Core read writer emit no origins; source collection members reuse the read context. Open check: Prove or prevent producer views using those routes. Assert per-member source, exact selected Version and pin scope across mixed-source pages."
+        "note": "The serving view and each member retain distinct source-local paths, authorized opaque labels, catalog evidence and independently disclosed identities. Only immutable contexts report pins. Document reads require a supplying exact Version, not a Resource path. Matching Registry identities do not merge member origins."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure",
+          "MqttShortReadSourceTests.DocumentServingRequiresTheSupplyingExactVersion",
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
+          "MqttNativeReadReplyTests.NativeByteReplyOriginIdentifiesTheSelectedVersion",
+          "MqttNativeCollectionReplyTests.ProducerPagesKeepTheViewPinSeparateFromEachSupplyingRegistry",
+          "MqttNativeCollectionReplyTests.PageChainRejectsChangedCollectionOriginOrPin"
+        ],
         "nativeEvidence": []
       }
     },

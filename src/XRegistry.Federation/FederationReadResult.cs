@@ -56,6 +56,9 @@ public sealed class FederationDocument
     internal byte[] CopyBytes() => (byte[])bytes.Clone();
 }
 
+/// <summary>One producer-selected member's source-local identity and authorized Registry context.</summary>
+public sealed record FederationMemberOrigin(string SelectedXid, NativeRegistryContext Context);
+
 /// <summary>A detached read result. Origin context never becomes a Core entity attribute.</summary>
 public sealed class FederationReadResult
 {
@@ -76,6 +79,8 @@ public sealed class FederationReadResult
     public string OriginXid => Document?.PublicationOrigin?.VersionXid ?? SelectedXid;
     /// <summary>The retained source, revision, and root-byte evidence.</summary>
     public NativeRegistryContext Context { get; }
+    /// <summary>Explicit supplier evidence keyed by the exposed collection member ID. Null uses the view context.</summary>
+    public IReadOnlyDictionary<string, FederationMemberOrigin>? MemberOrigins { get; private init; }
     /// <summary>A detached metadata envelope, or Undefined for a document result.</summary>
     public JsonElement Metadata { get; }
     /// <summary>Present verified bytes, or null for metadata or an external descriptor.</summary>
@@ -88,6 +93,35 @@ public sealed class FederationReadResult
     {
         FederationJson.RequireObject(metadata);
         return new(selectedXid, context, metadata, null, default);
+    }
+
+    /// <summary>Creates a producer collection with one source-local origin for each exposed member.
+    /// The collection itself retains the independently selected view context.</summary>
+    public static FederationReadResult FromCollection(string selectedXid, NativeRegistryContext context,
+        JsonElement metadata, IReadOnlyDictionary<string, FederationMemberOrigin> memberOrigins)
+    {
+        ArgumentNullException.ThrowIfNull(memberOrigins);
+        FederationJson.RequireObject(metadata);
+        var entities = FederationJson.Required(metadata, "entities");
+        FederationJson.RequireObject(entities);
+        var collection = FederationSyntax.Xid(selectedXid, collection: true);
+        var origins = new Dictionary<string, FederationMemberOrigin>(memberOrigins, StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var member in entities.EnumerateObject())
+        {
+            if (!RegistryId.IsValid(member.Name) || !ids.Add(member.Name) ||
+                !origins.TryGetValue(member.Name, out var origin) || origin?.Context is null ||
+                string.IsNullOrEmpty(origin.SelectedXid) ||
+                FederationSyntax.Xid(origin.SelectedXid).Length != collection.Length + 1)
+            {
+                throw FederationJson.Invalid("A collection member requires a source-local origin of the same entity kind.");
+            }
+        }
+        if (ids.Count != origins.Count) { throw FederationJson.Invalid("Unexpected collection member origin."); }
+        return new(selectedXid, context, metadata, null, default)
+        {
+            MemberOrigins = new System.Collections.ObjectModel.ReadOnlyDictionary<string, FederationMemberOrigin>(origins)
+        };
     }
 
     /// <summary>Creates a document result, retaining the exact selected Version separately from the request.</summary>

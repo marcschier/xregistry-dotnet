@@ -130,6 +130,14 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
                 throw new ArgumentException("Group and Registry-root mutations require the corresponding native read routes.",
                     nameof(versionDeletion));
             }
+            if (!versionDeletion.EnableRegistryServiceReads &&
+                (versionDeletion.EnableDocumentReads || versionDeletion.EnableMetadataReads) &&
+                source.Capabilities is { ValueKind: System.Text.Json.JsonValueKind.Object } capabilities &&
+                FederationCapabilities.GetResolutionOwner(capabilities) == FederationResolutionOwner.Producer)
+            {
+                throw new ArgumentException("A producer-resolved source cannot delegate its reads to local Core routes.",
+                    nameof(versionDeletion));
+            }
         }
         MqttPaginationRoute? paginationRoute = null;
         if (pagination is not null)

@@ -89,13 +89,27 @@ internal static class MqttShortReadDispatcher
             return EnvelopeFailure("400");
         }
 
-        ValueTask<RegistryJson?> ReadNative(MqttNativeRequest request, CancellationToken token) =>
-            engineOnly &&
-                request is not { Operation: "read", Target.Kind: RegistryPathKind.Registry, Surface: null or "model" or "capabilities" }
-                ? ValueTask.FromResult<RegistryJson?>(null)
-                : ReadNativeAsync(request, source, jsonLimits, originLabel, enableNativeModelReads,
+        async ValueTask<RegistryJson?> ReadNative(MqttNativeRequest request, CancellationToken token)
+        {
+            if (engineOnly &&
+                request is not { Operation: "read", Target.Kind: RegistryPathKind.Registry, Surface: null or "model" or "capabilities" })
+            {
+                return null;
+            }
+            var reply = await ReadNativeAsync(request, source, jsonLimits, originLabel, enableNativeModelReads,
                 enableNativeDocumentViewCollections, metadataBroker,
-                discloseRegistryUri is null ? null : context => discloseRegistryUri(publish.ResponseTopic!, context), token);
+                discloseRegistryUri is null ? null : context => discloseRegistryUri(publish.ResponseTopic!, context), token)
+                .ConfigureAwait(false);
+            if (request is { Operation: "read", Surface: "capabilities" } && reply is not null &&
+                versionDeletion is { EnableDocumentReads: true } or { EnableMetadataReads: true } &&
+                FederationCapabilities.GetResolutionOwner(reply.RootElement.GetProperty("result").GetProperty("value")) ==
+                    FederationResolutionOwner.Producer)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "Core read routes cannot serve a producer-resolved MQTT view.");
+            }
+            return reply;
+        }
 
         async ValueTask<byte[]?> CheckDisabledAddress(MqttNativeRequest request, CancellationToken token)
         {

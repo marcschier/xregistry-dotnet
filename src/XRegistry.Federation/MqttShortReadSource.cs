@@ -73,6 +73,14 @@ internal static class MqttShortReadSource
         {
             throw FederationJson.Invalid("A metadata read cannot return Document bytes.");
         }
+        if (operation == FederationOperation.Document)
+        {
+            var selected = FederationSyntax.Xid(read.SelectedXid);
+            if (selected.Length != 6 || request.Target.VersionId is { } version && selected[5] != version.Value)
+            {
+                throw FederationJson.Invalid("The MQTT source must identify the supplying exact Version.");
+            }
+        }
 
         var collection = operation == FederationOperation.Collection;
         var budget = new FederationReadBudget();
@@ -196,7 +204,6 @@ internal static class MqttShortReadSource
                 }
                 else { metadata.WriteTo(writer); }
             }
-            // The authorized label describes the selected view, not its upstream suppliers.
             var disclose = discloseRegistryUri?.Invoke(context) != false;
             WriteOrigin(writer, "origin", collection ? target : read.SelectedXid, context, label, disclose);
             if (collection)
@@ -204,7 +211,13 @@ internal static class MqttShortReadSource
                 writer.WriteStartObject("memberorigins");
                 foreach (var member in members)
                 {
-                    WriteOrigin(writer, member.Name, member.Xid, read.Context, label, disclose);
+                    if (read.MemberOrigins is { } origins)
+                    {
+                        var origin = origins[member.Name];
+                        WriteOrigin(writer, member.Name, origin.SelectedXid, origin.Context, label,
+                            origin.Context == context ? disclose : discloseRegistryUri?.Invoke(origin.Context) != false);
+                    }
+                    else { WriteOrigin(writer, member.Name, member.Xid, read.Context, label, disclose); }
                 }
                 writer.WriteEndObject();
             }

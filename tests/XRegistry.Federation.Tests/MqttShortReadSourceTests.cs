@@ -766,6 +766,115 @@ public class MqttShortReadSourceTests
     }
 
     [Test]
+    public async Task ProducerViewRejectsLocalReadOverridesBeforeBrokerConnection()
+    {
+        var source = new Source { Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement };
+        var route = new MqttNativeMutationReplyTests.MqttDispatchFixture(false).Route with
+        {
+            EnableMetadataReads = true, EnableRegistryServiceReads = false
+        };
+        var error = await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await MqttRegistryReadHost.OpenAsync(new Uri("mqtts://not-contacted.invalid"), "host", "test/root",
+                source, (_, _) => ValueTask.FromResult(true), _ => "local", versionDeletion: route));
+        await Assert.That(error!.Message).Contains("producer-resolved");
+        await Assert.That(source.ReadCalls).IsZero();
+        var response = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("capabilities/read", "{}", source, route);
+        await Assert.That(response.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+    }
+
+    [Test]
+    [Arguments("/gs/g/rs/r", "/upstream/g/rs/r", false)]
+    [Arguments("/gs/g/rs/r", "/upstream/g/rs/r/versions/v1", true)]
+    [Arguments("/gs/g/rs/r/versions/v1", "/upstream/g/rs/r/versions/v2", false)]
+    [Arguments("/gs/g/rs/r/versions/v1", "/upstream/g/rs/r/versions/v1", true)]
+    public async Task DocumentServingRequiresTheSupplyingExactVersion(string target, string selected, bool accepted)
+    {
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}""")),
+            Document = new([1, 2, 3]),
+            SelectedXid = selected
+        };
+        var request = new MqttShortReadRequest("document", RegistryPath.Parse(target), null, null);
+        if (!accepted)
+        {
+            await Check.Error(async () => await MqttShortReadSource.ReadAsync(source, request, new(), _ => "view", default),
+                FederationErrorCode.InvalidPackage);
+            return;
+        }
+        var (reply, _) = await MqttShortReadSource.ReadAsync(source, request, new(), _ => "view", default);
+        await Assert.That(reply.RootElement.GetProperty("origin").GetProperty("selectedxid").GetString()).IsEqualTo(selected);
+    }
+
+    [Test]
+    [Arguments("complete")]
+    [Arguments("missing")]
+    [Arguments("extra")]
+    [Arguments("kind")]
+    [Arguments("case")]
+    public async Task MixedProducerMembersRetainTheirOwnSelectedPathsPinsAndDisclosure(string scenario)
+    {
+        var view = new NativeRegistryContext("view", "urn:test:view", "view-pin", true);
+        var first = new NativeRegistryContext("git", "https://example.test/repo", "source-pin", true)
+        {
+            RegistryUri = "urn:test:shared"
+        };
+        var second = new NativeRegistryContext("http", "https://example.test/live", "observation")
+        {
+            RegistryUri = "urn:test:shared"
+        };
+        var origins = new Dictionary<string, FederationMemberOrigin>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["a"] = new("/upstream/g/rs/local-a", first),
+            ["b"] = new("/others/g/assets/local-b", second)
+        };
+        if (scenario == "missing") { origins.Remove("b"); }
+        if (scenario == "extra") { origins.Add("c", new("/others/g/assets/c", second)); }
+        if (scenario == "kind") { origins["b"] = new("/others/g", second); }
+        if (scenario == "case") { origins.Remove("b"); origins.Add("B", new("/others/g/assets/b", second)); }
+        var source = new Source
+        {
+            Context = view,
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement,
+            CollectionMetadata = """
+                {"complete":true,"entities":{"a":{"xid":"/gs/g/rs/a","self":"#/entities/a","metaurl":"https://example.test/a/meta"},
+                  "b":{"xid":"/gs/g/rs/b","self":"#/entities/b","metaurl":"https://example.test/b/meta"}}}
+                """,
+            Origins = origins
+        };
+        var publish = new MqttPublishProperties("registry/req", 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
+            [new("__protVer", "1.0")]);
+        var payload = """{"operation":"read","target":"/gs/g/rs","flags":{"doc":true}}"""u8.ToArray();
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(MqttTestPacket.Request(publish, payload, 42),
+            "registry/req", 19, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true),
+            source, context => context.Binding, default, enableNativeDocumentViewCollections: true,
+            discloseRegistryUri: (_, context) => context == first);
+        var reply = MqttPublishPacket.Decode(exchange.Reply!, 4096, 2);
+        var request = MqttNativeRequest.Parse(payload, new());
+        var outcome = MqttNativeCollectionReply.Parse(reply.Payload.Span, request, new());
+        if (scenario != "complete")
+        {
+            await Assert.That(outcome.Error.GetProperty("code").GetString()).IsEqualTo("invalid_package");
+            return;
+        }
+        var result = outcome.Result;
+        MqttCatalogOriginExpectation.ValidateIdentities(result, request.Target, null, true, default);
+        await Assert.That(result.GetProperty("origin").GetProperty("revision").GetString()).IsEqualTo("view-pin");
+        var a = result.GetProperty("memberorigins").GetProperty("a");
+        var b = result.GetProperty("memberorigins").GetProperty("b");
+        await Assert.That(a.GetProperty("source").GetString()).IsEqualTo("git");
+        await Assert.That(a.GetProperty("selectedxid").GetString()).IsEqualTo("/upstream/g/rs/local-a");
+        await Assert.That(a.GetProperty("revision").GetString()).IsEqualTo("source-pin");
+        await Assert.That(a.GetProperty("registryuri").GetString()).IsEqualTo("urn:test:shared");
+        await Assert.That(b.GetProperty("source").GetString()).IsEqualTo("http");
+        await Assert.That(b.GetProperty("selectedxid").GetString()).IsEqualTo("/others/g/assets/local-b");
+        await Assert.That(b.GetProperty("revision").ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(b.TryGetProperty("registryuri", out _)).IsFalse();
+    }
+
+    [Test]
     public async Task CompleteCollectionRebasesPointersToTheWireValueAndUsesAnOpaqueOriginLabel()
     {
         var source = new Source();
@@ -1325,6 +1434,7 @@ public class MqttShortReadSourceTests
         internal FederationLabelSelector? Selector { get; private set; }
         internal FederationErrorCode? ReadError { get; init; }
         internal string? CollectionMetadata { get; init; }
+        internal IReadOnlyDictionary<string, FederationMemberOrigin>? Origins { get; init; }
         internal string? MetadataOverride { get; init; }
         internal Action<Source>? ReadStarted { get; init; }
 
@@ -1344,7 +1454,7 @@ public class MqttShortReadSourceTests
             }
             if (request.Operation == FederationOperation.Document && Document is { } document)
             {
-                return ValueTask.FromResult(FederationReadResult.FromDocument(request.Target, Context, document));
+                return ValueTask.FromResult(FederationReadResult.FromDocument(SelectedXid ?? request.Target, Context, document));
             }
             if (request.Operation == FederationOperation.Document && ExternalDocument.ValueKind == JsonValueKind.Object)
             {
@@ -1361,6 +1471,10 @@ public class MqttShortReadSourceTests
                 : RegistryJson.Parse(request.Operation == FederationOperation.Entity &&
                     RegistryPath.Parse(request.Target).Kind == RegistryPathKind.Resource
                         ? ResourceMetadata : """{"entity":{"self":"#/entity"}}""");
+            if (request.Operation == FederationOperation.Collection && Origins is not null)
+            {
+                return ValueTask.FromResult(FederationReadResult.FromCollection(request.Target, Context, metadata.RootElement, Origins));
+            }
             return ValueTask.FromResult(FederationReadResult.FromMetadata(SelectedXid ?? request.Target, ResultContext ?? Context,
                 metadata.RootElement));
         }

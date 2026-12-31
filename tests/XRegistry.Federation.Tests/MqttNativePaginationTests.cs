@@ -579,7 +579,7 @@ public sealed class MqttNativePaginationTests
         var engine = await SeedAsync(caller, populate: true, persistence: store);
         var context = new RegistryOperationContext(caller);
         await using var receiver = await MqttRegistryReadHost.OpenAsync(endpoint, "collectionReceiver", requests,
-            new NoReadSource(), (topic, _) => ValueTask.FromResult(topic == replies), static _ => "local",
+            new NoReadSource(localCapabilities: true), (topic, _) => ValueTask.FromResult(topic == replies), static _ => "local",
             trustRoot: root, versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
             {
                 EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
@@ -679,7 +679,7 @@ public sealed class MqttNativePaginationTests
         await SetHead(manifestVersion, manifestBytes);
 
         await using var receiver = await MqttRegistryReadHost.OpenAsync(endpoint, "publicationReceiver", requests,
-            new NoReadSource(), (topic, _) => ValueTask.FromResult(topic == replies),
+            new NoReadSource(localCapabilities: true), (topic, _) => ValueTask.FromResult(topic == replies),
             static _ => throw new InvalidOperationException("Engine-backed reads do not use this source."),
             trustRoot: root, maxPacketBytes: 8192,
             versionDeletion: new(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
@@ -1277,10 +1277,11 @@ public sealed class MqttNativePaginationTests
             CancellationToken cancellationToken = default) => throw new NotSupportedException("The capture projection is read-only.");
     }
 
-    private sealed class NoReadSource : IFederationReadSource
+    private sealed class NoReadSource(bool localCapabilities = false) : IFederationReadSource
     {
         public NativeRegistryContext Context => throw new InvalidOperationException("Unexpected source access.");
-        public JsonElement Capabilities => throw new InvalidOperationException("Unexpected source access.");
+        public JsonElement Capabilities => localCapabilities ? RegistryJson.Parse("{}").RootElement :
+            throw new InvalidOperationException("Unexpected source access.");
         public RegistryModel Model => throw new InvalidOperationException("Unexpected source access.");
         public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected source access.");
