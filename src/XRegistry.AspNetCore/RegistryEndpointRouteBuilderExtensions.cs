@@ -260,7 +260,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                                 options.AdvertiseDescriptorBundleUrls, descriptorBundlePin, options.AuthorizeDescriptorResponse) : null;
                         var publicationContext = requestPath == "/" && action is (RegistryAction.Read or RegistryAction.Head)
                             ? options.PublicationContextUri : null;
-                        var candidate = await PreparedResponse.CreateAsync(result, backend, publicRoot, ct,
+                        var candidate = await PreparedResponse.CreateAsync(result, backend, publicRoot, action, ct,
                             publicationContext, documentView, restrictDocumentWrites, descriptor, interactionId,
                             descriptorAliasRead: action is (RegistryAction.Read or RegistryAction.Head) &&
                                 result.Path.Kind == RegistryPathKind.Resource && DescriptorBundle.AppliesTo(result),
@@ -556,8 +556,15 @@ public static class RegistryEndpointRouteBuilderExtensions
                     return;
                 }
 
-                var diagnostic = exception.Diagnostic.Path.Length == 0
-                    ? exception.Diagnostic with { Path = requestPath } : exception.Diagnostic;
+                var diagnostic = exception.Diagnostic;
+                if (diagnostic.Code is "malformed_id" or "malformed_xid" or "malformed_xref")
+                {
+                    diagnostic = diagnostic with { Path = publicRoot.AbsoluteUri.TrimEnd('/') + (requestPath == "/" ? "" : requestPath) };
+                }
+                else if (diagnostic.Path.Length == 0)
+                {
+                    diagnostic = diagnostic with { Path = requestPath };
+                }
                 await WriteProblemAsync(http, diagnostic, route, exception.Data["xregistry.args"] as IReadOnlyDictionary<string, string>)
                     .ConfigureAwait(false);
             }

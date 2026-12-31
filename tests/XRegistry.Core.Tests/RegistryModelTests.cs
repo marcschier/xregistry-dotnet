@@ -1008,6 +1008,17 @@ public class RegistryModelTests
     }
 
     [Test]
+    [Arguments("""{"documenturl":"uri"}""")]
+    [Arguments("""{"kind":{"type":"string","ifvalues":{"a":{"siblingattributes":{"documenturl":"string"}}}}}""")]
+    public async Task DocumentlessVersionsCannotRedeclareTheCoreDocumentLocator(string attributes)
+    {
+        var failure = TestErrors.Capture(() => CompileResource(
+            """{"singular":"file","hasdocument":false,"attributes":""" + attributes + "}"));
+        await Assert.That(failure.Code).IsEqualTo("model_error");
+        await Assert.That(failure.Path).EndsWith("/documenturl");
+    }
+
+    [Test]
     public async Task DocumentAndCollectionAttributeNamesRespectSystemReservations()
     {
         var coreConflict = TestErrors.Capture(() => CompileResource("""{"singular":"format"}"""));

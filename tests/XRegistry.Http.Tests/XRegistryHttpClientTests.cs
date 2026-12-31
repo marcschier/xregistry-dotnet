@@ -17,6 +17,35 @@ namespace XRegistry.Http.Tests;
 public class XRegistryHttpClientTests
 {
     [Test]
+    [Arguments("binary", null)]
+    [Arguments("collections", null)]
+    [Arguments("epoch", "42")]
+    [Arguments("setdefaultversionid", "v1")]
+    [Arguments("specversion", "1.0-rc4")]
+    [Arguments("sort", "name")]
+    [Arguments("limit", "10")]
+    [Arguments("cursor", "next")]
+    public async Task KnownSingletonFlagsHaveOneLowercaseWireForm(string name, string? value)
+    {
+        using var handler = new CallbackHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        using var transport = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(new Uri("https://registry.example/"), transport);
+        using var response = await client.SendAsync(HttpMethod.Get, query:
+            [new(name, value), new("ignore", null), new("ignore", "epoch"), new("Vendor", "a"), new("Vendor", "b")]);
+        await Assert.That(handler.RequestUris.Single().Query).IsEqualTo("?" + name + (value is null ? "" : "=" + value) +
+            "&ignore&ignore=epoch&Vendor=a&Vendor=b");
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name, value), new(name, value)])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name.ToUpperInvariant(), value)])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name, value is null ? "false" : null)])).Throws<ArgumentException>();
+        await Assert.That(async () => await client.SendAsync(HttpMethod.Get, query:
+            [new(name, "")])).Throws<ArgumentException>();
+        await Assert.That(handler.RequestCount).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task RegistryPrefixAndOrderedRepeatedParametersArePreserved()
     {
         string? target = null;

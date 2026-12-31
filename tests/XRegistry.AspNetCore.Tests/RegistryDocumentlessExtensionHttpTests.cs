@@ -241,9 +241,11 @@ public class RegistryDocumentlessExtensionHttpTests
     }
 
     [Test]
-    public async Task HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined(bool wildcard)
     {
-        await using var host = await HttpTests.TestHost.StartAsync(model: ModelWithAttributes("{}"),
+        await using var host = await HttpTests.TestHost.StartAsync(model: ModelWithAttributes(wildcard ? """{"*":"any"}""" : "{}"),
             httpOptions: new() { MountPath = "/registry" });
         const string resource = "/registry/gs/g/rs/x";
         const string version = resource + "/versions/1";

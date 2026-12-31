@@ -362,6 +362,13 @@ the interface does not adapt another store automatically or confer the
 engine's persistence atomicity. The HTTP adapter owns bounded transport
 parsing and representation encoding only.
 
+For an unimplemented optional HTTP path, authorize the request and throw
+`RegistryException` with `api_not_found` from `DescribeAsync`. The adapter
+returns 404 before decoding the body. For an implemented path, list the
+supported methods in `AllowedActions`: a method outside that set returns
+405 `action_not_supported`. Disabled data on an implemented path instead
+uses `not_available`.
+
 A custom backend that accepts Document-form writes implements
 `IDocumentMetadataRegistryHostBackend`. The HTTP adapter passes the supplied
 `xRegistry-` fields in `RegistryOperation.MetadataHeaders`. The collection can
@@ -552,6 +559,14 @@ Core defines two discovery documents and a webpage advertisement:
 at the origin root, call `app.MapXRegistryHostDiscovery(publicRegistryUrls)`
 once on the root application, not on the Registry's route group. The route
 advertises only the supplied public URLs and captures the list at startup.
+The snapshot extension serves only `/.well-known/xregistry-open` relative
+to its Registry mount. It does not add routes below entities or services.
+Keep application routes outside that mount. If adding a Registry extension,
+use a separate root name that cannot collide with an administrative path,
+Registry attribute, extension attribute or Group collection in any supported
+model. ASP.NET Core can select a more specific application route before
+the Registry handler, so the host must enforce this for its own mappings.
+
 Both discovery responses use an array of absolute URL strings:
 
 ```json
@@ -591,6 +606,15 @@ all candidates before pruning. The current default has no exemption. The
 survivor becomes the default, even if the write just created the pruned
 Version. In that case both `created` and `deleted` events describe the
 short-lived Version. The `created` event uses its epoch before pruning.
+If the write would return that Version, HTTP returns `200 OK` with an empty
+body and neither `Location` nor `Content-Location`. There is no surviving
+Version to link to. A successful DELETE still returns `204 No Content`.
+
+`documenturl` is a Core Version locator, not a derived Resource name.
+A metadata-only Version cannot declare it as an extension, even through
+a conditional sibling. A wildcard does not admit it either. This does not
+reserve the derived names `<RESOURCE>`, `<RESOURCE>url` or `<RESOURCE>base64`
+on metadata-only types.
 
 Two constraint keys that parse to the same collection and sequence of
 attribute names cannot coexist, even if one uses bracket notation. A Group
@@ -1778,6 +1802,20 @@ of the test fixture expectations. Standardized problems use the binding's
 status, code and subject fields. Optional detail/source/instance fields remain
 bounded. Nonempty `args` contains the actual title substitutions; `subject`
 is not duplicated in args, and an empty args object is omitted.
+
+For `<request_path>` errors the subject includes the incoming path base,
+Registry mount and view suffix but not the query string. A `<request_url>`
+uses the configured public root and Registry-relative request path, not
+the incoming Host header. Entity XIDs remain Registry-relative. A generic
+`bad_request` uses the disclosed `error_detail` in its title; an empty,
+whitespace-only or sensitive explanation gets a nonempty fallback.
+
+Authorization titles identify the subject. Size, timeout and processing
+limits describe the failed operation without repeating a potentially long
+path. Unknown policy errors use a generic title and omit private details.
+If the diagnostic cannot be safely represented within its budget, the
+adapter returns a fixed `error_contract` problem rather than quoting the
+rejected input.
 
 Registry metadata validation errors are contextualized at the owning entity
 before returning from the engine. Meta guards identify the Meta XID; Version

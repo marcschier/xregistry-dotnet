@@ -129900,13 +129900,15 @@
         "roles": [
           "server"
         ],
-        "note": "Metadata-only Version definitions generate no documenturl. A closed model rejects an attempted write and leaves the previous name intact on direct and nested reads. Confirm treatment of an explicit or wildcard extension named documenturl separately from derived document names."
+        "note": "A metadata-only Version cannot explicitly or conditionally declare documenturl. Even wildcard admission rejects the locator, preserving the prior value on direct and inlined reads. The three Resource-derived names remain available to admitted extensions."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "RegistryModelTests.DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes",
-          "RegistryDocumentlessExtensionHttpTests.HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined"
+          "RegistryDocumentlessExtensionHttpTests.HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined",
+          "RegistryModelTests.DocumentlessVersionsCannotRedeclareTheCoreDocumentLocator",
+          "RegistryDocumentlessExtensionHttpTests.HttpWildcardStringAdmissionDoesNotResolveDocumentUrls"
         ],
         "nativeEvidence": []
       }
@@ -130117,11 +130119,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Server accepts and switches representations. Client exposes metadata JSON without pinning a historical form; URL header submission has coverage. Open check: Exercise one client across inline JSON, Base64 and URL changes for the same Version, checking decoded values."
+        "note": "One HTTP client reads the same Version as inline JSON and Base64 with equal decoded bytes, then as an external URL and finally as binary again. The redirect requires explicit acquisition and the old form does not leak into the next result."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.HttpClientReadsChangingDocumentFormsForTheSameVersion",
+          "DocumentTests.DocumentFormsReplaceEachOtherAndConflictsPreserveTheSelectedForm"
+        ],
         "nativeEvidence": []
       }
     },
@@ -134802,11 +134807,18 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Standard vectors distinguish entity XIDs from request URLs and model subjects. Not every request-path error uses the original path: bad_filter and bad_sort wrapping uses a canonical key without a view suffix, while other definitions explicitly retain the HTTP path. Open check: Verify mounted and suffixed requests against each definition's subject rule, including malformed URL exceptions, and preserve request paths where required."
+        "note": "Core request_path subjects preserve the incoming path base, mount and view, excluding the query. Entity subjects use Registry XIDs. Malformed IDs, XIDs and xrefs use the configured public URL and retain the requested view. Tests check status, type, subject, argument substitution and non-disclosure of query text."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryDiagnosticBoundaryTests.QueryFailuresKeepMountedPathAndViewButNotQuery",
+          "RegistryDiagnosticBoundaryTests.InvalidReferencesReportThePublicRequestView",
+          "RegistryDiagnosticBoundaryTests.MalformedIdUsesConfiguredPublicUrlNotTheLocalMountOrQuery",
+          "RegistryDiagnosticBoundaryTests.RequestPathErrorSubjectsKeepTheIncomingPrefixButExcludeTheQuery",
+          "RegistryDiagnosticBoundaryTests.CoreAndDetailsRequiredErrorSubjectsRemainRegistryRelativeWhenMounted",
+          "RegistryErrorContractHttpTests.RouteBodyAndFlagErrorsUseIndependentFrozenWireVectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -134982,11 +134994,18 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Standard vectors distinguish entity XIDs from request URLs and model subjects. Not every request-path error uses the original path: bad_filter and bad_sort wrapping uses a canonical key without a view suffix, while other definitions explicitly retain the HTTP path. Open check: Verify mounted and suffixed requests against each definition's subject rule, including malformed URL exceptions, and preserve request paths where required."
+        "note": "Core request_path subjects preserve the incoming path base, mount and view, excluding the query. Entity subjects use Registry XIDs. Malformed IDs, XIDs and xrefs use the configured public URL and retain the requested view. Tests check status, type, subject, argument substitution and non-disclosure of query text."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryDiagnosticBoundaryTests.QueryFailuresKeepMountedPathAndViewButNotQuery",
+          "RegistryDiagnosticBoundaryTests.InvalidReferencesReportThePublicRequestView",
+          "RegistryDiagnosticBoundaryTests.MalformedIdUsesConfiguredPublicUrlNotTheLocalMountOrQuery",
+          "RegistryDiagnosticBoundaryTests.RequestPathErrorSubjectsKeepTheIncomingPrefixButExcludeTheQuery",
+          "RegistryDiagnosticBoundaryTests.CoreAndDetailsRequiredErrorSubjectsRemainRegistryRelativeWhenMounted",
+          "RegistryErrorContractHttpTests.RouteBodyAndFlagErrorsUseIndependentFrozenWireVectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135016,11 +135035,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Extensions use qualified URNs and sentence titles. Authorization titles include a subject; several limit and fallback titles omit it, and unknown host diagnostics use generic wording. Open check: Record intentional disclosure exceptions and check custom titles for appropriate subject context and punctuation."
+        "note": "Authorization extensions use a qualified URN and a sentence title identifying the subject. Limits describe the failed operation without repeating a potentially long target. Unknown host policies and unrepresentable diagnostics use fixed titles without private detail. See docs/server.md for disclosure choices."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.RequestScopeAuthorizationFailureIsAnUnauthorizedProblem",
+          "RegistryErrorContractHttpTests.ProcessingQuotaFailureIsQualifiedRatherThanMisusingTheResponseSizeCatalog",
+          "RegistryErrorContractHttpTests.HostPolicyErrorsCannotDiscloseExceptionUrlsOrCredentials",
+          "RegistryErrorContractHttpTests.MissingRequiredErrorArgumentsProduceAnExplicitInfrastructureProblemNotAMalformedStandardError"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135049,11 +135073,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Extensions use qualified URNs and sentence titles. Authorization titles include a subject; several limit and fallback titles omit it, and unknown host diagnostics use generic wording. Open check: Record intentional disclosure exceptions and check custom titles for appropriate subject context and punctuation."
+        "note": "Authorization extensions use a qualified URN and a sentence title identifying the subject. Limits describe the failed operation without repeating a potentially long target. Unknown host policies and unrepresentable diagnostics use fixed titles without private detail. See docs/server.md for disclosure choices."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.RequestScopeAuthorizationFailureIsAnUnauthorizedProblem",
+          "RegistryErrorContractHttpTests.ProcessingQuotaFailureIsQualifiedRatherThanMisusingTheResponseSizeCatalog",
+          "RegistryErrorContractHttpTests.HostPolicyErrorsCannotDiscloseExceptionUrlsOrCredentials",
+          "RegistryErrorContractHttpTests.MissingRequiredErrorArgumentsProduceAnExplicitInfrastructureProblemNotAMalformedStandardError"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135119,11 +135148,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Generic bad_request uses an error_detail substitution with a disclosure fallback; tested malformed envelope cases check code and rollback, not the rendered nonempty title. Open check: Assert nonempty meaningful title and matching args on generic failures; retain specific alternatives where available."
+        "note": "A nonempty body with an external Document URL returns bad_request with the precise title and matching error_detail. Whitespace-only, punctuation-only and sensitive diagnostic strings use a nonempty fallback. Specific flag errors retain their named codes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryErrorContractHttpTests.DocumentUrlRejectsBodyBytesAndWithoutUrlAnEmptyBodyReplacesTheDocument",
+          "RegistryErrorContractHttpTests.UnusableGenericExplanationGetsANonemptyTitleAndMatchingArgument",
+          "RegistryErrorContractHttpTests.RouteBodyAndFlagErrorsUseIndependentFrozenWireVectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135484,11 +135517,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Unsupported administrative subpaths give api_not_found; a recognized but disabled modelsource gives not_available. A genuinely unimplemented optional root API is not the same case as either fixture. Open check: Demonstrate an absent optional route with a backend omitting it and verify 404 api_not_found, distinct from disabled data."
+        "note": "A backend omitting modelsource reports api_not_found at authorized description. GET, PUT, OPTIONS and DELETE return 404 without execution. DELETE of a supported read-only Model gives 405, and disabled data gives not_available instead."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.UnsupportedOptionalPathIsNotAMethodOrAvailabilityFailure",
+          "RegistryErrorContractHttpTests.DisabledMetadataIsNotAnAbsentEntityAndUnsupportedApiIsDistinct"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135553,11 +135589,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Publication context uses a separate root-level .well-known namespace. Descriptor pins are a query flag, not an entity child path. No collision matrix was established for additional host-configured routes. Open check: Test that extension mounts cannot shadow Registry, Group or model-defined root names or claim entity children."
+        "note": "The SDK snapshot extension serves only the reserved root path under the mount. Registry attributes, a custom vendor attribute, Model and a Group collection retain their meanings. Administrative and Group child probes do not select the extension. Independent application routes remain the host\u2019s responsibility as documented in docs/server.md."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.PublicationContextOnlyOccupiesItsExactRootPath",
+          "HttpTests.PublicationContextGetReturnsExactOpenedRecordBytes",
+          "HttpTests.PublicationContextRejectsUnsupportedMethodsWith405",
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135586,11 +135627,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Publication context uses a separate root-level .well-known namespace. Descriptor pins are a query flag, not an entity child path. No collision matrix was established for additional host-configured routes. Open check: Test that extension mounts cannot shadow Registry, Group or model-defined root names or claim entity children."
+        "note": "The SDK snapshot extension serves only the reserved root path under the mount. Registry attributes, a custom vendor attribute, Model and a Group collection retain their meanings. Administrative and Group child probes do not select the extension. Independent application routes remain the host\u2019s responsibility as documented in docs/server.md."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.PublicationContextOnlyOccupiesItsExactRootPath",
+          "HttpTests.PublicationContextGetReturnsExactOpenedRecordBytes",
+          "HttpTests.PublicationContextRejectsUnsupportedMethodsWith405",
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135619,11 +135665,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Publication context uses a separate root-level .well-known namespace. Descriptor pins are a query flag, not an entity child path. No collision matrix was established for additional host-configured routes. Open check: Test that extension mounts cannot shadow Registry, Group or model-defined root names or claim entity children."
+        "note": "The SDK snapshot extension serves only the reserved root path under the mount. Registry attributes, a custom vendor attribute, Model and a Group collection retain their meanings. Administrative and Group child probes do not select the extension. Independent application routes remain the host\u2019s responsibility as documented in docs/server.md."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.PublicationContextOnlyOccupiesItsExactRootPath",
+          "HttpTests.PublicationContextGetReturnsExactOpenedRecordBytes",
+          "HttpTests.PublicationContextRejectsUnsupportedMethodsWith405",
+          "RegistryEffectiveInputHttpTests.OptInHostDiscoveryAdvertisesConfiguredUrlsOutsideTheRegistryMount"
+        ],
         "nativeEvidence": []
       }
     },
@@ -137682,13 +137733,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Ordinary updates return 200 without Location. A successful exact Version write immediately removed by retention yields NoContent, mapped to 204 without locators, rather than the general 200 fallback. Open check: Add an HTTP backdated-write fixture and settle the success status when no representation survives."
+        "note": "An immediately pruned Version has no surviving self URL. A backdated exact PUT and Resource POST return 200 without either locator or a body, leaving only the later Version. DELETE still returns 204. Survivor ordering follows the rule documented for xregistry/spec#848."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "RegistryWireTests.GroupWriteReturnsTheSameViewAndInlineSelectionAsGet",
-          "RegistryRepresentationHttpTests.VersionWriteResponseMatchesGetAndHonorsRequestedInlining"
+          "RegistryRepresentationHttpTests.VersionWriteResponseMatchesGetAndHonorsRequestedInlining",
+          "HttpTests.BackdatedWritePrunedBeforeRenderingReturnsOkWithoutLocators",
+          "HttpTests.ResourceMetadataPatchOmitsContentLocationRegardlessOfRetention"
         ],
         "nativeEvidence": []
       }
@@ -137901,11 +137954,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Omission clears an ordinary stored media type, but the OpenUSD document path can immediately populate a domain default. Domain tests exercise initial assignment, not a hosted overwrite without Content-Type. Open check: Verify an OpenUSD update after a custom type and document the precedence of domain defaults over the HTTP erasure rule."
+        "note": "Omitting Content-Type on raw replacement erases the old type while retaining unrelated metadata. This also applies after a custom type on OpenUSD: its recommended media type is a creation default, not a replacement for an erased field."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.ScalarAndMapHeadersUseIndependentEscapedWireValues",
+          "HttpTests.RawOpenUsdReplacementErasesThePreviousTypeWithoutReapplyingTheCreationDefault",
+          "OpenUsdHostIntegrationTests.UsdLayerWritesUseTheAuthoredSuffixForTheMediaTypeDefault"
+        ],
         "nativeEvidence": []
       }
     },
@@ -143769,11 +143826,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Client emits bare names for null and name=value otherwise, but generic callers control case, duplicates and values on boolean flags. Server rejects repeated known singletons and accepts binary with or without a value. Open check: Document the generic client's caller responsibilities or validate recognized flag syntax; add boolean and singleton wire boundary cases."
+        "note": "The shared HTTP client query writer requires lowercase known flags, bare binary and collections, and one nonempty value per recognized single-valued flag. Invalid case, repetition and missing or extra values fail before dispatch. Repeated filters, valueless ignore and inline, and opaque extension parameters remain supported."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "XRegistryHttpClientTests.KnownSingletonFlagsHaveOneLowercaseWireForm",
+          "XRegistryHttpClientTests.RegistryPrefixAndOrderedRepeatedParametersArePreserved",
+          "XRegistryHttpClientTests.GroupedFiltersEscapeLiteralCommasAndKeepExpressionSeparators"
+        ],
         "nativeEvidence": []
       }
     },
@@ -143803,11 +143864,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Client emits bare names for null and name=value otherwise, but generic callers control case, duplicates and values on boolean flags. Server rejects repeated known singletons and accepts binary with or without a value. Open check: Document the generic client's caller responsibilities or validate recognized flag syntax; add boolean and singleton wire boundary cases."
+        "note": "The shared HTTP client query writer requires lowercase known flags, bare binary and collections, and one nonempty value per recognized single-valued flag. Invalid case, repetition and missing or extra values fail before dispatch. Repeated filters, valueless ignore and inline, and opaque extension parameters remain supported."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "XRegistryHttpClientTests.KnownSingletonFlagsHaveOneLowercaseWireForm",
+          "XRegistryHttpClientTests.RegistryPrefixAndOrderedRepeatedParametersArePreserved",
+          "XRegistryHttpClientTests.GroupedFiltersEscapeLiteralCommasAndKeepExpressionSeparators"
+        ],
         "nativeEvidence": []
       }
     },
@@ -144417,11 +144482,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Token encoding preserves Unicode spelling and rejects unpaired surrogates. The model-aware layer admits only Core extended keys. Existing invalid-Unicode checks cover FormatException on raw key tokens and header_error on field values, not the named map-key diagnostic at the adapter boundary. Open check: Add a malformed map-key field test proving header_error without replacement, distinguishing malformed JSON rejected before header processing."
+        "note": "The model-aware header decoder rejects unpaired surrogates and malformed encoded UTF-8 in map keys as header_error with the original field name. Invalid JSON key escapes fail first as invalid_unicode. The raw codec preserves Unicode spelling and escape identity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryHeaderMetadataTests.InvalidUnicodeCannotBecomeReplacementCharactersInHeaders",
+          "RegistryHeaderEncodingTests.MapKeyTokenPreservesSpellingAndDecodesExactlyOnce",
+          "RegistryHeaderEncodingTests.MapKeyTokenRejectsInvalidFieldSyntaxOrUtf8"
+        ],
         "nativeEvidence": []
       }
     },

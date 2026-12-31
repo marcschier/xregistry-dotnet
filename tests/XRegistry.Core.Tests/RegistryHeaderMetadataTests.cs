@@ -546,6 +546,15 @@ public class RegistryHeaderMetadataTests
     [Test]
     public async Task InvalidUnicodeCannotBecomeReplacementCharactersInHeaders()
     {
+        foreach (var suffix in new[] { "\uD800", "\uDC00", "%ED%A0%80", "%FF" })
+        {
+            var key = "xRegistry-labels." + suffix;
+            var failure = Reject(() => RegistryHeaderMetadata.Decode(
+                Fields((key, "value")), s_resource, RegistryHeaderMetadataDirection.ClientInput));
+            await Assert.That(failure.Diagnostic.Code).IsEqualTo("header_error");
+            await Assert.That(Arguments(failure)["name"]).IsEqualTo(key);
+        }
+        await Assert.That(Reject(() => Write("""{"labels":{"\uD800":"bad"}}""")).Diagnostic.Code).IsEqualTo("invalid_unicode");
         var high = Reject(() => Read(("xRegistry-name", "\uD800")));
         var low = Reject(() => Read(("xRegistry-name", "\uDC00")));
         await Assert.That(high.Diagnostic.Code).IsEqualTo("header_error");

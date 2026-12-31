@@ -398,6 +398,19 @@ public class RegistryErrorContractHttpTests
     }
 
     [Test]
+    [Arguments("...")]
+    [Arguments("   ")]
+    [Arguments("token=private")]
+    public async Task UnusableGenericExplanationGetsANonemptyTitleAndMatchingArgument(string explanation)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(policy: new GenericErrorPolicy(explanation));
+        using var response = await host.Client.GetAsync("/teams");
+        await AssertProblem(response, 400, "bad_request", "spec.md",
+            "Additional error details were withheld by the registry.", "/teams",
+            """{"error_detail":"Additional error details were withheld by the registry"}""");
+    }
+
+    [Test]
     public async Task HostPolicyErrorsCannotDiscloseExceptionUrlsOrCredentials()
     {
         await using var host = await HttpTests.TestHost.StartAsync(policy: new SensitivePolicy());
@@ -563,6 +576,9 @@ public class RegistryErrorContractHttpTests
         await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await AssertProblem(rejected, 400, "bad_request", "spec.md",
+            "A non-null Document URL requires an empty HTTP body.", path,
+            """{"error_detail":"A non-null Document URL requires an empty HTTP body"}""");
         using var retained = await host.Client.GetAsync(path);
         await Assert.That(Convert.ToHexString(await retained.Content.ReadAsByteArrayAsync())).IsEqualTo("010203");
 
@@ -837,6 +853,13 @@ public class RegistryErrorContractHttpTests
     {
         public ValueTask<bool> AuthorizeAsync(ClaimsPrincipal caller, RegistryAccess access, RegistryPath path,
             CancellationToken cancellationToken = default) => ValueTask.FromResult(true);
+    }
+
+    private sealed class GenericErrorPolicy(string explanation) : IRegistryAuthorizationPolicy
+    {
+        public ValueTask<bool> AuthorizeAsync(ClaimsPrincipal caller, RegistryAccess access, RegistryPath path,
+            CancellationToken cancellationToken = default) =>
+            throw new RegistryException(new("bad_request", path.EscapedPath, explanation));
     }
 
     private sealed class SensitivePolicy : IRegistryAuthorizationPolicy

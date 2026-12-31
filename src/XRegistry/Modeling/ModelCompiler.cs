@@ -179,6 +179,10 @@ internal static partial class ModelCompiler
         {
             ChargeCompilationWork(chargeWork, cancellationToken);
             var at = Diagnostics.At(path, attribute.Name);
+            if (attribute.Name == "documenturl" && !attribute.IsSystemDefined)
+            {
+                throw Diagnostics.Error("model_error", at, "The Version documenturl is reserved for the Core Document locator.");
+            }
             if (!attribute.IsSystemDefined && resourceAttributes.ContainsKey(attribute.Name))
             {
                 throw Diagnostics.Error("model_error", at,

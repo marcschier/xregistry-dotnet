@@ -321,10 +321,12 @@ identity cannot be inspected are rejected without fetching the remote URI.
 Ordinary delegated artifacts without a digest remain subject to the existing
 explicit Document-reference policy.
 
-When no media type is supplied or retained, local `USDZ/1.0` writes use
+When no media type is supplied or retained, local `USDZ/1.0` creations use
 `model/vnd.usdz+zip`. Local `OpenUSD/1.0` writes use `model/vnd.usda` for
 `.usda` identifiers, `model/vnd.usdc` for `.usdc`, and `model/vnd.usd`
-otherwise. The host preserves explicit media types and does not inspect
+otherwise. On a raw HTTP update to an existing Version, omitting `Content-Type`
+erases the previous `contenttype` without applying a creation default.
+The host preserves explicit media types and does not inspect
 Document bytes to choose these defaults. Local writes reject a contradictory
 USDA, Crate or USDZ signature. A matching signature alone never sets
 `formatvalidated` to true. Format matching is case-insensitive,

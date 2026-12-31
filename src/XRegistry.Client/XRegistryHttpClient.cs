@@ -89,7 +89,8 @@ public sealed partial class XRegistryHttpClient : IDisposable
     /// <param name="path">An escaped Registry-relative path, optionally starting with one slash.</param>
     /// <param name="body">Optional request bytes; an empty value is present, unlike null.</param>
     /// <param name="contentType">The Content-Type for a present body.</param>
-    /// <param name="query">Ordered query values; null values are flags and empty values retain the equals sign.</param>
+    /// <param name="query">Ordered query values. Use lowercase names for xRegistry flags, null for binary and
+    /// collections, and one nonempty value for each single-valued flag. Extension parameters retain their spelling.</param>
     /// <param name="filterGroups">Alternative groups of AND expressions. Supply these instead of query entries named filter.</param>
     /// <param name="cancellationToken">Cancellation covering dispatch and response consumption.</param>
     /// <returns>An owned response whose disposal releases the connection and deadline.</returns>
@@ -318,6 +319,7 @@ public sealed partial class XRegistryHttpClient : IDisposable
         }
         if (query is not null)
         {
+            HashSet<string>? singletons = null;
             for (var index = 0; index < query.Count; index++)
             {
                 var parameter = query[index];
@@ -332,6 +334,26 @@ public sealed partial class XRegistryHttpClient : IDisposable
                     throw new ArgumentException("A query parameter exceeds the URI byte budget.", nameof(query));
                 }
 
+                var name = parameter.Key.ToLowerInvariant();
+                if (name is "binary" or "collections" or "epoch" or "setdefaultversionid" or "sort" or
+                    "specversion" or "limit" or "cursor" or "inline" or "ignore" or "filter")
+                {
+                    if (name != parameter.Key)
+                    {
+                        throw new ArgumentException("Registry flag names must be lowercase.", nameof(query));
+                    }
+                    if (name is not ("inline" or "ignore" or "filter"))
+                    {
+                        if (!(singletons ??= new(StringComparer.Ordinal)).Add(name))
+                        {
+                            throw new ArgumentException("A single-valued Registry flag cannot be repeated.", nameof(query));
+                        }
+                        if (name is "binary" or "collections" ? parameter.Value is not null : string.IsNullOrEmpty(parameter.Value))
+                        {
+                            throw new ArgumentException("Use a bare Boolean flag or supply a nonempty singleton value.", nameof(query));
+                        }
+                    }
+                }
                 builder.Append(index == 0 ? '?' : '&').Append(Uri.EscapeDataString(parameter.Key));
                 if (parameter.Value is not null)
                 {

@@ -8,8 +8,15 @@ internal static class ProblemDisclosure
     internal static bool ValidCode(string code) => code.Length is > 0 and <= 63 && char.IsAsciiLetterLower(code[0]) &&
         code.All(static character => char.IsAsciiLetterLower(character) || char.IsAsciiDigit(character) || character == '_');
 
-    internal static string Detail(string value) => value.Length is > 0 and <= 1024 && !Sensitive(value)
-        ? value.TrimEnd('.') : "Additional error details were withheld by the registry";
+    internal static string Detail(string value)
+    {
+        if (value.Length is > 0 and <= 1024 && !Sensitive(value))
+        {
+            var detail = value.TrimEnd().TrimEnd('.');
+            if (!string.IsNullOrWhiteSpace(detail)) { return detail; }
+        }
+        return "Additional error details were withheld by the registry";
+    }
 
     internal static string Argument(string value) => value.Length <= 1024 && !Sensitive(value) ? value : "[redacted]";
 

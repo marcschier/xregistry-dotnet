@@ -31,6 +31,53 @@ namespace XRegistry.AspNetCore.Tests;
 public class HttpTests
 {
     [Test]
+    [Arguments("GET")]
+    [Arguments("PUT")]
+    [Arguments("OPTIONS")]
+    [Arguments("DELETE")]
+    public async Task UnsupportedOptionalPathIsNotAMethodOrAvailabilityFailure(string method)
+    {
+        var backend = new TestRegistryHostBackend { OmittedPath = RegistryPathKind.ModelSource };
+        await using var host = await TestHost.StartAsync(hostBackend: backend, httpOptions: new() { MountPath = "/registry" });
+        using var request = new HttpRequestMessage(new HttpMethod(method), "/registry/modelsource?unused=1");
+        using var response = await host.Client.SendAsync(request);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var problem = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("api_not_found");
+        await Assert.That(problem.GetProperty("subject").GetString()).IsEqualTo("/registry/modelsource");
+        await Assert.That(backend.AuthorizationCount).IsEqualTo(1);
+        await Assert.That(backend.ExecutionCount).IsZero();
+        using var unsupported = await host.Client.DeleteAsync("/registry/model");
+        await Assert.That(unsupported.StatusCode).IsEqualTo(HttpStatusCode.MethodNotAllowed);
+        await Assert.That(RegistryJson.Parse(await unsupported.Content.ReadAsByteArrayAsync()).RootElement
+            .GetProperty("code").GetString()).IsEqualTo("action_not_supported");
+        await Assert.That(backend.ExecutionCount).IsZero();
+    }
+
+    [Test]
+    public async Task RawOpenUsdReplacementErasesThePreviousTypeWithoutReapplyingTheCreationDefault()
+    {
+        await using var host = await TestHost.StartAsync(model: BuiltInRegistryModels.Compile(RegistryModelKind.OpenUsd));
+        using var seed = await host.Client.PutAsync("/usdassetgroups/g", Json("""
+            {"name":"g","rootlayer":"scene.usda","usdassets":{"scene.usda":{
+              "name":"scene.usda","assetidentifier":"scene.usda","assetkind":"RootLayer",
+              "format":"OpenUSD/1.0","contenttype":"application/octet-stream","usdassetbase64":"I3VzZGEgMS4wCg=="}}}
+            """));
+        await Assert.That(seed.StatusCode).IsEqualTo(HttpStatusCode.Created).Because(await seed.Content.ReadAsStringAsync());
+        const string path = "/usdassetgroups/g/usdassets/scene.usda/versions/1";
+        var before = RegistryJson.Parse(await host.Client.GetByteArrayAsync(path + "$details")).RootElement;
+        await Assert.That(before.GetProperty("contenttype").GetString()).IsEqualTo("application/octet-stream");
+        var bytes = "#usda 1.0\n# revised\n"u8.ToArray();
+        using var updated = await host.Client.PutAsync(path, new ByteArrayContent(bytes));
+        await Assert.That(updated.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(await updated.Content.ReadAsStringAsync());
+        var after = RegistryJson.Parse(await host.Client.GetByteArrayAsync(path + "$details")).RootElement;
+        await Assert.That(after.TryGetProperty("contenttype", out _)).IsFalse();
+        await Assert.That(after.GetProperty("format").GetString()).IsEqualTo("OpenUSD/1.0");
+        await Assert.That(after.GetProperty("assetidentifier").GetString()).IsEqualTo("scene.usda");
+        await Assert.That((await host.Client.GetByteArrayAsync(path)).SequenceEqual(bytes)).IsTrue();
+    }
+
+    [Test]
     public async Task BareRetainsClientFieldsAndNamedAndWildcardExtensionsAcrossNestedVersions()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""
@@ -489,6 +536,8 @@ public class HttpTests
         using var encoded = await client.SendAsync(HttpMethod.Get, version, query: [new("inline", "file"), new("binary", null)]);
         using var binary = await encoded.ReadMetadataAsync();
         await Assert.That(binary.RootElement.GetProperty("filebase64").GetString()).IsEqualTo("eyJ2IjoxfQ==");
+        await Assert.That(binary.RootElement.GetProperty("filebase64").GetBytesFromBase64()
+            .SequenceEqual("""{"v":1}"""u8.ToArray())).IsTrue();
         await Assert.That(binary.RootElement.TryGetProperty("file", out _)).IsFalse();
 
         var uri = new Uri(host.Client.BaseAddress!, "/api-entry").AbsoluteUri;
@@ -515,6 +564,8 @@ public class HttpTests
         using var localResponse = await client.SendAsync(HttpMethod.Get, version, query: [new("inline", "file")]);
         using var local = await localResponse.ReadMetadataAsync();
         await Assert.That(local.RootElement.GetProperty("filebase64").GetString()).IsEqualTo("AP8=");
+        await Assert.That(local.RootElement.GetProperty("filebase64").GetBytesFromBase64()
+            .SequenceEqual(new byte[] { 0, 255 })).IsTrue();
         await Assert.That(local.RootElement.TryGetProperty("fileurl", out _)).IsFalse();
     }
 
@@ -851,6 +902,49 @@ public class HttpTests
         var failure = await Assert.That(() => application.MapPublicationSnapshot(backend, snapshot))
             .Throws<ArgumentException>();
         await Assert.That(failure!.ParamName).IsEqualTo("snapshot");
+    }
+
+    [Test]
+    public async Task PublicationContextOnlyOccupiesItsExactRootPath()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "captured",
+            PublicRoot = new("https://public.example/registry"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"attributes":{"vendor":"string"},"groups":{"sets":{"singular":"set"}}}
+                """))
+        };
+        var writer = new RegistryEngine(options, persistence, new PermitPolicy());
+        var context = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("test")));
+        await writer.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/"))
+        {
+            Metadata = RegistryJson.Parse("""{"name":"root","vendor":"example","sets":{"g":{"name":"group"}}}""")
+        }, context);
+        var captured = await writer.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/export")), context);
+        var (snapshot, _) = await CreateProjectionPublication(registryJson: captured.Metadata!.RootElement.GetRawText());
+        var backend = new RegistryEngine(options, new ReadOnlyProjectionPersistence(persistence), new PermitPolicy());
+        await using var host = await TestHost.StartAsync(hostBackend: backend, publicationSnapshot: snapshot,
+            httpOptions: new() { MountPath = "/registry" });
+        const string prefix = "/registry";
+        const string extension = PublicationEndpointRouteBuilderExtensions.ContextPath;
+        await Assert.That((await host.Client.GetByteArrayAsync(prefix + extension))
+            .SequenceEqual(snapshot.OpenRecord.GetExactBytes())).IsTrue();
+        var root = RegistryJson.Parse(await host.Client.GetByteArrayAsync(prefix)).RootElement;
+        await Assert.That(root.GetProperty("name").GetString()).IsEqualTo("root");
+        await Assert.That(root.GetProperty("vendor").GetString()).IsEqualTo("example");
+        var groups = RegistryJson.Parse(await host.Client.GetByteArrayAsync(prefix + "/sets")).RootElement;
+        await Assert.That(groups.GetProperty("g").GetProperty("name").GetString()).IsEqualTo("group");
+        var model = RegistryJson.Parse(await host.Client.GetByteArrayAsync(prefix + "/model")).RootElement;
+        await Assert.That(model.GetProperty("groups").GetProperty("sets").GetProperty("singular").GetString()).IsEqualTo("set");
+        foreach (var path in new[] { "/name", "/vendor", "/model" + extension, "/sets/g" + extension, extension + "/extra" })
+        {
+            using var response = await host.Client.GetAsync(prefix + path);
+            await Assert.That(response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound).IsTrue().Because(path);
+            await Assert.That(RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement
+                .GetProperty("code").GetString()).IsNotEmpty();
+        }
     }
 
     [Test]
@@ -2762,6 +2856,38 @@ public class HttpTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task BackdatedWritePrunedBeforeRenderingReturnsOkWithoutLocators(bool post)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{
+              "singular":"note","hasdocument":false,"versionmode":"createdat","maxversions":1,"singleversionroot":true
+            }}}}}
+            """));
+        await using var host = await TestHost.StartAsync(model: model);
+        const string resource = "/teams/g/notes/n";
+        const string candidate = resource + "/versions/old";
+        using var seed = await host.Client.PutAsync(resource + "/versions/current", Json("""{"createdat":"2025-01-01T00:00:00Z"}"""));
+        await Assert.That(seed.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var request = new HttpRequestMessage(post ? HttpMethod.Post : HttpMethod.Put, post ? resource : candidate)
+        {
+            Content = Json("""{"versionid":"old","createdat":"2000-01-01T00:00:00Z"}""")
+        };
+        using var write = await host.Client.SendAsync(request);
+        await Assert.That(write.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(write.Headers.Location).IsNull();
+        await Assert.That(write.Content.Headers.ContentLocation).IsNull();
+        await Assert.That(await write.Content.ReadAsByteArrayAsync()).IsEmpty();
+        using var absent = await host.Client.GetAsync(candidate);
+        await Assert.That(absent.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        var retained = RegistryJson.Parse(await host.Client.GetByteArrayAsync(resource + "/versions")).RootElement;
+        await Assert.That(retained.EnumerateObject().Single().Name).IsEqualTo("current");
+        using var deleted = await host.Client.DeleteAsync(resource + "/versions/current");
+        await Assert.That(deleted.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+    }
+
+    [Test]
     [Arguments(true, false)]
     [Arguments(false, false)]
     [Arguments(true, true)]
@@ -3034,6 +3160,10 @@ public class HttpTests
 
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Unauthorized);
         await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("unauthorized");
+        await Assert.That(problem.GetProperty("type").GetString()).IsEqualTo("urn:xregistry-dotnet:problem:unauthorized");
+        await Assert.That(problem.GetProperty("subject").GetString()).IsEqualTo("/");
+        await Assert.That(problem.GetProperty("title").GetString()).IsEqualTo("Authentication is required for: /.");
+        await Assert.That(problem.GetProperty("detail").GetString()).IsEqualTo("The caller is not authorized to acquire this Registry request scope.");
         await Assert.That(backend.DescriptionCount).IsZero();
         await Assert.That(backend.ExecutionCount).IsZero();
     }
@@ -3661,6 +3791,7 @@ public class HttpTests
         internal bool Published { get; private set; }
         internal UnauthorizedAccessException? AuthorizationFailure { get; init; }
         internal bool DenyAuthorization { get; init; }
+        internal RegistryPathKind? OmittedPath { get; init; }
         internal bool ReadOnly { get; init; }
         public bool IsReadOnly => ReadOnly;
         internal List<IRegistryRequestScope?> RequestScopes { get; } = [];
@@ -3703,6 +3834,10 @@ public class HttpTests
             DescriptionCount++;
             RequestScopes.Add(context.RequestScope);
             await AuthorizeRequestAsync(action, path, context, cancellationToken);
+            if (path.Kind == OmittedPath)
+            {
+                throw new RegistryException(new("api_not_found", path.EscapedPath, "The backend does not implement this API."));
+            }
             return new RegistryRouteDescription(path, "custom", ResponseResource, AllowedActions);
         }
 

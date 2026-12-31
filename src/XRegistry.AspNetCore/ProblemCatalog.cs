@@ -15,16 +15,16 @@ internal static class ProblemCatalog
     private static readonly FrozenDictionary<string, ProblemDefinition> s_definitions =
         new Dictionary<string, ProblemDefinition>(StringComparer.Ordinal)
         {
-            ["action_not_supported"] = Core(405, "The specified action (<action>) is not supported for: <subject>."),
+            ["action_not_supported"] = Request(405, "The specified action (<action>) is not supported for: <subject>."),
             ["ancestor_circular_reference"] = Core(400, "For \"<subject>\", the request would create a circular list of ancestors: <list>."),
-            ["bad_defaultversionid"] = Core(400, "For \"<subject>\", an error was found in the \"defaultversionid\" value specified (<value>): <error_detail>."),
-            ["bad_view"] = new(400, "spec.md", "Unknown view (<view>) was specified for \"<subject>\".", UsesRequestPath: true),
-            ["bad_filter"] = Core(400, "For \"<subject>\", an error was found in \"filter\" value (<value>): <error_detail>."),
-            ["bad_flag"] = Core(400, "The specified flag (<flag>) is not allowed in this context: <subject>."),
-            ["bad_ignore"] = Core(400, "For \"<subject>\", an error was found in \"ignore\" value (<value>): <error_detail>."),
-            ["bad_inline"] = Core(400, "For \"<subject>\", an error was found in \"inline\" value (<value>): <error_detail>."),
-            ["bad_request"] = new(400, "spec.md", "<error_detail>.", UsesRequestPath: true),
-            ["bad_sort"] = Core(400, "For \"<subject>\", an error was found in \"sort\" value (<value>): <error_detail>."),
+            ["bad_defaultversionid"] = Request(400, "For \"<subject>\", an error was found in the \"defaultversionid\" value specified (<value>): <error_detail>."),
+            ["bad_view"] = Request(400, "Unknown view (<view>) was specified for \"<subject>\"."),
+            ["bad_filter"] = Request(400, "For \"<subject>\", an error was found in \"filter\" value (<value>): <error_detail>."),
+            ["bad_flag"] = Request(400, "The specified flag (<flag>) is not allowed in this context: <subject>."),
+            ["bad_ignore"] = Request(400, "For \"<subject>\", an error was found in \"ignore\" value (<value>): <error_detail>."),
+            ["bad_inline"] = Request(400, "For \"<subject>\", an error was found in \"inline\" value (<value>): <error_detail>."),
+            ["bad_request"] = Request(400, "<error_detail>."),
+            ["bad_sort"] = Request(400, "For \"<subject>\", an error was found in \"sort\" value (<value>): <error_detail>."),
             ["cannot_doc_xref"] = Core(400, "Retrieving the document view of a Version for \"<subject>\" is not allowed because it uses \"xref\"."),
             ["capability_error"] = Core(400, "There was an error in the capabilities provided: <error_detail>."),
             ["capability_missing_value"] = Core(400, "The \"<name>\" capability needs to contain \"<value>\"."),
@@ -40,7 +40,7 @@ internal static class ProblemCatalog
             ["format_external"] = Core(400, "Version \"<subject>\" references a document stored outside of the Registry, therefore no validation was performed."),
             ["format_unknown"] = Core(400, "Version \"<subject>\" has a \"format\" value (<format>) that it not supported."),
             ["format_violation"] = Core(400, "The request would cause Version \"<subject>\" to be non-compliant with its \"format\" (<format>)."),
-            ["groups_only"] = Core(400, "Attribute \"<name>\" is invalid. Only Group types are allowed to be specified on this request: <subject>."),
+            ["groups_only"] = Request(400, "Attribute \"<name>\" is invalid. Only Group types are allowed to be specified on this request: <subject>."),
             ["hasdocument_violation"] = Core(400, "The request would cause Version \"<subject>\" to be non-compliant. The model definition of \"<plural>\" has \"hasdocument\" set to \"false\" but this Version has document content."),
             ["invalid_attribute"] = Core(400, "The attribute \"<name>\" for \"<subject>\" is not valid: <error_detail>."),
             ["malformed_id"] = Core(400, "For \"<subject>\", the specified ID value (<id>) is malformed: <error_detail>."),
@@ -58,22 +58,22 @@ internal static class ProblemCatalog
             ["not_available"] = Core(400, "The requested data (<subject>) is not available."),
             ["not_found"] = Core(404, "The targeted entity (<subject>) cannot be found."),
             ["one_resource"] = Core(400, "Only one attribute from \"<list>\" can be present at a time for: <subject>."),
-            ["pagination_noncollection"] = Core(400, "Can't use pagination on a non-collection result set. Query path: <subject>."),
+            ["pagination_noncollection"] = Request(400, "Can't use pagination on a non-collection result set. Query path: <subject>."),
             ["parsing_data"] = Core(400, "There was an error parsing \"<subject>\": <error_detail>."),
             ["readonly"] = Core(400, "Updating a read-only entity (<subject>) is not allowed."),
             ["required_attribute_missing"] = Core(400, "One or more mandatory attributes for \"<subject>\" are missing: <list>."),
             ["resources_only"] = Core(400, "Attribute \"<name>\" is invalid. Only Resource types are allowed to be specified on this request: <subject>."),
-            ["server_busy"] = Core(503, "Due to excessive requests, the server could not complete \"<subject>\", please try again later."),
-            ["server_error"] = Core(500, "An unexpected error occurred, please try again later."),
+            ["server_busy"] = Request(503, "Due to excessive requests, the server could not complete \"<subject>\", please try again later."),
+            ["server_error"] = Request(500, "An unexpected error occurred, please try again later."),
             ["setdefaultversionsticky_false"] = Core(400, "For \"<subject>\", setting \"defaultversionsticky\" to \"true\" is not allowed since \"maxversions\" is \"1\"."),
-            ["sort_noncollection"] = Core(400, "Can't sort on a non-collection result set. Query path: <subject>."),
-            ["too_large"] = Core(406, "For \"<subject>\", the size of the response is too large to return in a single response."),
-            ["too_many_versions"] = Core(400, "For \"<subject>\", when the \"setdefaultversionid\" flag is set to \"request\", only one Version is allowed to be specified in the request message."),
+            ["sort_noncollection"] = Request(400, "Can't sort on a non-collection result set. Query path: <subject>."),
+            ["too_large"] = Request(406, "For \"<subject>\", the size of the response is too large to return in a single response."),
+            ["too_many_versions"] = Request(400, "For \"<subject>\", when the \"setdefaultversionid\" flag is set to \"request\", only one Version is allowed to be specified in the request message."),
             ["unknown_attribute"] = Core(400, "An unknown attribute (<name>) was specified for \"<subject>\"."),
             ["unknown_group_type"] = Core(400, "An unknown Group type (<name>) was specified in \"<subject>\"."),
             ["unknown_id"] = Core(400, "While processing \"<subject>\", the \"<singular>\" with a \"<singular>id\" value of \"<id>\" cannot be found."),
             ["unknown_resource_type"] = Core(400, "An unknown Resource type (<name>) was specified for Group type \"<group>\"."),
-            ["unsupported_specversion"] = Core(400, "The specified \"specversion\" value (<specversion>) is not supported. Supported versions: <list>."),
+            ["unsupported_specversion"] = Request(400, "The specified \"specversion\" value (<specversion>) is not supported. Supported versions: <list>."),
             ["versionid_not_allowed"] = Core(400, "While creating a new Version for \"<subject>\", a \"versionid\" was specified but the \"setversionid\" model aspect for entities of type \"<plural>\" is \"false\"."),
             ["api_not_found"] = Http(404, "The specified API is not supported: <subject>."),
             ["view_required"] = Http(405, "A $ view indicator suffix is needed when using PATCH for the entity: <subject>.", usesRequestPath: false),
@@ -127,6 +127,7 @@ internal static class ProblemCatalog
     }
 
     private static ProblemDefinition Core(int status, string title) => new(status, "spec.md", title);
+    private static ProblemDefinition Request(int status, string title) => new(status, "spec.md", title, UsesRequestPath: true);
     private static ProblemDefinition Http(int status, string title, bool usesRequestPath = true) =>
         new(status, "http.md", title, usesRequestPath);
 }

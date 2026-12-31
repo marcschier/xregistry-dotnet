@@ -34,7 +34,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
     }
 
     internal static async ValueTask<PreparedResponse> CreateAsync(RegistryResult result, IRegistryHostBackend engine,
-        Uri publicRoot, CancellationToken cancellationToken, Uri? publicationContextUri = null, bool documentView = false,
+        Uri publicRoot, RegistryAction action, CancellationToken cancellationToken, Uri? publicationContextUri = null, bool documentView = false,
         bool restrictDocumentWrites = false, DescriptorBundleNegotiation? descriptor = null, string? interactionId = null,
         bool descriptorAliasRead = false, HttpRequest? documentValidatorRequest = null)
     {
@@ -43,6 +43,9 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         {
             RegistryResultKind.Success => StatusCodes.Status200OK,
             RegistryResultKind.Created => StatusCodes.Status201Created,
+            // Retention can remove the written Version before it acquires a response representation.
+            RegistryResultKind.NoContent when result.Path.Kind == RegistryPathKind.Version &&
+                action is RegistryAction.Replace or RegistryAction.Patch or RegistryAction.Post => StatusCodes.Status200OK,
             RegistryResultKind.NoContent => StatusCodes.Status204NoContent,
             RegistryResultKind.SeeOther => StatusCodes.Status303SeeOther,
             _ => throw new InvalidOperationException("The engine returned an unknown result kind.")
@@ -401,7 +404,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
         var required = definition is null ? [] : ProblemCatalog.ArgumentNames(definition);
         if (required.Contains("error_detail", StringComparer.Ordinal))
         {
-            substitutions.TryAdd("error_detail", ProblemDisclosure.Detail(diagnostic.Message));
+            substitutions.TryAdd("error_detail", diagnostic.Message);
         }
 
         var used = substitutions.Where(pair => required.Contains(pair.Key, StringComparer.Ordinal))

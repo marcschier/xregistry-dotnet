@@ -15,7 +15,7 @@ public sealed partial class XRegistryHttpClient
     /// <param name="document">The readable caller-owned stream; it is never disposed or replayed.</param>
     /// <param name="metadata">The requested metadata changes, including optional contenttype; omitted attributes remain absent.</param>
     /// <param name="resource">The explicit effective Resource definition for this path.</param>
-    /// <param name="query">Ordered query values, with null flags and empty values preserved.</param>
+    /// <param name="query">Ordered query values. Supply lowercase Registry flags, bare Booleans and nonempty singleton values.</param>
     /// <param name="cancellationToken">Cancellation covering dispatch and response consumption.</param>
     /// <returns>An owned response; header metadata and Document bytes can be read separately.</returns>
     /// <remarks>

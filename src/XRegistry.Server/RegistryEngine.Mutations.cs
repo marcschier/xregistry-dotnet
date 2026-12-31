@@ -755,7 +755,8 @@ public sealed partial class RegistryEngine
             entity.Attributes.Remove(name + "url");
             if (documentMode)
             {
-                if (_operation.ContentType is null && DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) is { } defaultContentType)
+                if (entity.IsNew && _operation.ContentType is null &&
+                    DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) is { } defaultContentType)
                 {
                     entity.Attributes["contenttype"] = defaultContentType;
                 }

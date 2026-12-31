@@ -396,7 +396,8 @@ public static class RegistryMetadataValidator
                 }
 
                 if (!definitions.TryGetValue(property.Key, out var definition) &&
-                    !definitions.TryGetValue("*", out definition))
+                    (property.Key == "documenturl" && declared.GetValueOrDefault("isdefault") is { IsSystemDefined: true } ||
+                     !definitions.TryGetValue("*", out definition)))
                 {
                     throw Diagnostics.Error("unknown_attribute", at, "The attribute is not allowed by the effective model.");
                 }
