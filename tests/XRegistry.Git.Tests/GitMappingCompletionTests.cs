@@ -17,6 +17,88 @@ public class GitMappingCompletionTests
     private const string Item = "/documents/main/assets/item";
     private static readonly Uri Repository = new("https://git.example/completion.git");
 
+    private sealed class Destination : IGitMappingDestination
+    {
+        public Uri Repository => GitMappingCompletionTests.Repository;
+        public GitObjectSet? Objects { get; private set; }
+        public int Calls { get; private set; }
+        public bool WrongCommit { get; init; }
+
+        public ValueTask<GitObjectId> PublishAsync(GitObjectSet objects, GitObjectId commit,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            Objects = objects;
+            return ValueTask.FromResult(WrongCommit
+                ? GitSnapshot.Open(objects, commit, cancellationToken: cancellationToken).RootTreeId : commit);
+        }
+    }
+
+    [Test]
+    [Arguments(GitHashAlgorithm.Sha1, "", false)]
+    [Arguments(GitHashAlgorithm.Sha256, "export/registry", false)]
+    [Arguments(GitHashAlgorithm.Sha1, "export/registry", true)]
+    [Arguments(GitHashAlgorithm.Sha256, "", true)]
+    public async Task PublicationReopensOneCompleteCommitAtTheAdvertisedPath(
+        GitHashAlgorithm algorithm, string root, bool linked)
+    {
+        var files = linked ? ExternalMapping(false) : Original();
+        files["unrelated.bin"] = [42];
+        var source = new GitDocumentTreeReader(BinaryTestData.Snapshot(algorithm, files), Repository);
+        var destination = new Destination();
+        var commit = await GitMappingPublisher.PublishAsync(source, destination, root, algorithm,
+            "Publisher", "publisher@example.invalid", DateTimeOffset.UnixEpoch);
+        await Assert.That(destination.Calls).IsEqualTo(1);
+        var set = destination.Objects!;
+        await Assert.That(set.Objects.Single(o => o.Type == GitObjectType.Commit).Id).IsEqualTo(commit);
+        var snapshot = GitSnapshot.Open(set, commit);
+        var reader = new GitDocumentTreeReader(snapshot, Repository, root);
+        await Assert.That(await reader.OpenReadAsync("unrelated.bin")).IsNull();
+        var prepared = await DirectoryMapping.PreparePublicationAsync(source);
+        var selected = prepared.Paths.ToDictionary(path => path, path => files[path], StringComparer.Ordinal);
+        await Assert.That(snapshot.RootTreeId).IsEqualTo(BinaryTestData.Snapshot(algorithm, selected, root).RootTreeId);
+        await using var mapping = await DirectoryMapping.OpenAsync(reader);
+        await Assert.That(await mapping.ValidateAsync()).IsEqualTo(prepared.Validation);
+        var alias = await mapping.ReadAsync(new(FederationOperation.Document, "/mirrors/local/assets/copy/versions/v2"));
+        await Assert.That(alias.Context.Revision).IsEqualTo(commit.ToString());
+        if (linked)
+        {
+            await Assert.That(alias.ExternalDocument.GetProperty("base").GetString())
+                .IsEqualTo("https://must-not-fetch.invalid/original/");
+            await Assert.That(alias.ExternalDocument.GetProperty("uri").GetString()).IsEqualTo("../uncaptured.json");
+        }
+        else { await Assert.That(alias.Document!.Length).IsZero(); }
+    }
+
+    [Test]
+    [Arguments("absent")]
+    [Arguments("offline-external")]
+    [Arguments("limit")]
+    [Arguments("receipt")]
+    public async Task GitPublicationRejectsIncompleteClosureAndNeverRetriesAnUnexpectedReceipt(string failure)
+    {
+        var files = failure == "offline-external" ? ExternalMapping(true) : Original();
+        if (failure == "absent") { files.Remove("documents/n0.bin"); }
+        var algorithm = GitHashAlgorithm.Sha256;
+        var source = new GitDocumentTreeReader(BinaryTestData.Snapshot(algorithm, files), Repository);
+        var destination = new Destination { WrongCommit = failure == "receipt" };
+        Task Publish() => GitMappingPublisher.PublishAsync(source, destination, "xregistry", algorithm,
+            "Publisher", "publisher@example.invalid", DateTimeOffset.UnixEpoch,
+            failure == "limit" ? new GitReadLimits { MaxObjects = 1 } : null).AsTask();
+        if (failure == "limit")
+        {
+            var error = await Assert.That(Publish).Throws<GitDataException>();
+            await Assert.That(error!.Failure).IsEqualTo(GitFailure.LimitExceeded);
+        }
+        else
+        {
+            await Failure(Publish, failure == "receipt"
+                ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(destination.Calls).IsEqualTo(failure == "receipt" ? 1 : 0);
+    }
+
     [Test]
     [Arguments("absent", FederationErrorCode.NotFound)]
     [Arguments("unknown-type", FederationErrorCode.InvalidPackage)]
@@ -105,12 +187,8 @@ public class GitMappingCompletionTests
         }
     }
 
-    [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task GitBackedExternalDescriptorsAndOneHopAliasesRetainContextAndClosureRules(bool offline)
-    {
-        var files = MappingUriFixture.Rewrite(Original(), record =>
+    private static Dictionary<string, byte[]> ExternalMapping(bool offline) =>
+        MappingUriFixture.Rewrite(Original(), record =>
         {
             var xid = record["entity"]?["xid"]?.GetValue<string>();
             if (xid == "/") { record["snapshot"]!["completeness"] = offline ? "offline-complete" : "linked"; }
@@ -125,7 +203,13 @@ public class GitMappingCompletionTests
                 };
             }
         });
-        var snapshot = BinaryTestData.Snapshot(GitHashAlgorithm.Sha256, files);
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task GitBackedExternalDescriptorsAndOneHopAliasesRetainContextAndClosureRules(bool offline)
+    {
+        var snapshot = BinaryTestData.Snapshot(GitHashAlgorithm.Sha256, ExternalMapping(offline));
         await using var mapping = await DirectoryMapping.OpenAsync(new GitDocumentTreeReader(snapshot, Repository,
             requestedRevision: "refs/heads/pinned"));
         var request = new FederationReadRequest(FederationOperation.Document, "/mirrors/local/assets/copy/versions/v2");

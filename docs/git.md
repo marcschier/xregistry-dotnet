@@ -85,6 +85,18 @@ experiments remain separate. No loopback TLS, certificate, network-address or
 credential policy was weakened to manufacture a platform/transport
 qualification result.
 
-The Git package claims the native read-only resolver role, not a Git publication
-implementation. Producer duties in the specification are not labeled as
-implemented by parsing or fixture construction.
+## Single-commit publication
+
+`GitMappingPublisher.PublishAsync` prepares a complete mapping and builds one
+parentless SHA-1 or SHA-256 commit at the supplied root path. An empty path
+selects the repository root. The producer includes only reachable files, uses
+regular blobs without checkout conversion and reopens the mapping by commit
+ID before publication. Both traversals share the caller's Federation budget.
+Linked locators remain external. An offline-complete mapping with missing or
+external-only bytes fails before the destination receives any objects.
+
+The host provides an independently authorized `IGitMappingDestination`.
+It stores the complete object set before atomically publishing the selected
+ref and returns the actual commit ID. A changed repository or a different
+receipt fails without retry. The binding does not implement receive-pack,
+merge into an existing branch or invoke a local Git executable.

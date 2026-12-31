@@ -75130,11 +75130,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): No Git publication role is claimed. Preparing bytes and reading test commits do not publish a complete single-commit graph. Open check: Keep the role explicitly excluded or implement commit publication and reopen the advertised path by pinned commit to validate closure."
+        "note": "The managed publisher builds a single self-contained commit at the advertised path, reopens and validates it by OID, then calls the authorized destination once and requires the same commit receipt. The host owns object storage and atomic ref publication."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "GitMappingCompletionTests.PublicationReopensOneCompleteCommitAtTheAdvertisedPath",
+          "GitMappingCompletionTests.GitPublicationRejectsIncompleteClosureAndNeverRetriesAnUnexpectedReceipt"
+        ],
         "nativeEvidence": []
       }
     },
@@ -75465,13 +75468,19 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "client"
+          "client",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): The reader checks linked versus offline content, one local alias hop, explicit external base and full selected-commit closure without fetching external data. No Git producer proof. Open check: Verify both classes through a real producer if claimed; retain the unvisited missing-document case."
+        "note": "Both object formats preserve the complete internal closure of linked and offline snapshots. Git publication rejects missing local bytes and offline external-only documents. Reopened aliases follow one hop, preserve explicit external bases and never fetch linked data."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "GitMappingCompletionTests.PublicationReopensOneCompleteCommitAtTheAdvertisedPath",
+          "GitMappingCompletionTests.GitPublicationRejectsIncompleteClosureAndNeverRetriesAnUnexpectedReceipt",
+          "GitMappingCompletionTests.GitBackedExternalDescriptorsAndOneHopAliasesRetainContextAndClosureRules",
+          "GitMappingCompletionTests.GitBackedFullClosureFindsAnUnvisitedMissingDocumentAfterAValidSelectiveRead"
+        ],
         "nativeEvidence": []
       }
     },
