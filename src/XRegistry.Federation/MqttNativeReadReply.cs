@@ -101,33 +101,17 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
             throw Invalid("The native Document result requires exactly one byte string or external URL.");
         }
 
-        string? contentType = null;
-        System.Net.Http.Headers.MediaTypeHeaderValue? actual = null;
-        if (document.TryGetProperty("contenttype", out var media))
-        {
-            if (media.ValueKind != JsonValueKind.String || (contentType = media.GetString()) is null ||
-                !MqttShortReadReply.TryParseDocumentMediaType(contentType, out actual))
-            {
-                throw Invalid("The native Document result contains an invalid media type.");
-            }
-        }
-        if (metadata.TryGetProperty("contenttype", out var metadataMedia))
-        {
-            if (metadataMedia.ValueKind != JsonValueKind.String ||
-                !MqttShortReadReply.TryParseDocumentMediaType(metadataMedia.GetString()!, out var declared))
-            {
-                throw Invalid("The native Document metadata contains an invalid media type.");
-            }
-            if (actual is not null && !RegistryDomainRules.SameContentType(declared, actual))
-            {
-                throw Invalid("The native Document result has conflicting media types.");
-            }
-            contentType ??= metadataMedia.GetString();
-        }
+        var contentType = MqttShortReadReply.DocumentContentType(document);
+        var metadataType = MqttShortReadReply.DocumentContentType(metadata);
         if (!hasBytes)
         {
             return null;
         }
+        if (!MqttShortReadReply.CompatibleDocumentTypes(contentType, metadataType))
+        {
+            throw Invalid("The native Document result has invalid or conflicting media types.");
+        }
+        contentType ??= metadataType;
         var encoded = bytes.GetString()!;
         if (!MqttShortReadReply.IsCanonicalBase64(encoded))
         {

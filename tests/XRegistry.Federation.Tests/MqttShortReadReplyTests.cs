@@ -101,9 +101,7 @@ public class MqttShortReadReplyTests
     [Arguments("""{"base64":"AP8=\n"}""")]
     [Arguments("""{"base64":"AP9="}""")]
     [Arguments("""{"base64":"AP8=","contenttype":null}""")]
-    [Arguments("""{"base64":"AP8=","contenttype":"application/*"}""")]
-    [Arguments("""{"base64":"AP8=","contenttype":"text/plain; charset"}""")]
-    [Arguments("""{"base64":"AP8=","contenttype":"text/plain; charset=utf-8; CHARSET=utf-16"}""")]
+    [Arguments("""{"base64":"AP8=","contenttype":42}""")]
     [Arguments("""{"url":"https://example.test/document"}""")]
     public async Task ByteResultsRejectNonCanonicalOrNonByteRepresentations(string value)
     {

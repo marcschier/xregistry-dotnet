@@ -35,6 +35,10 @@ public sealed class MqttRegistryReader
     private readonly int _maxPacketBytes;
     private readonly MqttConnectCredentials? _credentials;
 
+    /// <summary>Optional additional authorization for the configured broker, exact request topic and response topic.
+    /// Called before opening a connection for a read or options request. It cannot authorize another broker.</summary>
+    public Func<Uri, string, string, bool>? AuthorizeRead { get; init; }
+
     /// <summary>Supplies known serving-side catalog evidence for the result origin or for a named collection member.</summary>
     /// <remarks>A null return means unknown. The callback receives the requested path and, for member origins,
     /// the returned member key. Omitted native origins are allowed. Client-side catalog selection and reply labels
@@ -92,6 +96,52 @@ public sealed class MqttRegistryReader
         CancellationToken cancellationToken = default) =>
         ReadCoreAsync(request, null, trustRoot, cancellationToken);
 
+    /// <summary>Follows one native read URI only when exactly one caller-authorized Registry matches.</summary>
+    /// <remarks>Only supply readers, model evidence and a trust root authorized for this operation.
+    /// The URI cannot introduce a broker, topic base or credentials. No returned link is followed automatically.</remarks>
+    public static ValueTask<MqttRegistryReadOutcome> ReadNavigationAsync(string address,
+        IReadOnlyList<MqttRegistryReader> authorizedRegistries, RegistryModel? verifiedModel = null,
+        X509Certificate2? trustRoot = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(authorizedRegistries);
+        cancellationToken.ThrowIfCancellationRequested();
+        var (broker, topic) = MqttNavigationAddress.DecodeTopic(address);
+        var endpoint = MqttTlsConnection.BrokerAddress(broker);
+        MqttRegistryReader? selected = null;
+        MqttNativeRequest? read = null;
+        foreach (var reader in authorizedRegistries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(reader);
+            if (!endpoint.Equals(MqttTlsConnection.BrokerAddress(reader._broker)) ||
+                MqttNavigationAddress.TryRead(reader._requestTopic, topic) is not { } candidate) { continue; }
+            if (selected is not null)
+            {
+                throw new FederationException(FederationErrorCode.Ambiguous,
+                    "More than one authorized Registry matches the MQTT read address.");
+            }
+            selected = reader;
+            read = candidate;
+        }
+        if (selected is null || read is null)
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied,
+                "The MQTT address does not identify a read on an authorized Registry.");
+        }
+        var descriptor = RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            writer.WriteString("operation", "read");
+            writer.WriteString("target", read.AuthoredTarget);
+            if (read.Surface is not null) { writer.WriteString("surface", read.Surface); }
+            if (read.DocumentView) { writer.WriteString("view", "document"); }
+            writer.WriteEndObject();
+        }, selected._jsonLimits);
+        return read.Target.Kind is RegistryPathKind.GroupCollection or RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection
+            ? selected.ReadNativeCollectionAsync(descriptor, trustRoot: trustRoot, cancellationToken: cancellationToken)
+            : selected.ReadNativeAsync(descriptor, verifiedModel, trustRoot, cancellationToken);
+    }
+
     /// <summary>Reads an exact Version or a Resource's selected Document, using an independently verified reply model.</summary>
     /// <remarks>The callback receives the exact request target and untrusted result object. It must return a model only
     /// when a deployment guarantee or independently verified immutable snapshot binds that model to this Registry view
@@ -144,6 +194,7 @@ public sealed class MqttRegistryReader
             }
             continuationLimit = initial.Page!.Limit;
         }
+        CheckReadAccess(native.Operation, native.AuthoredTarget, native.Surface, native.DocumentView, cancellationToken);
         return ReadThroughSessionAsync<MqttRegistryReadOutcome>(async (session, seconds, token) =>
         {
             var result = await session.RequestNativeCollectionAsync(_requestTopic, payload, native, seconds,
@@ -166,6 +217,7 @@ public sealed class MqttRegistryReader
         var native = MqttNativeRequest.Parse(payload, _jsonLimits);
         MqttNativeReadReply.RequireRead(native);
         var address = verifiedModel is null ? null : native.ResolveAddress(verifiedModel);
+        CheckReadAccess(native.Operation, native.AuthoredTarget, native.Surface, native.DocumentView, cancellationToken);
         return ReadThroughSessionAsync<MqttRegistryReadOutcome>(async (session, seconds, token) =>
         {
             var result = await session.RequestNativeReadAsync(_requestTopic, payload, native, seconds,
@@ -678,6 +730,9 @@ public sealed class MqttRegistryReader
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
                 "The MQTT metadata reader does not support document-byte reads.");
         }
+        CheckReadAccess("read", parsed.Target.EscapedPath,
+            parsed.Operation is "model" or "capabilities" ? parsed.Operation : null,
+            parsed.Operation == "document", cancellationToken);
         return ReadThroughSessionAsync<MqttRegistryReadOutcome>(async (session, seconds, token) =>
         {
             var result = await session.RequestAsync(_requestTopic, payload, seconds, _jsonLimits, _jsonLimits,
@@ -690,6 +745,16 @@ public sealed class MqttRegistryReader
                 Document = result.Reply?.Document
             };
         }, trustRoot, cancellationToken);
+    }
+
+    private void CheckReadAccess(string operation, string target, string? surface, bool document, CancellationToken token)
+    {
+        var topic = MqttNativeRequest.Topic(_requestTopic, operation, target, surface, document);
+        if (topic == _responseTopic || AuthorizeRead?.Invoke(_broker, topic, _responseTopic) == false)
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied, "The MQTT read route is not authorized.");
+        }
+        token.ThrowIfCancellationRequested();
     }
 
     private byte[] EncodeRequest(RegistryJson request)

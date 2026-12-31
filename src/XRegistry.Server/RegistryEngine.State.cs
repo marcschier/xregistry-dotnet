@@ -702,7 +702,8 @@ public sealed partial class RegistryEngine
                 if (path.Kind == RegistryPathKind.Group && group!.Annotations.ModelCompatibleWith == RegistryDomainRules.EndpointModelUri)
                 {
                     var endpointGroup = group!;
-                    if (explicitMedia || MediaEndpointSemantics.IsDraftMediaEndpoint(result.Metadata.RootElement))
+                    var media = explicitMedia || MediaEndpointSemantics.IsDraftMediaEndpoint(result.Metadata.RootElement);
+                    if (media)
                     {
                         foreach (var messageType in endpointGroup.Resources.Values)
                         {
@@ -716,6 +717,7 @@ public sealed partial class RegistryEngine
                     }
                     if (explicitMedia) { RegistryDomainRules.ValidateMediaEndpointMetadata(result.Metadata.RootElement, _ct); }
                     else { RegistryDomainRules.ValidateEndpointMetadata(result.Metadata.RootElement, _ct); }
+                    if (media) { CheckPublicMetadata(path, result.Metadata.RootElement); }
                 }
                 else if (path.Kind == RegistryPathKind.Group &&
                     string.Equals(group!.Annotations.ModelCompatibleWith,
@@ -744,6 +746,7 @@ public sealed partial class RegistryEngine
                         throw ServerErrors.With("mismatched_version_attribute", ResourceKey(path),
                             "A different Registry identity requires a new catalog entry.", ("name", "registryuri"));
                     }
+                    CheckPublicMetadata(path, result.Metadata.RootElement);
                 }
                 else if (path.Kind == RegistryPathKind.Version &&
                     string.Equals(resource!.Annotations.ModelCompatibleWith,
@@ -780,6 +783,19 @@ public sealed partial class RegistryEngine
                 }
             }
             return completedMetadata;
+        }
+
+        private void CheckPublicMetadata(RegistryPath path, JsonElement metadata)
+        {
+            if (_engine._options.ApprovePublicMetadata is not { } approve) { return; }
+            _ct.ThrowIfCancellationRequested();
+            var approved = approve(path, metadata, _ct);
+            _ct.ThrowIfCancellationRequested();
+            if (!approved)
+            {
+                throw ServerErrors.Create("forbidden", path.EscapedPath,
+                    "The publisher did not approve the public metadata.");
+            }
         }
 
         private void CollectionFields(JsonObject attributes, IEnumerable<string> names, string parent)

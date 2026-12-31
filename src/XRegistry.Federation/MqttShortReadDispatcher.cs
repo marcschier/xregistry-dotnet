@@ -86,7 +86,8 @@ internal static class MqttShortReadDispatcher
         }
 
         ValueTask<RegistryJson?> ReadNative(MqttNativeRequest request, CancellationToken token) =>
-            versionDeletion is not null && !enableNativeModelReads && !enableNativeDocumentViewCollections
+            versionDeletion is not null && !enableNativeModelReads && !enableNativeDocumentViewCollections &&
+                request is not { Operation: "read", Target.Kind: RegistryPathKind.Registry, Surface: null or "model" or "capabilities" }
                 ? ValueTask.FromResult<RegistryJson?>(null)
                 : ReadNativeAsync(request, source, jsonLimits, originLabel, enableNativeModelReads,
                 enableNativeDocumentViewCollections, metadataBroker, token);
@@ -362,7 +363,9 @@ internal static class MqttShortReadDispatcher
                 writer.WriteEndObject();
             }, limits);
         }
-        if (!documentViewCollections || request.Page is not null || !MqttNativePagination.IsDocumentCollectionRead(request) ||
+        if (!documentViewCollections || request.Page is not null || !MqttNativePagination.IsCollectionRead(request) ||
+            !request.UsesDocumentProjection && broker is null ||
+            request.Flags.ValueKind == JsonValueKind.Object &&
             request.Flags.EnumerateObject().Any(static flag => flag.Name is not ("doc" or "specversion")))
         {
             return null;
@@ -370,7 +373,7 @@ internal static class MqttShortReadDispatcher
         if (source.Model is null) { return null; }
 
         var (result, _) = await MqttShortReadSource.ReadAsync(source, new("collection", request.Target, null, null),
-            limits, originLabel, cancellationToken, RequestedSpecVersion(request)).ConfigureAwait(false);
+            limits, originLabel, cancellationToken, RequestedSpecVersion(request), request, broker).ConfigureAwait(false);
         return RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();

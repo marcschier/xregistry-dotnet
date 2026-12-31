@@ -103,7 +103,7 @@ internal static class MqttShortReadSource
                 var xid = target.TrimEnd('/') + "/" + Uri.EscapeDataString(member.Name);
                 var token = DocumentViewNavigation.PointerToken(member.Name);
                 members.Add((member.Name, Rebase(member.Value, model, xid, "/" + token,
-                    "/entities/" + token, limits, budget, cancellationToken), xid));
+                    "/entities/" + token, limits, budget, native, broker, cancellationToken), xid));
             }
         }
         else if (collection)
@@ -121,7 +121,7 @@ internal static class MqttShortReadSource
             var name = parts[^1];
             members.Add((name, Rebase(FederationJson.Required(read.Metadata, "entity"), model, read.SelectedXid,
                 "/" + DocumentViewNavigation.PointerToken(name),
-                "/entity", limits, budget, cancellationToken),
+                "/entity", limits, budget, native, broker, cancellationToken),
                 read.SelectedXid));
         }
         JsonElement documentMetadata = default;
@@ -136,12 +136,13 @@ internal static class MqttShortReadSource
                     throw new FederationException(FederationErrorCode.InconsistentSnapshot, "The document metadata changed target.");
                 }
                 documentMetadata = Rebase(FederationJson.Required(metadata.Metadata, "entity"), model!, target, "",
-                    "/entity", limits, budget, cancellationToken);
+                    "/entity", limits, budget, native, broker, cancellationToken);
             }
-            if (document.ContentType is { } contentType && !MqttShortReadReply.IsDocumentMediaType(contentType))
+            if (native is not null && !MqttShortReadReply.CompatibleDocumentTypes(document.ContentType,
+                MqttShortReadReply.DocumentContentType(documentMetadata)))
             {
-                throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                    "The selected Document content type cannot be represented in MQTT.");
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The selected Document and its metadata do not agree on a valid media type.");
             }
             if (4L * ((document.Length + 2L) / 3) > limits.MaxBytes)
             {
@@ -168,7 +169,7 @@ internal static class MqttShortReadSource
                 {
                     writer.WriteStartObject();
                     writer.WritePropertyName("metadata");
-                    WriteMetadata(documentMetadata);
+                    documentMetadata.WriteTo(writer);
                     writer.WritePropertyName("document");
                 }
                 writer.WriteStartObject();
@@ -185,9 +186,14 @@ internal static class MqttShortReadSource
                 var metadata = operation == FederationOperation.Entity
                     ? Rebase(FederationJson.Required(read.Metadata, "entity"), model ??
                         throw new FederationException(FederationErrorCode.UnsupportedOperation, "Entity navigation requires the source Model."),
-                        read.SelectedXid, "", "/entity", limits, budget, cancellationToken)
+                        read.SelectedXid, "", "/entity", limits, budget, native, broker, cancellationToken)
                     : read.Metadata;
-                if (operation == FederationOperation.Entity) { WriteMetadata(metadata); }
+                if (native is not null && operation == FederationOperation.Capabilities)
+                {
+                    // The source-only route has no cursor store, even when the upstream Registry does.
+                    var projection = new MqttCapabilityProjection(false, false, false, false, false);
+                    projection.Project(RegistryJson.FromElement(metadata, limits), false, limits).RootElement.WriteTo(writer);
+                }
                 else { metadata.WriteTo(writer); }
             }
             // The authorized label describes the selected view, not its upstream suppliers.
@@ -202,50 +208,77 @@ internal static class MqttShortReadSource
                 writer.WriteEndObject();
             }
             writer.WriteEndObject();
-
-            void WriteMetadata(JsonElement metadata)
-            {
-                if (native is null || native.UsesDocumentProjection)
-                {
-                    metadata.WriteTo(writer);
-                    return;
-                }
-                if (broker is null)
-                {
-                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                        "The Registry cannot supply API-view MQTT navigation without its broker.");
-                }
-                var topicBase = native.TopicBase!;
-                string? documentUrl = null;
-                if (resource?.HasDocument == true && request.Target.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
-                {
-                    var url = resource.Singular + "url";
-                    documentUrl = metadata.TryGetProperty(url, out _)
-                        ? FederationJson.String(metadata, url)
-                        : MqttNavigationAddress.EncodeRead(broker, topicBase, target, null, true);
-                }
-                writer.WriteStartObject();
-                foreach (var member in metadata.EnumerateObject())
-                {
-                    if (member.Name is "self" or "shortself" || documentUrl is not null && member.Name == "documenturl") { continue; }
-                    member.WriteTo(writer);
-                }
-                writer.WriteString("self", MqttNavigationAddress.EncodeMetadataRead(broker, topicBase, request.Target));
-                if (documentUrl is not null) { writer.WriteString("documenturl", documentUrl); }
-                writer.WriteEndObject();
-            }
         }, limits);
         return (result, resource);
     }
 
     private static JsonElement Rebase(JsonElement metadata, RegistryModel model, string xid, string targetPointer,
-        string sourcePointer, RegistryJsonLimits limits, FederationReadBudget budget, CancellationToken cancellationToken)
+        string sourcePointer, RegistryJsonLimits limits, FederationReadBudget budget, MqttNativeRequest? native,
+        Uri? broker, CancellationToken cancellationToken)
     {
         FederationJson.RequireObject(metadata);
         var entity = JsonNode.Parse(metadata.GetRawText(), documentOptions: new() { MaxDepth = limits.MaxDepth })!.AsObject();
         var rootParts = FederationSyntax.Xid(xid);
+        List<(JsonObject Entity, string[] Path)>? api = native is { UsesDocumentProjection: false } ? [] : null;
         DocumentViewNavigation.Rebase(entity, rootParts, model, targetPointer, sourcePointer,
             fragmentBudget: budget, validate: CheckNavigation, cancellationToken: cancellationToken);
+        if (api is not null)
+        {
+            if (broker is null || native?.TopicBase is not { } topicBase)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The Registry cannot supply API-view MQTT navigation without its broker and topic base.");
+            }
+            foreach (var (value, path) in api)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var target = DocumentTreeFormat.XidPath(path);
+                value.Remove("shortself");
+                value["self"] = Link(target);
+                foreach (var name in DocumentViewNavigation.Collections(model, path))
+                {
+                    if (value.ContainsKey(name + "url") || value.ContainsKey(name))
+                    {
+                        value[name + "url"] = Link(target.TrimEnd('/') + "/" + name);
+                    }
+                }
+                if (path.Length == 4) { value["metaurl"] = Link(target + "/meta"); }
+                if (path.Length == 5 && value["defaultversionid"] is JsonValue defaultId)
+                {
+                    if (!defaultId.TryGetValue<string>(out var id) || !FederationSyntax.Id(id))
+                    {
+                        throw FederationJson.Invalid("A Meta default must identify a Version.");
+                    }
+                    value["defaultversionurl"] = Link(DocumentTreeFormat.XidPath([.. path[..4], "versions", id]));
+                }
+                if (path.Length is not (4 or 6)) { continue; }
+                var type = DocumentTreeFormat.Resource(model, path);
+                if (!type.HasDocument)
+                {
+                    value.Remove("documenturl");
+                    continue;
+                }
+                var external = value[type.Singular + "url"];
+                if (external is null) { value["documenturl"] = Link(target, document: true); }
+                else if (external is JsonValue locator && locator.TryGetValue<string>(out var url) &&
+                    MqttNativeReadReply.IsDocumentUrl(url) && !DocumentUriReference.HasAuthoredUserInfo(url))
+                {
+                    value["documenturl"] = url;
+                }
+                else
+                {
+                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                        "The external Document has no absolute retrieval URL.");
+                }
+            }
+
+            string Link(string target, bool document = false)
+            {
+                var link = MqttNavigationAddress.EncodeRead(broker, topicBase, target, null, document);
+                budget.ChargeWork(link.Length);
+                return link;
+            }
+        }
         return RegistryJson.Parse(entity.ToJsonString(), limits).RootElement;
 
         void CheckNavigation(JsonObject value, string[] parts)
@@ -257,6 +290,7 @@ internal static class MqttShortReadSource
             {
                 throw FederationJson.Invalid("The MQTT source metadata contradicts its selected XID.");
             }
+            api?.Add((value, parts));
             var pointer = sourcePointer;
             foreach (var part in parts.AsSpan(rootParts.Length))
             {

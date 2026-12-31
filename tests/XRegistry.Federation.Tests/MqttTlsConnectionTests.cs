@@ -39,12 +39,14 @@ public sealed class MqttTlsConnectionTests
     [Arguments("requester")]
     [Arguments("document")]
     [Arguments("document-no-model")]
+    [Arguments("document-stale-model")]
     [Arguments("native-page")]
     [Arguments("native-invalid-order")]
     [Arguments("native-empty-page")]
     [Arguments("native-invalid-page-offset")]
     [Arguments("native-options")]
     [Arguments("native-url")]
+    [Arguments("native-navigation")]
     [Arguments("native-publication-channel")]
     [Arguments("native-publication-document")]
     [Arguments("native-publication-external")]
@@ -190,7 +192,7 @@ public sealed class MqttTlsConnectionTests
                     }
                     return true;
                 }
-                if (scenario is "requester" or "document" or "document-no-model" ||
+                if (scenario is "requester" or "document" or "document-no-model" or "document-stale-model" ||
                     scenario.StartsWith("native-", StringComparison.Ordinal))
                 {
                     if (frame[0] != 0x10) { throw new InvalidDataException("Expected CONNECT."); }
@@ -208,6 +210,12 @@ public sealed class MqttTlsConnectionTests
                         throw new InvalidDataException("Expected a conforming requester envelope.");
                     }
                     var routed = MqttNativeRequest.Decode("request/topic", publish.Properties.Topic, publish.Payload.Span, new());
+                    if (scenario == "native-navigation" &&
+                        (publish.Properties.Topic != "request/topic/document/read/gs/g/rs/r/versions/v%31" ||
+                        !publish.Payload.Span.SequenceEqual("{}"u8)))
+                    {
+                        throw new InvalidDataException("Navigation must publish only empty arguments at the exact authorized topic.");
+                    }
                     await stream.WriteAsync(MqttPubAckPacket.EncodeSuccess(publish.PacketIdentifier!.Value), timeout.Token);
                     if (scenario.StartsWith("native-delete", StringComparison.Ordinal))
                     {
@@ -776,14 +784,17 @@ public sealed class MqttTlsConnectionTests
                 await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
             }
         }
-        else if (scenario is "native-options" or "native-url")
+        else if (scenario is "native-options" or "native-url" or "native-navigation")
         {
             var reader = new MqttRegistryReader(endpoint, "request/topic", "reply/topic", TimeSpan.FromSeconds(10),
                 maxPacketBytes: 4096);
             var request = RegistryJson.Parse(scenario == "native-options"
                 ? """{"operation":"options","target":"/","surface":"model"}"""
                 : """{"operation":"read","target":"/gs/g/rs/r/versions/v1","view":"document"}""");
-            var result = await reader.ReadNativeAsync(request, trustRoot: certificate, cancellationToken: token);
+            var result = scenario == "native-navigation"
+                ? await MqttRegistryReader.ReadNavigationAsync(endpoint.OriginalString + "/request/topic/document/read/gs/g/rs/r/versions/v%2531",
+                    [new MqttRegistryReader(endpoint, "other/topic", "other/reply"), reader], trustRoot: certificate, cancellationToken: token)
+                : await reader.ReadNativeAsync(request, trustRoot: certificate, cancellationToken: token);
             await Assert.That(result.Status).IsEqualTo("200");
             await Assert.That(result.Document).IsNull();
             var value = result.Result.GetProperty("value");
@@ -827,7 +838,7 @@ public sealed class MqttTlsConnectionTests
                     "order must list every returned member once" : "outside the advertised record set");
             }
         }
-        else if (scenario is "document" or "document-no-model")
+        else if (scenario is "document" or "document-no-model" or "document-stale-model")
         {
             var reader = new MqttRegistryReader(endpoint, "request/topic", "reply/topic", TimeSpan.FromSeconds(10),
                 maxPacketBytes: 4096);
@@ -843,6 +854,12 @@ public sealed class MqttTlsConnectionTests
                     throw new InvalidDataException("Model verification did not receive the selected reply.");
                 }
                 verificationCalls++;
+                if (scenario == "document-stale-model")
+                {
+                    var origin = result.GetProperty("origin");
+                    return ValueTask.FromResult(origin.GetProperty("source").GetString() == "local" &&
+                        origin.GetProperty("revision").GetString() == "model-capture-v1" ? model : null);
+                }
                 return ValueTask.FromResult<RegistryModel?>(scenario == "document" ? model : null);
             }, certificate, token);
             if (scenario == "document")
@@ -985,7 +1002,7 @@ public sealed class MqttTlsConnectionTests
         "native-empty-page" => """{"result":{"value":{},"order":[],"page":{"links":[{"rel":"next","cursor":"opaque","offset":0,"count":1}]}}}"""u8,
         "native-invalid-page-offset" => """{"result":{"value":{},"order":[],"page":{"links":[{"rel":"next","cursor":"opaque","offset":1,"count":1}]}}}"""u8,
         "native-options" => """{"result":{"value":{"operations":["read","options"]}}}"""u8,
-        "native-url" => """{"result":{"value":{"document":{"url":"https://external.example.test/data"},"metadata":{"versionid":"v1"}}}}"""u8,
+        "native-url" or "native-navigation" => """{"result":{"value":{"document":{"url":"https://external.example.test/data"},"metadata":{"versionid":"v1"}}}}"""u8,
         "native-publication-channel" => """
             {"result":{"value":{"xid":"/publications/team/channels/stable/meta","scope":"urn:example:release","epoch":7,
               "head":{"reference":{"registry":{"binding":"http","endpoint":"https://publisher.example/"},"version":"/publications/team/objects/item/versions/v1"},
@@ -1172,7 +1189,7 @@ public sealed class MqttTlsConnectionTests
                                         assert packet(wire) == (b"\x40", b"\x00\x11")
                                         assert packet(wire) == (b"", b"")
                                 print("connect")
-                            elif sys.argv[3] in ("requester", "document", "document-no-model") or sys.argv[3].startswith("native-"):
+                            elif sys.argv[3] in ("requester", "document", "document-no-model", "document-stale-model") or sys.argv[3].startswith("native-"):
                                 assert header == b"\x10" and connect.startswith(bytes.fromhex("00044D5154540502"))
                                 tls.sendall(bytes.fromhex("2003000000"))
                                 assert packet(wire) == (b"\x82", b"\x00\x01\x00" + text(b"reply/topic") + b"\x21")
@@ -1302,8 +1319,11 @@ public sealed class MqttTlsConnectionTests
                                         assert route == b"document/read/publications/team/objects/item/versions/v1"
                                         document = b'{"base64":"AP8="}' if sys.argv[3] == "native-publication-document" else b'{"url":"https://external.example.test/data"}'
                                         result = b'{"result":{"value":{"document":' + document + b',"metadata":{"versionid":"v1","xid":"/publications/team/objects/item/versions/v1"}}}}'
-                                elif sys.argv[3] == "native-url":
-                                    assert route == b"document/read/gs/g/rs/r/versions/v1"
+                                elif sys.argv[3] in ("native-url", "native-navigation"):
+                                    if sys.argv[3] == "native-navigation":
+                                        assert route == b"document/read/gs/g/rs/r/versions/v%31" and request.endswith(b"{}")
+                                    else:
+                                        assert route == b"document/read/gs/g/rs/r/versions/v1"
                                     result = b'{"result":{"value":{"document":{"url":"https://external.example.test/data"},"metadata":{"versionid":"v1"}}}}'
                                 elif sys.argv[3].startswith("native-container"):
                                     scenario = sys.argv[3]
@@ -1381,6 +1401,18 @@ public sealed class MqttTlsConnectionTests
         """;
 
     [Test]
+    [Arguments("mqtts://broker.example", 8883)]
+    [Arguments("mqtts://broker.example:1", 1)]
+    [Arguments("mqtts://broker.example:65535", 65535)]
+    public async Task SocketAddressUsesTheBrokerPortOrTlsDefault(string address, int port)
+    {
+        var destination = MqttTlsConnection.BrokerAddress(new Uri(address));
+        await Assert.That(destination.Host).IsEqualTo("broker.example");
+        await Assert.That(destination.Port).IsEqualTo(port);
+    }
+
+    [Test]
+    [Arguments("mqtts://localhost:0")]
     [Arguments("mqtt://localhost")]
     [Arguments("mqtts://localhost/topic")]
     [Arguments("mqtts://user@localhost")]

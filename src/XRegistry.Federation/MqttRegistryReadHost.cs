@@ -56,9 +56,11 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
     /// <summary>Connects to an explicit TLS broker and subscribes to the Registry topic-base subtree at QoS 1.</summary>
     /// <remarks>The caller retains ownership of <paramref name="source"/> and must keep it available for the host's lifetime.
     /// The source must provide root, model and capability reads. Native model options are opt-in.
+    /// Source-backed collections support both API and document views when enabled.
     /// With native document-view collections and <paramref name="pagination"/> both enabled, unpaginated
     /// document-view collection reads also use the Core engine and trusted caller resolver.
-    /// If deletion or pagination is enabled, the engine and read source must expose the same authorized Registry.</remarks>
+    /// If deletion or pagination is enabled, the engine and read source must expose the same authorized Registry.
+    /// Pagination also requires native Registry service reads from the same engine.</remarks>
     public static async ValueTask<MqttRegistryReadHost> OpenAsync(Uri broker, string clientId, string requestTopic,
         IFederationReadSource source, Func<string, CancellationToken, ValueTask<bool>> authorizeReply,
         Func<NativeRegistryContext, string> originLabel, X509Certificate2? trustRoot = null, TimeSpan? timeout = null,
@@ -129,6 +131,11 @@ public sealed class MqttRegistryReadHost : IAsyncDisposable
         {
             ArgumentNullException.ThrowIfNull(pagination.Engine);
             ArgumentNullException.ThrowIfNull(pagination.ResolveCaller);
+            if (versionDeletion?.EnableRegistryServiceReads != true || !ReferenceEquals(versionDeletion.Engine, pagination.Engine))
+            {
+                throw new ArgumentException("Pagination requires native capability reads from the same Registry engine.",
+                    nameof(pagination));
+            }
             paginationRoute = new(new MqttNativePagination(pagination.Engine, pagination.RetainSinglePageCursor), pagination.ResolveCaller);
         }
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPacketBytes, 64);

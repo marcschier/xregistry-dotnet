@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Security.Claims;
+using System.Text.Json;
 
 namespace XRegistry.Server;
 
@@ -342,6 +343,11 @@ public sealed record RegistryEngineOptions
     /// <remarks>Use a stable, local decision by Group path across restarts. Media-only protocols always
     /// receive these checks. An unselected HTTP Endpoint retains its messaging semantics.</remarks>
     public Func<RegistryPath, bool>? IsMediaEndpoint { get; init; }
+    /// <summary>Checks completed catalog description Versions and Media Endpoint Groups against the publisher's local policy.</summary>
+    /// <remarks>Supply a deterministic, side-effect-free decision for administrator identities, relationship
+    /// targets and public values, including opaque extensions. Completion can run repeatedly in one transaction.
+    /// False rejects the transaction before publication. Null performs only the built-in domain checks.</remarks>
+    public Func<RegistryPath, JsonElement, CancellationToken, bool>? ApprovePublicMetadata { get; init; }
     /// <summary>Treats committed Descriptor Versions as published for use and retains their identities and entries after deletion.</summary>
     /// <remarks>Enable before exposing a Descriptor Registry to catalog readers and keep enabled across restarts.</remarks>
     public bool ProtectPublishedDescriptors { get; init; }

@@ -410,10 +410,9 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         {
             throw Bad("An MQTT document write requires one byte string or external URL.");
         }
-        if (document.TryGetProperty("contenttype", out var media) &&
-            (!IsText(media) || !MqttShortReadReply.IsDocumentMediaType(media.GetString()!)))
+        if (document.TryGetProperty("contenttype", out var media) && media.ValueKind != JsonValueKind.String)
         {
-            throw Bad("An MQTT document write requires a valid HTTP media type when supplied.");
+            throw Bad("An MQTT document contenttype must be a string.");
         }
         if (hasBytes && !MqttShortReadReply.IsCanonicalBase64(bytes.GetString()!))
         {

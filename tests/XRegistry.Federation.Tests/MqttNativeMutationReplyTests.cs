@@ -435,10 +435,14 @@ public sealed class MqttNativeMutationReplyTests
         }
 
         const string create = """
-            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true},"body":{"document":{"base64":"/wAK","contenttype":"application/octet-stream"},"metadata":{"name":"original"}}}
+            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true},"body":{"document":{"base64":"/wAK","contenttype":"application/octet-stream"},"metadata":{"name":"original","description":"remove","labels":{"old":"drop","keep":"before"}}}}
             """;
         var disabled = await Dispatch(create, enabled: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+        var wrongType = await Dispatch(create.Replace("\"application/octet-stream\"", "null", StringComparison.Ordinal), enabled: false);
+        await Assert.That(wrongType.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+        var opaque = await Dispatch(create.Replace("application/octet-stream", "vendor text", StringComparison.Ordinal));
+        await Assert.That(opaque.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
         foreach (var name in new[] { "contenttype", "r", "rurl", "rbase64" })
         {
             var invalid = await Dispatch($$$"""
@@ -494,7 +498,7 @@ public sealed class MqttNativeMutationReplyTests
         await Assert.That(updated.GetProperty("value").GetProperty("metadata").GetProperty("self").GetString()).IsEqualTo("#");
         await Assert.That(updated.GetProperty("value").GetProperty("metadata").GetProperty("name").GetString()).IsEqualTo("original");
         var empty = (await Dispatch("""
-            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true,"binary":true,"inline":["r"]},"body":{"document":{"base64":""}}}
+            {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","flags":{"doc":true,"binary":true,"inline":["r"]},"body":{"document":{"base64":""},"metadata":{"description":null,"labels":{"keep":"after"}}}}
             """)).GetProperty("result").GetProperty("value");
         await Assert.That(empty.GetProperty("metadata").GetProperty("self").GetString()).IsEqualTo("#");
         await Assert.That(empty.GetProperty("metadata").TryGetProperty("rbase64", out _)).IsFalse();
@@ -502,6 +506,12 @@ public sealed class MqttNativeMutationReplyTests
         empty = empty.GetProperty("document");
         await Assert.That(empty.GetProperty("base64").GetString()).IsEqualTo("");
         await Assert.That(empty.TryGetProperty("url", out _)).IsFalse();
+        var stored = (await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(xid + "$details")),
+            new(caller))).Metadata!.RootElement;
+        await Assert.That(stored.GetProperty("name").GetString()).IsEqualTo("original");
+        await Assert.That(stored.TryGetProperty("description", out _)).IsFalse();
+        await Assert.That(stored.GetProperty("labels").GetRawText()).IsEqualTo("""{"keep":"after"}""");
+        await Assert.That(stored.TryGetProperty("contenttype", out _)).IsFalse();
         var options = await Dispatch("""{"operation":"options","target":"/gs/g/rs/r/versions/v","view":"document"}""");
         await Assert.That(options.GetProperty("result").GetProperty("value").GetProperty("operations").EnumerateArray()
             .Select(static name => name.GetString()!).Order(StringComparer.Ordinal)

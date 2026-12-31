@@ -462,10 +462,6 @@ internal static class MqttNativeResourceRoute
             throw new InvalidOperationException("Core returned the wrong representation for the selected Version view.");
         }
         if (!documentView) { return null; }
-        if (result.ContentType is { } contentType && !MqttShortReadReply.IsDocumentMediaType(contentType))
-        {
-            throw Error("unsupported_operation", "The selected Document content type cannot be represented in MQTT.");
-        }
         if (result.Document is { } document)
         {
             if (4 * ((document.Length + 2L) / 3) > limits.MaxBytes)
@@ -496,6 +492,11 @@ internal static class MqttNativeResourceRoute
         {
             WriteMetadata(writer, metadata, null, cancellationToken);
             return;
+        }
+        if (document.Bytes is not null && !MqttShortReadReply.CompatibleDocumentTypes(document.ContentType,
+            MqttShortReadReply.DocumentContentType(metadata)))
+        {
+            throw Error("unsupported_operation", "The selected Document and its metadata do not agree on a valid media type.");
         }
         writer.WriteStartObject();
         writer.WriteStartObject("document");

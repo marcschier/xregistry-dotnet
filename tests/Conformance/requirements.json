@@ -63329,7 +63329,7 @@
       "text": "Public metadata MUST NOT contain passwords, passphrases, bearer tokens, private keys, secret publish keys, SRTP keying material, ICE credentials, or access URLs whose possession authorizes a session. URI userinfo and secret-bearing path or query values are unsuitable for advertised addresses. Authentication material is supplied outside the catalog. Logging MUST NOT expose resolved credentials or session URLs.",
       "review": {
         "status": "reviewed",
-        "note": "Recognized credential fields, encoded carrier names and URI userinfo are rejected. WHIP and WHEP diagnostics omit session URLs. Determining whether opaque provider-specific values grant access remains a publisher obligation.",
+        "note": "Media metadata rejects recognized secret fields and encoded credential carriers. A publisher policy checks provider-specific addresses, including opaque access tickets for explicit HTTP and native SRT. Rejection leaves metadata and events unchanged and does not echo values. WHIP and WHEP diagnostic rendering omits session locations. Hosts must review opaque values and protect their own logs.",
         "roles": [
           "server",
           "producer",
@@ -63337,12 +63337,13 @@
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MediaEndpointDefinitionTests.PublicMediaOptionsRejectRecognizedCredentialsWithoutEchoingValues",
           "MediaEndpointDefinitionTests.MediaSessionDiagnosticsDoNotDiscloseSessionLocations",
           "MediaEndpointDefinitionTests.LiteralMediaAddressesAreCheckedBeforePublication",
-          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents"
+          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents",
+          "MediaMessageAssociationTests.PublisherMustApproveOpaqueMediaAddressesBeforeTheyCanReachTheOutbox"
         ],
         "nativeEvidence": []
       }
@@ -79332,11 +79333,17 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Authority-only validation and TLS with default port 8883 are implemented; tests exercise explicit and omitted ports as declarations. Open check: Assert the actual default connection port and boundary failures before acquisition."
+        "note": "The TLS connection consumes the tested socket destination directly: omitted port 8883, explicit 1 through 65535. Invalid authorities, userinfo and out-of-range ports fail before broker contact. Host and certificate verification precede MQTT CONNECT."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttTlsConnectionTests.SocketAddressUsesTheBrokerPortOrTlsDefault",
+          "MqttTlsConnectionTests.OnlyConfiguredTlsBrokerAuthorityIsAccepted",
+          "CatalogDeclarationValidationTests.InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy",
+          "CatalogDeclarationValidationTests.SelectedMqttAdvertisementRetainsTheExactTopic",
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79405,11 +79412,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Shared selection validates declarations, filters by policy and validates selected names before values, then acquires once. MQTT reader itself takes configured topics. Open check: Exercise denied broker, failed read and genuine miss through an MQTT resolver and count actual opens per catalog entry."
+        "note": "Common endpoint checks precede policy and selected parameter names precede values. The authenticated broker fixture selects one MQTT advertisement, counts pre-contact decisions and distinguishes denial from a true miss. No alternate broker is contacted."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "CatalogDeclarationValidationTests.SelectedMqttAdvertisementRejectsInvalidDeclarationsWithoutFallingBack",
+          "CatalogDeclarationValidationTests.InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy",
+          "MqttNavigationAddressTests.NavigationAuthorizesBothExactTopicsOnTheConfiguredBrokerBeforeConnecting"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79935,11 +79947,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Model, root and capabilities are routed, but root navigation needs an applicable model and collection serving depends on opt-in or Core routes. Open check: Demonstrate all mandatory reads on the same minimal host and the required Federation reads on every advertised view."
+        "note": "The same source supplies root, model and capabilities even with optional query routes disabled and deletion configured. Real engine-backed and producer-owned broker reads exercise both clients. Additional origin and view-wide obligations remain pending for aggregate Federation conformance."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttShortReadSourceTests.MinimumReadsSurviveOptionalRouteConfiguration",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttShortReadSourceTests.ProducerOwnedShortCollectionTraversesAnAuthenticatedBrokerWithoutReResolution",
+          "MqttShortReadSourceTests.IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80727,11 +80744,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Both sides require a string and additionally require a concrete parseable media type even for a single supplied value. Open check: Exercise explicit null and arbitrary strings separately from the mandatory dual-type comparison; reconcile stricter-than-recommended parsing."
+        "note": "A single MQTT Document contenttype is a JSON string, including arbitrary text. Null or another type is rejected during shape validation. Core storage can reject an invalid media type later as invalid_attribute. When both fields accompany Base64, both must parse and agree."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativeReadReplyTests.SingleContentTypeIsAStringButRepeatedTypesMustParse",
+          "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
+          "MqttShortReadSourceTests.ShortReadSourcePreservesSingleContentTypeStrings"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80760,11 +80783,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): TLS authenticates the broker. Direct reader uses caller-configured broker and topic names, not an independent policy callback; broker denial is not pre-contact validation. Open check: Show preauthorization of both topics and endpoint before connection in the integrating caller."
+        "note": "A caller configures the authorized destination and protected reply route. AuthorizeRead receives the broker and both exact topics before connecting. A denied route cannot reach TLS. The peer verifies the selected subscription and native PUBLISH, with rejection of mismatched certificates and hosts before MQTT CONNECT."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect",
+          "MqttNavigationAddressTests.NavigationAuthorizesBothExactTopicsOnTheConfiguredBrokerBeforeConnecting",
+          "MqttNavigationAddressTests.NavigationMustIdentifyOneAuthorizedRegistryBeforeContact",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80937,11 +80965,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Shared selection validates declarations, filters by policy and validates selected names before values, then acquires once. MQTT reader itself takes configured topics. Open check: Exercise denied broker, failed read and genuine miss through an MQTT resolver and count actual opens per catalog entry."
+        "note": "The selected MQTT reader never retries a failed request through a second advertisement. The broker observes distinct forbidden and not_found outcomes for case-sensitive Resource IDs. The preflight count proves one attempt per requested read. Source selection separately rejects fallback on policy denial or a selected Resource Version miss."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "ResourceFederationResolverTests.PolicyDenialIsNotAResourceMiss",
+          "ResourceFederationResolverTests.MissingLocalVersionNeverFallsThroughToARemoteResource",
+          "CatalogSourceSelectionTests.ASelectedAcquisitionFailureNeverTriesTheNextAdvertisement"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81814,11 +81847,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): A caller-supplied model rejects document options on metadata-only Resources and an explicit metadata upsert path exists. Model facts are not required by every client entry point. Open check: Exercise the client addressing a metadata-only Resource for options and Version upsert, verifying the actual topic and input."
+        "note": "A real broker receives the metadata-only Resource upsert with an explicitly named Version, then the client follows its contentlocation and obtains the committed name. Metadata options advertise upsert; document options fail before a new exchange with the verified model."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativeResourceReadTests.ResourceProcessReturnsTheAssignedVersionAndPreparedNavigation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82179,11 +82215,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Document update preserves omitted name and clears omitted content type. Explicit null survives parsing. Open check: Assert deletion by null and replacement, not merge, of a supplied complex map in committed metadata."
+        "note": "The broker route replaces exact bytes and preserves omitted metadata. After an update a separate Core details read confirms omitted name retention, deletion by null, complete labels map replacement and removal of omitted contenttype."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativeRequestTests.ZeroByteDocumentDoesNotBecomeMissingAndCoreMetadataStaysSeparate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82285,11 +82324,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core document view roots metadata at the wrapper's metadata object; byte fields are separated. Core has an alias document-view rejection. Open check: Assert cannot_doc_xref through MQTT for both alias Versions collection and exact Version and verify inline does not duplicate data."
+        "note": "The separate document wrapper supplies requested inline bytes without duplicate metadata, while doc selects document-local self. Authenticated MQTT reads of alias Versions and exact Versions report cannot_doc_xref and no result."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativeMutationReplyTests.BrokerDocumentReadReturnsExactContentAndSeparatesMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82319,7 +82362,7 @@
           "client",
           "server"
         ],
-        "note": "The server supplies the selected document type. The client parses each present field, accepts reordered parameters and charset case differences, rejects changed case-sensitive token values, invalid types and duplicate parameters."
+        "note": "When both Base64 type fields are supplied the sender and reader require parseable equivalent media types, including parameter comparison. Identical malformed strings fail. A lone string is not subject to the dual-type check."
       },
       "implementation": {
         "status": "implemented",
@@ -82327,7 +82370,8 @@
           "MqttNativeMutationReplyTests.BrokerDocumentReadReturnsExactContentAndSeparatesMetadata",
           "MqttNativeReadReplyTests.NativeDocumentReplyRequiresConsistentMediaTypes",
           "MqttNativeReadReplyTests.NativeDocumentReplyUsesValidCoreMediaTypeWhenTheWrapperOmitsIt",
-          "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected"
+          "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
+          "MqttNativeReadReplyTests.SingleContentTypeIsAStringButRepeatedTypesMustParse"
         ],
         "nativeEvidence": []
       }
@@ -82396,11 +82440,17 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Native reader accepts model-free forms and checks a verified address. Federation helper asks the caller to establish the applicable model and refuses missing evidence. Open check: Test stale or wrong-view model evidence and direct metadata whose extensions resemble wrapper members."
+        "note": "Verified model shape distinguishes direct metadata with wrapper-like extension objects from a Document wrapper. A model-free caller can accept either form. The Federation path requires independent model evidence for the selected reply; a stale pin or changed source context is not accepted."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect",
+          "MqttNativeReadReplyTests.KnownMetadataOnlyTypeRejectsTheDocumentWrapper",
+          "MqttNativeReadReplyTests.NativeDocumentReplyAcceptsExactBytesWithoutInferringAModel",
+          "MqttShortReadSourceTests.ShortReadUsesTheSelectedModelAndResolutionOwner",
+          "MqttShortReadSourceTests.ShortReadRejectsAResultFromAnotherContextWithoutReportingItsOrigin"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82644,17 +82694,21 @@
       "text": "An MQTT-only Registry MUST use retrievable MQTT URIs for Core API-view navigation. A Registry that supports another binding MAY use that binding's URI scheme if lookup is defined and the URI is retrievable. The client MUST apply caller policy before following a URI for either binding. A Core [`self` URI][self] locates retrievable metadata. For MQTT navigation, this binding adapts [Core's local `documenturl` construction][core-documenturl]. Instead of removing `$details` from a metadata URL, the Registry uses `read<target>` for `self` and `document/read<target>` for a locally stored document's `documenturl`. For external content, `documenturl` equals `<RESOURCE>url`. Core's omission rules for metadata-only types and document view apply.",
       "review": {
         "status": "reviewed",
-        "note": "Source-backed Version metadata includes local MQTT or external documenturl. Full nested API-view navigation across sources still needs coverage.",
+        "note": "Source-backed API entity and collection results use configured MQTT routes for nested self, Meta, default Version, collection and local Document URLs. External locators retain their spelling and opaque extension keys remain unchanged. Unrepresentable routes fail explicitly. The real broker exercises navigation to the created Version.",
         "roles": [
           "server",
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttShortReadSourceTests.NativeSourceRepliesDistinguishMetadataLocatorsFromMissingDocumentBytes",
-          "MqttNativeMutationReplyTests.BrokerCanServeNativeVersionMetadataNavigation"
+          "MqttNativeMutationReplyTests.BrokerCanServeNativeVersionMetadataNavigation",
+          "MqttShortReadSourceTests.SourceBackedApiNavigationRewritesOnlyModelDefinedLinks",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNavigationAddressTests.NavigationMustIdentifyOneAuthorizedRegistryBeforeContact",
+          "MqttNavigationAddressTests.NavigationAuthorizesBothExactTopicsOnTheConfiguredBrokerBeforeConnecting"
         ],
         "nativeEvidence": []
       }
@@ -82795,11 +82849,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Configured base parsing requires read; unconstrained parsing can choose a candidate. No integrated unique authorized Registry lookup and follow operation located. Open check: Demonstrate denied, overlapping and unique broker/base choices before any navigation publish."
+        "note": "ReadNavigationAsync matches the decoded read topic and effective broker against explicitly authorized readers. Unknown, overlapping, wrong-action and wrong-broker routes stop before connecting. The configured reader checks both topics, and the independent TLS fixture receives the exact percent-preserving Document topic and empty JSON arguments."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNavigationAddressTests.NavigationMustIdentifyOneAuthorizedRegistryBeforeContact",
+          "MqttNavigationAddressTests.NavigationAuthorizesBothExactTopicsOnTheConfiguredBrokerBeforeConnecting",
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect",
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -83018,14 +83077,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core service projection filters pagination and limit together on tested configurations. Pager can be supplied independently of the service route; source-backed capabilities bypass that projection. Open check: Prove or prohibit a pager with source-only capabilities missing pagination or limit."
+        "note": "Public pager configuration requires service reads from the same engine. Source-only routes clear inherited pagination and limit. Live capabilities include both; the reader rejects pagination without limit."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeGroupReadTests.GroupCollectionAndMixedResourceNavigationAreRetrievableWithoutPagination",
           "MqttNativePaginationTests.HostedPaginationRequiresOptInAndReplyTopicAuthorization",
-          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker"
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttShortReadSourceTests.MinimumReadsSurviveOptionalRouteConfiguration",
+          "MqttNativePaginationTests.PagerCannotAdvertiseCapabilitiesFromAnUnrelatedSource",
+          "MqttNativeReadReplyTests.KnownServiceShapesAreCheckedWithoutInterpretingExtensions"
         ],
         "nativeEvidence": []
       }
@@ -154428,13 +154490,18 @@
         "status": "reviewed",
         "roles": [
           "server",
-          "client"
+          "client",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): URI userinfo is rejected and authenticated caller data is not copied automatically. Unknown parameter values, labels and other arbitrary metadata remain opaque. These checks cannot show that producer-supplied text contains no credentials or that authority names an administrator. Open check: Establish producer-side input and review controls for credential-free opaque metadata and administrator assertions, with representative rejection and event-output tests. Do not reinterpret unknown parameters as built-ins."
+        "note": "A publisher can bind authority to a reviewed administrator inventory through ApprovePublicMetadata. The reference policy rejects missing and unapproved parties after completion, including untrusted defaults and stored values during model activation. A consumer never treats authority as a Registry identity or access grant."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogPublicationTransactionTests.PublisherChecksCompletedDescriptionsAgainstIndependentCatalogEvidence",
+          "CatalogPublicationTransactionTests.UnapprovedCatalogDefaultsBlockModelActivationAndNestedWrites",
+          "CatalogSourceSelectionTests.SharedAuthorityCannotSubstituteAnotherRegistryIdentity"
+        ],
         "nativeEvidence": []
       }
     },
@@ -155661,13 +155728,19 @@
         "status": "reviewed",
         "roles": [
           "server",
-          "client"
+          "client",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): URI userinfo is rejected and authenticated caller data is not copied automatically. Unknown parameter values, labels and other arbitrary metadata remain opaque. These checks cannot show that producer-supplied text contains no credentials or that authority names an administrator. Open check: Establish producer-side input and review controls for credential-free opaque metadata and administrator assertions, with representative rejection and event-output tests. Do not reinterpret unknown parameters as built-ins."
+        "note": "The publisher approves completed public metadata using a local provider inventory, including the exact approved extension parameter object. Unreviewed nested content, opaque fields and access-bearing URLs are denied before storage and events. Credentials are supplied separately. This requires publisher configuration; generic URI validation alone does not establish that a value is public."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogPublicationTransactionTests.PublisherChecksCompletedDescriptionsAgainstIndependentCatalogEvidence",
+          "HttpTests.PublisherRefusalDoesNotDiscloseOrCommitRejectedCatalogData",
+          "CatalogPublicationTransactionTests.AdvertisementsNeverAcquireReferencesOrForwardIncomingCredentials",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels"
+        ],
         "nativeEvidence": []
       }
     },
@@ -158216,13 +158289,18 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "client"
+          "client",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Absolute relationship targets undergo URI validation without retrieval, as allowed. An actual other-catalog entry rather than a bare service URL is a producer assertion, not established by that validator. Open check: Provide producer evidence binding absolute targets to entries in a different catalog; do not require offline dereferencing."
+        "note": "The publisher approves the independently captured self URL of an actual entry in another catalog. It rejects the service URL and an absolute same-catalog entry reference before publication. Syntax-only validation never dereferences a relationship."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogPublicationTransactionTests.PublisherChecksCompletedDescriptionsAgainstIndependentCatalogEvidence",
+          "CatalogPublicationTransactionTests.AdvertisementsNeverAcquireReferencesOrForwardIncomingCredentials",
+          "CatalogSelectionTests.CyclicDescriptiveRelationshipsDoNotBecomeCandidates"
+        ],
         "nativeEvidence": []
       }
     },
@@ -158508,13 +158586,20 @@
         "status": "reviewed",
         "roles": [
           "server",
-          "client"
+          "client",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): URI userinfo is rejected and authenticated caller data is not copied automatically. Unknown parameter values, labels and other arbitrary metadata remain opaque. These checks cannot show that producer-supplied text contains no credentials or that authority names an administrator. Open check: Establish producer-side input and review controls for credential-free opaque metadata and administrator assertions, with representative rejection and event-output tests. Do not reinterpret unknown parameters as built-ins."
+        "note": "Use a publisher admission policy for reviewed addresses, opaque provider values, labels and relationships. Tests reject unapproved values without including them in HTTP errors or changing the outbox. The catalog and target use separate credentials, and descriptive fields cannot authorize access."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogPublicationTransactionTests.PublisherChecksCompletedDescriptionsAgainstIndependentCatalogEvidence",
+          "HttpTests.PublisherRefusalDoesNotDiscloseOrCommitRejectedCatalogData",
+          "CatalogPublicationTransactionTests.AdvertisementsNeverAcquireReferencesOrForwardIncomingCredentials",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels",
+          "CatalogSelectionTests.DescriptiveMetadataDoesNotChangeBindingPriorityOrAuthorizeAccess"
+        ],
         "nativeEvidence": []
       }
     },

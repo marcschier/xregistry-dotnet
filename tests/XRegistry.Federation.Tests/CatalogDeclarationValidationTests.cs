@@ -109,6 +109,8 @@ public class CatalogDeclarationValidationTests
     [Arguments("mqtt", "mqtt://broker.example")]
     [Arguments("mqtt", "mqtts://broker.example/")]
     [Arguments("mqtt", "mqtts://broker.example:0")]
+    [Arguments("mqtt", "mqtts://broker.example:65536")]
+    [Arguments("mqtt", "mqtts://user@broker.example")]
     public async Task InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy(string binding, string endpoint)
     {
         var calls = 0;

@@ -31,6 +31,39 @@ namespace XRegistry.AspNetCore.Tests;
 public class HttpTests
 {
     [Test]
+    public async Task PublisherRefusalDoesNotDiscloseOrCommitRejectedCatalogData()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var backend = new RegistryEngine(new()
+        {
+            RegistryId = "catalog",
+            PublicRoot = new("https://catalog.example/registry"),
+            Model = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Registry),
+            ApprovePublicMetadata = static (_, metadata, _) =>
+                !metadata.TryGetProperty("extension", out _) && !metadata.TryGetProperty("weburl", out _)
+        }, store, new PermitPolicy());
+        await using var host = await TestHost.StartAsync(hostBackend: backend);
+        using var before = await store.ReadSnapshotAsync();
+        foreach (var data in new[]
+        {
+            """{"extension":{"opaque":"private-marker"}}""",
+            """{"weburl":"https://web.example/?access=private-marker"}"""
+        })
+        {
+            using var content = new StringContent(data, Encoding.UTF8, "application/json");
+            using var response = await host.Client.PutAsync("/categories/c/registries/r", content);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+            await Assert.That(response.Headers.Contains("xRegistry-xregcorrelationid")).IsFalse();
+            await Assert.That(response.Headers.ToString()).DoesNotContain("private-marker");
+            await Assert.That(await response.Content.ReadAsStringAsync()).DoesNotContain("private-marker");
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        using var accepted = await host.Client.PutAsync("/categories/c/registries/r", new StringContent("{}", Encoding.UTF8, "application/json"));
+        await Assert.That(accepted.StatusCode).IsEqualTo(HttpStatusCode.Created);
+    }
+
+    [Test]
     [Arguments("GET")]
     [Arguments("PUT")]
     [Arguments("OPTIONS")]

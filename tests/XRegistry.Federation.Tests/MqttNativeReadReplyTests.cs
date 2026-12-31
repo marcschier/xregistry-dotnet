@@ -3,6 +3,7 @@
 
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 
@@ -63,6 +64,8 @@ public sealed class MqttNativeReadReplyTests
     [Arguments("model", """{"groups":[]}""")]
     [Arguments("modelsource", """{"attributes":{"name":1}}""")]
     [Arguments("capabilities", """{"pagination":"true"}""")]
+    [Arguments("capabilities", """{"pagination":true}""")]
+    [Arguments("capabilities", """{"pagination":true,"flags":["doc"]}""")]
     [Arguments("capabilities", """{"available":{"model":{"mutable":1}}}""")]
     [Arguments("capabilities", """{"flags":["filter",false]}""")]
     [Arguments("capabilities", """{"compatibilities":{"JsonSchema":true}}""")]
@@ -169,7 +172,7 @@ public sealed class MqttNativeReadReplyTests
 
     [Test]
     [Arguments("\"text/plain; profile=one\"", true)]
-    [Arguments("\"text/plain; profile=one; PROFILE=two\"", false)]
+    [Arguments("\"text/plain; profile=one; PROFILE=two\"", true)]
     [Arguments("null", false)]
     public async Task NativeDocumentReplyUsesValidCoreMediaTypeWhenTheWrapperOmitsIt(string mediaType, bool valid)
     {
@@ -179,15 +182,35 @@ public sealed class MqttNativeReadReplyTests
         if (valid)
         {
             var document = Read(DocumentRequest(), json).Document!;
-            await Assert.That(document.ContentType).IsEqualTo("text/plain; profile=one");
+            await Assert.That(document.ContentType).IsEqualTo(RegistryJson.Parse(mediaType).RootElement.GetString());
             await Assert.That(Convert.ToHexString(document.CopyBytes())).IsEqualTo("00FF");
         }
         else
         {
             var error = await Assert.That(() => Read(DocumentRequest(), json)).Throws<RegistryException>();
             await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_package");
-            await Assert.That(error.Message).Contains("metadata contains an invalid media type");
+            await Assert.That(error.Message).Contains("contenttype must be a string");
         }
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("invalid")]
+    [Arguments("text/*")]
+    [Arguments("text/plain; charset")]
+    [Arguments("text/plain; p=one; P=two")]
+    public async Task SingleContentTypeIsAStringButRepeatedTypesMustParse(string contentType)
+    {
+        var document = new JsonObject { ["base64"] = "AQ==", ["contenttype"] = contentType };
+        var metadata = new JsonObject();
+        var wrapper = new JsonObject
+        {
+            ["result"] = new JsonObject { ["value"] = new JsonObject { ["document"] = document, ["metadata"] = metadata } }
+        };
+        await Assert.That(Read(DocumentRequest(), wrapper.ToJsonString()).Document!.ContentType).IsEqualTo(contentType);
+        metadata["contenttype"] = contentType;
+        var failure = await Assert.That(() => Read(DocumentRequest(), wrapper.ToJsonString())).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
     }
 
     [Test]
@@ -280,10 +303,8 @@ public sealed class MqttNativeReadReplyTests
     [Test]
     [Arguments("""{"result":{"value":{"document":{"base64":"","url":"https://example.test/a"},"metadata":{}}}}""")]
     [Arguments("""{"result":{"value":{"document":{"base64":"AP9="},"metadata":{}}}}""")]
-    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"invalid"},"metadata":{}}}}""")]
-    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"text/*"},"metadata":{}}}}""")]
-    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"text/plain; charset"},"metadata":{}}}}""")]
-    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":"text/plain; p=one; P=two"},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":null},"metadata":{}}}}""")]
+    [Arguments("""{"result":{"value":{"document":{"base64":"","contenttype":false},"metadata":{}}}}""")]
     [Arguments("""{"result":{"value":{"document":{"url":" https://external.example.test/data "},"metadata":{}}}}""")]
     [Arguments("""{"result":{"value":{"document":{"url":"https://external.example.test/%zz"},"metadata":{}}}}""")]
     [Arguments("""{"result":{"value":{"document":{"url":"/relative/data"},"metadata":{}}}}""")]
@@ -305,8 +326,12 @@ public sealed class MqttNativeReadReplyTests
     {
         var request = DocumentRequest();
         var address = request.ResolveAddress(Model(hasDocument: false));
-        var direct = Read(request, """{"result":{"value":{"xid":"/gs/g/rs/r/versions/v1","document":{"note":1},"metadata":{}}}}""", address);
+        const string extensions = """{"result":{"value":{"xid":"/gs/g/rs/r/versions/v1","document":{"base64":"AQ=="},"metadata":{"versionid":"other"}}}}""";
+        var direct = Read(request, extensions, address);
         await Assert.That(direct.Document).IsNull();
+        await Assert.That(direct.Result.GetProperty("value").GetProperty("document").GetProperty("base64").GetString()).IsEqualTo("AQ==");
+        await Assert.That(Read(request, extensions).Document).IsNull();
+        await Assert.That(() => Read(request, extensions, request.ResolveAddress(Model(hasDocument: true)))).Throws<RegistryException>();
         await Assert.That(() => Read(request, Wrapper, address)).Throws<RegistryException>();
     }
 

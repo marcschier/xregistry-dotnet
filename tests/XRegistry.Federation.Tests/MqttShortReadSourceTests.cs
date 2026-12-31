@@ -555,6 +555,34 @@ public class MqttShortReadSourceTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MinimumReadsSurviveOptionalRouteConfiguration(bool configureDeletion)
+    {
+        var source = new Source
+        {
+            Capabilities = RegistryJson.Parse("""{"specversions":["1.0-rc4"],"pagination":true,"flags":["limit"]}""").RootElement,
+            MetadataOverride = """{"entity":{"xid":"/","self":"#/entity","registryid":"example","specversion":"1.0-rc4"}}"""
+        };
+        var route = configureDeletion ? new MqttNativeMutationReplyTests.MqttDispatchFixture(false).Route : null;
+        async Task<JsonElement> Read(string suffix)
+        {
+            var reply = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send(suffix, "{}", source, route);
+            return reply.GetProperty("result").GetProperty("value");
+        }
+        var root = await Read("read/");
+        await Assert.That(root.GetProperty("registryid").GetString()).IsEqualTo("example");
+        await Assert.That(root.GetProperty("self").GetString()).IsEqualTo("mqtts://broker.example.test:8884/tenant/registry/read/");
+        await Assert.That((await Read("model/read")).GetProperty("groups").TryGetProperty("gs", out _)).IsTrue();
+        var profile = await Read("capabilities/read");
+        await Assert.That(profile.GetProperty("specversions")[0].GetString()).IsEqualTo("1.0-rc4");
+        await Assert.That(profile.GetProperty("pagination").GetBoolean()).IsFalse();
+        await Assert.That(profile.GetProperty("flags").EnumerateArray().Any(flag => flag.GetString() == "limit")).IsFalse();
+        await Assert.That(source.Capabilities.GetProperty("pagination").GetBoolean()).IsTrue();
+        await Assert.That(source.ReadCalls).IsEqualTo(3);
+    }
+
+    [Test]
     [Arguments(false, "read", "model", 1)]
     [Arguments(true, "read", "model", 1)]
     [Arguments(true, "catalog-read", "model", 1)]
@@ -669,11 +697,11 @@ public class MqttShortReadSourceTests
     }
 
     [Test]
-    [Arguments("text/plain; charset=utf-8", true)]
-    [Arguments("text/plain; charset=utf-8; profile=\"one,two\"", true)]
-    [Arguments("text/plain; charset=utf-8; CHARSET=utf-16", false)]
-    [Arguments("text/*", false)]
-    public async Task ShortReadSourceDoesNotEmitUnrepresentableDocumentMediaTypes(string contentType, bool valid)
+    [Arguments("text/plain; charset=utf-8")]
+    [Arguments("text/plain; charset=utf-8; profile=\"one,two\"")]
+    [Arguments("text/plain; charset=utf-8; CHARSET=utf-16")]
+    [Arguments("text/*")]
+    public async Task ShortReadSourcePreservesSingleContentTypeStrings(string contentType)
     {
         var source = new Source
         {
@@ -682,17 +710,8 @@ public class MqttShortReadSourceTests
             Document = new(new byte[] { 0xff }, contentType)
         };
         var request = new MqttShortReadRequest("document", RegistryPath.Parse("/gs/g/rs/r/versions/v1"), null, null);
-        if (valid)
-        {
-            var (result, _) = await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local", default);
-            await Assert.That(result.RootElement.GetProperty("value").GetProperty("contenttype").GetString()).IsEqualTo(contentType);
-        }
-        else
-        {
-            var failure = await Assert.That(async () => await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local", default))
-                .Throws<FederationException>();
-            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
-        }
+        var (result, _) = await MqttShortReadSource.ReadAsync(source, request, new(), _ => "local", default);
+        await Assert.That(result.RootElement.GetProperty("value").GetProperty("contenttype").GetString()).IsEqualTo(contentType);
     }
 
     [Test]
@@ -704,6 +723,55 @@ public class MqttShortReadSourceTests
         await Assert.That(source.Operation).IsEqualTo(FederationOperation.Entity);
         await Assert.That(resource!.HasDocument).IsFalse();
         await Assert.That(result.RootElement.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SourceBackedApiNavigationRewritesOnlyModelDefinedLinks(bool collection)
+    {
+        const string broker = "mqtts://broker.example";
+        const string prefix = broker + "/registry/req/";
+        const string target = "/gs/g/rs/a";
+        const string metadata = """
+            {"self":"#ROOT","metaurl":"#ROOT/meta","versionsurl":"#ROOT/versions",
+             "extension":{"self":"opaque","versionsurl":"not-navigation"},
+             "meta":{"self":"#ROOT/meta","defaultversionid":"v1","defaultversionurl":"#ROOT/versions/v1"},
+             "versions":{"v1":{"self":"#ROOT/versions/v1"},
+                         "v2":{"self":"#ROOT/versions/v2","rurl":"https://external.example/v2"}}}
+            """;
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}""")),
+            MetadataOverride = collection ? null : "{\"entity\":" + metadata.Replace("ROOT", "/entity", StringComparison.Ordinal) + "}",
+            CollectionMetadata = "{\"complete\":true,\"entities\":{\"a\":" +
+                metadata.Replace("ROOT", "/entities/a", StringComparison.Ordinal) + "}}"
+        };
+        var path = collection ? "/gs/g/rs" : target;
+        var publish = new MqttPublishProperties("registry/req/read" + path, 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1, [new("__protVer", "1.0")]);
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(publish, 42, false, "{}"u8.ToArray()),
+            "registry/req", 19, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true), source,
+            static _ => "local", CancellationToken.None, enableNativeDocumentViewCollections: true, metadataBroker: new Uri(broker));
+        var result = RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 4096, 2).Payload.Span).RootElement;
+        await Assert.That(result.TryGetProperty("error", out _)).IsFalse().Because(result.GetRawText());
+        var value = result.GetProperty("result").GetProperty("value");
+        var item = collection ? value.GetProperty("a") : value;
+        var read = prefix + "read" + target;
+        await Assert.That(item.GetProperty("self").GetString()).IsEqualTo(read);
+        await Assert.That(item.GetProperty("metaurl").GetString()).IsEqualTo(read + "/meta");
+        await Assert.That(item.GetProperty("versionsurl").GetString()).IsEqualTo(read + "/versions");
+        var meta = item.GetProperty("meta");
+        await Assert.That(meta.GetProperty("self").GetString()).IsEqualTo(read + "/meta");
+        await Assert.That(meta.GetProperty("defaultversionurl").GetString()).IsEqualTo(read + "/versions/v1");
+        var versions = item.GetProperty("versions");
+        await Assert.That(versions.GetProperty("v1").GetProperty("self").GetString()).IsEqualTo(read + "/versions/v1");
+        await Assert.That(versions.GetProperty("v1").GetProperty("documenturl").GetString())
+            .IsEqualTo(prefix + "document/read" + target + "/versions/v1");
+        await Assert.That(versions.GetProperty("v2").GetProperty("documenturl").GetString()).IsEqualTo("https://external.example/v2");
+        await Assert.That(item.GetProperty("extension").GetProperty("self").GetString()).IsEqualTo("opaque");
+        await Assert.That(item.GetProperty("extension").GetProperty("versionsurl").GetString()).IsEqualTo("not-navigation");
     }
 
     [Test]
@@ -1199,7 +1267,7 @@ public class MqttShortReadSourceTests
             {
                 return ValueTask.FromResult(FederationReadResult.FromExternalDocument(request.Target, Context, ExternalDocument));
             }
-            var metadata = MetadataOverride is { } json ? RegistryJson.Parse(json)
+            var metadata = request.Operation != FederationOperation.Model && MetadataOverride is { } json ? RegistryJson.Parse(json)
                 : request.Operation == FederationOperation.Model
                 ? RegistryJson.Parse("""{"model":{"groups":{"gs":{}}},"modelsource":{"groups":{}}}""")
                 : request.Operation == FederationOperation.Collection

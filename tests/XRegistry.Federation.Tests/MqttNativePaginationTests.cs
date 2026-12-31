@@ -158,6 +158,40 @@ public sealed class MqttNativePaginationTests
             .GetProperty("rs").GetProperty("singular").GetString()).IsEqualTo("r");
         var enabled = await ReadRootAsync("""{"operation":"read","target":"/","surface":"capabilities"}""");
         await Assert.That(enabled.GetProperty("pagination").GetBoolean()).IsTrue();
+        await Assert.That(enabled.GetProperty("flags").EnumerateArray().Any(flag => flag.GetString() == "limit")).IsTrue();
+
+        var description = CatalogDescription.Parse(Encoding.UTF8.GetBytes($$$"""
+            {"federationprofiles":[
+              {"binding":"mqtt","endpoint":"{{{address}}}","parameters":{"topicbase":"{{{requests}}}"}},
+              {"binding":"mqtt","endpoint":"mqtts://other.example","parameters":{"topicbase":"other"},"priority":1}]}
+            """));
+        var attempts = new List<string>();
+        MqttRegistryReader Select(AdvertisementAccess permission)
+        {
+            var ad = description.Select(new(["mqtt"], accessPolicy: _ => permission));
+            return new(new Uri(ad.Endpoint), ad.Parameters.GetProperty("topicbase").GetString()!, replies,
+                maxPacketBytes: packetBudget, credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_SENDER_PASSWORD"))))
+            {
+                AuthorizeRead = (broker, requestTopic, responseTopic) =>
+                {
+                    attempts.Add(requestTopic);
+                    return broker == endpoint && responseTopic == replies &&
+                        requestTopic.StartsWith(requests + "/read/", StringComparison.Ordinal);
+                }
+            };
+        }
+        await Check.Error(() => Select(AdvertisementAccess.Deny), FederationErrorCode.PolicyDenied);
+        await Assert.That(attempts).IsEmpty();
+        var selected = Select(AdvertisementAccess.Allow);
+        policy.DenyRead("/gs/g/rs/a");
+        var refused = await ExchangeNativeAsync(() => selected.ReadNativeAsync(
+            RegistryJson.Parse("""{"operation":"read","target":"/gs/g/rs/a"}"""), captureModel, root, token));
+        await Assert.That(refused.Error.GetProperty("code").GetString()).IsEqualTo("forbidden");
+        policy.DenyRead(null);
+        var miss = await ExchangeNativeAsync(() => selected.ReadNativeAsync(
+            RegistryJson.Parse("""{"operation":"read","target":"/gs/g/rs/A"}"""), captureModel, root, token));
+        await Assert.That(miss.Error.GetProperty("code").GetString()).IsEqualTo("not_found");
+        await Assert.That(attempts.SequenceEqual([requests + "/read/gs/g/rs/a", requests + "/read/gs/g/rs/A"])).IsTrue();
 
         var options = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse("""
             {"operation":"options","target":"/gs/not-created","flags":{"specversion":"1.0.42-RC4"}}
@@ -179,6 +213,18 @@ public sealed class MqttNativePaginationTests
         await Assert.That(processed.Result.GetProperty("value").GetProperty("self").GetString()).IsEqualTo("#");
         var created = MqttNavigationAddress.Parse(processed.Result.GetProperty("contentlocation").GetString()!);
         await Assert.That(created.Read.AuthoredTarget).IsEqualTo("/gs/g/rs/d/versions/named");
+        var followed = await ExchangeNativeAsync(() => MqttRegistryReader.ReadNavigationAsync(
+            processed.Result.GetProperty("contentlocation").GetString()!, [sender], captureModel, root, token));
+        await Assert.That(followed.Result.GetProperty("value").GetProperty("name").GetString()).IsEqualTo("broker created");
+        var metadataOptions = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse("""
+            {"operation":"options","target":"/gs/g/rs/d"}
+            """), captureModel, root, token));
+        await Assert.That(metadataOptions.Result.GetProperty("value").GetProperty("operations").EnumerateArray()
+            .Any(operation => operation.GetString() == "upsert")).IsTrue();
+        var wrongView = await Assert.That(async () => await sender.ReadNativeAsync(RegistryJson.Parse("""
+            {"operation":"options","target":"/gs/g/rs/d","view":"document"}
+            """), captureModel, root, token)).Throws<RegistryException>();
+        await Assert.That(wrongView!.Diagnostic.Code).IsEqualTo("bad_request");
         var staleDelete = await ExchangeNativeAsync(() => sender.DeleteResourceWithFlagsAsync(RegistryJson.Parse("""
             {"operation":"delete","target":"/gs/g/rs/d","flags":{"epoch":999,"specversion":"1.0-rc4"}}
             """), trustRoot: root, cancellationToken: token));
@@ -221,6 +267,23 @@ public sealed class MqttNativePaginationTests
         await Assert.That(shortDocument.Status).IsEqualTo("200");
         await Assert.That(shortDocument.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(shortDocument.Document!.CopyBytes().SequenceEqual(liveBytes)).IsTrue();
+
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/gs/g/rs/alias"))
+        {
+            Metadata = RegistryJson.Parse("""{"meta":{"xref":"/gs/g/rs/d"}}""")
+        }, context, token);
+        var aliasVersions = await ExchangeOutcomeAsync(RegistryJson.Parse("""
+            {"operation":"read","target":"/gs/g/rs/alias/versions","flags":{"doc":true}}
+            """), null);
+        var aliasVersion = await ExchangeNativeAsync(() => sender.ReadNativeAsync(RegistryJson.Parse("""
+            {"operation":"read","target":"/gs/g/rs/alias/versions/named","flags":{"doc":true}}
+            """), captureModel, root, token));
+        foreach (var rejected in new[] { aliasVersions, aliasVersion })
+        {
+            await Assert.That(rejected.Status).IsEqualTo("200");
+            await Assert.That(rejected.Error.GetProperty("code").GetString()).IsEqualTo("cannot_doc_xref");
+            await Assert.That(rejected.Result.ValueKind).IsEqualTo(JsonValueKind.Undefined);
+        }
 
         async Task<JsonElement> ReadShortAsync(string request)
         {
@@ -428,6 +491,28 @@ public sealed class MqttNativePaginationTests
         Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1,
         [new("__protVer", "1.0")]);
     private const string Target = "/gs/%67/rs";
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PagerCannotAdvertiseCapabilitiesFromAnUnrelatedSource(bool separateEngine)
+    {
+        var caller = Principal("authorized");
+        var engine = await SeedAsync(caller, populate: false);
+        MqttVersionDeletion? routes = separateEngine
+            ? new(await SeedAsync(caller, populate: false), (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller))
+            {
+                EnableMetadataReads = true, EnableDocumentReads = true, EnableResourceReads = true,
+                EnableGroupReads = true, EnableRegistryReads = true, EnableRegistryServiceReads = true
+            }
+            : null;
+        var error = await Assert.That(async () => await MqttRegistryReadHost.OpenAsync(
+            new Uri("mqtts://invalid.example"), "pager", "tenant/registry", new NoReadSource(),
+            (_, _) => ValueTask.FromResult(true), _ => "local", versionDeletion: routes,
+            pagination: new(engine, (_, _) => ValueTask.FromResult<MqttPaginationCaller?>(new(caller, "scope")))))
+            .Throws<ArgumentException>();
+        await Assert.That(error!.ParamName).IsEqualTo("pagination");
+    }
 
     [Test]
     [Arguments("enabled")]

@@ -62,6 +62,24 @@ and MQTT advertisements. It accepts empty descriptions, website-only entries,
 and well-formed extension-only entries. It does not require a binding that any
 particular consumer supports.
 
+For a public catalog, set `RegistryEngineOptions.ApprovePublicMetadata` to
+a local review policy. The engine supplies the typed Version path and
+completed metadata, including retained fields on PATCH and model defaults.
+Return `false` to reject the transaction with `forbidden` (HTTP 403) before
+storage or event publication. Completion can run more than once, including
+for existing Versions during model changes. Keep the decision deterministic,
+honor cancellation, and do not log rejected values or fetch references.
+
+Compare `authority` with a trusted inventory of administrative parties.
+For absolute relationship targets, check the exact entry URL against
+independently verified entries in another catalog, not just a host or URL
+prefix. Approve the public fields and values of each provider's URLs,
+parameters, labels and extensions. Reject unreviewed values rather than
+trying to detect all possible credentials by their spelling. The built-in
+syntax checks cannot establish these facts. Without a policy the publisher
+must review them outside the engine. Review existing data before enabling
+public access; the callback is a write control, not a read filter.
+
 The checks include nonempty profile names and relationship types, absolute
 credential-free advertised URIs, nonnegative integer priority values, absolute
 `registrytypes`, exact `xregurl`/explicit-HTTP agreement, and same-catalog
@@ -147,7 +165,18 @@ broker acknowledgment are not application results. `MqttRegistryReader`
 exposes model, capabilities, collection and entity short reads against an
 explicitly configured broker and topic pair. It opens a fresh bounded TLS
 session for each read. Protect its Response Topic with broker ACLs and use
-separate response topics for concurrent exchanges. Use `ReadDocumentAsync`
+separate response topics for concurrent exchanges. `AuthorizeRead` can
+reject the configured broker, exact request topic or response topic before
+opening the connection. Omitted broker ports select TLS port 8883.
+
+Use `MqttRegistryReader.ReadNavigationAsync` with an explicit set of
+authorized readers. The broker and decoded topic must match one configured
+read route. Ambiguous routes, other operations and unrecognized destinations
+do not open a connection. The chosen reader uses its own broker, topic base,
+credentials and response topic. The URI supplies no permissions. The
+request carries `{}`; the reader does not follow returned links.
+
+Use `ReadDocumentAsync`
 for a Resource or exact Version when a deployment guarantee or independently
 verified immutable snapshot binds the effective model to the reply. A model
 read from the same broker is not enough. `ReadNativeCollectionAsync` sends a
@@ -235,12 +264,12 @@ If that evidence is absent or ambiguous, the reader receives
 Registry's `capabilities` service and return the binding-specific profile.
 The reader validates the result and any creation links without following
 them, and returns exact bytes when the Document reply supplies them.
-If both the native Document wrapper and Core metadata specify a media
-type, their values must be equivalent. If only Core metadata specifies a
-valid media type, the reader uses it for the returned Document bytes.
-MQTT Document writes and replies
-reject malformed media types, including parameters without a value or
-names repeated regardless of case.
+The MQTT Document wrapper accepts `contenttype` only as a JSON string,
+never `null`. A single string is not evidence of a valid media type. If
+both the Base64 Document and its metadata specify a type, both must parse
+and be equivalent, including parameter semantics. The reader uses the
+metadata value if the wrapper omits it. Core can still reject an invalid
+media type on storage after the request passes MQTT shape checks.
 On writes, put `contenttype` in `document`, not `metadata`. The reader
 preserves valid external URI references as authored; the server's Core
 policy decides whether to accept them.
@@ -272,13 +301,17 @@ and response topics are for RPC only.
 source. It checks the response-topic policy before accessing the source and
 reports broker acknowledgment separately from whether a reply was published.
 Configure broker ACLs for both topics: MQTT delivery metadata does not
-authenticate the original publisher. Enable `enableNativeModelReads` to
-serve native `read` and `options` for the model service on a source that
+authenticate the original publisher. The source must serve `read/`,
+`model/read` and `capabilities/read` even with optional routes disabled.
+Enable `enableNativeModelReads` to add model `options` on a source that
 supports model reads. This is not a full native RPC profile; other native
 operations are not executed by default. `enableNativeDocumentViewCollections`
-also serves complete, unpaginated native collection reads with `flags.doc`
-as their sole flag. These replies retain origin and member order and use
-document-view pointers rather than inventing API-view URLs.
+also serves complete, unpaginated native collection reads. With `flags.doc`
+the response uses document-local pointers. Otherwise the host uses its broker
+and topic base for API-view navigation, including nested members, Meta,
+default Versions and local Documents. External `documenturl` retains the
+declared absolute URL. Extension data is not rewritten. Source-only routes
+do not advertise the upstream Registry's pagination capability.
 The internal native request decoder checks wire shape before target syntax
 and preserves the authored target and exact page limit. Native address mapping
 uses the effective model to distinguish metadata from document paths without
@@ -306,7 +339,9 @@ On a nonterminal page, `next` and `last` offsets must leave room for every
 returned record, even when the reply omits its own offset. If both are
 advertised, `last` cannot precede `next`.
 Configure `MqttRegistryPagination` on the host to use Core's bounded cursor
-store for paginated `doc: true` reads. Enabling the native Group and child
+store for paginated `doc: true` reads. The host requires native Registry
+service reads on the same engine so the enabled capabilities report
+`pagination` and `limit` together. Enabling the native Group and child
 read routes also enables API-view pagination with native MQTT links.
 With these routes configured, flagged API-view collection reads work
 without a `page` even if Core pagination is disabled. They return the

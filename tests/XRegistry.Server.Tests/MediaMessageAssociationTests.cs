@@ -14,6 +14,42 @@ namespace XRegistry.Server.Tests;
 public class MediaMessageAssociationTests
 {
     [Test]
+    [Arguments("HTTP", "https://media.example/public")]
+    [Arguments("SRT", "srt://media.example:9000")]
+    public async Task PublisherMustApproveOpaqueMediaAddressesBeforeTheyCanReachTheOutbox(string protocol, string address)
+    {
+        const string path = "/endpoints/camera";
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            PublicRoot = new("https://registry.example/catalog"),
+            RegistryId = "media",
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Media),
+            IsMediaEndpoint = group => group.ToXid() == path && protocol == "HTTP",
+            ApprovePublicMetadata = (group, metadata, _) => group.ToXid() == path &&
+                metadata.GetProperty("protocol").GetString() == protocol &&
+                metadata.GetProperty("protocoloptions").GetProperty("endpoints").EnumerateArray()
+                    .All(item => item.GetProperty("uri").GetString() == address)
+        }, store, new PermitPolicy());
+        var method = protocol == "HTTP" ? "\"method\":\"GET\"," : "";
+        string Options(string uri) => $$$"""
+            {"protocoloptions":{ {{{method}}}"endpoints":[{"uri":"{{{uri}}}"}]}}
+            """;
+        var input = JsonNode.Parse(Options(address))!;
+        input["protocol"] = protocol;
+        input["usage"] = new JsonArray("consumer");
+        await Send(engine, RegistryAction.Replace, path, input.ToJsonString());
+        var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
+        var failure = await Assert.That(async () => await Send(engine, RegistryAction.Patch, path,
+            Options(address + "?ticket=private-marker"))).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("forbidden");
+        await Assert.That(failure.ToString()).DoesNotContain("private-marker");
+        await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
+        var batch = (await engine.ReadEventBatchesAsync(Writer())).Single();
+        await Assert.That(batch.Events.RootElement.GetRawText()).DoesNotContain("private-marker");
+    }
+
+    [Test]
     [Arguments("HTTP")]
     [Arguments("hTtP")]
     public async Task ExplicitHttpMediaContractChecksMergedStateAndMessageOwnership(string protocol)

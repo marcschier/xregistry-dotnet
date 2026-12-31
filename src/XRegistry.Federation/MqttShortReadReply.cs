@@ -234,6 +234,12 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
                         break;
                 }
             }
+            if (value.TryGetProperty("pagination", out var pagination) && pagination.ValueKind == JsonValueKind.True &&
+                (!value.TryGetProperty("flags", out var flags) || !flags.EnumerateArray().Any(
+                    static flag => RegistryCaseFolding.CapabilityComparer.Equals(flag.GetString(), "limit"))))
+            {
+                throw Invalid("An MQTT Registry with pagination must advertise the limit flag.");
+            }
         }
 
         static void StringList(JsonElement list)
@@ -351,21 +357,23 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
         {
             throw Invalid("The MQTT document base64 must use canonical encoding.");
         }
-        string? contentType = null;
-        if (value.TryGetProperty("contenttype", out _))
-        {
-            contentType = Text(value, "contenttype");
-            if (!IsDocumentMediaType(contentType))
-            {
-                throw Invalid("The MQTT document contenttype is not a valid media type.");
-            }
-        }
-        return new FederationDocument(Convert.FromBase64String(encoded), contentType);
+        return new FederationDocument(Convert.FromBase64String(encoded), DocumentContentType(value));
     }
 
-    internal static bool IsDocumentMediaType(string value) => TryParseDocumentMediaType(value, out _);
+    internal static string? DocumentContentType(JsonElement value)
+    {
+        if (!value.TryGetProperty("contenttype", out var media)) { return null; }
+        return media.ValueKind == JsonValueKind.String ? media.GetString()
+            : throw Invalid("The MQTT document contenttype must be a string.");
+    }
 
-    internal static bool TryParseDocumentMediaType(string value,
+    internal static bool CompatibleDocumentTypes(string? contentType, string? metadataType) =>
+        contentType is null || metadataType is null ||
+        TryParseDocumentMediaType(contentType, out var actual) &&
+        TryParseDocumentMediaType(metadataType, out var declared) &&
+        RegistryDomainRules.SameContentType(declared, actual);
+
+    private static bool TryParseDocumentMediaType(string value,
         [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out MediaTypeHeaderValue? parsed) =>
         FederationJson.TryParseConcreteMediaType(value, out parsed) &&
         !value.Any(static character => character > '~' || character < ' ' && character != '\t');

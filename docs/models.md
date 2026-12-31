@@ -197,6 +197,11 @@ acquire the built-in HTTP behavior.
 
 `CompileAll()` and `CompileAllForServer()` retain the general messaging
 Endpoint model rather than replacing it with the Media model.
+For Media Endpoint Groups, use the [publisher review policy](catalog.md#publication-and-consumption)
+to admit only public addresses and provider-specific values. This includes
+HTTP Groups selected by `IsMediaEndpoint`. A query or path can grant access
+even if its name does not resemble a credential. Keep such session URLs
+out of the Registry, its change events and logs.
 Media protocol identifiers also match without regard to case. Authored
 identifiers retain their spelling, and codec identifiers remain case-sensitive.
 The historical `RTMP/1.0` mapping uses FLV 10.1 tag bodies. It does not

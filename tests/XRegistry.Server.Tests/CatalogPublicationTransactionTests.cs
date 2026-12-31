@@ -261,6 +261,107 @@ public class CatalogPublicationTransactionTests
     }
 
     [Test]
+    public async Task UnapprovedCatalogDefaultsBlockModelActivationAndNestedWrites()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "publisher",
+            PublicRoot = new("https://publisher.example/root"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(CatalogModelSource(compatible: false))),
+            ApprovePublicMetadata = static (_, metadata, _) =>
+                !metadata.TryGetProperty("authority", out var party) || party.GetString() == "urn:public"
+        }, store, new PermitPolicy());
+        await Send(engine, RegistryAction.Replace, Entry, """{"authority":"urn:other"}""");
+        var before = await Capture(engine, store);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", CatalogModelSource()), "forbidden");
+        await AssertUnchanged(engine, store, before);
+        await Send(engine, RegistryAction.Patch, Entry, """{"authority":"urn:public"}""");
+        var model = JsonNode.Parse(CatalogModelSource())!;
+        var authority = model["groups"]!["categories"]!["resources"]!["registries"]!["attributes"]!["authority"]!;
+        authority["default"] = "urn:other";
+        authority["required"] = true;
+        await Send(engine, RegistryAction.Replace, "/modelsource", model.ToJsonString());
+        var activated = await Capture(engine, store);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/categories/batch", """
+            {"registries":{"ok":{"authority":"urn:public"},"unreviewed":{}}}
+            """), "forbidden");
+        await AssertUnchanged(engine, store, activated);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/categories/batch"), "not_found");
+    }
+
+    [Test]
+    public async Task PublisherChecksCompletedDescriptionsAgainstIndependentCatalogEvidence()
+    {
+        const string administrator = "urn:example:administrators:catalog";
+        const string endpoint = "https://service.example/registry";
+        var other = Create(CatalogModelSource());
+        await Send(other, RegistryAction.Replace, Entry, """{"xregurl":"https://service.example/registry"}""");
+        var remoteEntry = (await Send(other, RegistryAction.Read, Entry)).Metadata!.RootElement;
+        var approvedTarget = remoteEntry.GetProperty("self").GetString()!;
+        await Assert.That(approvedTarget).IsEqualTo("https://registry.example/catalog" + Entry);
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "publisher",
+            PublicRoot = new("https://publisher.example/root"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(CatalogModelSource())),
+            ApprovePublicMetadata = (path, metadata, _) =>
+            {
+                if (path.Kind != RegistryPathKind.Version ||
+                    !metadata.TryGetProperty("authority", out var party) || party.GetString() != administrator ||
+                    !metadata.TryGetProperty("xregurl", out var url) || url.GetString() != endpoint) { return false; }
+                if (metadata.TryGetProperty("relationships", out var links) && links.EnumerateArray().Any(link =>
+                    link.GetProperty("target").GetString() != approvedTarget)) { return false; }
+                if (metadata.TryGetProperty("labels", out var labels) && labels.EnumerateObject().Any(label =>
+                    label.Name != "region" || label.Value.GetString() != "west")) { return false; }
+                return !metadata.TryGetProperty("federationprofiles", out var profiles) ||
+                    profiles.EnumerateArray().All(profile => profile.GetProperty("binding").GetString() == "vendor" &&
+                        profile.GetProperty("endpoint").GetString() == "urn:public:vendor" &&
+                        profile.TryGetProperty("parameters", out var parameters) &&
+                        parameters.GetRawText() == """{"publicid":"plant"}""");
+            }
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        var approved = $$$"""
+            {"authority":"{{{administrator}}}","xregurl":"{{{endpoint}}}",
+             "relationships":[{"type":"mirrors","target":"{{{approvedTarget}}}"}],
+             "federationprofiles":[{"binding":"vendor","endpoint":"urn:public:vendor","parameters":{"publicid":"plant"}}]}
+            """;
+        await Send(engine, RegistryAction.Replace, Entry, approved);
+        await Send(engine, RegistryAction.Post, Entry, approved);
+        await Send(engine, RegistryAction.Patch, Entry, """{"labels":{"region":"west"}}""");
+        var before = await Capture(engine, store);
+        foreach (var patch in new[]
+        {
+            """{"authority":"urn:example:unverified"}""",
+            """{"authority":null}""",
+            """{"labels":{"region":"private-marker"}}""",
+            """{"xregurl":"https://service.example/private-marker"}""",
+            """{"relationships":[{"type":"mirrors","target":"https://service.example/registry"}]}""",
+            """{"relationships":[{"type":"mirrors","target":"https://publisher.example/root/categories/public/registries/entry"}]}""",
+            """{"federationprofiles":[{"binding":"vendor","endpoint":"urn:public:vendor","parameters":{"publicid":"plant","extra":{"opaque":"private-marker"}}}]}"""
+        })
+        {
+            var failure = await Assert.That(async () => await Send(engine, RegistryAction.Patch, Entry + "/versions/1", patch))
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("forbidden");
+            await Assert.That(failure.ToString()).DoesNotContain("private-marker");
+            await AssertUnchanged(engine, store, before);
+        }
+        var restarted = new RegistryEngine(options, store, new PermitPolicy());
+        await ExpectCode(() => Send(restarted, RegistryAction.Post, Entry, """{"labels":{"note":"private-marker"}}"""), "forbidden");
+        await AssertUnchanged(restarted, store, before);
+        var next = await Send(restarted, RegistryAction.Post, Entry, approved);
+        await Assert.That(next.Metadata!.RootElement.GetProperty("versionid").GetString()).IsEqualTo("3");
+        await Assert.That(next.Metadata.RootElement.GetProperty("relationships")[0].GetProperty("target").GetString()).IsEqualTo(approvedTarget);
+        foreach (var batch in await restarted.ReadEventBatchesAsync(Writer()))
+        {
+            await Assert.That(batch.Events.RootElement.GetRawText()).DoesNotContain("private-marker");
+        }
+    }
+
+    [Test]
     public async Task AdvertisementsNeverAcquireReferencesOrForwardIncomingCredentials()
     {
         var forbidden = new ForbiddenReferenceAccess();

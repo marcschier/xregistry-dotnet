@@ -100,16 +100,17 @@ public sealed class MqttNativeGroupReadTests
             return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, maxPacket, 2).Payload.Span).RootElement;
         }
 
-        var root = await Dispatch("/");
         if (!enableGroupReads)
         {
-            await Assert.That(root.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+            await Assert.That((await Dispatch("/", "options")).GetProperty("error").GetProperty("code").GetString())
+                .IsEqualTo("unsupported_operation");
             await Assert.That((await Dispatch("/gs")).GetProperty("error").GetProperty("code").GetString())
                 .IsEqualTo("unsupported_operation");
             await Assert.That((await Dispatch("/", surface: "discovery")).GetProperty("error").GetProperty("code").GetString())
                 .IsEqualTo("unsupported_operation");
             return;
         }
+        var root = await Dispatch("/");
         var rootMetadata = root.GetProperty("result").GetProperty("value");
         var rootSelf = MqttNavigationAddress.Parse(rootMetadata.GetProperty("self").GetString()!);
         await Assert.That(rootSelf.Read.AuthoredTarget).IsEqualTo("/");

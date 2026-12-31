@@ -8,7 +8,7 @@ namespace XRegistry.Federation;
 internal sealed record MqttNavigationAddress(Uri Broker, string RequestTopic, MqttNativeRequest Read)
 {
     // Parse the raw path before System.Uri can normalize dot levels and escapes.
-    internal static MqttNavigationAddress Parse(string value, string? topicBase = null)
+    internal static (Uri Broker, string Topic) DecodeTopic(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
         const string prefix = "mqtts://";
@@ -33,31 +33,41 @@ internal sealed record MqttNavigationAddress(Uri Broker, string RequestTopic, Mq
         }
         var topic = string.Join('/', levels);
         if (!CatalogBindingSyntax.IsMqttTopicName(topic)) { throw Invalid("Invalid MQTT navigation topic."); }
+        return (broker, topic);
+    }
+
+    internal static MqttNavigationAddress Parse(string value, string? topicBase = null)
+    {
+        var (broker, topic) = DecodeTopic(value);
         // Unconfigured parsing is for checking result URIs only, never for selecting a Registry to contact.
         if (topicBase is null)
         {
+            var levels = topic.Split('/');
             // IDs and topic-base levels may themselves be named "read". An XID spans at most six levels.
             for (var action = Math.Max(1, levels.Length - 7); action < levels.Length; action++)
             {
                 if (levels[action] != "read") { continue; }
                 var service = action == levels.Length - 1 || levels[action - 1] == "document";
                 var candidate = string.Join('/', levels, 0, service ? action - 1 : action);
-                if (TryRead(candidate) is { } read) { return new(broker, candidate, read); }
+                if (TryRead(candidate, topic) is { } read) { return new(broker, candidate, read); }
             }
             throw Invalid("An MQTT navigation URI needs a read action.");
         }
-        return new(broker, topicBase, TryRead(topicBase) ?? throw Invalid("The topic does not identify a read under this base."));
+        return new(broker, topicBase, TryRead(topicBase, topic) ?? throw Invalid("The topic does not identify a read under this base."));
+    }
 
-        MqttNativeRequest? TryRead(string candidate)
+    internal static MqttNativeRequest? TryRead(string candidate, string topic)
+    {
+        if (!CatalogBindingSyntax.IsMqttTopicBase(candidate) || !topic.StartsWith(candidate + "/", StringComparison.Ordinal))
         {
-            if (!CatalogBindingSyntax.IsMqttTopicBase(candidate)) { return null; }
-            try
-            {
-                var request = MqttNativeRequest.Decode(candidate, topic, [], new());
-                return request.Operation == "read" ? request : null;
-            }
-            catch (RegistryException) { return null; }
+            return null;
         }
+        try
+        {
+            var request = MqttNativeRequest.Decode(candidate, topic, [], new());
+            return request.Operation == "read" ? request : null;
+        }
+        catch (RegistryException) { return null; }
     }
 
     internal static string Encode(Uri broker, string topicBase, MqttNativeRequest read)
