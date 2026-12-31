@@ -261,6 +261,122 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        var root = new NodeId("Layout", server.GroupType.NamespaceIndex);
+        var companion = server.GroupCreatedEventType.NamespaceIndex;
+        _ = await reader.ReadModelDefinitionAsync(root, cancellationToken: token);
+        var registry = await reader.ReadRegistryPropertiesAsync(root, token);
+        await Assert.That(registry.GetProperty("registryid").GetString()).IsEqualTo("catalog");
+        var group = await reader.ResolveGroupNodeAsync(root, "teams", "A:B", server.GroupType,
+            new NodeId("GroupCollectionType", companion), token);
+        var folders = new NodeId("ResourceCollectionType", companion);
+        var schemas = await reader.ResolveResourceCollectionNodeAsync(group, "/teams/A%3AB", "schemas", folders, token);
+        var empty = await reader.ResolveResourceCollectionNodeAsync(group, "/teams/A%3AB", "versioned", folders, token);
+        await Assert.That((await reader.ReadResourceCollectionAsync(empty, "/teams/A%3AB", "versioned",
+            server.VersionedResourceType, token)).GetArrayLength()).IsZero();
+        var retained = await reader.ReadResourcePropertiesAsync(schemas, "/teams/A%3AB", "schemas", "same",
+            server.VersionedResourceType, "old", server.ResourceVersionsType, token);
+        await Assert.That(retained.GetProperty("xid").GetString()).IsEqualTo("/teams/A%3AB/schemas/same/versions/old");
+        await Assert.That(retained.GetProperty("name").GetString()).IsEqualTo("Original");
+        var logical = await reader.ReadResourcePropertiesAsync(schemas, "/teams/A%3AB", "schemas", "same",
+            server.VersionedResourceType, cancellationToken: token);
+        await Assert.That(logical.GetProperty("versionid").GetString()).IsEqualTo("current");
+        var metadata = await reader.ResolveResourceCollectionNodeAsync(group, "/teams/A%3AB", "metadata", folders, token);
+        var entries = await reader.ReadMetadataResourceCollectionAsync(metadata, "/teams/A%3AB", "metadata",
+            server.MetadataResourceType, token);
+        await Assert.That(entries[0].GetProperty("metadataid").GetString()).IsEqualTo("same");
+        foreach (var owner in new[] { root, group })
+        {
+            var children = await reader.BrowseAllAsync(owner, token);
+            await Assert.That(children.Any(child => child.BrowseName.Name is "same" or "A:B" or "CollectionName")).IsFalse();
+        }
+    }
+
+    [Test]
+    public async Task ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication()
+    {
+        var context = new SystemContext(DefaultTelemetry.Create(static _ => { }))
+        {
+            NamespaceUris = new NamespaceTable(["http://opcfoundation.org/UA/", "urn:domain", CompanionNamespaceUri])
+        };
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"docs":{"singular":"doc","maxversions":2},
+            "notes":{"singular":"note","hasdocument":false,"maxversions":1}}},"empty":{"singular":"item","resources":{}}}}
+            """));
+        var now = DateTime.UtcNow;
+        var revision = new OpcUaEntityRevision(1, now, now);
+        static BaseObjectTypeState Type(string name) => new() { NodeId = new NodeId(name, 2), IsAbstract = false };
+        var layout = new OpcUaRegistryLayout(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
+            "1.0", revision, Type("Registry"), Type("Groups"), Type("Resources"));
+        var type = Type("Team");
+        type.IsAbstract = true;
+        await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), type, revision)).Throws<ArgumentException>();
+        type.IsAbstract = false;
+        var group = layout.AddGroup("teams", RegistryId.Parse("a"), type, revision);
+        await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("A"), type, revision)).Throws<ArgumentException>();
+        var path = RegistryPath.Parse("/teams/a/docs/b/versions/v1");
+        await Assert.That(() => layout.AddMetadataResource(path, type, revision)).Throws<ArgumentException>();
+        var doc = layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision, revision, false);
+        await Assert.That(() => layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/V1"),
+            revision)).Throws<ArgumentException>();
+        var old = layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/v0"), revision with { Name = "Old" });
+        await Assert.That(() => layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/v2"),
+            revision)).Throws<ArgumentException>();
+        var note = layout.AddMetadataResource(RegistryPath.Parse("/teams/a/notes/b/versions/v1"), Type("Note"), revision);
+        List<BaseInstanceState> Children(NodeState node)
+        {
+            var result = new List<BaseInstanceState>();
+            node.GetChildren(context, result);
+            return result;
+        }
+        var folders = Children(layout.Root).Concat(Children(group)).OfType<BaseObjectState>().ToArray();
+        await Assert.That(folders.Length).IsEqualTo(4);
+        foreach (var folder in folders)
+        {
+            await Assert.That(folder.ReferenceTypeId).IsEqualTo(ReferenceTypeIds.Organizes);
+            var properties = Children(folder).OfType<BaseVariableState>().ToArray();
+            await Assert.That(properties.Single().BrowseName).IsEqualTo(new QualifiedName("CollectionName", 2));
+        }
+        await Assert.That(Children(folders.Single(f => f.BrowseName.Name == "collection-empty")).Count).IsEqualTo(1);
+        await Assert.That(doc.Versions.Parent).IsSameReferenceAs(doc.Resource);
+        await Assert.That(doc.Versions.ReferenceTypeId).IsEqualTo(ReferenceTypeIds.HasComponent);
+        await Assert.That(doc.Versions.BrowseName).IsEqualTo(new QualifiedName("Versions", 2));
+        await Assert.That(old.Parent).IsSameReferenceAs(doc.Versions);
+        await Assert.That(old.TypeDefinitionId).IsEqualTo(doc.Resource.TypeDefinitionId);
+        await Assert.That(note.Metadata.TypeDefinitionId).IsEqualTo(ObjectTypeIds.FileType);
+        foreach (var (entity, id, display, xid) in new (BaseObjectState, string, string, string)[]
+        {
+            (layout.Root, "catalog", "catalog", "/"), (group, "a", "a", "/teams/a"),
+            (doc.Resource, "b", "b", "/teams/a/docs/b"), (note.Resource, "b", "b", "/teams/a/notes/b"),
+            (doc.Version, "v1", "v1", path.ToXid()), (old, "v0", "Old", "/teams/a/docs/b/versions/v0")
+        })
+        {
+            await Assert.That(entity.DisplayName.Text).IsEqualTo(display);
+            if (entity != layout.Root)
+            {
+                await Assert.That(entity.BrowseName).IsEqualTo(new QualifiedName(id, 2));
+                await Assert.That(entity.ReferenceTypeId).IsEqualTo(ReferenceTypeIds.Organizes);
+            }
+            var children = Children(entity);
+            await Assert.That(children.Any(c => c.BrowseName.Name is "CollectionName" or "GroupId")).IsFalse();
+            await Assert.That(children.Any(c => c.BrowseName.Name == "ResourceId")).IsEqualTo(entity == note.Resource);
+            await Assert.That(children.Any(c => c.BrowseName.Name == "VersionId"))
+                .IsEqualTo(entity == doc.Resource || entity == note.Resource);
+            var property = (BaseDataVariableState)children.Single(c => c.BrowseName.Name == "Xid");
+            await Assert.That(property.Value).IsEqualTo(new Variant(xid));
+            await Assert.That(property.AccessLevel).IsEqualTo(AccessLevels.CurrentRead);
+        }
+    }
+
+    [Test]
     public async Task WildcardDomainMappingFlowsThroughLiveSessionConnection()
     {
         await using var server = await InProcessRegistryServer.StartAsync(
@@ -4828,6 +4944,38 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             AddPredefinedNode(SystemContext, metadataResourceType);
             AddPredefinedNode(SystemContext, versionedResourceType);
             AddPredefinedNode(SystemContext, resourceVersionsType);
+            if (useNamedGroupCollection)
+            {
+                BaseObjectTypeState CollectionType(string name)
+                {
+                    var type = new BaseObjectTypeState
+                    {
+                        NodeId = new NodeId(name, EventNamespaceIndex),
+                        BrowseName = new QualifiedName(name, EventNamespaceIndex),
+                        DisplayName = new LocalizedText(name),
+                        IsAbstract = false
+                    };
+                    type.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseObjectType);
+                    AddPredefinedNode(SystemContext, type);
+                    return type;
+                }
+                var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+                var revision = new OpcUaEntityRevision(1, now, now);
+                var layout = new OpcUaRegistryLayout(SystemContext, RegistryModel.Compile(RegistryJson.Parse(ModelJson)),
+                    new NodeId("Layout", NamespaceIndex), RegistryId.Parse("catalog"), "1.0", revision, registryType,
+                    CollectionType("GroupCollectionType"), CollectionType("ResourceCollectionType"));
+                AddReadOnlyFile(layout.Root, new NodeId("Layout.Model", NamespaceIndex), "Model",
+                    Encoding.UTF8.GetBytes(ModelJson));
+                var team = layout.AddGroup("teams", RegistryId.Parse("A:B"), groupType, revision);
+                AddGroupProperty(team, "Region", "west", DataTypeIds.String);
+                layout.AddDocumentResource(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/current"),
+                    versionedResourceType, resourceVersionsType, revision, revision, false);
+                layout.AddRetainedVersion(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/old"),
+                    revision with { Name = "Original" });
+                layout.AddMetadataResource(RegistryPath.Parse("/teams/A%3AB/metadata/same/versions/only"),
+                    metadataResourceType, revision);
+                AddPredefinedNode(SystemContext, layout.Root);
+            }
             AddPredefinedNode(SystemContext, registryEventType);
             AddPredefinedNode(SystemContext, registryUpdatedEventType);
             AddPredefinedNode(SystemContext, groupCreatedEventType);

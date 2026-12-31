@@ -1308,6 +1308,18 @@ in the compiled Model, including collections with no observed instances. Missing
 mappings or a document/metadata-only mapping that contradicts the Model report
 `unsupported_operation`; the source does not defer these checks until an entity
 is requested. An empty Model requires no collection mappings.
+For a Server snapshot, construct `OpcUaRegistryLayout` with the compiled
+Model, registered concrete ObjectTypes and a server-owned String NodeId.
+Reserve the root's `/` and `#` suffixes for the generated hierarchy and
+Properties. `AddGroup` creates all declared Resource folders, even empty
+ones. Pass the default Version's exact path to `AddDocumentResource` and
+use `AddRetainedVersion` for other retained Versions. Bind the logical file
+to the default Version's bytes. For `AddMetadataResource`, bind the returned
+`Metadata` file read-only. Before registering the root, the host supplies
+FileType services, Model and capability files, domain Properties, access
+rules and any event links. The layout checks that supplied types are concrete;
+the host verifies their companion ancestry. Rebuild for a new snapshot.
+
 For `XREG-Collections`, supply the Session-local `GroupCollectionType` NodeId
 in `OpcUaRegistryTypeMap`. Direct `OpcUaRegistryReader` calls accept the same
 NodeId. The reader selects a view by its ObjectType or subtype and exact String

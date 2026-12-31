@@ -146073,11 +146073,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Federation traverses typed folders using exact CollectionName and Organizes entries. Direct reader permits an unqualified root fallback if no folder mapping supplied. Open check: Require the mapped path for this profile. Verify empty folders, absence of shortcuts, domain References and visibility for callers authorized to read an entry."
+        "note": "The layout scopes entries by their owning collection, gives folders only CollectionName and keeps equal Resource IDs distinct across document and metadata folders. Live reads select through those folders."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryReaderTests.NamedGroupCollectionsSelectByCollectionNameAndKeepEqualIdsDistinct"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146180,11 +146184,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Entry names supply IDs, metadata-only ResourceId must match, and reported XIDs are checked against constructed paths. A missing entity Xid can be synthesized in projection. Open check: Verify mandatory server Xid, DisplayName fallback, namespace URI and inverse traversal from an exact Version without relying on projection."
+        "note": "The Server derives read-only Xid Properties from the Registry-relative hierarchy and escaped IDs without taking document bytes as input. Tests check raw Properties at every level and live retained-Version selection under an escaped Group ID."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146215,11 +146222,13 @@
           "client",
           "server"
         ],
-        "note": "The reader rejects absent or conflicting Versions components and never substitutes Group siblings for Version children. The live test reads through the separate hierarchy. Production Server exposure remains open."
+        "note": "The Server organizes default and retained exact Versions under the logical Resource's Versions component. The reader rejects absent or conflicting containers and never substitutes Group siblings."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
           "OpcUaRegistryReaderTests.ReaderExplicitVersionRejectsInvalidVersionsContainer",
           "OpcUaRegistryReaderTests.ReaderExplicitVersionRejectsInvalidChildWithoutUsingGroupSibling",
           "OpcUaRegistryEventSubscriptionIntegrationTests.PublicationBindingReadsLiveChannelAndExactVersionAndRetainsConnectionOwnership"
@@ -152445,11 +152454,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Client tolerates omitted Name and retains the role ID. No production DisplayName assignment demonstrated. Open check: Assert host display fallback and Name changes for every entity role."
+        "note": "The layout sets DisplayName from Name or the role identifier at every entity level. The client reads an explicitly named retained Version and an unnamed default without using DisplayName as identity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions"
+        ],
         "nativeEvidence": []
       }
     },
