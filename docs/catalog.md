@@ -1319,6 +1319,12 @@ use `AddRetainedVersion` for other retained Versions. The logical file shares
 the default Version's bytes. `AddMetadataResource` takes admitted raw JSON,
 checks the assigned identity and preserves the original bytes in `Metadata`.
 An exact read checks the raw Resource XID before projecting the Version XID.
+For document files, pass the Version's `contentType` to mirror `ContentType`
+in the standard `MimeType` hint. The reader never substitutes that hint for
+the xRegistry attribute. The snapshot does not advertise a remote cache
+or a domain file for metadata-only state. Even a zero `Size` cannot turn a
+metadata-only catalog entry into a document, and `Bad_NotReadable` does
+not turn a provider locator into a document URL.
 
 Each file's authorization callback returns a stable, nonempty view identifier
 only when the Session can read that entire revision. Return `null` to deny.

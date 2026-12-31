@@ -110,7 +110,8 @@ public sealed class OpcUaRegistryLayout
     public (FileState Resource, BaseObjectState Versions, FileState Version) AddDocumentResource(
         RegistryPath version, BaseObjectTypeState resourceType, BaseObjectTypeState versionsType,
         OpcUaEntityRevision revision, OpcUaEntityRevision meta, bool readOnly, ReadOnlyMemory<byte> document,
-        Func<ISystemContext, string?> authorizeLogical, Func<ISystemContext, string?> authorizeVersion)
+        Func<ISystemContext, string?> authorizeLogical, Func<ISystemContext, string?> authorizeVersion,
+        string? contentType = null)
     {
         ArgumentNullException.ThrowIfNull(authorizeLogical);
         ArgumentNullException.ThrowIfNull(authorizeVersion);
@@ -126,8 +127,8 @@ public sealed class OpcUaRegistryLayout
         var versions = Child(resource, owner + "/versions", new QualifiedName("Versions", _companion),
             Concrete(versionsType), ReferenceTypeIds.HasComponent);
         var bytes = document.ToArray();
-        var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion);
-        _files.Add(new OpcUaSnapshotFile(_context, resource, bytes, authorizeLogical));
+        var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion, contentType);
+        BindDocument(resource, bytes, authorizeLogical, contentType);
         folder.AddChild(resource);
         _entries.Add(owner);
         _documents.Add(owner, (versions, type, 1));
@@ -136,7 +137,7 @@ public sealed class OpcUaRegistryLayout
 
     /// <summary>Adds a retained non-default Version without changing the logical file or selected VersionId.</summary>
     public FileState AddRetainedVersion(RegistryPath version, OpcUaEntityRevision revision,
-        ReadOnlyMemory<byte> documentBytes, Func<ISystemContext, string?> authorize)
+        ReadOnlyMemory<byte> documentBytes, Func<ISystemContext, string?> authorize, string? contentType = null)
     {
         var (_, definition, owner) = ResourceParent(version);
         if (!_documents.TryGetValue(owner, out var document))
@@ -148,22 +149,28 @@ public sealed class OpcUaRegistryLayout
             throw new ArgumentException("The snapshot exceeds the model's Version limit.", nameof(version));
         }
         var exact = AddVersion(document.Versions, owner, version.VersionId!, document.Type, revision,
-            documentBytes.ToArray(), authorize);
+            documentBytes.ToArray(), authorize, contentType);
         _documents[owner] = (document.Versions, document.Type, document.Count + 1);
         return exact;
     }
 
     private FileState AddVersion(BaseObjectState versions, string owner, RegistryId id, NodeId type,
-        OpcUaEntityRevision revision, byte[] bytes, Func<ISystemContext, string?> authorize)
+        OpcUaEntityRevision revision, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType)
     {
         var xid = owner + "/versions/" + Uri.EscapeDataString(id.Value);
         CheckDuplicate(xid);
         var exact = new FileState(versions);
         Entry(exact, xid, id.Value, type, revision);
-        _files.Add(new OpcUaSnapshotFile(_context, exact, bytes, authorize));
+        BindDocument(exact, bytes, authorize, contentType);
         versions.AddChild(exact);
         _entries.Add(xid);
         return exact;
+    }
+
+    private void BindDocument(FileState file, byte[] bytes, Func<ISystemContext, string?> authorize, string? contentType)
+    {
+        if (contentType is not null) { Text(file, "ContentType", contentType); }
+        _files.Add(new OpcUaSnapshotFile(_context, file, bytes, authorize, contentType));
     }
 
     /// <summary>Adds a sole-Version metadata-only Resource from admitted raw metadata. The host

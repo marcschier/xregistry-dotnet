@@ -423,6 +423,16 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(logical.GetProperty("versionid").GetString()).IsEqualTo("current");
         foreach (var version in new[] { null, "current", "old" })
         {
+            var node = await reader.ResolveResourceNodeAsync(schemas, "/teams/A%3AB", "schemas", "same",
+                server.VersionedResourceType, version, server.ResourceVersionsType, token);
+            var fields = await reader.BrowseAllAsync(node, token);
+            var expected = version == "old" ? "text/plain" : "application/octet-stream";
+            foreach (var name in new[] { new QualifiedName("MimeType"), new QualifiedName("ContentType", companion) })
+            {
+                var property = fields.Single(child => child.BrowseName == name);
+                var value = await connection.Adapter.ReadJsonValueAsync(property.Target, token);
+                await Assert.That(value.Value.GetString()).IsEqualTo(expected);
+            }
             var bytes = await reader.ReadResourceDocumentAsync(schemas, "/teams/A%3AB", "schemas", "same",
                 server.VersionedResourceType, version, server.ResourceVersionsType, token);
             await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(version == "old" ? "original" : "latest");
@@ -5136,9 +5146,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddGroupProperty(team, "Region", "west", DataTypeIds.String);
                 layout.AddDocumentResource(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/current"),
                     versionedResourceType, resourceVersionsType, revision, revision, false,
-                    "latest"u8.ToArray(), _ => "logical", _ => "current");
+                    "latest"u8.ToArray(), _ => "logical", _ => "current", "application/octet-stream");
                 layout.AddRetainedVersion(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/old"),
-                    revision with { Name = "Original" }, "original"u8.ToArray(), _ => "old");
+                    revision with { Name = "Original" }, "original"u8.ToArray(), _ => "old", "text/plain");
                 var raw = Encoding.UTF8.GetBytes(LayoutMetadata);
                 layout.AddMetadataResource(RegistryPath.Parse("/teams/A%3AB/metadata/same/versions/only"),
                     metadataResourceType, revision, raw, _ => MetadataView);

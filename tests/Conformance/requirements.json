@@ -145895,11 +145895,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Federation traverses typed folders using exact CollectionName and Organizes entries. Direct reader permits an unqualified root fallback if no folder mapping supplied. Open check: Require the mapped path for this profile. Verify empty folders, absence of shortcuts, domain References and visibility for callers authorized to read an entry."
+        "note": "The snapshot creates every model folder, including empty Group and Resource collections. The collection-qualified client uses Session NamespaceArray entries and the exact plural CollectionName rather than matching the folder's BrowseName. The Federation type map requires both folder types."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryReaderTests.ResourceCollectionSelectionUsesTheModelKeyQualifiedEntryAndOrganizes",
+          "OpcUaRegistryReaderTests.NamedGroupCollectionsRejectInvalidOrAmbiguousMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148121,11 +148126,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): The explicit metadata mapping requires no domain document and one Version. It reads Metadata, never opens the Resource as a domain file, and rejects mismatched model contracts. Open check: Verify read-only Metadata, no synthesized constants and any alternative domain mapping on an actual serving AddressSpace."
+        "note": "The Server supports MetadataResourceType rather than a domain-specific ResourceType workaround. The reader rejects metadata-only document selection before probing Size or opening a file, including logical and exact categories/registries targets."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.CatalogMetadataOnlyDoesNotProbeZeroLengthFile",
+          "OpcUaRegistryReaderTests.ReaderDocumentOperationsRequireHasDocumentSupport",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148155,11 +148164,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Metadata is read separately. Declared document URL and native reference yield descriptors rather than redirects inferred from Bad_NotReadable. Open check: Verify advertised cached versus locator-only behavior and mirrored MIME hint on a Server; assert failed Open never initiates a redirect."
+        "note": "Logical, default and retained files mirror their admitted ContentType in namespace-zero MimeType. Clients use the companion Property, never the hint, and recheck selected metadata after reading bytes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryReaderTests.ResourceAndVersionContentTypeNeverFallsBackToFileMimeType",
+          "OpcUaRegistryReaderTests.DirectDocumentReadRejectsChangedSelectedPropertiesAfterCleanup"
+        ],
         "nativeEvidence": []
       }
     },
@@ -148189,11 +148202,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Metadata is read separately. Declared document URL and native reference yield descriptors rather than redirects inferred from Bad_NotReadable. Open check: Verify advertised cached versus locator-only behavior and mirrored MIME hint on a Server; assert failed Open never initiates a redirect."
+        "note": "The local snapshot does not advertise remote file caching. The client returns distinct declared ResourceUrl and ExternalReference descriptors. Bad_NotReadable alone or beside a provider locator remains a failed Open, not a document redirect."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.UnreadableFileDoesNotConvertProviderLocationIntoDocumentRedirect",
+          "OpcUaRegistryReaderTests.FederationDocumentReadProjectsMappedResourceUrlAsExternalDescriptor",
+          "OpcUaRegistryReaderTests.FederationDocumentReadUsesExactVersionsExternalReference",
+          "OpcUaSessionAdapterTests.ReadFailureMapsNativeStatusAndRetainsDiagnosticContext"
+        ],
         "nativeEvidence": []
       }
     },

@@ -28,8 +28,9 @@ internal sealed class OpcUaSnapshotFile
     /// <param name="contents">The whole authorized representation, never a per-read redaction.</param>
     /// <param name="authorize">Return a stable, nonempty authorization view identifier only if the current
     /// Session may read this entire revision. Return null to deny. Called at Open and on each Read.</param>
+    /// <param name="contentType">Optional media hint from the admitted Version.</param>
     internal OpcUaSnapshotFile(ISystemContext context, FileState file, byte[] contents,
-        Func<ISystemContext, string?> authorize)
+        Func<ISystemContext, string?> authorize, string? contentType = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(file);
@@ -70,6 +71,11 @@ internal sealed class OpcUaSnapshotFile
         Property(file.OpenCount, BrowseNames.OpenCount, DataTypeIds.UInt16);
         Property(file.Writable, BrowseNames.Writable, DataTypeIds.Boolean);
         Property(file.UserWritable, BrowseNames.UserWritable, DataTypeIds.Boolean);
+        if (contentType is not null)
+        {
+            file.MimeType = PropertyState<string>.With<VariantBuilder>(file, contentType);
+            Property(file.MimeType, BrowseNames.MimeType, DataTypeIds.String);
+        }
         file.Open = new OpenMethodState(file) { OnCall = Open };
         file.Close = new CloseMethodState(file) { OnCall = Close };
         file.Read = new ReadMethodState(file) { OnCall = Read };

@@ -9770,6 +9770,30 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnreadableFileDoesNotConvertProviderLocationIntoDocumentRedirect(bool provider)
+    {
+        var session = SourceSession();
+        ConfigureResourceAddressSpace(session);
+        session.BrowsePages[GroupNode] = new([GroupPropertiesPage(), ResourceReferencePage()]);
+        if (provider)
+        {
+            SetResourceUrl(session, DefaultVersionNode, "version", "opc.tcp://provider.example:4840");
+        }
+        var source = await OpenSource(session, resourceUrlMapping: _ => new(OpcUaResourceUrlKind.ProviderLocator));
+        var native = new ServiceResultException(StatusCodes.BadNotReadable);
+        session.AfterOpen = () => throw new FederationException(FederationErrorCode.Unavailable, "Open failed.",
+            innerException: native);
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await source.ReadAsync(new(FederationOperation.Document, "/teams/team-a/schemas/schema-a/versions/v1")));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(failure.InnerException).IsSameReferenceAs(native);
+        await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model|Capabilities|schema-a-default-v1");
+        await Assert.That(NodeIdTrace(session.ClosedFiles)).IsEqualTo("Model|Capabilities");
+    }
+
+    [Test]
     public async Task FederationDocumentDoesNotTreatProviderResourceUrlAsExternalDocument()
     {
         var session = SourceSession();
@@ -11672,6 +11696,26 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(session.FileReads + session.WrittenChunks.Count).IsEqualTo(1);
         await Assert.That(session.Closed).IsEqualTo(0);
         await Assert.That(published.Single()).IsEqualTo((byte)9);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("v1")]
+    public async Task CatalogMetadataOnlyDoesNotProbeZeroLengthFile(string? version)
+    {
+        var session = new FakeSession();
+        var reader = await ModelReader(session, """
+            {"groups":{"categories":{"singular":"category","resources":{
+              "registries":{"singular":"registry","hasdocument":false,"maxversions":1}}}}}
+            """);
+        session.FileSizes.Enqueue(0UL);
+        var sizeReads = session.FileSizeReads;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await reader.ReadResourceDocumentAsync(GroupNode, "/categories/public", "registries", "example",
+                ResourceType, version, ResourceVersionsType));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(session.FileSizeReads).IsEqualTo(sizeReads);
+        await Assert.That(NodeIdTrace(session.OpenedFiles)).IsEqualTo("Model");
     }
 
     [Test]
