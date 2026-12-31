@@ -66,6 +66,17 @@ public sealed class HttpsDeploymentEndpointTests
             });
             var grant = await receiver.ProvisionGrantAsync(
                 new("alice", RegistryPath.Parse("/gs/g"), "rs", ["r", "recovery"], ["name"]) { AllowReplace = true });
+            var boundedOptions = new HttpsDeploymentReceiverOptions
+            {
+                Registry = "registry",
+                Binding = "https-deploy/1:bounded",
+                StagingDirectory = staging.CreateSubdirectory("bounded").FullName,
+                MaxControlBytes = 128
+            };
+            await Assert.That(() => new HttpsDeploymentReceiver(engine, boundedOptions with { MaxControlBytes = 127 }))
+                .Throws<ArgumentOutOfRangeException>();
+            using var bounded = new HttpsDeploymentReceiver(engine, boundedOptions);
+            await bounded.ProvisionGrantAsync(new("alice", RegistryPath.Parse("/gs/g"), "rs", ["bounded"], ["name"]));
             var commitRequests = 0;
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
@@ -101,6 +112,8 @@ public sealed class HttpsDeploymentEndpointTests
             });
             application.MapHttpsDeployment(prefix, receiver, "deployment-test", caller =>
                 caller.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+            application.MapHttpsDeployment("/bounded", bounded, "deployment-test", caller =>
+                caller.FindFirst(ClaimTypes.NameIdentifier)?.Value);
             await application.StartAsync();
             var addresses = application.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
             var backend = new Uri(addresses.Addresses.Single());
@@ -129,6 +142,9 @@ public sealed class HttpsDeploymentEndpointTests
             await Assert.That(noAuth.Status).IsEqualTo(HttpStatusCode.Unauthorized);
             var limits = await Send(HttpMethod.Get, "/limits");
             await Assert.That(limits.Json.GetProperty("profile").GetString()).IsEqualTo("https-deploy/1");
+            var boundedLimits = await Send(HttpMethod.Get, "/bounded/limits", core: true);
+            await Assert.That(boundedLimits.Status).IsEqualTo(HttpStatusCode.RequestEntityTooLarge);
+            await Assert.That(boundedLimits.Json.GetRawText()).IsEqualTo("""{"error":{"code":"limit_exceeded"}}""");
             var advertised = await Send(HttpMethod.Get, "/capabilities", core: true);
             await Assert.That(advertised.Json.GetProperty("federationdeployment").GetProperty("profiles")[0].GetString())
                 .IsEqualTo("https-deploy/1");

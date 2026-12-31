@@ -26,6 +26,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     private readonly CancellationTokenSource _deadline;
     private readonly List<HttpFederationObservation> _observations = [];
     private readonly ReadOnlyCollection<HttpFederationObservation> _observationView;
+    private Queue<(string Uri, string? ETag, string? Type, byte[] Digest)>? _captureBodies;
+    private bool _rechecking;
     private JsonElement _bootstrapRoot;
     private Uri? _effectiveRoot;
     private JsonElement _effectiveModel;
@@ -359,11 +361,40 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _deadline.Token);
         var start = _observations.Count;
-        FederationReadResult? result = null;
+        string? selectedXid = null;
+        IReadOnlyList<string> versions = [];
         FederationErrorCode? failure = null;
         try
         {
-            result = await ReadSelectedAsync().ConfigureAwait(false);
+            if (_options.RecheckLiveCapture && publication is null) { _captureBodies = new(); }
+            var result = await ReadSelectedAsync().ConfigureAwait(false);
+            if (_captureBodies is not null && _observations.Count - start > 1)
+            {
+                _rechecking = true;
+                FederationReadResult repeated;
+                try
+                {
+                    repeated = await ReadSelectedAsync().ConfigureAwait(false);
+                }
+                catch (FederationException exception) when (exception.Code is FederationErrorCode.NotFound or FederationErrorCode.Ambiguous)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The previously selected result changed during the live capture.", exception.Diagnostic, exception)
+                    {
+                        HttpStatusCode = exception.HttpStatusCode,
+                        HttpProblemDetails = exception.HttpProblemDetails,
+                        HttpTransactionId = exception.HttpTransactionId,
+                        HasInvalidHttpTransactionId = exception.HasInvalidHttpTransactionId
+                    };
+                }
+                if (_captureBodies.Count != 0 || repeated.SelectedXid != result.SelectedXid)
+                {
+                    throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                        "The live capture did not repeat the same selection.");
+                }
+            }
+            versions = CaptureVersionXids(request, result, linked.Token);
+            selectedXid = result.SelectedXid;
             return result;
         }
         catch (FederationException exception)
@@ -385,8 +416,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         finally
         {
+            _captureBodies = null;
+            _rechecking = false;
             LastCapture = new(Context.Source, SpecVersion, request, export, publication?.OpenRecord.Snapshot.Digest,
-                start, _observations.Count - start, result?.SelectedXid, failure);
+                start, _observations.Count - start, selectedXid, failure) { VersionXids = versions };
             Volatile.Write(ref _reading, 0);
         }
 
@@ -1869,7 +1902,27 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             { HttpStatusCode = (int)response.StatusCode };
         }
         token.ThrowIfCancellationRequested();
-        return destination.Complete();
+        var bytes = destination.Complete();
+        if (_captureBodies is not null && response.StatusCode is HttpStatusCode.OK or HttpStatusCode.SeeOther)
+        {
+            _budget.ChargeWork(bytes.Length);
+            var uri = response.RequestUri.OriginalString;
+            var etag = response.Headers.ETag?.ToString();
+            var type = response.ContentHeaders.ContentType?.ToString();
+            var digest = SHA256.HashData(bytes);
+            if (!_rechecking)
+            {
+                _captureBodies.Enqueue((uri, etag, type, digest));
+            }
+            else if (!_captureBodies.TryDequeue(out var prior) || uri != prior.Uri || etag != prior.ETag ||
+                type != prior.Type || !digest.AsSpan().SequenceEqual(prior.Digest))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "A dependent HTTP representation changed during the live capture.")
+                { HttpStatusCode = (int)response.StatusCode };
+            }
+        }
+        return bytes;
     }
 
     private async ValueTask<FederationException> FailureAsync(XRegistryHttpResponse response, CancellationToken token,
@@ -1949,18 +2002,22 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         var code = statusOutcome ?? (response.StatusCode switch
         {
             HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotImplemented => FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.BadRequest when type == NotAvailableProblem =>
+            HttpStatusCode.BadRequest when type is NotAvailableProblem or CannotDocXrefProblem =>
                 FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.BadRequest when type == "https://github.com/xregistry/spec/blob/main/core/spec.md#cannot_doc_xref" =>
-                FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.NotFound when type == "https://github.com/xregistry/spec/blob/main/core/http.md#api_not_found" => FederationErrorCode.UnsupportedOperation,
-            HttpStatusCode.NotFound when type == "https://github.com/xregistry/spec/blob/main/core/spec.md#not_found" => FederationErrorCode.NotFound,
+            HttpStatusCode.NotFound when type == ApiNotFoundProblem => FederationErrorCode.UnsupportedOperation,
+            HttpStatusCode.NotFound when type == NotFoundProblem => FederationErrorCode.NotFound,
             HttpStatusCode.NotFound => FederationErrorCode.Unavailable,
             _ when (int)response.StatusCode is >= 300 and < 400 => FederationErrorCode.PolicyDenied,
-            _ when type == "https://github.com/xregistry/spec/blob/main/core/spec.md#unsupported_specversion" => FederationErrorCode.UnsupportedVersion,
+            _ when type == UnsupportedVersionProblem => FederationErrorCode.UnsupportedVersion,
             _ => FederationErrorCode.Unavailable
         });
-        return new FederationException(code, "The selected HTTP source rejected the read.", type)
+        // An arbitrary problem type can itself carry private query parameters or credentials.
+        var diagnostic = type switch
+        {
+            NotAvailableProblem or CannotDocXrefProblem or ApiNotFoundProblem or NotFoundProblem or UnsupportedVersionProblem => type,
+            _ => null
+        };
+        return new FederationException(code, "The selected HTTP source rejected the read.", diagnostic)
         {
             HttpStatusCode = (int)response.StatusCode,
             HttpProblemDetails = problem,
@@ -2009,6 +2066,10 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             flag.ValueKind == JsonValueKind.String && RegistryCaseFolding.CapabilityComparer.Equals(flag.GetString(), name));
 
     private const string NotAvailableProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#not_available";
+    private const string CannotDocXrefProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#cannot_doc_xref";
+    private const string ApiNotFoundProblem = "https://github.com/xregistry/spec/blob/main/core/http.md#api_not_found";
+    private const string NotFoundProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#not_found";
+    private const string UnsupportedVersionProblem = "https://github.com/xregistry/spec/blob/main/core/spec.md#unsupported_specversion";
 
     private static bool ExplicitlyUnsupportedModelSource(FederationException exception) =>
         exception.Code == FederationErrorCode.UnsupportedOperation &&

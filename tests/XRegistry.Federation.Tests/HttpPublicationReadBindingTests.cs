@@ -980,6 +980,8 @@ public class HttpPublicationReadBindingTests
         else
         {
             var result = await source.ReadVerifiedPublicationVersionsAsync(snapshot, xid);
+            await Assert.That(source.LastCapture!.VersionXids.Order(StringComparer.Ordinal)
+                .SequenceEqual([xid + "/1", xid + "/2"])).IsTrue();
             await Assert.That(result.Metadata.GetProperty("entities").EnumerateObject().Select(member => member.Name)
                 .Order(StringComparer.Ordinal).SequenceEqual(["1", "2"])).IsTrue();
         }
@@ -1285,6 +1287,9 @@ public class HttpPublicationReadBindingTests
         else
         {
             var result = await source.ReadVerifiedPublicationExportAsync(snapshot);
+            await Assert.That(source.LastCapture!.IsExport).IsTrue();
+            await Assert.That(source.LastCapture.VersionXids.Single()).IsEqualTo(ViewVersion);
+            await Assert.That(source.LastCapture.RequestedSnapshotDigest).IsEqualTo(snapshot.OpenRecord.Snapshot.Digest);
             var version = result.Metadata.GetProperty("entity").GetProperty("sets").GetProperty("manual")
                 .GetProperty("documents").GetProperty("intro").GetProperty("versions").GetProperty("1");
             if (scenario == "same-external")

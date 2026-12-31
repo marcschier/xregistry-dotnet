@@ -309,6 +309,12 @@ public sealed class HttpsDeploymentReceiverTests
                 .IsFalse();
             await Assert.That(await Dispatch(delivery, TimeSpan.FromSeconds(10))).IsFalse();
             await Assert.That(resolutions).IsEqualTo(0);
+            var limitError = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
+            var minimum = MqttPublishPacket.EncodeDeploymentReply(delivery.Properties, topics.Request, topics.Reply,
+                2, 10, HttpsDeploymentResponse.EncodeMqtt(limitError, new()), 4096).Length;
+            var overflow = await Assert.That(async () => await Dispatch(delivery, capacity: minimum - 1)).Throws<RegistryException>();
+            await Assert.That(overflow!.Diagnostic.Code).IsEqualTo("byte_limit");
+            await Assert.That(replies).IsEmpty();
             await Assert.That(await Dispatch(delivery)).IsTrue();
             var reply = MqttPublishPacket.Decode(replies.Single(), 4096, 0);
             await Assert.That(MqttDeploymentReply.Decode(request, reply.Properties, topics.Reply, correlation, 10,
@@ -319,7 +325,7 @@ public sealed class HttpsDeploymentReceiverTests
             revoke = true;
             await Assert.That(await Dispatch(delivery)).IsFalse();
             await Assert.That(await Dispatch(delivery)).IsFalse();
-            await Assert.That(resolutions).IsEqualTo(3);
+            await Assert.That(resolutions).IsEqualTo(4);
             await Assert.That(replies.Count).IsEqualTo(1);
             using (var revoked = await restored.ReadSnapshotAsync())
             {
@@ -339,8 +345,8 @@ public sealed class HttpsDeploymentReceiverTests
                 StagingDirectory = staging,
                 TimeProvider = clock
             });
-            ValueTask<bool> Dispatch(MqttPublishPacket packet, TimeSpan queued = default) => current.DispatchMqttAsync(packet, topics.BrokerIdentity,
-                2, 4096, Resolve, (frame, _) =>
+            ValueTask<bool> Dispatch(MqttPublishPacket packet, TimeSpan queued = default, int capacity = 4096) => current.DispatchMqttAsync(packet, topics.BrokerIdentity,
+                2, capacity, Resolve, (frame, _) =>
                 {
                     replies.Add(frame.ToArray());
                     return ValueTask.CompletedTask;
@@ -416,6 +422,8 @@ public sealed class HttpsDeploymentReceiverTests
                 1, 10, HttpsDeploymentResponse.EncodeMqtt(expectedError, new()), 4096).Length;
             using var before = await persistence.ReadSnapshotAsync();
 
+            var tooSmall = await Assert.That(async () => await SendMqtt(commit, errorSize - 1)).Throws<RegistryException>();
+            await Assert.That(tooSmall!.Diagnostic.Code).IsEqualTo("byte_limit");
             var rejected = await SendMqtt(commit, errorSize);
             await Assert.That(rejected).IsEqualTo(expectedError);
             using var after = await persistence.ReadSnapshotAsync();
@@ -486,6 +494,8 @@ public sealed class HttpsDeploymentReceiverTests
             var expectedBytes = OpcUaDeploymentReply.Encode(expected, new()).Result.Length;
             using var before = await persistence.ReadSnapshotAsync();
 
+            var tooSmall = await Assert.That(async () => await SendUa(commit, expectedBytes - 1, stage)).Throws<RegistryException>();
+            await Assert.That(tooSmall!.Diagnostic.Code).IsEqualTo("byte_limit");
             var rejected = await SendUa(commit, expectedBytes, stage);
             await Assert.That(rejected).IsEqualTo(expected);
             using var after = await persistence.ReadSnapshotAsync();

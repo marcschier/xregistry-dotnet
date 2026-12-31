@@ -36,8 +36,8 @@ public static class BridgeApplication
     {
         private readonly SemaphoreSlim _admission = new(options.MaxConcurrentRequests, options.MaxConcurrentRequests);
         private readonly BridgePageStore _pages = new(options, sources);
-        private static readonly Action<ILogger, Exception?> s_failure = LoggerMessage.Define(
-            LogLevel.Error, new EventId(1, "BridgeReadFailure"), "The bounded bridge read failed.");
+        private static readonly Action<ILogger, string, int?, Exception?> s_failure = LoggerMessage.Define<string, int?>(
+            LogLevel.Error, new EventId(1, "BridgeReadFailure"), "The bounded bridge read failed: {Outcome}, HTTP {SourceStatus}.");
 
         internal async Task InvokeAsync(HttpContext http)
         {
@@ -205,8 +205,13 @@ public static class BridgeApplication
             finally { if (entered) { _admission.Release(); } }
         }
 
-        private static void Log(HttpContext http, Exception exception) =>
-            s_failure(http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("XRegistry.Bridge"), exception);
+        private static void Log(HttpContext http, Exception exception)
+        {
+            // Providers can serialize the entire exception graph, including protected upstream details.
+            var failure = exception as FederationException;
+            s_failure(http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("XRegistry.Bridge"),
+                failure?.Code.ToString() ?? exception.GetType().Name, failure?.HttpStatusCode, null);
+        }
 
         public void Dispose() { _pages.Clear(); _admission.Dispose(); }
     }

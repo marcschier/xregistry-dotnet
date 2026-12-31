@@ -10,7 +10,10 @@ read rather than silently queueing unbounded work.
 Retain `LastCapture` after each read. It identifies the request, selected
 root, Core version, result XID and any requested Publication digest. Use
 `ObservationStart` and `ObservationCount` to find that read's responses
-in `Observations`, separate from bootstrap. A `200` followed by an
+in `Observations`, separate from bootstrap. `VersionXids` lists the
+Versions in the completed result, including projected API defaults,
+paginated collections and nested exports. It excludes unselected entries,
+navigation links and fields inside opaque domain data. A `200` followed by an
 interrupted body is incomplete. Check `IsComplete` before using the result
 and `Failure` for a translated error. Cancellation does not fabricate a
 Federation error. Keep these records private: request URLs and selectors
@@ -134,6 +137,15 @@ reads do not download each representation twice. To recheck raw bytes,
 call `ReadDocumentIfMatchAsync` with the selected Version XID and its
 strong raw-response ETag under the same authorization and negotiation.
 Even a successful recheck does not establish a Registry-wide snapshot.
+
+Set `HttpFederationReadOptions.RecheckLiveCapture` to repeat a successful
+multi-request live read once before returning it. Both passes use the
+same authorization policy, deadline and budgets. The reader compares each
+response URI, ETag, media type and decoded body in order. Even a formatting
+change or a new opaque page URL can prevent confirmation. The extra pass
+is off by default because it repeats network reads and charges work for
+each body byte. It does not retry failed operations or replace Publication
+verification.
 When both the redirect and the Version details report an epoch, those epochs
 must agree even if the external URL has not changed.
 If the Version details reports `isdefault`, it must be a Boolean consistent
@@ -332,6 +344,8 @@ they do not turn a live HTTP source into an immutable snapshot.
 body cannot be read or parsed. When a Core error object is available, the
 exception also retains it as `HttpProblemDetails`. That object is untrusted
 source data, not safe diagnostic output for another caller.
+Only recognized Core problem types are copied to `Diagnostic`. A custom
+type URI can itself contain private data and stays in the original problem.
 When available, `HttpTransactionId` preserves the opaque response correlation
 ID from `xRegistry-txid` or the problem's `txid`. If both are present they must
 match exactly. Malformed or conflicting IDs set `HasInvalidHttpTransactionId`

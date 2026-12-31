@@ -727,6 +727,10 @@ Map it separately from Core CRUD with `MapHttpsDeployment`, using an
 explicit machine authentication scheme and a stable principal mapping.
 Do not use a browser cookie scheme. When terminating TLS at a proxy, configure
 trusted forwarding so the endpoint can verify the HTTPS request scheme.
+`MaxControlBytes` must be at least 128 bytes so the receiver can always
+encode a minimal error. A bound that fits the error but not the `/limits`
+result returns HTTP 413 with `limit_exceeded`. Choose a bound large enough
+for the complete limits, inspection and commit responses.
 `RevokeGrantAsync` is an administrative API, not an HTTP deployment route.
 Deployment grants exclude the built-in `publications` Group type. When a
 `PublicationChannelStore` publishes a linked snapshot, it also excludes exact

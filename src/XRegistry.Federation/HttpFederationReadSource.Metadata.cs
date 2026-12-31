@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
@@ -11,6 +12,73 @@ namespace XRegistry.Federation;
 
 public sealed partial class HttpFederationReadSource
 {
+    private ReadOnlyCollection<string> CaptureVersionXids(FederationReadRequest request, FederationReadResult result,
+        CancellationToken token)
+    {
+        if (request.Operation is FederationOperation.Model or FederationOperation.Capabilities) { return ReadOnlyCollection<string>.Empty; }
+        if (request.Operation == FederationOperation.Document) { return Array.AsReadOnly(new[] { result.SelectedXid }); }
+
+        var versions = new List<string>();
+        if (request.Operation == FederationOperation.Collection && request.Selector is null)
+        {
+            VisitMembers(result.Metadata.GetProperty("entities"), request.Parts);
+        }
+        else
+        {
+            Visit(result.Metadata.GetProperty("entity"), FederationSyntax.Xid(result.SelectedXid));
+        }
+        return versions.AsReadOnly();
+
+        void VisitMembers(JsonElement members, string[] collection)
+        {
+            foreach (var member in members.EnumerateObject())
+            {
+                token.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                Visit(member.Value, [.. collection, member.Name]);
+            }
+        }
+
+        void Visit(JsonElement entity, string[] path)
+        {
+            FederationJson.RequireObject(entity);
+            if (path.Length == 6)
+            {
+                Add(path);
+                return;
+            }
+            if (path.Length == 4 && request.Representation == FederationRepresentation.ApiView &&
+                entity.TryGetProperty("versionid", out var projected))
+            {
+                var id = ReadDefaultVersionId(projected);
+                if (!entity.TryGetProperty("versions", out var included) || included.ValueKind != JsonValueKind.Object ||
+                    !included.TryGetProperty(id, out _))
+                {
+                    Add([.. path, "versions", id]);
+                }
+            }
+            foreach (var collection in DocumentViewNavigation.Collections(Model, path))
+            {
+                token.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                if (entity.TryGetProperty(collection, out var children) && children.ValueKind == JsonValueKind.Object)
+                {
+                    VisitMembers(children, [.. path, collection]);
+                }
+            }
+        }
+
+        void Add(string[] path)
+        {
+            if (!FederationSyntax.Id(path[^1]) || path[^1] is "null" or "request")
+            {
+                throw FederationJson.Invalid("A captured Version requires a valid Version ID.");
+            }
+            foreach (var segment in path) { _budget.ChargeWork(segment.Length); }
+            versions.Add("/" + WirePath(path));
+        }
+    }
+
     private async ValueTask<FederationReadResult> EntityAsync(FederationReadRequest request, CancellationToken token,
         Action<CancellationToken>? checkReadPolicy = null)
     {

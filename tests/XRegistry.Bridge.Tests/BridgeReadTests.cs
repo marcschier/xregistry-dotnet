@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using TUnit.Assertions;
 using TUnit.Core;
@@ -21,6 +22,50 @@ namespace XRegistry.Bridge.Tests;
 
 public class BridgeReadTests
 {
+    [Test]
+    public async Task SourceFailureExposesOnlyTheOutcomeAndStatusToTheBridgeLogger()
+    {
+        var source = new ControlledSource("upstream", "v1", [])
+        {
+            Override = (_, _) => throw new FederationException(FederationErrorCode.Unavailable,
+                "private-marker", "private-marker", new IOException("private-marker"))
+            {
+                HttpStatusCode = 404,
+                HttpTransactionId = "private-marker",
+                HttpProblemDetails = RegistryJson.Parse("""{"detail":"private-marker"}""").RootElement
+            }
+        };
+        await using var bridge = await BridgeFixture.StartAsync([source.Registration()]);
+        var logger = new FailureLogger();
+        bridge.Services.GetRequiredService<ILoggerFactory>().AddProvider(logger);
+        using var client = BridgeFixture.Client(bridge);
+        using var response = await client.GetAsync("/registry");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
+        await Assert.That((await response.Content.ReadAsStringAsync()).Contains("private-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(response.Headers.ToString().Contains("private-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(logger.Message).Contains("Unavailable");
+        await Assert.That(logger.Message).Contains("404");
+        await Assert.That(logger.Message!.Contains("private-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(logger.Exception).IsNull();
+    }
+
+    private sealed class FailureLogger : ILoggerProvider, ILogger
+    {
+        internal string? Message { get; private set; }
+        internal Exception? Exception { get; private set; }
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Error;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name != "BridgeReadFailure") { return; }
+            Message = formatter(state, exception);
+            Exception = exception;
+        }
+        public void Dispose() { }
+    }
+
     [Test]
     public async Task TransformedRegistryMetadataDoesNotReuseTheUpstreamStrongValidator()
     {

@@ -12,6 +12,9 @@ public sealed record HttpFederationCapture(
 {
     /// <summary>True only after the complete result has passed validation, not merely after a successful HTTP status.</summary>
     public bool IsComplete => SelectedXid is not null;
+
+    /// <summary>Version XIDs represented in the completed result, not inferred from navigation links or domain data.</summary>
+    public IReadOnlyList<string> VersionXids { get; internal init; } = [];
 }
 
 /// <summary>Representation-scoped HTTP evidence, never a Registry-wide revision or credential.</summary>

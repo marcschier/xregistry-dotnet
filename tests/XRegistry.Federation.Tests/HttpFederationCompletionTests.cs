@@ -700,6 +700,8 @@ public class HttpFederationCompletionTests
         await Assert.That(result.Metadata.GetProperty("entity").GetProperty("self").GetString()).IsEqualTo("#/entity");
         await Assert.That(result.Metadata.GetProperty("entity").GetProperty("versions").GetProperty("v1").GetProperty("labels")
             .GetProperty("stage").GetString()).IsEqualTo("production");
+        await Assert.That(source.LastCapture!.VersionXids.Order(StringComparer.Ordinal)
+            .SequenceEqual(["/documents/g/assets/a/versions/v1", "/documents/g/assets/a/versions/v2"])).IsTrue();
     }
 
     [Test]
@@ -861,6 +863,112 @@ public class HttpFederationCompletionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CaptureIncludesOnlyReturnedVersionsAndIgnoresOpaqueVersionMaps(bool select)
+    {
+        const string collection = "/categories/g/registries";
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + collection, () => Json("""
+                {"one":{"xid":"/categories/g/registries/one","self":"https://registry.example/categories/g/registries/one",
+                  "labels":{"area":"east"},"versionid":"v:1","versions":{"v:1":{},"v2":{}},
+                  "extension":{"versions":{"unrelated":{}}}},
+                 "two":{"xid":"/categories/g/registries/two","self":"https://registry.example/categories/g/registries/two",
+                  "labels":{"area":"west"},"versionid":"v3"}}
+                """));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        await source.ReadAsync(new(FederationOperation.Collection, collection,
+            select ? new("area", "east") : null, FederationRepresentation.ApiView));
+        var expected = new List<string> { collection + "/one/versions/v%3A1", collection + "/one/versions/v2" };
+        if (!select) { expected.Add(collection + "/two/versions/v3"); }
+        await Assert.That(source.LastCapture!.VersionXids.Order(StringComparer.Ordinal).SequenceEqual(expected)).IsTrue();
+    }
+
+    [Test]
+    public async Task LiveRecheckDetectsAChangedNonmatchingPageEvenWhenSelectionIsStable()
+    {
+        var reads = 0;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents", (HttpContext context) =>
+            {
+                reads++;
+                if (!context.Request.QueryString.HasValue)
+                {
+                    context.Response.Headers.Link = "<?next>;rel=next";
+                    return Json("""{"one":{"xid":"/documents/one","labels":{"area":"east"}}}""");
+                }
+                var label = reads == 2 ? "west" : "north";
+                return Json($$$$"""{"two":{"xid":"/documents/two","labels":{"area":"{{{{label}}}}"}}}""");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true }, new() { RecheckLiveCapture = true });
+        var error = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Collection,
+            "/documents", new("area", "east"), FederationRepresentation.ApiView)));
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(reads).IsEqualTo(4);
+        await Assert.That(source.LastCapture!.SelectedXid).IsNull();
+    }
+
+    [Test]
+    [Arguments("stable", null, 2)]
+    [Arguments("bytes", FederationErrorCode.InconsistentSnapshot, 2)]
+    [Arguments("etag", FederationErrorCode.InconsistentSnapshot, 2)]
+    [Arguments("default", FederationErrorCode.InconsistentSnapshot, 1)]
+    [Arguments("denied", FederationErrorCode.PolicyDenied, 2)]
+    [Arguments("budget", FederationErrorCode.LimitExceeded, 1)]
+    public async Task LiveRecheckVerifiesDependentRepresentationsWithoutRetryingFailures(
+        string scenario, FederationErrorCode? expected, int documentReads)
+    {
+        const string resource = "/documents/g/assets/a";
+        var meta = 0;
+        var documents = 0;
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + resource + "/meta", () =>
+            {
+                var id = ++meta > 2 && scenario == "default" ? "v2" : "v1";
+                return Json($$"""{"xid":"{{resource}}/meta","defaultversionid":"{{id}}"}""");
+            });
+            app.MapGet("/mount" + resource + "/versions/{id}", (HttpContext http) =>
+            {
+                documents++;
+                if (documents > 1 && scenario == "denied") { return Results.StatusCode(403); }
+                http.Response.Headers.ETag = documents > 1 && scenario == "etag" ? "\"other\"" : "\"first\"";
+                return Results.Bytes(documents > 1 && scenario == "bytes" ? [2] : [1], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true }, new()
+            {
+                RecheckLiveCapture = true,
+                Limits = new(maxRequests: scenario == "budget" ? 7 : 10)
+            });
+        var request = new FederationReadRequest(FederationOperation.Document, resource);
+        if (expected is { } code)
+        {
+            var failure = await FailureAsync(() => source.ReadAsync(request));
+            await Assert.That(failure.Code).IsEqualTo(code);
+            await Assert.That(source.LastCapture!.IsComplete).IsFalse();
+        }
+        else
+        {
+            var result = await source.ReadAsync(request);
+            await Assert.That(result.SelectedXid).IsEqualTo(resource + "/versions/v1");
+            await Assert.That(source.LastCapture!.ObservationCount).IsEqualTo(6);
+            await Assert.That(result.Context.IsImmutable).IsFalse();
+        }
+        await Assert.That(documents).IsEqualTo(documentReads);
+    }
+
+    [Test]
     public async Task SameVersionWithUnchangedMetaCanStillFailARepresentationRecheck()
     {
         const string resource = "/documents/g/assets/a";
@@ -889,7 +997,9 @@ public class HttpFederationCompletionTests
         await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
         await Assert.That(error.HttpStatusCode).IsEqualTo(412);
         await Assert.That(source.LastCapture!.IsComplete).IsFalse();
+        await Assert.That(source.LastCapture.VersionXids).IsEmpty();
         var second = await source.ReadAsync(new(FederationOperation.Document, resource));
+        await Assert.That(source.LastCapture!.VersionXids.Single()).IsEqualTo(version);
         await Assert.That(second.SelectedXid).IsEqualTo(first.SelectedXid);
         await Assert.That(await DirectoryMappingTests.ReadHex(first.Document!)).IsEqualTo("01");
         await Assert.That(await DirectoryMappingTests.ReadHex(second.Document!)).IsEqualTo("02");

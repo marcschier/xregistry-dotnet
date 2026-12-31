@@ -1211,6 +1211,34 @@ public class HttpFederationReadSourceTests
     }
 
     [Test]
+    [Arguments("https://github.com/xregistry/spec/blob/main/core/spec.md#not_found", true)]
+    [Arguments("https://example.test/problem?private=protected-marker", false)]
+    public async Task UntrustedProblemDataStaysOutOfDiagnosticOutput(string type, bool known)
+    {
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents/main", (HttpContext context) =>
+            {
+                context.Response.Headers["xRegistry-txid"] = "read-1";
+                return Results.Text($$"""{"type":"{{type}}","detail":"protected-marker","txid":"read-1"}""",
+                    "application/problem+json", statusCode: 404);
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var error = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity,
+            "/documents/main", representation: FederationRepresentation.ApiView)));
+        await Assert.That(error.HttpStatusCode).IsEqualTo(404);
+        await Assert.That(error.HttpTransactionId).IsEqualTo("read-1");
+        await Assert.That(error.Code).IsEqualTo(known ? FederationErrorCode.NotFound : FederationErrorCode.Unavailable);
+        await Assert.That(error.Diagnostic).IsEqualTo(known ? type : null);
+        await Assert.That(error.ToString().Contains("protected-marker", StringComparison.Ordinal)).IsFalse();
+        await Assert.That(error.HttpProblemDetails.GetProperty("detail").GetString()).IsEqualTo("protected-marker");
+        await Assert.That(error.HttpProblemDetails.GetProperty("type").GetString()).IsEqualTo(type);
+    }
+
+    [Test]
     [Arguments("correlation", """{"type":"#access_denied","txid":"correlation"}""", "correlation", false)]
     [Arguments("correlation", """{"type":"#access_denied","txid":"CORRELATION"}""", null, true)]
     [Arguments("correlation", """{"type":"#access_denied","txid":42}""", null, true)]

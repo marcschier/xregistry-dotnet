@@ -70928,14 +70928,19 @@
         "roles": [
           "client"
         ],
-        "note": "LastCapture holds the root, Core version, operation, selected XID, requested snapshot digest and range of representation observations separately from Core data. Success and failure ranges are independent. Still pending: enumerate all selected Version IDs for compound collection and export captures."
+        "note": "LastCapture retains root, Core revision, request scope, selected XID, result Version XIDs, response observation range and requested Publication pin. Model-directed traversal accounts for API projections, returned selector matches, paged Version maps and nested exports. Opaque application fields are not navigation. An incomplete operation exposes no selected result."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "HttpFederationReadSourceTests.ValidatorsRemainSpecificToTheObservedHttpRepresentation",
           "HttpPublicationReadBindingTests.VerifiedDefaultDocumentUsesRetainedVersionAndRechecksMeta",
-          "HttpFederationReadSourceTests.RelativeNextLinkUsesItsOwnPageUriWithoutReattachingTheInitialViewSuffix"
+          "HttpFederationReadSourceTests.RelativeNextLinkUsesItsOwnPageUriWithoutReattachingTheInitialViewSuffix",
+          "HttpPublicationReadBindingTests.VerifiedPublicationVersionCollectionChecksEveryPage",
+          "HttpPublicationReadBindingTests.VerifiedPublicationExportChecksGraphAndInlineDocuments",
+          "HttpFederationCompletionTests.CaptureIncludesOnlyReturnedVersionsAndIgnoresOpaqueVersionMaps",
+          "HttpFederationCompletionTests.DocumentViewLabelSelectionUsesTheExplicitDefaultVersionMetadata",
+          "HttpFederationCompletionTests.SameVersionWithUnchangedMetaCanStillFailARepresentationRecheck"
         ],
         "nativeEvidence": []
       }
@@ -71039,14 +71044,16 @@
         "roles": [
           "client"
         ],
-        "note": "The reader rechecks default Meta and offers explicit strong ETag rechecks. Tests distinguish changed bytes under the same selected ID from a changed default. The ordinary live path does not revalidate all dependent representations automatically; this recommendation remains partial."
+        "note": "The default path rechecks selection Meta. RecheckLiveCapture repeats successful multi-request live reads under the original budget, comparing response addresses, ETags, media types and decoded bodies even for nonmatching pages. Refusal or exhaustion prevents completion. Repetition is optional because of its network and processing costs and cannot establish snapshot isolation."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "HttpFederationCompletionTests.SameVersionWithUnchangedMetaCanStillFailARepresentationRecheck",
           "HttpPublicationReadBindingTests.VerifiedDefaultDocumentUsesRetainedVersionAndRechecksMeta",
-          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes"
+          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes",
+          "HttpFederationCompletionTests.LiveRecheckVerifiesDependentRepresentationsWithoutRetryingFailures",
+          "HttpFederationCompletionTests.LiveRecheckDetectsAChangedNonmatchingPageEvenWhenSelectionIsStable"
         ],
         "nativeEvidence": []
       }
@@ -71116,11 +71123,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Known Core problem types distinguish API absence, confirmed misses and unclassified 404. Correlation is checked separately. The original parsed problem is exposed on the exception and explicitly marked unsafe for logging; the bridge emits a generic failure. Open check: Demonstrate protected details are not disclosed at public/logging boundaries while retaining safe diagnostic fields, status and correlation."
+        "note": "Keep original status, transaction correlation and untrusted problem data for the authorized caller. Only recognized type URIs become diagnostics. The Bridge logs the outcome and status without the upstream exception graph, and its public response omits private markers. Distinguish missing API, confirmed miss and unclassified 404."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.UntrustedProblemDataStaysOutOfDiagnosticOutput",
+          "HttpFederationReadSourceTests.HttpStatusAndCoreDetailArePreservedWithoutFallback",
+          "HttpFederationReadSourceTests.HttpFailurePreservesOnlyUnambiguousTransactionCorrelation",
+          "BridgeReadTests.SourceFailureExposesOnlyTheOutcomeAndStatusToTheBridgeLogger"
+        ],
         "nativeEvidence": []
       }
     },
@@ -71424,15 +71436,17 @@
           "client",
           "server"
         ],
-        "note": "Observed underflow/overflow, reply overflow and indeterminate commit recovery are asserted; an HTTPS error too large to encode still needs a transport-failure oracle."
+        "note": "Observed request lengths and encoded replies are independently bounded. The HTTPS receiver refuses configuration below 128 bytes, keeping a minimal limit error encodable. At the minimum, the TLS fixture gets the exact bounded HTTP 413 instead of an oversized limits response. Lost or unusable commit responses require recovery without blind retransmission."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DeploymentRequestTests.HttpsAppendChecksObservedLengthAndStopsAtOverflow",
           "HttpsDeploymentReplyTests.ReceiverProjectionPreservesExplicitNullAndOmitsUnavailableDescriptorAndUnreadableFields",
           "HttpsDeploymentClientTests.UnusableDispatchedCommitNeverRetriesOrFollowsRedirect",
-          "HttpsDeploymentClientTests.LostCommitResponseRequiresRetainedAbortBeforeExactInspection"
+          "HttpsDeploymentClientTests.LostCommitResponseRequiresRetainedAbortBeforeExactInspection",
+          "HttpsDeploymentEndpointTests.ConfiguredEndpointUsesExplicitAuthenticationAndCommitsOnlyTheExactUploadedBytes",
+          "HttpsDeploymentReplyTests.ControlReplySizeBoundsIncludeLimitsAndEncodedErrors"
         ],
         "nativeEvidence": []
       }
@@ -162891,14 +162905,21 @@
           "client",
           "server"
         ],
-        "note": "Oversize result blocks publication and lost commit requires abort then inspection. A conforming error that cannot itself fit still needs binding-specific failure evidence."
+        "note": "The HTTPS minimum leaves room for a minimal error; encoding fails before sending oversized controls. An MQTT packet one byte too small for the error publishes nothing. OPC UA returns BadEncodingLimitsExceeded without outputs. Rejected commits preserve generation and staged state. Recovery after a lost reply inspects the target before considering another write."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "HttpsDeploymentReceiverTests.MqttCommitPreparesABoundedReplyBeforePublishingOrConsumingTheStage",
           "HttpsDeploymentClientTests.UnusableDispatchedCommitNeverRetriesOrFollowsRedirect",
-          "HttpsDeploymentClientTests.LostCommitResponseRequiresRetainedAbortBeforeExactInspection"
+          "HttpsDeploymentClientTests.LostCommitResponseRequiresRetainedAbortBeforeExactInspection",
+          "HttpsDeploymentEndpointTests.ConfiguredEndpointUsesExplicitAuthenticationAndCommitsOnlyTheExactUploadedBytes",
+          "HttpsDeploymentReplyTests.ControlReplySizeBoundsIncludeLimitsAndEncodedErrors",
+          "HttpsDeploymentReceiverTests.MqttTopicsKeepTheirExactGrantGenerationAcrossStoreReopenAndCannotBeReused",
+          "HttpsDeploymentReceiverTests.OpcUaCommitChecksTheResultStringBudgetBeforePublishing",
+          "OpcUaDeploymentMethodHandlerTests.ServerHandlerSeparatesUnauthorizedCallsFromTypedDeploymentOperationErrors",
+          "OpcUaDeploymentMethodHandlerTests.CommitChecksNegotiatedCapacityBeforePublicationAndNeverGuessesTheOutcome",
+          "MqttDeploymentBrokerTests.BrokerEnforcesPublisherRolesAndDeploymentConvergesAfterLostCommitReply"
         ],
         "nativeEvidence": []
       }
