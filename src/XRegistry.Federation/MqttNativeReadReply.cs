@@ -54,12 +54,8 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
         }
         // A complete wrapper is distinguishable without guessing a model. A lone document
         // extension can be metadata on a type the caller has independently verified.
-        var wrapped = request.DocumentView && value.TryGetProperty("document", out _) && value.TryGetProperty("metadata", out _) &&
-            !value.TryGetProperty("xid", out _);
-        if (request.DocumentView && verifiedAddress is not null && verifiedAddress.IsDocument != wrapped)
-        {
-            throw Invalid("The native Document reply does not match the applicable Resource type.");
-        }
+        var wrapped = request.DocumentView && IsWrapper(value);
+        if (request.DocumentView && verifiedAddress is not null) { ValidateDocumentModel(value, verifiedAddress); }
         if (!wrapped)
         {
             if (selectedOrigin is not null) { MqttShortReadReply.ValidateMetadataOrigin(selectedOrigin, request.Target); }
@@ -68,13 +64,35 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
             else { MqttShortReadReply.ValidateServiceValue(request.Surface, value); }
             return new(result, default, null);
         }
-        var document = ParseDocumentValue(value, verifiedAddress?.Resource, out var metadata);
+        var document = ParseDocumentValue(value, null, out var metadata);
         MqttShortReadReply.ValidateMetadataIdentity(metadata, request.Target);
         if (selectedOrigin is not null)
         {
             MqttShortReadReply.ValidateDocumentOrigin(selectedOrigin, request.Target.VersionId);
         }
         return new(result, default, document);
+    }
+
+    internal static bool IsWrapper(JsonElement value) => value.TryGetProperty("document", out _) &&
+        value.TryGetProperty("metadata", out _) && !value.TryGetProperty("xid", out _);
+
+    internal static void ValidateDocumentModel(JsonElement value, MqttNativeAddress address)
+    {
+        if (address.IsDocument != IsWrapper(value))
+        {
+            throw Invalid("The native Document reply does not match the applicable Resource type.");
+        }
+        if (address.IsDocument) { ValidateMetadataFields(value.GetProperty("metadata"), address.Resource!); }
+    }
+
+    private static void ValidateMetadataFields(JsonElement metadata, RegistryResourceDefinition resource)
+    {
+        if (metadata.ValueKind != JsonValueKind.Object || metadata.TryGetProperty(resource.Singular, out _) ||
+            metadata.TryGetProperty(resource.Singular + "base64", out _) ||
+            metadata.TryGetProperty(resource.Singular + "url", out _))
+        {
+            throw Invalid("Native Document metadata must not repeat the document representation.");
+        }
     }
 
     internal static FederationDocument? ParseDocumentValue(JsonElement value, RegistryResourceDefinition? resource,
@@ -87,13 +105,7 @@ internal sealed record MqttNativeReadReply(JsonElement Result, JsonElement Error
         {
             throw Invalid("A native Document reply requires exactly a document and metadata wrapper.");
         }
-        if (resource is not null &&
-            (metadata.TryGetProperty(resource.Singular, out _) ||
-             metadata.TryGetProperty(resource.Singular + "base64", out _) ||
-             metadata.TryGetProperty(resource.Singular + "url", out _)))
-        {
-            throw Invalid("Native Document metadata must not repeat the document representation.");
-        }
+        if (resource is not null) { ValidateMetadataFields(metadata, resource); }
         var hasBytes = document.TryGetProperty("base64", out var bytes);
         var hasUrl = document.TryGetProperty("url", out var url);
         if (hasBytes == hasUrl || hasBytes && bytes.ValueKind != JsonValueKind.String ||

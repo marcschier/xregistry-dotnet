@@ -242,6 +242,7 @@ internal sealed record MqttNativeCollectionReply(JsonElement Result, JsonElement
         private readonly HashSet<string> _members = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _cursors = new(StringComparer.Ordinal);
         private ulong? _count;
+        private JsonElement _origin;
 
         internal string? Accept(JsonElement result, FederationReadBudget budget, CancellationToken cancellationToken)
         {
@@ -250,6 +251,15 @@ internal sealed record MqttNativeCollectionReply(JsonElement Result, JsonElement
             budget.CheckObjectBytes(bytes);
             budget.ReserveObject(bytes);
             FederationJson.CountWork(result, budget, cancellationToken);
+            if (result.TryGetProperty("origin", out var origin))
+            {
+                if (_origin.ValueKind != JsonValueKind.Undefined &&
+                    !FederationJson.EqualBounded(_origin, origin, budget, cancellationToken))
+                {
+                    throw Conflict("The page chain changed its collection origin or revision.");
+                }
+                _origin = origin;
+            }
             var start = (ulong)_members.Count;
             foreach (var member in result.GetProperty("value").EnumerateObject())
             {

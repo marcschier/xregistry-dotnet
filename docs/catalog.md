@@ -188,16 +188,25 @@ open between calls. `ReadNativePagesAsync` follows the `next` cursors with
 the original target and flags under a cumulative budget. It yields a failed
 reply unchanged and stops, including `bad_request` for an expired cursor.
 Repeated member IDs, case siblings across pages, repeated next cursors or
-conflicting counts and offsets raise `inconsistent_snapshot`. Never infer a
+conflicting counts, offsets or reported collection origins raise
+`inconsistent_snapshot`. Never infer a
 unique match from a partial traversal. When a reply supplies a page offset, all records on that
 page must fit in the unsigned 64-bit offset range. `ReadNativeAsync` sends a
-native noncollection read or `options` request. An exact Version read
+native noncollection read or `options` request. For a Document read,
+pass a model independently known to apply to the selected view and reply,
+or supply `VerifyNativeDocumentModel` to verify that relationship on the
+successful reply. This also applies to `ReadNavigationAsync`. Without either,
+a successful Document result fails with `unsupported_operation`, even for
+metadata-only types. A native error is returned before model verification.
+An exact Version read
 reply, short or native, must not contradict the requested Version in its metadata,
 whether the metadata appears directly or in a Document wrapper. The
 origin of a metadata reply must identify the same kind of entity, but its
 path can belong to a different source Registry. The
-reader validates an external Document URL as written and returns it without
-fetching it. Serving a Document returns `unsupported_operation` if its
+reader validates an external Document URL as written. Set
+`AuthorizeDocumentLocator` to permit returning a credential-free locator
+for a particular target. Otherwise the read fails with `policy_denied`.
+The reader never fetches that URL. Serving a Document returns `unsupported_operation` if its
 media type or native redirect cannot be represented in MQTT.
 Set `MqttRegistryReader.CatalogOriginExpectation` when independently
 verified serving-side evidence establishes a catalog selection (or its
@@ -328,6 +337,10 @@ alongside the original collection. An RPC failure is not an empty collection.
 If any Resource lacks its default Version projection, selection fails rather
 than assuming it has no labels. For multiple sources, apply precedence and
 shadowing before selecting, not once per source.
+`SelectNativeMemberPagedAsync` instead follows the complete page chain
+under one budget, then returns the matching page and member ID. A later
+match makes the result ambiguous. A later error discards the pending
+match and returns that failed exchange with no member ID.
 Enable `enableNativeModelReads` to add model `options` on a source that
 supports model reads. This is not a full native RPC profile; other native
 operations are not executed by default. `enableNativeDocumentViewCollections`

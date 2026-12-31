@@ -52,6 +52,16 @@ public sealed class MqttRegistryReader
     /// <summary>Requires origin evidence on all reads, including member origins on every collection page.</summary>
     public bool ProducerResolved { get; init; }
 
+    /// <summary>Establishes the applicable model for a successful native Document read without a preverified model.</summary>
+    /// <remarks>The callback receives untrusted reply data. Return null when evidence is absent, or
+    /// report InconsistentSnapshot when an independently verified immutable pin contradicts the reply.
+    /// A native operation error is returned without invoking this callback.</remarks>
+    public Func<RegistryPath, JsonElement, CancellationToken, ValueTask<RegistryModel?>>? VerifyNativeDocumentModel { get; init; }
+
+    /// <summary>Authorizes returning an external Document locator for an exact request target.</summary>
+    /// <remarks>Without a policy, locator replies are denied. This never authorizes or performs retrieval.</remarks>
+    public Func<RegistryPath, string, bool>? AuthorizeDocumentLocator { get; init; }
+
     internal bool MatchesPublicationAccess(string broker, string? requestTopic) =>
         _broker.OriginalString == broker && _requestTopic == requestTopic;
 
@@ -263,48 +273,89 @@ public sealed class MqttRegistryReader
         RegistryPath collection, FederationLabelSelector selector, X509Certificate2? trustRoot = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(collection);
         ArgumentNullException.ThrowIfNull(selector);
         cancellationToken.ThrowIfCancellationRequested();
+        var request = SelectionRequest(collection, null);
+        var reply = await ReadNativeCollectionAsync(request, trustRoot: trustRoot,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (reply.Result.ValueKind == JsonValueKind.Undefined) { return (reply, null); }
+        var selection = new NativeMemberSelection(collection, selector, new FederationReadBudget());
+        selection.Inspect(reply, cancellationToken);
+        return selection.UniqueMember();
+    }
+
+    /// <summary>Selects one member across all native API pages of one authorized Registry view.</summary>
+    /// <remarks>Returns the matching page with its origins, or the failed exchange and no member ID.
+    /// A partial traversal never establishes uniqueness. The selector is not sent to the broker.</remarks>
+    public async ValueTask<(MqttRegistryReadOutcome Page, string? MemberId)> SelectNativeMemberPagedAsync(
+        RegistryPath collection, FederationLabelSelector selector, ulong limit, X509Certificate2? trustRoot = null,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        ArgumentOutOfRangeException.ThrowIfZero(limit);
+        cancellationToken.ThrowIfCancellationRequested();
+        var request = SelectionRequest(collection, limit);
+        budget ??= new();
+        var selection = new NativeMemberSelection(collection, selector, budget);
+        await foreach (var page in ReadNativePagesAsync(request, trustRoot, budget, cancellationToken).ConfigureAwait(false))
+        {
+            if (page.Result.ValueKind == JsonValueKind.Undefined) { return (page, null); }
+            selection.Inspect(page, cancellationToken);
+        }
+        return selection.UniqueMember();
+    }
+
+    private RegistryJson SelectionRequest(RegistryPath collection, ulong? limit)
+    {
+        ArgumentNullException.ThrowIfNull(collection);
         if (collection.HasView || collection.Kind is not (RegistryPathKind.GroupCollection or
             RegistryPathKind.ResourceCollection or RegistryPathKind.VersionCollection))
         {
             throw new ArgumentException("A typed collection path is required.", nameof(collection));
         }
-        var request = RegistryJson.Create(writer =>
+        return RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();
             writer.WriteString("operation", "read");
             writer.WriteString("target", collection.EscapedPath);
+            if (limit.HasValue)
+            {
+                writer.WriteStartObject("page");
+                writer.WriteNumber("limit", limit.Value);
+                writer.WriteEndObject();
+            }
             writer.WriteEndObject();
         }, _jsonLimits);
-        var reply = await ReadNativeCollectionAsync(request, trustRoot: trustRoot,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (reply.Result.ValueKind == JsonValueKind.Undefined) { return (reply, null); }
-        var budget = new FederationReadBudget();
-        string? match = null;
-        var ambiguous = false;
-        foreach (var member in reply.Result.GetProperty("value").EnumerateObject())
+    }
+
+    private sealed class NativeMemberSelection(RegistryPath collection, FederationLabelSelector selector, FederationReadBudget budget)
+    {
+        private (MqttRegistryReadOutcome Page, string Id)? _match;
+        private bool _ambiguous;
+
+        internal void Inspect(MqttRegistryReadOutcome reply, CancellationToken cancellationToken)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (collection.Kind == RegistryPathKind.ResourceCollection &&
-                (!member.Value.TryGetProperty("versionid", out var version) ||
-                    version.ValueKind != JsonValueKind.String || !RegistryId.IsValid(version.GetString())))
+            foreach (var member in reply.Result.GetProperty("value").EnumerateObject())
             {
-                throw new FederationException(FederationErrorCode.Unavailable,
-                    "Resource label selection requires the default Version projection of every member.");
+                cancellationToken.ThrowIfCancellationRequested();
+                if (collection.Kind == RegistryPathKind.ResourceCollection &&
+                    (!member.Value.TryGetProperty("versionid", out var version) ||
+                        version.ValueKind != JsonValueKind.String || !RegistryId.IsValid(version.GetString())))
+                {
+                    throw new FederationException(FederationErrorCode.Unavailable,
+                        "Resource label selection requires the default Version projection of every member.");
+                }
+                member.Value.TryGetProperty("labels", out var labels);
+                if (!selector.Matches(labels, budget, cancellationToken)) { continue; }
+                _ambiguous |= _match.HasValue;
+                _match = (reply, member.Name);
             }
-            member.Value.TryGetProperty("labels", out var labels);
-            if (!selector.Matches(labels, budget, cancellationToken)) { continue; }
-            ambiguous |= match is not null;
-            match = member.Name;
         }
-        if (match is null || ambiguous)
-        {
-            throw new FederationException(ambiguous ? FederationErrorCode.Ambiguous : FederationErrorCode.NotFound,
+
+        internal (MqttRegistryReadOutcome, string) UniqueMember() => _match.HasValue && !_ambiguous
+            ? _match.Value
+            : throw new FederationException(_ambiguous ? FederationErrorCode.Ambiguous : FederationErrorCode.NotFound,
                 "The complete MQTT collection did not contain exactly one label match.");
-        }
-        return (reply, match);
     }
 
     /// <summary>Sends a native noncollection read or options request and validates the reply.</summary>
@@ -317,7 +368,8 @@ public sealed class MqttRegistryReader
         var payload = EncodeRequest(request);
         var native = MqttNativeRequest.Parse(payload, _jsonLimits);
         MqttNativeReadReply.RequireRead(native);
-        var address = verifiedModel is null ? null : native.ResolveAddress(verifiedModel);
+        var documentRead = native.Operation == "read" && native.DocumentView;
+        var address = verifiedModel is null || documentRead ? null : native.ResolveAddress(verifiedModel);
         CheckReadAccess(native.Operation, native.AuthoredTarget, native.Surface, native.DocumentView, cancellationToken);
         return ReadThroughSessionAsync<MqttRegistryReadOutcome>(async (session, seconds, token) =>
         {
@@ -326,6 +378,22 @@ public sealed class MqttRegistryReader
             MqttCatalogOriginExpectation.Validate(result.Reply?.Result ?? default, native.Target, CatalogOriginExpectation, token);
             MqttCatalogOriginExpectation.ValidateIdentities(result.Reply?.Result ?? default, native.Target,
                 ExpectedRegistryUri, ProducerResolved && native.Operation == "read", token);
+            if (documentRead && result.Reply?.Result is { ValueKind: JsonValueKind.Object } successful)
+            {
+                var model = verifiedModel;
+                if (model is null && VerifyNativeDocumentModel is { } verify)
+                {
+                    model = await verify(native.Target, successful, token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                }
+                if (model is null)
+                {
+                    throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                        "The applicable model was not established for this MQTT document reply.");
+                }
+                MqttNativeReadReply.ValidateDocumentModel(successful.GetProperty("value"), native.ResolveAddress(model));
+                CheckDocumentLocator(native.Target, successful, token);
+            }
             return new(result.Status, result.Reply?.Result ?? default, result.Reply?.Error ?? default)
             {
                 Document = result.Reply?.Document
@@ -841,11 +909,30 @@ public sealed class MqttRegistryReader
             MqttCatalogOriginExpectation.Validate(result.Reply?.Result ?? default, parsed.Target, CatalogOriginExpectation, token);
             MqttCatalogOriginExpectation.ValidateIdentities(result.Reply?.Result ?? default, parsed.Target,
                 ExpectedRegistryUri, ProducerResolved, token);
+            if (parsed.Operation == "document" && result.Reply?.Result is { ValueKind: JsonValueKind.Object } successful)
+            {
+                CheckDocumentLocator(parsed.Target, successful, token);
+            }
             return new(result.Status, result.Reply?.Result ?? default, result.Reply?.Error ?? default)
             {
                 Document = result.Reply?.Document
             };
         }, trustRoot, cancellationToken);
+    }
+
+    private void CheckDocumentLocator(RegistryPath target, JsonElement result, CancellationToken token)
+    {
+        var value = result.GetProperty("value");
+        if (!MqttNativeReadReply.IsWrapper(value) || !value.GetProperty("document").TryGetProperty("url", out var url))
+        {
+            return;
+        }
+        var locator = url.GetString()!;
+        if (DocumentUriReference.HasAuthoredUserInfo(locator) || AuthorizeDocumentLocator?.Invoke(target, locator) != true)
+        {
+            throw new FederationException(FederationErrorCode.PolicyDenied, "The MQTT Document locator is not authorized.");
+        }
+        token.ThrowIfCancellationRequested();
     }
 
     private void CheckReadAccess(string operation, string target, string? surface, bool document, CancellationToken token)

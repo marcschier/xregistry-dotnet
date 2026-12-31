@@ -160777,11 +160777,12 @@
           "client",
           "producer"
         ],
-        "note": "Source, exact Version, absent live pin, advertisement and disclosed registryuri are asserted; no test here exercises suppression when policy forbids disclosing a reported identity."
+        "note": "Source, exact Version, absent live pin, selected advertisement and catalog Version are separate from Core identity. The authenticated MQTT host suppresses a reported registryuri for a disallowed Response Topic context and can disclose it independently on the collection and its members. The consumer distinguishes its own advertisement from serving-side catalog provenance."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MqttShortReadSourceTests.BrokerOriginsSeparateServingCatalogAndRegistryIdentityDisclosure",
           "CatalogSourceSelectionTests.OpeningASelectedDescriptionRetainsAllThreeIdentityScopesOutsideCoreMetadata",
           "CatalogSourceSelectionTests.SelectedRootMustReportExactIdentityAndRetainIntermediaryProvenance",
           "ProducerDocumentSelectionTests.DocumentSelectionIdentifiesTheOwnerAmongPreviouslyConsultedSources",
@@ -161076,11 +161077,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Native requests validate individual continuation parameters, members and positions. A single-page API is not a full visible-set selector or cross-page consistency check. Open check: Demonstrate or implement a federation page walker rejecting gaps, changed pins and late ambiguity before reporting one match."
+        "note": "SelectNativeMemberPagedAsync applies the selector locally across a single authorized visible view. The broker fixture verifies a match on page one, a later conflicting match, and an expired continuation that discards the pending match. Cross-page gaps, repeated IDs, changed totals, origins and revision pins report inconsistent_snapshot. Completion does not establish immutability."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttNativeCollectionReplyTests.IndividuallyValidPagesCanContradictEarlierMembersOrLinks",
+          "MqttNativeCollectionReplyTests.PageChainRejectsChangedCollectionOriginOrPin"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161111,11 +161116,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The verified short-read path rejects absent model evidence, and publication supplies a verified model. The lower-level public native read can instead return document bytes with a null verified address; the parser test expressly accepts this. Open check: Establish a strict boundary between raw native decoding and verified federation acceptance. Test every resolver entry with absent evidence, inconsistent pins and a native operation error."
+        "note": "Raw envelope parsing is internal. A public successful native Document read, including navigation, requires an independently applicable model or a successful reply-bound verifier. Short reads require the verifier and Publication supplies its verified model. Neither reply shape nor correlation alone is accepted as evidence."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect",
+          "MqttShortReadSourceTests.ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161145,11 +161154,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The verified short-read path rejects absent model evidence, and publication supplies a verified model. The lower-level public native read can instead return document bytes with a null verified address; the parser test expressly accepts this. Open check: Establish a strict boundary between raw native decoding and verified federation acceptance. Test every resolver entry with absent evidence, inconsistent pins and a native operation error."
+        "note": "Absent evidence rejects a native or short Document success with unsupported_operation. The reader preserves a verifier's inconsistent_snapshot or unavailable failure and returns the original native not_found before invoking a verifier. Raw internal decoding does not establish acceptance."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativePaginationTests.NativePagesTraverseAnAuthenticatedBroker",
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect",
+          "MqttShortReadReplyTests.DocumentBytesRequireAnApplicableModel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161181,11 +161194,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Native wrappers distinguish bytes and external URLs. The publication binding denies external retrieval rather than substituting metadata. Authorized locator return at the federation boundary needs separate evidence. Open check: Verify authorized locator return and denied, unavailable and integrity-failing acquisition paths for any profile that follows locators."
+        "note": "The reader checks applicability before interpreting a Document wrapper and returns external locators only under explicit target and URL authorization. The default and explicit denial report policy_denied. No locator retrieval is offered. The Publication binding requires actual retained bytes and verifies digest integrity rather than substituting metadata."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttTlsConnectionTests.BrokerCertificateAndHostAreVerifiedBeforeMqttConnect",
+          "MqttNativePaginationTests.PublicationSnapshotReplaysExactObjectsThroughAnAuthenticatedBroker",
+          "MqttShortReadReplyTests.DocumentlessMetadataDoesNotTreatBase64ExtensionAsBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161254,11 +161271,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Syntax and a configured producer identity are present. No durable operator assignment or non-reuse history is evident from the read paths, and a catalog-description identity is not the root identity. Open check: Verify ordinary root writes cannot assign or edit registryuri and document the lifetime/non-reassignment authority across deletion."
+        "note": "A host provisions a fragment-free registryuri through InitialMetadata under an explicit uriabsolute declaration. Replacement, PATCH and model updates cannot assign or alter it. Persisted spelling survives restart. docs/server.md assigns permanent cross-store reservation and retirement to the operator, not to a new store or a catalog-description Version."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogPublicationTransactionTests.RegistryIdentityIsOperatorOwnedAcrossReplacementAndRestart",
+          "CatalogPublicationTransactionTests.UnassignedRegistryIdentityCannotBeInjectedByMetadataOrModelDefaults",
+          "CatalogPublicationTransactionTests.OperatorIdentityRequiresAnExplicitAbsoluteUriWithoutFragment"
+        ],
         "nativeEvidence": []
       }
     },

@@ -20,6 +20,81 @@ public class CatalogPublicationTransactionTests
         """;
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RegistryIdentityIsOperatorOwnedAcrossReplacementAndRestart(bool readOnly)
+    {
+        const string identity = "https://EXAMPLE.test:443/registry%41";
+        var model = RegistryModel.Compile(RegistryJson.Parse($$$$"""
+            {"attributes":{"registryuri":{"type":"uriabsolute","readonly":{{{{(readOnly ? "true" : "false")}}}}}}}
+            """));
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "catalog",
+            PublicRoot = new("https://public.example"),
+            Model = model,
+            InitialMetadata = RegistryJson.Parse($$"""{"registryuri":"{{identity}}"}""")
+        };
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        await Send(engine, RegistryAction.Replace, "/", """{"name":"renamed"}""");
+        foreach (var change in new[] { """{"registryuri":"https://example.test/registryA"}""", """{"registryuri":null}""" })
+        {
+            if (readOnly)
+            {
+                await Send(engine, RegistryAction.Patch, "/", change);
+            }
+            else
+            {
+                await ExpectCode(() => Send(engine, RegistryAction.Patch, "/", change), "invalid_attribute");
+            }
+        }
+        var reopened = new RegistryEngine(options with { InitialMetadata = RegistryJson.Parse("{}") }, store, new PermitPolicy());
+        var root = (await Send(reopened, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(root.GetProperty("registryuri").GetString()).IsEqualTo(identity);
+        await Assert.That(root.GetProperty("name").GetString()).IsEqualTo("renamed");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(reopened, RegistryAction.Replace, "/modelsource",
+            """{"attributes":{"*":{"type":"any"}}}"""), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+    }
+
+    [Test]
+    [Arguments("""{"attributes":{"registryuri":"uriabsolute"}}""", "urn:registry#fragment")]
+    [Arguments("""{"attributes":{"registryuri":"uriabsolute"}}""", "urn:registry#")]
+    [Arguments("""{"attributes":{"registryuri":"string"}}""", "urn:registry")]
+    [Arguments("""{"attributes":{"*":"any"}}""", "urn:registry")]
+    public async Task OperatorIdentityRequiresAnExplicitAbsoluteUriWithoutFragment(string model, string identity)
+    {
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "catalog",
+            PublicRoot = new("https://public.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(model)),
+            InitialMetadata = RegistryJson.Parse($$"""{"registryuri":"{{identity}}"}""")
+        };
+        var error = await Assert.That(() => new RegistryEngine(options, new InMemoryRegistryPersistence(), new PermitPolicy()))
+            .Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+    }
+
+    [Test]
+    public async Task UnassignedRegistryIdentityCannotBeInjectedByMetadataOrModelDefaults()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create("""{"attributes":{"registryuri":"uriabsolute"}}""", store);
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/", """{"registryuri":"urn:test:forged"}"""),
+            "invalid_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource",
+            """{"attributes":{"registryuri":{"type":"uriabsolute","required":true,"default":"urn:test:forged"}}}"""),
+            "model_compliance_error");
+        var root = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement;
+        await Assert.That(root.TryGetProperty("registryuri", out _)).IsFalse();
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsZero();
+    }
+
+    [Test]
     public async Task RejectedPatchRetainsDataOutboxGenerationAndVersionAllocation()
     {
         var store = new InMemoryRegistryPersistence();

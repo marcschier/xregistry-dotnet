@@ -279,11 +279,76 @@ public sealed class MqttNativePaginationTests
         await Assert.That(nativeDocument.Status).IsEqualTo("200");
         await Assert.That(nativeDocument.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(nativeDocument.Document!.CopyBytes().SequenceEqual(liveBytes)).IsTrue();
+        var documentRequest = RegistryJson.Parse(
+            $$"""{"operation":"read","target":"{{exactDocument}}","view":"document"}""");
+        var noEvidence = receiver.ProcessNextAsync(5, token).AsTask();
+        await Check.Error(async () => await sender.ReadNativeAsync(documentRequest, trustRoot: root,
+            cancellationToken: token), FederationErrorCode.UnsupportedOperation);
+        await Assert.That((await noEvidence).Replied).IsTrue();
+        var evidenceCalls = 0;
+        FederationErrorCode? verificationFailure = null;
+        var verifiedReader = new MqttRegistryReader(endpoint, requests, replies, maxPacketBytes: packetBudget,
+            credentials: new("xregsender", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_SENDER_PASSWORD"))))
+        {
+            VerifyNativeDocumentModel = (target, result, verificationToken) =>
+            {
+                verificationToken.ThrowIfCancellationRequested();
+                evidenceCalls++;
+                if (target.ToXid() != exactDocument || !result.GetProperty("value").TryGetProperty("metadata", out _))
+                {
+                    throw new InvalidOperationException("Model verification received a different reply.");
+                }
+                if (verificationFailure is { } failure) { throw new FederationException(failure, "Model evidence failed."); }
+                return ValueTask.FromResult<RegistryModel?>(captureModel);
+            }
+        };
+        var verified = await ExchangeNativeAsync(() => verifiedReader.ReadNativeAsync(documentRequest,
+            trustRoot: root, cancellationToken: token));
+        await Assert.That(verified.Document!.CopyBytes().SequenceEqual(liveBytes)).IsTrue();
+        foreach (var failure in new[] { FederationErrorCode.InconsistentSnapshot, FederationErrorCode.Unavailable })
+        {
+            verificationFailure = failure;
+            var serving = receiver.ProcessNextAsync(5, token).AsTask();
+            await Check.Error(async () => await verifiedReader.ReadNativeAsync(documentRequest,
+                trustRoot: root, cancellationToken: token), failure);
+            await Assert.That((await serving).Replied).IsTrue();
+        }
+        var nativeMiss = await ExchangeNativeAsync(() => verifiedReader.ReadNativeAsync(RegistryJson.Parse("""
+            {"operation":"read","target":"/ds/source/items/missing/versions/1","view":"document"}
+            """), trustRoot: root, cancellationToken: token));
+        await Assert.That(nativeMiss.Error.GetProperty("code").GetString()).IsEqualTo("not_found");
+        await Assert.That(evidenceCalls).IsEqualTo(3);
         var shortDocument = await ExchangeNativeAsync(() => sender.ReadDocumentAsync(RegistryPath.Parse(exactDocument),
             (_, _, _) => ValueTask.FromResult<RegistryModel?>(captureModel), trustRoot: root, cancellationToken: token));
         await Assert.That(shortDocument.Status).IsEqualTo("200");
         await Assert.That(shortDocument.Error.ValueKind).IsEqualTo(JsonValueKind.Undefined);
         await Assert.That(shortDocument.Document!.CopyBytes().SequenceEqual(liveBytes)).IsTrue();
+
+        await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/gs"))
+        {
+            Metadata = RegistryJson.Parse("""{"g":{"labels":{"stage":"test"}},"z":{"labels":{"stage":"other"}}}""")
+        }, context, token);
+        async Task<(MqttRegistryReadOutcome Page, string? MemberId)> SelectPagesAsync(bool expire)
+        {
+            var firstPage = receiver.ProcessNextAsync(5, token).AsTask();
+            var selecting = sender.SelectNativeMemberPagedAsync(RegistryPath.Parse("/gs"), new("stage", "TEST"),
+                1, root, cancellationToken: token).AsTask();
+            await Assert.That((await firstPage).Replied).IsTrue();
+            if (expire) { clock.Elapsed += TimeSpan.FromMinutes(1); }
+            await Assert.That((await receiver.ProcessNextAsync(5, token)).Replied).IsTrue();
+            return await selecting;
+        }
+        var unique = await SelectPagesAsync(false);
+        await Assert.That(unique.MemberId).IsEqualTo("g");
+        await Assert.That(unique.Page.Result.GetProperty("order")[0].GetString()).IsEqualTo("g");
+        var interrupted = await SelectPagesAsync(true);
+        await Assert.That(interrupted.MemberId).IsNull();
+        await Assert.That(interrupted.Page.Error.GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await engine.ExecuteAsync(new(RegistryAction.Patch, RegistryPath.Parse("/gs/z"))
+        {
+            Metadata = RegistryJson.Parse("""{"labels":{"stage":"Test"}}""")
+        }, context, token);
+        await Check.Error(async () => await SelectPagesAsync(false), FederationErrorCode.Ambiguous);
 
         await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/gs/g/rs/alias"))
         {

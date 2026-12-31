@@ -479,7 +479,8 @@ public sealed partial class RegistryEngine
             var output = patch ? (JsonObject)entity.Attributes.DeepClone() : new JsonObject();
             foreach (var definition in definitions.Values)
             {
-                if ((definition.ReadOnly || definition.Immutable) &&
+                if ((definition.ReadOnly || definition.Immutable ||
+                    path.Kind == RegistryPathKind.Registry && definition.Name == "registryuri") &&
                     entity.Attributes.TryGetPropertyValue(definition.Name, out var retained))
                 {
                     output[definition.Name] = retained?.DeepClone();
@@ -763,6 +764,20 @@ public sealed partial class RegistryEngine
             }
 
             var completed = ServerJson.Object(completedMetadata);
+            if (path.Kind == RegistryPathKind.Registry)
+            {
+                if (!ServerJson.Equal(entity.Original["registryuri"], completed["registryuri"]))
+                {
+                    if (_modelChanged)
+                    {
+                        throw ServerErrors.Create("model_compliance_error", "/model",
+                            "A model update cannot assign or change the Registry identity.");
+                    }
+                    throw ServerErrors.With("invalid_attribute", "/",
+                        "Only the operator can assign the Registry identity.", ("name", "registryuri"));
+                }
+                ValidateRegistryIdentity(_model, completedMetadata);
+            }
             if (path.Kind == RegistryPathKind.Version)
             {
                 completed["isdefault"] = false;

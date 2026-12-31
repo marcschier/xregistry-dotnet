@@ -46,7 +46,9 @@ public sealed class MqttTlsConnectionTests
     [Arguments("native-invalid-page-offset")]
     [Arguments("native-options")]
     [Arguments("native-url")]
+    [Arguments("native-url-denied")]
     [Arguments("native-navigation")]
+    [Arguments("native-navigation-no-model")]
     [Arguments("native-publication-channel")]
     [Arguments("native-publication-document")]
     [Arguments("native-publication-external")]
@@ -210,7 +212,7 @@ public sealed class MqttTlsConnectionTests
                         throw new InvalidDataException("Expected a conforming requester envelope.");
                     }
                     var routed = MqttNativeRequest.Decode("request/topic", publish.Properties.Topic, publish.Payload.Span, new());
-                    if (scenario == "native-navigation" &&
+                    if (scenario.StartsWith("native-navigation", StringComparison.Ordinal) &&
                         (publish.Properties.Topic != "request/topic/document/read/gs/g/rs/r/versions/v%31" ||
                         !publish.Payload.Span.SequenceEqual("{}"u8)))
                     {
@@ -784,17 +786,34 @@ public sealed class MqttTlsConnectionTests
                 await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
             }
         }
-        else if (scenario is "native-options" or "native-url" or "native-navigation")
+        else if (scenario is "native-options" or "native-url" or "native-url-denied" or
+            "native-navigation" or "native-navigation-no-model")
         {
             var reader = new MqttRegistryReader(endpoint, "request/topic", "reply/topic", TimeSpan.FromSeconds(10),
-                maxPacketBytes: 4096);
+                maxPacketBytes: 4096)
+            {
+                AuthorizeDocumentLocator = (path, url) => scenario != "native-url-denied" &&
+                    path.VersionId?.Value == "v1" && url == "https://external.example.test/data"
+            };
             var request = RegistryJson.Parse(scenario == "native-options"
                 ? """{"operation":"options","target":"/","surface":"model"}"""
                 : """{"operation":"read","target":"/gs/g/rs/r/versions/v1","view":"document"}""");
-            var result = scenario == "native-navigation"
-                ? await MqttRegistryReader.ReadNavigationAsync(endpoint.OriginalString + "/request/topic/document/read/gs/g/rs/r/versions/v%2531",
-                    [new MqttRegistryReader(endpoint, "other/topic", "other/reply"), reader], trustRoot: certificate, cancellationToken: token)
-                : await reader.ReadNativeAsync(request, trustRoot: certificate, cancellationToken: token);
+            var model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+                """));
+            ValueTask<MqttRegistryReadOutcome> ReadNative() => scenario.StartsWith("native-navigation", StringComparison.Ordinal)
+                ? MqttRegistryReader.ReadNavigationAsync(endpoint.OriginalString + "/request/topic/document/read/gs/g/rs/r/versions/v%2531",
+                    [new MqttRegistryReader(endpoint, "other/topic", "other/reply"), reader],
+                    scenario == "native-navigation-no-model" ? null : model, certificate, token)
+                : reader.ReadNativeAsync(request, model, certificate, token);
+            if (scenario is "native-url-denied" or "native-navigation-no-model")
+            {
+                var failure = await Assert.That(async () => await ReadNative()).Throws<FederationException>();
+                await Assert.That(failure!.Code).IsEqualTo(scenario == "native-url-denied"
+                    ? FederationErrorCode.PolicyDenied : FederationErrorCode.UnsupportedOperation);
+                return;
+            }
+            var result = await ReadNative();
             await Assert.That(result.Status).IsEqualTo("200");
             await Assert.That(result.Document).IsNull();
             var value = result.Result.GetProperty("value");
@@ -1002,7 +1021,8 @@ public sealed class MqttTlsConnectionTests
         "native-empty-page" => """{"result":{"value":{},"order":[],"page":{"links":[{"rel":"next","cursor":"opaque","offset":0,"count":1}]}}}"""u8,
         "native-invalid-page-offset" => """{"result":{"value":{},"order":[],"page":{"links":[{"rel":"next","cursor":"opaque","offset":1,"count":1}]}}}"""u8,
         "native-options" => """{"result":{"value":{"operations":["read","options"]}}}"""u8,
-        "native-url" or "native-navigation" => """{"result":{"value":{"document":{"url":"https://external.example.test/data"},"metadata":{"versionid":"v1"}}}}"""u8,
+        "native-url" or "native-url-denied" or "native-navigation" or "native-navigation-no-model" =>
+            """{"result":{"value":{"document":{"url":"https://external.example.test/data"},"metadata":{"versionid":"v1"}}}}"""u8,
         "native-publication-channel" => """
             {"result":{"value":{"xid":"/publications/team/channels/stable/meta","scope":"urn:example:release","epoch":7,
               "head":{"reference":{"registry":{"binding":"http","endpoint":"https://publisher.example/"},"version":"/publications/team/objects/item/versions/v1"},
@@ -1319,8 +1339,8 @@ public sealed class MqttTlsConnectionTests
                                         assert route == b"document/read/publications/team/objects/item/versions/v1"
                                         document = b'{"base64":"AP8="}' if sys.argv[3] == "native-publication-document" else b'{"url":"https://external.example.test/data"}'
                                         result = b'{"result":{"value":{"document":' + document + b',"metadata":{"versionid":"v1","xid":"/publications/team/objects/item/versions/v1"}}}}'
-                                elif sys.argv[3] in ("native-url", "native-navigation"):
-                                    if sys.argv[3] == "native-navigation":
+                                elif sys.argv[3] in ("native-url", "native-url-denied", "native-navigation", "native-navigation-no-model"):
+                                    if sys.argv[3].startswith("native-navigation"):
                                         assert route == b"document/read/gs/g/rs/r/versions/v%31" and request.endswith(b"{}")
                                     else:
                                         assert route == b"document/read/gs/g/rs/r/versions/v1"

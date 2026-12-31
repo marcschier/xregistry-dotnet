@@ -434,6 +434,16 @@ public interface IRegistryRequestScope : IAsyncDisposable
 ```
 
 `RegistryEngineOptions` requires RegistryId, PublicRoot and Model.
+For a federated Registry, declare `registryuri` as a read-only `uriabsolute`
+root attribute and provision its fragment-free value in `InitialMetadata`.
+Keep that configuration stable before the first commit. Persisted root
+metadata takes precedence on restart. Ordinary writes cannot assign, remove
+or change the identity, and model replacement cannot assign it through a
+default or erase its declaration. Compare the exact string, not normalized
+URLs. The operator must retain an assignment register outside the Registry
+and permanently retire each identity after deletion. A new store cannot
+detect assignments made by a different deployment.
+
 `AllowAnonymousReads` and `AllowCapabilityUpdates` default to false. Optional hooks are ResourceValidator,
 DocumentReferencePolicy and ObligationValidator; clock, limits, model compilation
 and discovery configuration are also explicit. Model updates pass the request

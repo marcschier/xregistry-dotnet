@@ -33,6 +33,27 @@ public sealed class MqttNativeCollectionReplyTests
     }
 
     [Test]
+    [Arguments("source-a", "pin-2")]
+    [Arguments("source-b", "pin-1")]
+    public async Task PageChainRejectsChangedCollectionOriginOrPin(string source, string pin)
+    {
+        var initial = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"limit":1}}"""u8, new());
+        var continuation = MqttNativeRequest.Parse("""{"operation":"read","target":"/gs","page":{"cursor":"next"}}"""u8, new());
+        var first = MqttNativeCollectionReply.Parse("""
+            {"result":{"value":{"a":{}},"order":["a"],"page":{"links":[{"rel":"next","cursor":"next"}]},
+             "origin":{"source":"source-a","revision":"pin-1","selectedxid":"/gs"}}}
+            """u8, initial, new());
+        var second = MqttNativeCollectionReply.Parse(Encoding.UTF8.GetBytes($$$$"""
+            {"result":{"value":{"b":{}},"order":["b"],"page":{"links":[]},
+             "origin":{"source":"{{{{source}}}}","revision":"{{{{pin}}}}","selectedxid":"/gs"}}}
+            """), continuation, new(), continuationLimit: 1);
+        var chain = new MqttNativeCollectionReply.PageChain();
+        var budget = new FederationReadBudget();
+        await Assert.That(chain.Accept(first.Result, budget, default)).IsEqualTo("next");
+        await Check.Error(() => chain.Accept(second.Result, budget, default), FederationErrorCode.InconsistentSnapshot);
+    }
+
+    [Test]
     [Arguments("returned", true)]
     [Arguments("whole-collection", false)]
     [Arguments("other-member", false)]

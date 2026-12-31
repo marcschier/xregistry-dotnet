@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using XRegistry.Models;
 
@@ -65,7 +66,21 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             throw new ArgumentException("InitialMetadata has external validation obligations; submit it through an authorized engine operation instead.", nameof(options));
         }
 
+        ValidateRegistryIdentity(options.Model, initial.Metadata);
         _initialRoot = initial.Metadata;
+    }
+
+    private static void ValidateRegistryIdentity(RegistryModel model, RegistryJson metadata)
+    {
+        if (metadata.RootElement.TryGetProperty("registryuri", out var identity) &&
+            (!model.Attributes.TryGetValue("registryuri", out var definition) ||
+             definition.Type != RegistryValueType.UriAbsolute || identity.ValueKind != JsonValueKind.String ||
+             identity.GetString()!.Contains('#')))
+        {
+            throw ServerErrors.With("invalid_attribute", "/",
+                "Registry identity requires an explicit uriabsolute declaration and no fragment.",
+                ("name", "registryuri"));
+        }
     }
 
     private Func<string, bool>? ExtensionPolicy(string subject)
