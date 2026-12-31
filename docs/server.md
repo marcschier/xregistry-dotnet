@@ -1596,8 +1596,23 @@ ancestor; transitive modes require the complete candidate ancestor history.
 History exhaustion never silently truncates a transitive check into a direct
 one. Cross-format or externally unavailable history remains explicitly
 unsupported/indeterminate, without fetching it.
-The adapter advertises `gRPC/proto3` only for bounded source validation under
-the Proto3 policy with a root-service requirement. Invalid source rejects
+For `gRPC/proto3`, `backward` asks whether an earlier client can call the
+new server. `forward` asks whether a new client can call the earlier server.
+`full` requires both directions. Each `_transitive` mode applies the same
+rule to every ancestor. The operation identity is the fully qualified service
+and case-sensitive RPC name. In each direction the server must accept the
+client's requests, and the client must understand the possible responses
+and declared faults, including the request and response streaming modes.
+
+The built-in policy proves only identity of validated, self-contained source
+bytes. It does not infer API compatibility from compatible message schemas.
+Even a whitespace change leaves compatibility unchecked. Identical roots
+with external imports do not prove identical contracts. With no ancestor
+there is no prior contract to compare. Runtime status codes and application
+faults not described by the source are outside this check.
+
+The adapter validates `gRPC/proto3` source under the bounded Proto3 policy
+and requires a service in the root document. Invalid source rejects
 publication in either strictness mode. A supplied gRPC `contenttype` must
 declare UTF-8 `text/plain` for source or `application/octet-stream` for
 binary descriptors. `AvroProtocol/1.12.0` advertises format

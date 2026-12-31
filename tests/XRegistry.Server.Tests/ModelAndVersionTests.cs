@@ -2607,6 +2607,50 @@ public class ModelAndVersionTests
     }
 
     [Test]
+    [Arguments("backward", "rpc Get(Other) returns (Reply);")]
+    [Arguments("forward", "rpc Get(Request) returns (Other);")]
+    [Arguments("full", "rpc Rename(Request) returns (Reply);")]
+    [Arguments("backward_transitive", "rpc Get(stream Request) returns (Reply);")]
+    [Arguments("forward_transitive", "rpc Get(Request) returns (stream Reply);")]
+    [Arguments("full_transitive", "rpc Get(stream Request) returns (stream Reply);")]
+    public async Task ApiGrpcModesDoNotCertifyChangedServiceContracts(string mode, string changed)
+    {
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "api-compatibility",
+            PublicRoot = new("https://registry.example"),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Api),
+            ResourceValidator = new BuiltInRegistryResourceValidator()
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        var capabilities = (await Send(engine, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        var modes = capabilities.GetProperty("compatibilities").GetProperty("gRPC/proto3");
+        await Assert.That(modes.EnumerateArray().Any(item => item.GetString() == mode)).IsTrue();
+        const string path = "/apigroups/g/apis/grpc$details";
+        const string original = "rpc Get(Request) returns (Reply);";
+        string Metadata(string id, string method)
+        {
+            var source = "syntax='proto3'; package p; message Request {} message Reply {} message Other {} " +
+                "service Lookup { " + method + " }";
+            var bytes = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(source));
+            var policy = id == "v1" ? ",\"meta\":{\"compatibility\":\"" + mode + "\"}" : "";
+            return $$$"""
+                {"versionid":"{{{id}}}","format":"gRPC/proto3","contenttype":"text/plain","apibase64":"{{{bytes}}}"{{{policy}}}}
+                """;
+        }
+        await Send(engine, RegistryAction.Replace, path, Metadata("v1", original));
+        var same = await Send(engine, RegistryAction.Post, path, Metadata("v2", original));
+        await Assert.That(same.Metadata!.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsTrue();
+        var next = await Send(engine, RegistryAction.Post, path, Metadata("v3", changed));
+        await Assert.That(next.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+        await Assert.That(next.Metadata.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsFalse();
+        await Assert.That(next.Metadata.RootElement.GetProperty("compatibilityvalidatedreason").GetString()!)
+            .Contains("compatibility.policy");
+        var repeated = await Send(engine, RegistryAction.Post, path, Metadata("v4", changed));
+        await Assert.That(repeated.Metadata!.RootElement.GetProperty("compatibilityvalidated").GetBoolean())
+            .IsEqualTo(!mode.EndsWith("_transitive", StringComparison.Ordinal));
+    }
+
+    [Test]
     public async Task ApiGrpcCompatibilityDoesNotEquateMutableImportedContracts()
     {
         using var source = BuiltInRegistryModels.LoadSource(RegistryModelKind.Api);

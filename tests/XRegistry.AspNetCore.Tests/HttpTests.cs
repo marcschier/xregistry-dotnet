@@ -2558,6 +2558,61 @@ public class HttpTests
     }
 
     [Test]
+    public async Task SchemaHostSeparatesAuthenticatedReadersAndPublishers()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "schemas",
+            PublicRoot = new("https://public.example/registry"),
+            Model = BuiltInRegistryModels.Compile(RegistryModelKind.Schema)
+        }, store, new SchemaPolicy());
+        Task<TestHost> Open(string? subject) => TestHost.StartAsync(authenticated: false, hostBackend: engine,
+            started: context =>
+            {
+                if (subject is not null)
+                {
+                    context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, subject)], "schema-fixture"));
+                }
+            });
+        const string path = "/schemagroups/g/schemas/s$details";
+        await using var publisher = await Open("publisher");
+        using var created = await publisher.Client.PutAsync(path,
+            Json("""{"format":"JsonSchema/draft-07","schema":{"type":"string"}}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var before = await store.ReadSnapshotAsync();
+        foreach (var subject in new string?[] { null, "unassigned", "reader" })
+        {
+            await using var host = await Open(subject);
+            host.Client.DefaultRequestHeaders.Add("x-user", "publisher");
+            var denial = subject is null ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden;
+            using var read = await host.Client.GetAsync(path);
+            await Assert.That(read.StatusCode).IsEqualTo(subject == "reader" ? HttpStatusCode.OK : denial);
+            if (subject == "reader")
+            {
+                var entity = RegistryJson.Parse(await read.Content.ReadAsByteArrayAsync()).RootElement;
+                await Assert.That(entity.GetProperty("schemaid").GetString()).IsEqualTo("s");
+            }
+            using var write = await host.Client.PatchAsync(path, Json("""{"description":"denied"}"""));
+            await Assert.That(write.StatusCode).IsEqualTo(denial);
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+    }
+
+    private sealed class SchemaPolicy : IRegistryAuthorizationPolicy
+    {
+        public ValueTask<bool> AuthorizeAsync(ClaimsPrincipal caller, RegistryAccess access, RegistryPath path,
+            CancellationToken cancellationToken = default) => new(caller.FindFirst(ClaimTypes.NameIdentifier)?.Value switch
+            {
+                "publisher" => access is RegistryAccess.Read or RegistryAccess.Create or RegistryAccess.Update,
+                "reader" => access == RegistryAccess.Read,
+                _ => false
+            });
+    }
+
+    [Test]
     public async Task KestrelRejectsConcreteAvroIncompatibilityWithoutPublishingTheDocument()
     {
         await using var host = await TestHost.StartAsync(model: BuiltInRegistryModels.Compile(RegistryModelKind.Schema),

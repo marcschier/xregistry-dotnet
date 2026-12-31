@@ -60053,11 +60053,16 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The adapter exposes mode lists for gRPC source, not all API formats. The documented identity-only policy declines changed bytes or context-dependent comparisons. It does not spell out operation identity, request direction, response and fault implications for the advertised API modes. Open check: Document the narrow gRPC policy per direction, including RPC names, streaming, requests, results and errors. Test changed service signatures against advertised modes."
+        "note": "docs/server.md defines the gRPC/proto3 identity policy, client/server direction, RPC identity, streaming, requests, results and fault boundaries. All six advertised modes accept an identical self-contained contract, decline changed signatures and distinguish immediate from transitive history. Identical imported roots do not prove compatibility. Strict publication rejects unchecked changes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.ApiGrpcModesDoNotCertifyChangedServiceContracts",
+          "ModelAndVersionTests.ApiGrpcCompatibilityDoesNotEquateMutableImportedContracts",
+          "BuiltInValidationAdapterTests.GrpcCompatibilityProvesOnlyExactBytesAndPreservesFailedPublication",
+          "BuiltInValidationAdapterTests.GrpcSourceValidationIsAdvertisedByTheOptInAdapter"
+        ],
         "nativeEvidence": []
       }
     },
@@ -95400,11 +95405,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Unknown schema extensions survive wildcard storage. Unavailable administrative metadata is rejected, while generated readonly inputs can be ignored. That is not a test of a disabled, recognized, writable extension in a Schema Group. Open check: Exercise the disabled known writable attribute branch alongside unknown extensions and confirm rejection without publishing a change."
+        "note": "The packaged Schema model stores unknown wildcard values and preserves exact document bytes. A disabled writable extension on the Group or Schema rejects the whole transaction without advancing generation or publishing events. The same name inside unknown opaque data survives restart."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "SchemaRegistryDomainTests.DisabledSchemaExtensionsRejectTheWholeWriteWithoutInspectingOpaqueValues",
+          "SchemaRegistryDomainTests.SchemaWildcardExtensionsRoundTripWithoutRewritingExactValuesOrDocumentBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -96272,11 +96280,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The host supplies caller identity and authorization policy. Generic HTTP tests check anonymous writes and forbidden mutations, but the packaged Schema fixture uses a permit policy. Suitability for a deployment is not determined by these tests. Open check: Verify authenticated reads and writes, denials and identity mapping on the deployed Schema Registry with its chosen provider."
+        "note": "A loopback Kestrel host uses the packaged Schema model and a host-supplied authenticated subject. A publisher creates a Schema, a reader can read but cannot write, an unassigned subject gets 403 and an anonymous caller gets 401. An arbitrary identity header grants no authority. The deployment selects and authenticates its own principal provider; the fixture does not qualify a particular identity service."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.SchemaHostSeparatesAuthenticatedReadersAndPublishers",
+          "HttpTests.AnonymousWritesAndUntrustedIdentityHeadersCannotBypassAuthorization"
+        ],
         "nativeEvidence": []
       }
     },
