@@ -147097,11 +147097,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink requires exact agreement with its configured absolute root URL, independent of UA endpoints. It receives a URI rather than installing or reading a Registry EventSourceUrl Property. Open check: Verify actual Property configuration, authority and subject composition, and absence of a requirement on non-event hosts."
+        "note": "OpcUaRegistryEventSink.Attach installs a scalar read-only String Property named EventSourceUrl under the Registry in the companion namespace. The live client browses HasProperty, reads the configured authority and receives BadNotWritable on an attempted change."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventSourcePropertyUsesTheConfiguredAuthorityIndependentlyOfTheUaEndpoint",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventConfigurationRejectsDuplicateSourceAndCyclicNotifierLinks"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150666,11 +150669,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink requires exact agreement with its configured absolute root URL, independent of UA endpoints. It receives a URI rather than installing or reading a Registry EventSourceUrl Property. Open check: Verify actual Property configuration, authority and subject composition, and absence of a requirement on non-event hosts."
+        "note": "The same configured URL supplies the EventSourceUrl Property and native SourceUrl. A live notification retains the client-facing authority, explicit port and path; removing the trailing slash and appending Subject yields the entity URL. Mismatched sources and invalid root URLs fail before routing."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventSourcePropertyUsesTheConfiguredAuthorityIndependentlyOfTheUaEndpoint",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SinkRejectsSourceUrlsThatDifferFromTheConfiguredValue",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SinkRejectsInvalidConfiguredEventSourceUrls"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150699,11 +150706,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink requires exact agreement with its configured absolute root URL, independent of UA endpoints. It receives a URI rather than installing or reading a Registry EventSourceUrl Property. Open check: Verify actual Property configuration, authority and subject composition, and absence of a requirement on non-event hosts."
+        "note": "The event-capable host attaches the Property explicitly. Ordinary Registry metadata reads on a live host without EventSourceUrl succeed, and the Property is not treated as a Core metadata extension."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventSourcePropertyUsesTheConfiguredAuthorityIndependentlyOfTheUaEndpoint",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.InlineExportReadsMixedResourceKindsThroughLiveOpcUaServices"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150732,11 +150742,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Sink requires exact agreement with its configured absolute root URL, independent of UA endpoints. It receives a URI rather than installing or reading a Registry EventSourceUrl Property. Open check: Verify actual Property configuration, authority and subject composition, and absence of a requirement on non-event hosts."
+        "note": "The public event root is independent of the UA TCP endpoint, ServerUri and Session namespace indexes. With and without namespace padding the client receives the configured SourceUrl, while SourceNode still identifies the Group through its native NodeId."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventSourcePropertyUsesTheConfiguredAuthorityIndependentlyOfTheUaEndpoint",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SinkPreservesTheExactEventSourceUrl"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151014,11 +151027,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Batches are routed before reporting and sorted deepest first for deletion. A non-null notifier is required but whether it is the nearest survivor depends on the host. Open check: Capture recursive deletion through the actual survivor, including Server Object monitoring across Registry deletion."
+        "note": "A committed recursive Group deletion removes all descendants before outbox delivery. The live Registry subscription receives Version, Resource and Group deletions followed by the final Registry update with the committed epoch and transaction ID. All routes are resolved before the first report."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SinkResolvesCompleteBatchBeforeReportingAndOrdersDeletesLeafFirst",
+          "EventTests.DeletionEventsCoverDescendantsAndOnlyTheImmediateParentCollection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151050,11 +151067,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Client inspects EventNotifier and HasNotifier. Event sink does not install the full direct Server, Registry, Group, Resource and Version notifier graph. Open check: Verify every mandatory direct edge, subscription bit and metadata-only mapping in a production node manager."
+        "note": "Attach and LinkNotifier install the Server-to-Registry link and direct bidirectional SDK notifier relationships. A live NodeManager exposes every mandatory direct edge and subscription bit, plus a domain-selected metadata-only Resource. The root receives an event reported at the exact Version through the logical Resource and Group, bypassing collection folders."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.VersionEventsTraverseDirectNotifiersFromExactVersionToRegistry",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventConfigurationRejectsDuplicateSourceAndCyclicNotifierLinks"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151083,11 +151103,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Batches are routed before reporting and sorted deepest first for deletion. A non-null notifier is required but whether it is the nearest survivor depends on the host. Open check: Capture recursive deletion through the actual survivor, including Server Object monitoring across Registry deletion."
+        "note": "The sink computes DeletionNotifierXid from all canonical deleted subjects, not input order. The host maps it to the surviving notifier. Live tests use a committed Group deletion on the Registry and an injected whole-Registry deletion batch on the Server Object. The latter verifies notification routing, not a native Registry deletion Method."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecursiveDeletionSelectsTheNearestSurvivorForTheWholeBatch",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EventConfigurationRejectsDuplicateSourceAndCyclicNotifierLinks"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151113,7 +151137,7 @@
       "text": "OPC 30460-1 declares the concrete events available from `RegistryType`, `GroupType` and `ResourceType` through `GeneratesEvent` References. For each supported mutation, Servers MUST preserve those declarations on domain subtypes. Clients discover event capability by browsing the notifier hierarchy, reading `EventNotifier`, following `GeneratesEvent` and resolving concrete EventType NodeIds from the companion model.",
       "review": {
         "status": "reviewed",
-        "note": "The client discovers generated types through supertypes and visits shared notifiers once. Active cycles and over-deep alternate paths fail. Exact companion subtype declarations still need the pinned authoritative material.",
+        "note": "The client checks IsAbstract on recognized generated event types, follows supertypes and visits shared notifiers once. A live domain Resource declaration is discoverable through direct notifiers. Exact companion subtype declarations still need the pinned authoritative material.",
         "roles": [
           "client",
           "server"
@@ -151122,6 +151146,8 @@
       "implementation": {
         "status": "pending",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionTests.DiscoveryRefusesAbstractOrMalformedGeneratedEventTypes",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.VersionEventsTraverseDirectNotifiersFromExactVersionToRegistry",
           "OpcUaRegistryEventSubscriptionTests.DiscoveryReadsGeneratedTypesFromNotifierTypeAndItsSupertypes",
           "OpcUaRegistryEventSubscriptionTests.DiscoveryReadsGeneratedTypesFromDescendantNotifiers",
           "OpcUaRegistryEventSubscriptionTests.DiscoveryVisitsASharedResourceNotifierOnce",

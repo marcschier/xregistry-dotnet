@@ -88,6 +88,24 @@ The configured RegistryType `EventSourceUrl` must match every event's `source`
 exactly, including any trailing slash. The sink copies that value to
 `SourceUrl` rather than rewriting the event's identity.
 
+For an event-capable OPC UA host, call `OpcUaRegistryEventSink.Attach` while
+building the AddressSpace. Supply the client-facing Registry root URL and a
+unique Property NodeId. The sink installs the read-only `EventSourceUrl`
+String in the companion namespace and links the Registry to the Server
+Object. Register the subtree and the root notifier with the NodeManager.
+Neither a UA endpoint nor the Registry's `registryuri` supplies this URL.
+Hosts that do not serve events need not install the Property.
+
+Call `LinkNotifier` for each direct Registry-to-Group, Group-to-Resource
+and Resource-to-Version edge. Do not substitute a collection folder for
+one of these links. The domain selects the metadata-only mapping and
+declares the applicable `GeneratesEvent` references on its ObjectTypes.
+For a deletion, `DeletionNotifierXid` identifies the closest ancestor
+surviving the whole batch. Resolve it against the committed AddressSpace.
+`/` means the Registry and `null` means the Server Object. Retain the deleted
+Object's pre-delete `SourceNode` and `SourceName` separately. Subscribe to
+the Server Object to observe whole-Registry deletion.
+
 Prepared events must be committed with their mutation, normally through a
 durable outbox, before a delivery sink observes them. Delivery retries and
 consumer deduplication do not authorize automatic mutation retries. This module

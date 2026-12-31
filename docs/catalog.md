@@ -1474,6 +1474,10 @@ lease before propagating cancellation. A disposal failure is retained under
 `OpcUa.TrustedProviderDisposeFailure` without replacing the cancellation.
 Event type discovery, notification decoding and
 Subscription management provide client-side support for native xRegistry Events.
+Discovery reads `IsAbstract` on recognized companion EventTypes. An abstract
+declaration or a value other than Boolean `false` cannot establish a concrete
+event. See [event routing](events.md) for the server's direct notifier links
+and the choice of a surviving notifier during deletion.
 Both native deprecation transitions map to Core's
 `io.xregistry.<entity>.deprecated` action. Decoded events retain the concrete
 `EventType` NodeId, so a consumer can distinguish setting or changing deprecation

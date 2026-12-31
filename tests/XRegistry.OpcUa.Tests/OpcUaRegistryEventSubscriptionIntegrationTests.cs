@@ -573,6 +573,159 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    public async Task EventConfigurationRejectsDuplicateSourceAndCyclicNotifierLinks()
+    {
+        var context = new SystemContext(DefaultTelemetry.Create(static _ => { }))
+        {
+            NamespaceUris = new NamespaceTable(["http://opcfoundation.org/UA/", CompanionNamespaceUri, "urn:domain"])
+        };
+        var root = new BaseObjectState(null) { NodeId = new NodeId("root", 2) };
+        var group = new BaseObjectState(root) { NodeId = new NodeId("group", 2) };
+        var resource = new BaseObjectState(group) { NodeId = new NodeId("resource", 2) };
+        var resolver = new TestEventRouteResolver(root);
+        var propertyId = new NodeId("source", 2);
+        await Assert.That(() => OpcUaRegistryEventSink.Attach(context, root, root.NodeId, new Uri(EventSourceUrl), resolver))
+            .Throws<ArgumentException>();
+        await Assert.That(root.EventNotifier).IsEqualTo((byte)0);
+        var sink = OpcUaRegistryEventSink.Attach(context, root, propertyId, new Uri(EventSourceUrl), resolver);
+        await Assert.That(async () => await sink.PublishAsync(
+            Batch(Event("io.xregistry.registry.deleted", "registry", "/")))).Throws<InvalidDataException>();
+        await Assert.That(() => OpcUaRegistryEventSink.Attach(context, root, new NodeId("other", 2),
+            new Uri("https://other.example"), resolver)).Throws<ArgumentException>();
+        OpcUaRegistryEventSink.LinkNotifier(context, root, group);
+        OpcUaRegistryEventSink.LinkNotifier(context, group, resource);
+        await Assert.That(() => OpcUaRegistryEventSink.LinkNotifier(context, resource, root)).Throws<ArgumentException>();
+        var links = new List<NodeState.Notifier>();
+        resource.GetNotifiers(context, links, ReferenceTypeIds.HasNotifier, false);
+        await Assert.That(links.Count).IsZero();
+        var fields = new List<BaseInstanceState>();
+        root.GetChildren(context, fields);
+        await Assert.That(fields.Single().NodeId).IsEqualTo(propertyId);
+    }
+
+    [Test]
+    public async Task VersionEventsTraverseDirectNotifiersFromExactVersionToRegistry()
+    {
+        OpcUaRegistryEventSink? sink = null;
+        void Attach(ISystemContext context, BaseObjectState root, ushort companion)
+        {
+            var links = new List<NodeState.Notifier>();
+            BaseObjectState Child(BaseObjectState parent, string id)
+            {
+                links.Clear();
+                parent.GetNotifiers(context, links, ReferenceTypeIds.HasNotifier, false);
+                return (BaseObjectState)links.Single(link => link.Node!.NodeId.IdentifierAsString == id).Node!;
+            }
+            var group = Child(root, "Registry.Group");
+            var resource = Child(group, "Registry.VersionedResource");
+            var version = Child(resource, "Registry.VersionedResource.Versions.v1");
+            var resolver = new TestEventRouteResolver(root, createRoute: _ => new(
+                new NodeId("VersionUpdatedEventType", companion), version.NodeId, "v1", version));
+            sink = OpcUaRegistryEventSink.Attach(context, root,
+                new NodeId("Registry.EventSourceUrl", root.NodeId.NamespaceIndex), new Uri(EventSourceUrl), resolver);
+        }
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true, configureEvents: Attach);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, requireEncryption: true);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var resource = new NodeId("Registry.VersionedResource", server.GroupType.NamespaceIndex);
+        var types = await connection.Adapter.ReadNamespaceArrayAsync(deadline.Token);
+        var eventType = new NodeId("VersionUpdatedEventType", server.GroupCreatedEventType.NamespaceIndex);
+        foreach (var (parent, child) in new[]
+        {
+            (ObjectIds.Server, connection.RegistryRoot),
+            (connection.RegistryRoot, server.GroupNode),
+            (server.GroupNode, resource),
+            (server.GroupNode, server.MetadataResourceNode),
+            (resource, server.VersionNode),
+            (server.GroupNode, server.DocumentFile),
+            (server.DocumentFile, server.DocumentVersionFile)
+        })
+        {
+            var references = await connection.Reader.BrowseAllAsync(parent, deadline.Token);
+            await Assert.That(references.Any(r => r.ReferenceType == ReferenceTypeIds.HasNotifier && r.Target == child))
+                .IsTrue().Because($"{parent} must directly notify {child}.");
+            var attributes = await connection.Session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
+                [new ReadValueId { NodeId = child, AttributeId = Attributes.EventNotifier }], deadline.Token);
+            var notifier = attributes.Results[0];
+            await Assert.That(notifier.StatusCode).IsEqualTo(StatusCodes.Good);
+            await Assert.That(notifier.WrappedValue.AsBoxedObject() is byte flags &&
+                (flags & EventNotifiers.SubscribeToEvents) != 0).IsTrue().Because($"{child} must permit event monitoring.");
+        }
+        foreach (var node in new[] { connection.RegistryRoot, server.GroupNode, resource, server.VersionNode })
+        {
+            var catalog = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+                connection.Session, types, node, cancellationToken: deadline.Token);
+            await Assert.That(catalog[eventType]).IsEqualTo("io.xregistry.version.updated");
+        }
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var received = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscription.EventReceived += (_, args) => received.TrySetResult(args.Value);
+        const string subject = "/teams/team-a/versioned/versioned-a/versions/v1";
+        await sink!.PublishAsync(Batch(Event("io.xregistry.version.updated", "leaf", subject, Data(epoch: 2))), deadline.Token);
+        var notification = await received.Task.WaitAsync(deadline.Token);
+        await Assert.That(notification.SourceNode).IsEqualTo(server.VersionNode);
+        await Assert.That(notification.Subject).IsEqualTo(subject);
+        await Assert.That(notification.Epoch).IsEqualTo(2u);
+    }
+
+    [Test]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task EventSourcePropertyUsesTheConfiguredAuthorityIndependentlyOfTheUaEndpoint(
+        bool enabled, bool shiftedNamespace)
+    {
+        const string authority = "https://REGISTRY.example.test:443/catalog/";
+        OpcUaRegistryEventSink? sink = null;
+        void Attach(ISystemContext context, BaseObjectState root, ushort companion)
+        {
+            var resolver = new TestEventRouteResolver(root, createRoute: _ => new(
+                new NodeId("GroupCreatedEventType", companion), new NodeId("Registry.Group", root.NodeId.NamespaceIndex),
+                "Group", root));
+            sink = OpcUaRegistryEventSink.Attach(context, root,
+                new NodeId("Registry.EventSourceUrl", root.NodeId.NamespaceIndex), new Uri(authority), resolver);
+        }
+        await using var server = await InProcessRegistryServer.StartAsync(extraNamespace: shiftedNamespace,
+            configureEvents: enabled ? Attach : static (_, root, _) => root.EventNotifier = 0);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, requireEncryption: true);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var nodes = await connection.Reader.BrowseAllAsync(connection.RegistryRoot, deadline.Token);
+        var properties = nodes.Where(node => node.BrowseName.Name == "EventSourceUrl").ToArray();
+        var metadata = await connection.Reader.ReadRegistryPropertiesAsync(connection.RegistryRoot, deadline.Token);
+        await Assert.That(metadata.GetProperty("registryid").GetString()).IsEqualTo("registry-a");
+        await Assert.That(metadata.TryGetProperty("eventsourceurl", out _)).IsFalse();
+        if (!enabled)
+        {
+            await Assert.That(properties.Length).IsZero();
+            return;
+        }
+        var property = properties.Single();
+        await Assert.That(property.ReferenceType).IsEqualTo(ReferenceTypeIds.HasProperty);
+        await Assert.That(property.TypeDefinition).IsEqualTo(VariableTypeIds.PropertyType);
+        await Assert.That(property.BrowseName.NamespaceIndex).IsEqualTo(server.GroupCreatedEventType.NamespaceIndex);
+        await Assert.That(await connection.Adapter.ReadStringAsync(property.Target, deadline.Token)).IsEqualTo(authority);
+        var denied = await Assert.ThrowsAsync<FederationException>(async () =>
+            await connection.Adapter.WriteValueAsync(property.Target, new Variant(server.Endpoint), deadline.Token));
+        await Assert.That(((ServiceResultException)denied!.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNotWritable);
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var received = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscription.EventReceived += (_, args) => received.TrySetResult(args.Value);
+        await sink!.PublishAsync(Batch(Event("io.xregistry.group.created", "authority", "/teams/team-a",
+            Data(epoch: 0), source: authority)), deadline.Token);
+        var notification = await received.Task.WaitAsync(deadline.Token);
+        await Assert.That(notification.SourceUrl).IsEqualTo(authority);
+        await Assert.That(notification.SourceUrl.TrimEnd('/') + notification.Subject)
+            .IsEqualTo("https://REGISTRY.example.test:443/catalog/teams/team-a");
+        await Assert.That(notification.SourceNode).IsEqualTo(server.GroupNode);
+    }
+
+    [Test]
     [Arguments("https://registry.example.test/")]
     [Arguments("https://REGISTRY.example.test:443/root/")]
     public async Task SinkPreservesTheExactEventSourceUrl(string sourceUrl)
@@ -608,6 +761,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
     [Test]
     [Arguments("relative/path")]
+    [Arguments("urn:registry:identity")]
     [Arguments("https://user:password@registry.example.test/")]
     [Arguments("https://registry.example.test/?query=value")]
     [Arguments("https://registry.example.test/#fragment")]
@@ -699,6 +853,121 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
         await Assert.That(changedNames.Length).IsEqualTo(1);
         await Assert.That(changedNames[0]).IsEqualTo("name");
+    }
+
+    [Test]
+    [Arguments(1, "/teams/g/files/r")]
+    [Arguments(2, "/teams/g")]
+    [Arguments(3, "/")]
+    [Arguments(4, null)]
+    public async Task RecursiveDeletionSelectsTheNearestSurvivorForTheWholeBatch(int count, string? survivor)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        var events = new[]
+        {
+            Event("io.xregistry.version.deleted", "version", "/teams/g/files/r/versions/v"),
+            Event("io.xregistry.resource.deleted", "resource", "/teams/%67/files/%72"),
+            Event("io.xregistry.group.deleted", "group", "/teams/g"),
+            Event("io.xregistry.registry.deleted", "registry", "/")
+        };
+        var resolver = new TestEventRouteResolver(server.RegistryRootState);
+        var reported = await server.CaptureEventsAsync(Batch(events.Take(count).Reverse().ToArray()), resolver);
+        await Assert.That(reported.Count).IsEqualTo(count);
+        await Assert.That(resolver.Requests.All(item => item.DeletionNotifierXid == survivor)).IsTrue();
+        await Assert.That(resolver.Requests.Select(item => item.Subject)
+            .SequenceEqual(events.Take(count).Select(item => item["subject"]!.GetValue<string>()))).IsTrue();
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task RecursiveDeletionReportsThroughTheSurvivingServerOrRegistry(bool deleteRegistry)
+    {
+        OpcUaRegistryEventSink? sink = null;
+        void Attach(ISystemContext context, BaseObjectState root, ushort companion)
+        {
+            var resolver = new TestEventRouteResolver(root, createRoute: request =>
+            {
+                var (type, id) = request.Type switch
+                {
+                    "io.xregistry.registry.deleted" => ("RegistryDeletedEventType", "Registry"),
+                    "io.xregistry.registry.updated" => ("RegistryUpdatedEventType", "Registry"),
+                    "io.xregistry.group.deleted" => ("GroupDeletedEventType", "Registry.Group"),
+                    "io.xregistry.resource.deleted" => ("ResourceDeletedEventType", "Registry.VersionedResource"),
+                    "io.xregistry.version.deleted" => ("VersionDeletedEventType", "Registry.VersionedResource.Versions.v1"),
+                    _ => throw new InvalidOperationException("Unexpected event.")
+                };
+                var notifier = request.DeletionNotifierXid == "/" || request.Type == "io.xregistry.registry.updated"
+                    ? root : ((IServerContext)((ServerSystemContext)context).Server).ServerObject;
+                return new(new NodeId(type, companion), new NodeId(id, root.NodeId.NamespaceIndex), id,
+                    notifier);
+            });
+            sink = OpcUaRegistryEventSink.Attach(context, root,
+                new NodeId("Registry.EventSourceUrl", root.NodeId.NamespaceIndex), new Uri(EventSourceUrl), resolver);
+        }
+        await using var server = await InProcessRegistryServer.StartAsync(configureEvents: Attach);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, requireEncryption: true);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, deleteRegistry ? ObjectIds.Server : connection.RegistryRoot, deadline.Token);
+        var notifications = new List<OpcUaRegistryEvent>();
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscription.NotificationFailed += (_, error) => complete.TrySetException(error);
+        subscription.EventReceived += (_, args) =>
+        {
+            notifications.Add(args.Value);
+            if (notifications.Count == 4) { complete.TrySetResult(); }
+        };
+        const string group = "/teams/team-a";
+        const string resource = group + "/versioned/versioned-a";
+        const string version = resource + "/versions/v1";
+        string transaction;
+        uint? finalEpoch = null;
+        if (deleteRegistry)
+        {
+            transaction = EventCorrelationId;
+            await sink!.PublishAsync(Batch(
+                Event("io.xregistry.registry.deleted", "registry", "/"),
+                Event("io.xregistry.group.deleted", "group", group),
+                Event("io.xregistry.resource.deleted", "resource", resource),
+                Event("io.xregistry.version.deleted", "version", version)), deadline.Token);
+        }
+        else
+        {
+            var engine = new RegistryEngine(new()
+            {
+                RegistryId = "registry-a",
+                PublicRoot = new Uri(EventSourceUrl),
+                Model = RegistryModel.Compile(RegistryJson.Parse("""
+                    {"groups":{"teams":{"singular":"team","resources":{"versioned":{"singular":"artifact"}}}}}
+                    """))
+            }, new InMemoryRegistryPersistence(), new PermitAllPolicy());
+            var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.NameIdentifier, "integration-writer")], "test")));
+            using var bytes = new MemoryStream(ExpectedVersionDocument);
+            var created = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(version))
+            {
+                Document = bytes
+            }, caller, deadline.Token);
+            await engine.AcknowledgeEventBatchAsync(created.CorrelationId!, caller, deadline.Token);
+            var deleted = await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(group)), caller, deadline.Token);
+            transaction = deleted.CorrelationId!;
+            var current = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/")), caller, deadline.Token);
+            await Assert.That(current.Metadata!.RootElement.GetProperty("teamscount").GetInt32()).IsZero();
+            finalEpoch = current.Metadata.RootElement.GetProperty("epoch").GetUInt32();
+            await Assert.That(await engine.DeliverEventBatchesAsync(sink!, caller, cancellationToken: deadline.Token)).IsEqualTo(1);
+        }
+        await complete.Task.WaitAsync(deadline.Token);
+        await Assert.That(notifications.Select(item => item.Subject).SequenceEqual([version, resource, group, "/"])).IsTrue();
+        await Assert.That(notifications[0].SourceNode).IsEqualTo(server.VersionNode);
+        await Assert.That(notifications[^1].SourceNode).IsEqualTo(connection.RegistryRoot);
+        await Assert.That(notifications.All(item => item.TxId == transaction)).IsTrue();
+        await Assert.That(notifications.Take(3).All(item => item.Epoch is null)).IsTrue();
+        await Assert.That(notifications[^1].Epoch).IsEqualTo(finalEpoch);
+        await Assert.That(notifications[^1].Type).IsEqualTo(deleteRegistry
+            ? "io.xregistry.registry.deleted" : "io.xregistry.registry.updated");
     }
 
     [Test]
@@ -3336,7 +3605,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             bool includeFileNamedExtension = false, bool includeDataVariableDecoys = false,
             bool useCustomHasPropertySubtype = false, bool includeConditionalModel = false,
             bool includeWildcardExtensions = false, bool includeResourceUrlPair = false,
-            bool includePublicationChannel = false, DeploymentFixture? deployment = null)
+            bool includePublicationChannel = false, DeploymentFixture? deployment = null,
+            Action<ISystemContext, BaseObjectState, ushort>? configureEvents = null)
         {
             const int maxAttempts = 5;
             var applicationUri = serverApplicationUri ??
@@ -3349,7 +3619,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                         extraNamespace, host, portSelector ?? GetFreePort, useNamedGroupCollection,
                         includeResourceMetaExtensions, includeResourceIdCollision, includeFileNamedExtension,
                         includeDataVariableDecoys, useCustomHasPropertySubtype, includeConditionalModel,
-                        includeWildcardExtensions, includeResourceUrlPair, includePublicationChannel, deployment);
+                        includeWildcardExtensions, includeResourceUrlPair, includePublicationChannel, deployment, configureEvents);
                 }
                 catch (ServiceResultException failure) when (attempt < maxAttempts && IsAddressInUse(failure))
                 {
@@ -3363,7 +3633,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             bool extraNamespace, string host, Func<int> portSelector, bool useNamedGroupCollection,
             bool includeResourceMetaExtensions, bool includeResourceIdCollision, bool includeFileNamedExtension,
             bool includeDataVariableDecoys, bool useCustomHasPropertySubtype, bool includeConditionalModel,
-            bool includeWildcardExtensions, bool includeResourceUrlPair, bool includePublicationChannel, DeploymentFixture? deployment)
+            bool includeWildcardExtensions, bool includeResourceUrlPair, bool includePublicationChannel, DeploymentFixture? deployment,
+            Action<ISystemContext, BaseObjectState, ushort>? configureEvents)
         {
             var telemetry = DefaultTelemetry.Create(static _ => { });
             var application = new ApplicationInstance(telemetry)
@@ -3409,7 +3680,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                     extraNamespace, useNamedGroupCollection, includeResourceMetaExtensions,
                     includeResourceIdCollision, includeFileNamedExtension, includeDataVariableDecoys,
                     useCustomHasPropertySubtype, includeConditionalModel, includeWildcardExtensions,
-                    includeResourceUrlPair, includePublicationChannel, deployment);
+                    includeResourceUrlPair, includePublicationChannel, deployment) { ConfigureEvents = configureEvents };
                 await application.StartAsync(server, CancellationToken.None);
                 return new(endpoint, applicationUri, pkiRoot, application, server, alternateModelLayout);
             }
@@ -3493,6 +3764,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         bool includePublicationChannel, DeploymentFixture? deployment) : StandardServer(telemetry)
     {
         private NodeId registryType = NodeId.Null;
+        public Action<ISystemContext, BaseObjectState, ushort>? ConfigureEvents { get; init; }
         private NodeId writeProbe = NodeId.Null;
         private IntegrationNodeManager? nodeManager;
         public NodeId RegistryType => registryType.IsNull
@@ -3879,7 +4151,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                         useNamedGroupCollection, includeResourceMetaExtensions, includeResourceIdCollision,
                         includeFileNamedExtension, includeDataVariableDecoys, useCustomHasPropertySubtype,
                         includeConditionalModel, includeWildcardExtensions, includeResourceUrlPair,
-                        includePublicationChannel, deployment);
+                        includePublicationChannel, deployment) { ConfigureEvents = ConfigureEvents };
                     registryType = nodeManager.RegistryType;
                     writeProbe = nodeManager.WriteProbe;
                     return nodeManager.ToAsyncNodeManager();
@@ -3906,6 +4178,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
     private sealed class IntegrationNodeManager : CustomNodeManager2, ICallAsyncNodeManager
     {
+        public Action<ISystemContext, BaseObjectState, ushort>? ConfigureEvents { get; init; }
         private const string SpecVersion = "1.0";
         private const string ModelJson =
             """{"groups":{"teams":{"singular":"team","attributes":{"region":{"type":"string","required":true}},"resources":{"schemas":{"singular":"schema","hasdocument":true},"metadata":{"singular":"metadata","hasdocument":false,"maxversions":1},"versioned":{"singular":"versioned","hasdocument":true,"maxversions":1}}}}}""";
@@ -4052,7 +4325,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 IsAbstract = true,
             };
             registryEventType.AddReference(ReferenceTypeIds.HasSubtype, true, ObjectTypeIds.BaseEventType);
-            BaseObjectTypeState CreateEventType(string name)
+            BaseObjectTypeState CreateEventType(string name, BaseObjectTypeState? declaringType = null)
             {
                 var eventType = new BaseObjectTypeState()
                 {
@@ -4068,7 +4341,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddEventField(eventType, "MetaEpoch", DataTypeIds.UInt32);
                 AddEventField(eventType, "Changed", DataTypeIds.String, ValueRanks.OneDimension);
                 AddEventField(eventType, "TxId", DataTypeIds.String);
-                registryType.AddReference(ReferenceTypeIds.GeneratesEvent, false, eventType.NodeId);
+                (declaringType ?? registryType).AddReference(ReferenceTypeIds.GeneratesEvent, false, eventType.NodeId);
                 return eventType;
             }
             var registryUpdatedEventType = CreateEventType("RegistryUpdatedEventType");
@@ -4146,10 +4419,10 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 BrowseName = new QualifiedName("Registry", NamespaceIndex),
                 DisplayName = new LocalizedText("Registry"),
                 TypeDefinitionId = registryType.NodeId,
-                EventNotifier = EventNotifiers.SubscribeToEvents,
+                EventNotifier = ConfigureEvents is null ? EventNotifiers.SubscribeToEvents : (byte)0,
             };
             root.AddReference(ReferenceTypeIds.HasTypeDefinition, false, registryType.NodeId);
-            root.AddReference(ReferenceTypeIds.HasNotifier, true, ObjectIds.Server);
+            if (ConfigureEvents is null) { root.AddReference(ReferenceTypeIds.HasNotifier, true, ObjectIds.Server); }
             root.AddReference(ReferenceTypeIds.Organizes, true, ObjectIds.ObjectsFolder);
             var specVersion = PropertyState<string>.With<VariantBuilder>(root, SpecVersion);
             specVersion.NodeId = new NodeId("Registry.SpecVersion", NamespaceIndex);
@@ -4519,6 +4792,20 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 AddGroupProperty(root, "AuthoredModel", new Variant("{}"), DataTypeIds.String, writable: true);
             }
             var documentResource = AddDocumentResource(schemas, DocumentFile, "schema-a", groupXid);
+            if (ConfigureEvents is not null)
+            {
+                var updated = CreateEventType("VersionUpdatedEventType", versionedResourceType);
+                AddPredefinedNode(SystemContext, updated);
+                AddPredefinedNode(SystemContext, CreateEventType("RegistryDeletedEventType"));
+                AddPredefinedNode(SystemContext, CreateEventType("GroupDeletedEventType", groupType));
+                AddPredefinedNode(SystemContext, CreateEventType("ResourceDeletedEventType", versionedResourceType));
+                AddPredefinedNode(SystemContext, CreateEventType("VersionDeletedEventType", versionedResourceType));
+                OpcUaRegistryEventSink.LinkNotifier(SystemContext, root, group);
+                OpcUaRegistryEventSink.LinkNotifier(SystemContext, group, versionedResource);
+                OpcUaRegistryEventSink.LinkNotifier(SystemContext, versionedResource, version);
+                OpcUaRegistryEventSink.LinkNotifier(SystemContext, group, metadataResource);
+                OpcUaRegistryEventSink.LinkNotifier(SystemContext, group, documentResource);
+            }
             if (includeResourceMetaExtensions || includeWildcardExtensions)
             {
                 AddResourceProperty(documentResource, "Policy", "version-policy");
@@ -4551,6 +4838,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 _ = OpcUaDeploymentAddressSpace.Attach(SystemContext, root, deploymentType, "Registry.Deployment", deployment.Handler);
                 AddPredefinedNode(SystemContext, deploymentType);
             }
+            ConfigureEvents?.Invoke(SystemContext, root, EventNamespaceIndex);
             AddPredefinedNode(SystemContext, root);
             registryRoot = root;
             AddRootNotifier(root);
@@ -4622,6 +4910,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             document.AddChild(versions);
             var exact = AddDocumentFile(versions,
                 new NodeId(node.IdentifierAsString + ".Versions.v1", NamespaceIndex), "v1", resourceId);
+            if (ConfigureEvents is not null) { OpcUaRegistryEventSink.LinkNotifier(SystemContext, document, exact); }
             AddResourceProperty(exact, "Xid", $"{groupXid}/schemas/{resourceId}/versions/v1");
             if (includeWildcardExtensions)
             {

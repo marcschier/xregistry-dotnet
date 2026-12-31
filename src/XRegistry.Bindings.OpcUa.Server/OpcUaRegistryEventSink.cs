@@ -31,7 +31,12 @@ public sealed record OpcUaRegistryEventRouteRequest(
     uint? MetaEpoch,
     IReadOnlyList<string>? Changed,
     RegistryDeprecationTransition? DeprecationTransition,
-    string? TxId);
+    string? TxId)
+{
+    /// <summary>For a deletion, the nearest surviving ancestor's canonical XID, or null for the Server Object.</summary>
+    /// <remarks>Only applies to deleted events. The source identity still names the removed Object.</remarks>
+    public string? DeletionNotifierXid { get; internal init; }
+}
 
 /// <summary>Native event type, source identity and surviving notifier for one xRegistry event.</summary>
 /// <param name="EventType">The concrete companion-model EventType NodeId.</param>
@@ -51,7 +56,8 @@ public interface IOpcUaRegistryEventRouteResolver
 {
     /// <summary>
     /// Resolves a concrete EventType, pre-delete source identity where needed, a surviving notifier and safe
-    /// Changed names. For a `.deprecated` event, select the native deprecated or undeprecated EventType from
+    /// Changed names. For a `.deleted` event use the batch's <see cref="OpcUaRegistryEventRouteRequest.DeletionNotifierXid"/>
+    /// to select the notifier, not the pre-delete parent. For a `.deprecated` event, select the native deprecated or undeprecated EventType from
     /// the captured transition, not from the entity's state at delivery.
     /// </summary>
     ValueTask<OpcUaRegistryEventRoute> ResolveAsync(
@@ -66,10 +72,91 @@ public interface IOpcUaRegistryEventRouteResolver
 /// </remarks>
 public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 {
+    private const string CompanionNamespaceUri = "http://opcfoundation.org/UA/xRegistry/";
     private readonly ISystemContext _context;
     private readonly string _eventSourceUrl;
     private readonly IOpcUaRegistryEventRouteResolver _routeResolver;
     private readonly Action<ISystemContext, NodeState, BaseEventState> _report;
+    private BaseObjectState? AttachedRegistry { get; init; }
+
+    /// <summary>Installs the read-only EventSourceUrl Property and creates the sink for the same Registry.</summary>
+    /// <remarks>Call during AddressSpace construction, before registering the Registry subtree and
+    /// root notifier with the NodeManager. Supply the client-facing Registry root, not a UA endpoint.
+    /// The caller allocates a unique Property NodeId in a server-owned namespace.</remarks>
+    public static OpcUaRegistryEventSink Attach(ISystemContext context, BaseObjectState registry,
+        NodeId propertyId, Uri eventSourceUrl, IOpcUaRegistryEventRouteResolver routeResolver)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        var sink = new OpcUaRegistryEventSink(context, eventSourceUrl, routeResolver) { AttachedRegistry = registry };
+        var namespaces = context.NamespaceUris ??
+            throw new ArgumentException("The server NamespaceArray is required.", nameof(context));
+        if (registry.NodeId.IsNull || propertyId.IsNull || propertyId == registry.NodeId ||
+            propertyId.NamespaceIndex == 0 || string.IsNullOrEmpty(namespaces.GetString(propertyId.NamespaceIndex)))
+        {
+            throw new ArgumentException("A distinct server-owned EventSourceUrl NodeId is required.", nameof(propertyId));
+        }
+        var index = namespaces.GetIndex(CompanionNamespaceUri);
+        if (index is <= 0 or > ushort.MaxValue)
+        {
+            throw new ArgumentException("Register the xRegistry companion namespace first.", nameof(context));
+        }
+        var name = new QualifiedName("EventSourceUrl", (ushort)index);
+        var children = new List<BaseInstanceState>();
+        registry.GetChildren(context, children);
+        if (children.Any(child => child.NodeId == propertyId || child.BrowseName == name))
+        {
+            throw new ArgumentException("The Registry already has this Property identity.", nameof(registry));
+        }
+        var property = PropertyState<string>.With<VariantBuilder>(registry, sink._eventSourceUrl);
+        property.NodeId = propertyId;
+        property.BrowseName = name;
+        property.DisplayName = new LocalizedText(name.Name);
+        property.ReferenceTypeId = ReferenceTypeIds.HasProperty;
+        property.TypeDefinitionId = VariableTypeIds.PropertyType;
+        property.DataType = DataTypeIds.String;
+        property.ValueRank = ValueRanks.Scalar;
+        property.AccessLevel = AccessLevels.CurrentRead;
+        property.UserAccessLevel = AccessLevels.CurrentRead;
+        registry.AddChild(property);
+        registry.EventNotifier |= EventNotifiers.SubscribeToEvents;
+        registry.AddReferenceIfMissing(ReferenceTypeIds.HasNotifier, true, ObjectIds.Server);
+        return sink;
+    }
+
+    /// <summary>Adds a direct HasNotifier edge and enables event monitoring on both Objects.</summary>
+    /// <remarks>Call under the NodeManager lock for Registry to Group, Group to logical Resource and
+    /// logical Resource to exact Version. Collection folders do not replace these edges.</remarks>
+    public static void LinkNotifier(ISystemContext context, BaseObjectState parent, BaseObjectState child)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(parent);
+        ArgumentNullException.ThrowIfNull(child);
+        if (parent.NodeId.IsNull || child.NodeId.IsNull)
+        {
+            throw new ArgumentException("Both event notifiers require assigned NodeIds.");
+        }
+        var ancestors = new Stack<NodeState>();
+        var visited = new HashSet<NodeId>();
+        ancestors.Push(parent);
+        while (ancestors.TryPop(out var current))
+        {
+            if (current.NodeId == child.NodeId)
+            {
+                throw new ArgumentException("A HasNotifier edge cannot introduce a cycle.", nameof(child));
+            }
+            if (!visited.Add(current.NodeId)) { continue; }
+            var links = new List<NodeState.Notifier>();
+            current.GetNotifiers(context, links, ReferenceTypeIds.HasNotifier, true);
+            foreach (var link in links)
+            {
+                if (link.Node is { } ancestor) { ancestors.Push(ancestor); }
+            }
+        }
+        parent.EventNotifier |= EventNotifiers.SubscribeToEvents;
+        child.EventNotifier |= EventNotifiers.SubscribeToEvents;
+        parent.AddNotifier(context, ReferenceTypeIds.HasNotifier, false, child);
+        child.AddNotifier(context, ReferenceTypeIds.HasNotifier, true, parent);
+    }
 
     /// <summary>Creates a sink for the exact RegistryType EventSourceUrl and its AddressSpace route resolver.</summary>
     public OpcUaRegistryEventSink(
@@ -204,6 +291,15 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         events.RemoveAll(item => item.Unavailable || transient.Contains(item.CanonicalSubject));
         if (events.Any(static item => item.Action == RegistryEventAction.Deleted))
         {
+            var deleted = events.Where(static item => item.Action == RegistryEventAction.Deleted)
+                .Select(static item => item.CanonicalSubject).ToHashSet(StringComparer.Ordinal);
+            for (var index = 0; index < events.Count; index++)
+            {
+                var item = events[index];
+                if (item.Action != RegistryEventAction.Deleted) { continue; }
+                var survivor = SurvivingNotifier(RegistryPath.Parse(item.CanonicalSubject), deleted);
+                events[index] = item with { Request = item.Request with { DeletionNotifierXid = survivor } };
+            }
             events = events.OrderByDescending(static item => item.Entity switch
             {
                 RegistryEventEntity.Version => 3,
@@ -213,6 +309,17 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
             }).ToList();
         }
         return events;
+    }
+
+    private static string? SurvivingNotifier(RegistryPath path, HashSet<string> deleted)
+    {
+        if (deleted.Contains("/")) { return null; }
+        if (path.GroupId is null) { return "/"; }
+        var group = RegistryPath.ForGroup(path.GroupType!, path.GroupId).ToXid();
+        if (deleted.Contains(group)) { return "/"; }
+        if (path.ResourceId is null) { return group; }
+        var resource = RegistryPath.ForResource(path.GroupType!, path.GroupId, path.ResourceType!, path.ResourceId).ToXid();
+        return deleted.Contains(resource) ? group : resource;
     }
 
     private static byte[] DecodeEventId(string id)
@@ -246,12 +353,23 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
         return result;
     }
 
-    private static void ValidateRoute(ParsedEvent parsed, OpcUaRegistryEventRoute route)
+    private void ValidateRoute(ParsedEvent parsed, OpcUaRegistryEventRoute route)
     {
         if (route is null || route.EventType.IsNull || route.SourceNode.IsNull ||
             string.IsNullOrEmpty(route.SourceName) || route.Notifier is null)
         {
             throw InvalidBatch("The event route is missing its EventType, source identity or surviving notifier.");
+        }
+        if (parsed.Action == RegistryEventAction.Deleted && AttachedRegistry is { } registry)
+        {
+            var valid = parsed.Request.DeletionNotifierXid switch
+            {
+                null => route.Notifier.NodeId == ObjectIds.Server,
+                "/" => ReferenceEquals(route.Notifier, registry),
+                _ => route.Notifier.NodeId != ObjectIds.Server && route.Notifier.NodeId != registry.NodeId &&
+                    route.Notifier.NodeId != route.SourceNode
+            };
+            if (!valid) { throw InvalidBatch("The deletion route does not identify the surviving notifier."); }
         }
 
         var allowedChanged = parsed.Request.Changed;
@@ -333,7 +451,7 @@ public sealed class OpcUaRegistryEventSink : IRegistryEventSink
 
     private static string GetEventSourceUrl(Uri sourceUrl)
     {
-        if (!sourceUrl.IsAbsoluteUri || sourceUrl.UserInfo.Length != 0 || sourceUrl.Query.Length != 0 ||
+        if (!sourceUrl.IsAbsoluteUri || sourceUrl.Host.Length == 0 || sourceUrl.UserInfo.Length != 0 || sourceUrl.Query.Length != 0 ||
             sourceUrl.Fragment.Length != 0 || !sourceUrl.IsWellFormedOriginalString())
         {
             throw new ArgumentException("EventSourceUrl must be an absolute credential-free Registry-root URL.",

@@ -307,6 +307,23 @@ public class OpcUaRegistryEventSubscriptionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiscoveryRefusesAbstractOrMalformedGeneratedEventTypes(bool malformed)
+    {
+        using var proxy = new SessionProxy
+        {
+            TypeDefinition = s_registryType,
+            EventTypeIsAbstract = malformed ? new Variant(0) : new Variant(true)
+        };
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(proxy.EventTypeReads.Single()).IsEqualTo(s_registryCreated);
+    }
+
+    [Test]
     public async Task DiscoveryReadsGeneratedTypesFromNotifierTypeAndItsSupertypes()
     {
         using var proxy = new SessionProxy();
@@ -1461,6 +1478,8 @@ public class OpcUaRegistryEventSubscriptionTests
     private sealed class SessionProxy() : TestSessionClient(new NodeId(1u))
     {
         public byte EventNotifier { get; set; } = 1;
+        public Variant EventTypeIsAbstract { get; init; } = new(false);
+        public List<NodeId> EventTypeReads { get; } = [];
         public NodeId SessionChangedTo { get; set; } = new(2u);
         public NodeId TypeDefinition { get; set; } = NodeId.Null;
         public NodeId CompanionEventBaseType { get; set; } = s_eventBaseType;
@@ -1501,10 +1520,17 @@ public class OpcUaRegistryEventSubscriptionTests
             {
                 return Fail<ReadResponse>(ServiceFailure);
             }
-            ReadCount++;
-            var value = nodesToRead[0].AttributeId == Attributes.EventNotifier
-                ? new Variant(EventNotifier)
-                : default;
+            Variant value;
+            if (nodesToRead[0].AttributeId == Attributes.IsAbstract)
+            {
+                EventTypeReads.Add(nodesToRead[0].NodeId);
+                value = EventTypeIsAbstract;
+            }
+            else
+            {
+                ReadCount++;
+                value = nodesToRead[0].AttributeId == Attributes.EventNotifier ? new Variant(EventNotifier) : default;
+            }
             var response = new ReadResponse
             {
                 ResponseHeader = Header,

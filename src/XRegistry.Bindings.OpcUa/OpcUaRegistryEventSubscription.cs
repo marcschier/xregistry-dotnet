@@ -319,6 +319,13 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
         NamespaceTable namespaceUris, NodeId eventType, EventTypeCatalog discovered, NodeId expectedSession,
         DiscoveryBudget budget, CancellationToken cancellationToken)
     {
+        var isAbstract = await ReadValueAsync(session, expectedSession, eventType,
+            Attributes.IsAbstract, cancellationToken).ConfigureAwait(false);
+        if (isAbstract.AsBoxedObject() is not false)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "A recognized xRegistry event must have a concrete EventType.");
+        }
         var parents = await BrowseAllAsync(session, eventType, BrowseDirection.Inverse,
             ReferenceTypeIds.HasSubtype, expectedSession, budget, cancellationToken).ConfigureAwait(false);
         if (parents.Count != 1 || parents[0].NodeClass != NodeClass.ObjectType ||
