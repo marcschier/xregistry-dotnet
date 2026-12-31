@@ -102,7 +102,7 @@ public sealed partial class HttpFederationReadSource
     }
 
     private async ValueTask<FederationReadResult> CollectionAsync(FederationReadRequest request, CancellationToken token,
-        Action<CancellationToken>? checkReadPolicy = null)
+        Action<CancellationToken>? checkReadPolicy = null, string? wotId = null)
     {
         ValidateType(request.Parts);
         var path = WirePath(request.Parts);
@@ -116,7 +116,8 @@ public sealed partial class HttpFederationReadSource
         ulong? lastOffset = null;
         var nextHasOffset = false;
         checkReadPolicy?.Invoke(token);
-        XRegistryHttpResponse? pending = await SendAsync(path, request.Target, null, token).ConfigureAwait(false);
+        XRegistryHttpResponse? pending = await SendAsync(path, request.Target,
+            wotId is null ? null : [new("filter", "wotid=" + wotId)], token).ConfigureAwait(false);
         var visited = new HashSet<string>(StringComparer.Ordinal) { pending.RequestUri.AbsoluteUri };
         var pageNumber = 0;
         try

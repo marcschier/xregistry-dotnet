@@ -2413,6 +2413,14 @@ rechecks retained Publication access for the plan and the sources it visits.
 It does not produce a final resolved TD or TM. Bound consumer admission runs
 this membership check before accepting a required WoT closure extension.
 
+**Live identity lookup.** Set `HttpFederationReadOptions.FilterWotCandidates`
+only for providers whose `wotid` filter returns every visible candidate,
+including matching aliases. The default is off. With filtering enabled and
+advertised, the resolver requests a filtered Group collection, follows all
+pages and checks decoded identities exactly. A case-only hit is not a match.
+Pinned Resource lookups and identifiers with wildcard or separator syntax
+use ordinary unfiltered reads.
+
 **Optional event payload schema replay.** The publisher and consumer agree
 on the same immutable `WotEventSchemaProfile` outside the snapshot. Before
 advancing a channel, open the staged manifest by exact descriptor with

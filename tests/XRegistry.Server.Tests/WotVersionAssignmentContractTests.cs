@@ -768,6 +768,77 @@ public class WotVersionAssignmentContractTests
     }
 
     [Test]
+    public async Task DeclaredThingDescriptionPolicyRejectsBreakingMajorAndRetainsEarlierVersions()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new RegistryEngineOptions
+        {
+            RegistryId = "test",
+            PublicRoot = new Uri("https://registry.example/catalog"),
+            Model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer),
+            AllowAnonymousReads = true,
+            ResourceValidator = new TemperatureTypeValidator()
+        }, store, new PermitPolicy());
+        var path = RegistryPath.Parse("/thingdescriptiongroups/group/thingdescriptions/sensor");
+        static string Description(string id, string revision, string type) => $$$"""
+            {"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"{{{id}}}","version":{"instance":"{{{revision}}}"},
+             "properties":{"temperature":{"type":"{{{type}}}"}}
+            }
+            """;
+        const string id = "urn:example:sensor:1";
+        var first = Description(id, "1.0.0", "number");
+        var second = Description(id, "1.1.0", "number");
+        await ExecuteDocumentAsync(engine, RegistryAction.Post, path, first, "{}");
+        await Send(engine, RegistryAction.Patch, path.ToXid() + "/meta", """{"compatibility":"backward"}""");
+        await ExecuteDocumentAsync(engine, RegistryAction.Post, path, second, "{}");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(async () => await ExecuteDocumentAsync(engine, RegistryAction.Post, path,
+            Description(id, "2.0.0", "string"), "{}"), "compatibility_violation");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await AssertStoredAssignmentAsync(engine, path, "1.0.0", "authored", id, first);
+        await AssertStoredAssignmentAsync(engine, path, "1.1.0", "authored", id, second);
+        var compatible = Description(id, "2.0.0", "number");
+        await ExecuteDocumentAsync(engine, RegistryAction.Post, path, compatible, "{}");
+        var result = await Send(engine, RegistryAction.Read, path.ToXid() + "/versions/2.0.0$details");
+        await Assert.That(result.Metadata!.RootElement.GetProperty("compatibilityvalidated").GetBoolean()).IsTrue();
+        var other = Description("urn:example:sensor:2", "3.0.0", "number");
+        await ExpectCode(async () => await ExecuteDocumentAsync(engine, RegistryAction.Post, path, other, "{}"),
+            "mismatched_version_attribute");
+        var otherPath = RegistryPath.Parse("/thingdescriptiongroups/group/thingdescriptions/other");
+        await ExecuteDocumentAsync(engine, RegistryAction.Post, otherPath, other, "{}");
+        await AssertStoredAssignmentAsync(engine, otherPath, "3.0.0", "authored", "urn:example:sensor:2", other);
+    }
+
+    private sealed class TemperatureTypeValidator : IRegistryResourceValidator
+    {
+        public IReadOnlyList<string> Formats => ["JSON-LD/1.1"];
+        public IReadOnlyDictionary<string, IReadOnlyList<string>> Compatibilities { get; } =
+            new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal) { ["JSON-LD/1.1"] = ["backward"] };
+
+        public ValueTask<IReadOnlyDictionary<string, RegistryVersionValidation>> ValidateAsync(
+            RegistryResourceValidationContext context, CancellationToken cancellationToken = default)
+        {
+            var types = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var version in context.Versions)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var stream = version.Document.OpenRead();
+                types.Add(version.VersionId, JsonNode.Parse(stream)!["properties"]!["temperature"]!["type"]!.GetValue<string>());
+            }
+            var results = new Dictionary<string, RegistryVersionValidation>(StringComparer.Ordinal);
+            foreach (var version in context.Versions)
+            {
+                var ancestor = version.Metadata.RootElement.GetProperty("ancestorid").GetString()!;
+                var compatible = types[ancestor] == types[version.VersionId];
+                results.Add(version.VersionId, new(RegistryValidationStatus.Valid,
+                    compatible ? RegistryValidationStatus.Valid : RegistryValidationStatus.Invalid));
+            }
+            return ValueTask.FromResult<IReadOnlyDictionary<string, RegistryVersionValidation>>(results);
+        }
+    }
+
+    [Test]
     public async Task BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing()
     {
         var fixture = CreateWotFixture();

@@ -1913,6 +1913,13 @@ size checks and Incremental replay use the same bytes as storage, including
 in nested batch writes. Use a raw body or Base64 when the document includes
 leading or trailing whitespace that must also be preserved.
 
+A Thing Description can change its `version.instance` major number without
+changing its `wotid`. A declared `meta.compatibility` still applies. Supply
+an `IRegistryResourceValidator` for the enabled JSON-LD compatibility mode.
+The engine passes the pre-retention Versions to the validator and rejects a
+definite violation before commit, even with `strictvalidation: false`.
+An unsupported check does not establish compatibility.
+
 HTTP errors whose specification subject is `request_path` retain the incoming
 escaped path, including `PathBase` and the configured mount, but exclude the
 query. Core XID subjects and `view_required` remain Registry-relative.

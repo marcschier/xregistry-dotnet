@@ -1235,7 +1235,9 @@ public static partial class WotRegistryResolver
 
         internal async ValueTask<WotResolvedDocument> RunAsync()
         {
-            var resources = Members(await MetadataAsync(_collection).ConfigureAwait(false), _collection.Target);
+            var candidatePage = await _reads.MetadataAsync(_collection, _resourceXidPin is null ? _request.TargetWotId : null)
+                .ConfigureAwait(false);
+            var resources = Members(candidatePage, _collection.Target);
             string? resourceXid = null;
             string? selectedResourceXid = null;
             string? aliasTargetXid = null;

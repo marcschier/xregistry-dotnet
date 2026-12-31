@@ -15,6 +15,9 @@ public sealed record HttpFederationReadOptions
     /// <summary>Repeat successful multi-request live reads once under the same budget and reject changed representations.
     /// This is a consistency check, not an immutable snapshot or a retry after failure.</summary>
     public bool RecheckLiveCapture { get; init; }
+    /// <summary>Use an advertised Core filter to gather WoT identity candidates. Enable only when
+    /// the provider includes every matching Resource, including visible aliases, in filtered results.</summary>
+    public bool FilterWotCandidates { get; init; }
     /// <summary>Allows HTTP read redirects within the selected origin and Registry mount.</summary>
     /// <remarks>Each hop is checked independently. A Document 303 remains an unfetched external reference.</remarks>
     public bool FollowSameRegistryRedirects { get; init; }

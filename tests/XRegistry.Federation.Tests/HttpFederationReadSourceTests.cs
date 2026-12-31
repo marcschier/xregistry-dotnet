@@ -14,6 +14,7 @@ using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Client;
 using XRegistry.Http;
+using XRegistry.Models;
 
 namespace XRegistry.Federation.Tests;
 
@@ -26,6 +27,76 @@ public class HttpFederationReadSourceTests
         {"groups":{"documents":{"singular":"document","resources":{"assets":{"singular":"asset"}}},
         "categories":{"singular":"category","resources":{"registries":{"singular":"registry","hasdocument":false}}}}}
         """;
+
+    [Test]
+    [Arguments("filtered")]
+    [Arguments("case-only")]
+    [Arguments("disabled")]
+    [Arguments("unsupported")]
+    [Arguments("wildcard")]
+    public async Task LiveWotLookupChecksAllCandidatePagesAndExactIdentity(string scenario)
+    {
+        const string collection = "/thingmodelgroups/team/thingmodels";
+        var identity = scenario == "wildcard" ? "urn:example:lamp*" : "urn:example:lamp+test";
+        var queries = new List<string>();
+        var model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer);
+        await using var app = await StartAsync(app =>
+        {
+            app.MapGet("/mount/", () => Json(new JsonObject
+            {
+                ["registryid"] = "test", ["specversion"] = "1.0-rc4", ["xid"] = "/", ["epoch"] = 1,
+                ["model"] = JsonNode.Parse(model.EffectiveModel.RootElement.GetRawText()),
+                ["modelsource"] = JsonNode.Parse(model.Source.RootElement.GetRawText()),
+                ["capabilities"] = new JsonObject { ["flags"] = scenario == "unsupported" ? new JsonArray() : new JsonArray("filter") }
+            }.ToJsonString()));
+            app.MapGet("/mount" + collection + "$doc", (HttpContext context) =>
+            {
+                queries.Add(context.Request.QueryString.Value ?? "");
+                var next = context.Request.Query.ContainsKey("page");
+                if (!next) { context.Response.Headers.Link = "<?page=2>;rel=next"; }
+                var id = next ? "second" : "first";
+                return Json(new JsonObject
+                {
+                    [id] = new JsonObject
+                    {
+                        ["thingmodelid"] = id, ["xid"] = collection + "/" + id, ["self"] = "#/" + id
+                    }
+                }.ToJsonString());
+            });
+            app.MapGet("/mount" + collection + "/{id}/meta$doc", (string id) =>
+                Json(new JsonObject
+                {
+                    ["xid"] = collection + "/" + id + "/meta", ["self"] = "#", ["defaultversionid"] = "1.0.0",
+                    ["thingmodelid"] = id
+                }.ToJsonString()));
+            app.MapGet("/mount" + collection + "/{id}/versions/1.0.0$doc", (string id) =>
+                Json(new JsonObject
+                {
+                    ["xid"] = collection + "/" + id + "/versions/1.0.0", ["self"] = "#",
+                    ["thingmodelid"] = id, ["versionid"] = "1.0.0",
+                    ["wotid"] = scenario == "case-only" ? identity.ToUpperInvariant() : identity
+                }.ToJsonString()));
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true },
+            new() { FilterWotCandidates = scenario != "disabled" });
+        Task<WotResolvedDocument> Resolve() => WotRegistryResolver.ResolveAsync(source, collection,
+            new(identity, WotReferenceTargetKind.ThingModel, WotReferenceOperator.ThingModel)).AsTask();
+        if (scenario == "case-only")
+        {
+            var failure = await Assert.ThrowsAsync<RegistryException>(async () => await Resolve());
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("not-found");
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () => await Resolve());
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
+        }
+        await Assert.That(queries.Count).IsEqualTo(2);
+        await Assert.That(queries[0]).IsEqualTo(scenario is "filtered" or "case-only"
+            ? "?filter=" + Uri.EscapeDataString("wotid=" + identity) : "");
+        await Assert.That(queries[1]).IsEqualTo("?page=2");
+    }
 
     [Test]
     [Arguments("/documents/group:one/assets/item@stable/versions/v:1")]

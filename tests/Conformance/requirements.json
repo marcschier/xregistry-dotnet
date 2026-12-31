@@ -84790,11 +84790,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): A TD can keep its identity across major revisions. Core delegates policy checks; exact identity does not prove all Versions satisfy a declared TD compatibility policy. Open check: Test a capable TD validator rejecting a violating major revision, preserving prior documents and admitting a different Thing only under another identity."
+        "note": "The same Thing can publish a major instance revision under the same exact identity if allowed by its declared policy. A capable host rejects a breaking candidate before persistence, keeps both earlier Versions and requires a separate Resource for a different Thing."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.DeclaredThingDescriptionPolicyRejectsBreakingMajorAndRetainsEarlierVersions",
+          "WotVersionAssignmentContractTests.BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -85187,11 +85190,13 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): A TD can keep its identity across major revisions. Core delegates policy checks; exact identity does not prove all Versions satisfy a declared TD compatibility policy. Open check: Test a capable TD validator rejecting a violating major revision, preserving prior documents and admitting a different Thing only under another identity."
+        "note": "The engine submits all pre-retention TD candidates to the enabled host validator. A definite compatibility violation rejects the write even under advisory validation. Unsupported checks remain explicitly unvalidated, not a claim of built-in W3C compatibility."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.DeclaredThingDescriptionPolicyRejectsBreakingMajorAndRetainsEarlierVersions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86701,11 +86706,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Captured lookup is indexed; ordinary live lookup enumerates the complete collection and examines candidates on each call. Open check: Demonstrate a filtered or indexed live provider without losing ambiguity detection."
+        "note": "HTTP sources can opt into advertised filter=wotid candidate selection when the provider preserves all visible matches. The resolver finishes opaque pagination before exact identity comparison, rejecting case-only false positives and competing matches. Unsupported filters and wildcard identifiers retain unfiltered lookup."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.LiveWotLookupChecksAllCandidatePagesAndExactIdentity",
+          "WotVersionAssignmentContractTests.GroupScopedWotIdQueryReturnsOnlyTheMatchingThingModel",
+          "WotVersionAssignmentContractTests.RegistryWideWotIdFilterReturnsEveryMatchingResource"
+        ],
         "nativeEvidence": []
       }
     },

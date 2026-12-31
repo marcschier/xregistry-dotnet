@@ -223,6 +223,15 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         FederationReadRequest request, CancellationToken cancellationToken = default) =>
         ReadCoreAsync(request, null, cancellationToken);
 
+    internal ValueTask<FederationReadResult> ReadWotCandidatesAsync(FederationReadRequest collection,
+        string identity, CancellationToken cancellationToken)
+    {
+        // A wildcard or group separator must never change the meaning of an authored identifier.
+        var filter = _options.FilterWotCandidates && HasCapabilitiesEvidence && HasEnabledFlag("filter") &&
+            identity.Length is > 0 and <= 1024 && identity.IndexOfAny(['*', ',', '\\']) < 0;
+        return ReadCoreAsync(collection, null, cancellationToken, wotId: filter ? identity : null);
+    }
+
     /// <summary>Reads the advertised Core export as a live document-view Registry result.</summary>
     /// <remarks>Inlined navigation is checked within the returned document. This does not fetch omitted
     /// entities or Documents, establish capture completeness, or claim an immutable snapshot.</remarks>
@@ -351,7 +360,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private async ValueTask<FederationReadResult> ReadCoreAsync(
         FederationReadRequest request, EntityTagHeaderValue? ifMatch, CancellationToken cancellationToken, bool export = false,
-        PublicationOpenedSnapshot? publication = null)
+        PublicationOpenedSnapshot? publication = null, string? wotId = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -461,7 +470,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             }
             if (request.Operation == FederationOperation.Collection)
             {
-                return await CollectionAsync(request, linked.Token).ConfigureAwait(false);
+                return await CollectionAsync(request, linked.Token, wotId: wotId).ConfigureAwait(false);
             }
             return await EntityAsync(request, linked.Token).ConfigureAwait(false);
         }
