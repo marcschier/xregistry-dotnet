@@ -3635,6 +3635,13 @@ each selected document's authored `id` against its retained `wotid` when
 present, and rechecks retained Publication access for the source and targets.
 It does not use the producer's `derivedfrom` index or include local
 references, transitive dependencies, or projection sources.
+Before publishing an authored Version, call `PrepareCapturedWotIdentityAsync`
+with the graph and its source node. It returns `wotid` and, when direct
+model targets exist, `derivedfrom` in first-occurrence order. Supply existing
+Version metadata to reject a missing or changed identity and an inconsistent
+index before writing. It checks TD 1.1 context and TM declaration markers
+without rewriting the Document. Ordinary storage does not run this optional
+check or claim full W3C validation.
 `OverlayGraphThingModelReferenceAsync` applies the Thing Model's RFC 7396
 merge rule along a captured ordinary `tm:ref` chain. Every link in the chain
 must carry an explicit JSON Pointer fragment. Version floors affect selection

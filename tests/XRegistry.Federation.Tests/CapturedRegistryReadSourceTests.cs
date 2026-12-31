@@ -8591,6 +8591,75 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
+    [Arguments("td")]
+    [Arguments("tm")]
+    [Arguments("import")]
+    [Arguments("submodel")]
+    [Arguments("leaf")]
+    [Arguments("context")]
+    [Arguments("type")]
+    [Arguments("wrong-type")]
+    [Arguments("wrong-id")]
+    [Arguments("wrong-index")]
+    [Arguments("relative-index")]
+    [Arguments("missing-id")]
+    public async Task ProducerIdentityUsesOnlyAuthoredDirectModelTargetsAndChecksMarkers(string scenario)
+    {
+        var description = scenario is "td" or "context";
+        const string target = "urn:test:device-class";
+        var (_, identities) = await DependencyGraphFixture(registryId: "models", configureSecond: AddPublicationFormatMarkers,
+            wotId: target);
+        var (entry, _) = await DependencyGraphFixture(
+            first: scenario == "import" ? """{"reading":{"tm:ref":"urn:graph:2"}}""" : "{}",
+            registryId: "source", description: description,
+            configureFirst: root =>
+            {
+                if (scenario != "context") { AddPublicationFormatMarkers(root); }
+                if (description || scenario == "type") { root.AsObject().Remove("@type"); }
+                if (scenario == "wrong-type") { root["@context"]![1]!["tm"] = "urn:other#"; }
+                if (scenario is not ("leaf" or "import"))
+                {
+                    root["links"] = new JsonArray(new JsonObject
+                    {
+                        ["rel"] = description ? "type" : scenario == "submodel" ? "tm:submodel" : "tm:extends",
+                        ["href"] = "urn:graph:2"
+                    });
+                }
+            });
+        var graph = await WotRegistryResolver.CaptureDependencyGraphAsync([entry], PublicationFormatContexts(), identities);
+        var source = graph.Entries.Single();
+        var before = source.Document.Document.CopyBytes();
+        var metadata = RegistryJson.Parse(scenario switch
+        {
+            "wrong-id" => """{"wotid":"urn:test:device:V1"}""",
+            "wrong-index" => """{"wotid":"urn:test:device:v1","derivedfrom":["urn:graph:2"]}""",
+            "relative-index" => """{"wotid":"urn:test:device:v1","derivedfrom":["../device"]}""",
+            "missing-id" => "{}",
+            _ => """{"wotid":"urn:test:device:v1"}"""
+        });
+        if (scenario is "td" or "tm" or "leaf" or "import" or "submodel")
+        {
+            var fields = await WotRegistryResolver.PrepareCapturedWotIdentityAsync(graph, source, metadata);
+            await Assert.That(fields.RootElement.GetProperty("wotid").GetString()).IsEqualTo(Fixture.WotId);
+            await Assert.That(fields.RootElement.TryGetProperty("derivedfrom", out var index)).IsEqualTo(scenario != "leaf");
+            if (scenario != "leaf")
+            {
+                await Assert.That(index.GetArrayLength()).IsEqualTo(1);
+                await Assert.That(index[0].GetString()).IsEqualTo(target);
+            }
+            var checkedFields = await WotRegistryResolver.PrepareCapturedWotIdentityAsync(graph, source, fields);
+            await Assert.That(checkedFields.RootElement.GetRawText()).IsEqualTo(fields.RootElement.GetRawText());
+        }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+                await WotRegistryResolver.PrepareCapturedWotIdentityAsync(graph, source, metadata));
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(source.Document.Document.ExactBytes.SequenceEqual(before)).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CapturedThingDescriptionLineageNeverUsesTheAdvisoryIndexAsAuthority(bool authoredTypeLink)
@@ -14310,7 +14379,7 @@ public class CapturedRegistryReadSourceTests
         Action<JsonNode>? configureFirst = null, string registryId = "captured", bool description = false,
         Action<JsonNode>? configureSecond = null, Action<JsonNode>? configureThird = null,
         NativeRegistryContext? nativeContext = null, bool omitThirdDocument = false, string? secondContentType = null,
-        bool includeAlias = false)
+        bool includeAlias = false, string wotId = Fixture.WotId)
     {
         var fixture = new Fixture();
         fixture.Root["registryid"] = registryId;
@@ -14332,7 +14401,8 @@ public class CapturedRegistryReadSourceTests
         {
             var version = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture) + ".0.0";
             var root = JsonNode.Parse(await Bytes(InventoryDocument(properties[index], "[]")))!;
-            root["id"] = Fixture.WotId;
+            versions[version]!["wotid"] = wotId;
+            root["id"] = wotId;
             root["version"] = new JsonObject { [description ? "instance" : "model"] = version };
             if (index == 0) { configureFirst?.Invoke(root); }
             if (index == 1) { configureSecond?.Invoke(root); }
@@ -14350,20 +14420,20 @@ public class CapturedRegistryReadSourceTests
         {
             associations.Add(new(new("urn:graph:" + version.Key[0]), WotCapturedUriIdentityKind.DocumentView,
                 new(source, "/sets/team", Fixture.Collection, Fixture.Resource,
-                    description ? "thingdescription" : "thingmodel", Fixture.WotId, version.Key)));
+                    description ? "thingdescription" : "thingmodel", wotId, version.Key)));
         }
         associations.Add(new(new("urn:graph:schema"), WotCapturedUriIdentityKind.DocumentView,
             new(InventorySource("schema"), "/sets/team", Fixture.Collection, Fixture.Resource, "schema", null)));
         if (includeAlias)
         {
             associations.Add(new(new("urn:graph:alias"), WotCapturedUriIdentityKind.DocumentView,
-                new(source, "/sets/team", Fixture.Collection, Fixture.Collection + "/alias", "thingmodel", Fixture.WotId)));
+                new(source, "/sets/team", Fixture.Collection, Fixture.Collection + "/alias", "thingmodel", wotId)));
         }
         var identityIndex = new WotCapturedUriIdentityIndex(associations);
         var document = includeAlias
             ? await WotRegistryResolver.ResolvePublicationEntryAsync(identityIndex.Resolve(new("urn:graph:1")), new(), CancellationToken.None)
             : await WotRegistryResolver.ResolveAsync(source, Fixture.Collection,
-                new(Fixture.WotId, description ? WotReferenceTargetKind.ThingDescription : WotReferenceTargetKind.ThingModel,
+                new(wotId, description ? WotReferenceTargetKind.ThingDescription : WotReferenceTargetKind.ThingModel,
                     description ? WotReferenceOperator.ThingDescription : WotReferenceOperator.ThingModel, VersionIdPin: "1.0.0"));
         return (new(document, new("https://graph.test/1.0.0.json")), identityIndex);
     }

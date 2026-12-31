@@ -85146,13 +85146,19 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Both kinds require wotid and allow the derivedfrom array. A helper derives target identities, but automatic Producer population and optional index consistency checks were not demonstrated. Open check: Test a produced index against resolved type, import, extension and submodel targets, or declare verification unused."
+        "note": "TD publication requires an explicit exact wotid distinct from the Resource path identity. Producer preparation derives the optional index from the captured type link and never uses an advisory index to select the target."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.AuthoredIdAloneCannotSupplyTheRequiredWotId",
+          "WotVersionAssignmentContractTests.DeclaredWotIdMustMatchTheAuthoredIdVerbatim",
+          "CapturedRegistryReadSourceTests.ProducerIdentityUsesOnlyAuthoredDirectModelTargetsAndChecksMarkers",
+          "CapturedRegistryReadSourceTests.CapturedThingDescriptionLineageNeverUsesTheAdvisoryIndexAsAuthority"
+        ],
         "nativeEvidence": []
       }
     },
@@ -85468,13 +85474,19 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Both kinds require wotid and allow the derivedfrom array. A helper derives target identities, but automatic Producer population and optional index consistency checks were not demonstrated. Open check: Test a produced index against resolved type, import, extension and submodel targets, or declare verification unused."
+        "note": "TM publication requires the exact WoT identity. Producer preparation lists distinct target wotids from authored tm:extends, tm:ref and tm:submodel edges, not relative references, XIDs or transitive targets."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.DeclaredWotIdMustMatchTheAuthoredIdVerbatim",
+          "WotVersionAssignmentContractTests.DocumentsWithoutIdUseExplicitPublisherIdentityWithoutRewritingBytes",
+          "CapturedRegistryReadSourceTests.ProducerIdentityUsesOnlyAuthoredDirectModelTargetsAndChecksMarkers",
+          "CapturedRegistryReadSourceTests.CapturedThingModelLineageUsesAuthoredReferencesAndNotAnAuthoredIndex"
+        ],
         "nativeEvidence": []
       }
     },
@@ -85504,11 +85516,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Resolved TD publication checks the 1.1 context. Closure also checks the TM declaration and its expansion. Ordinary storage intentionally accepts missing markers, so is not evidence of valid Producer documents. Open check: Check context and type at every claimed publication boundary, including missing and misleading expanded markers."
+        "note": "Explicit TD publication, captured identity preparation and WoT closure admission require the TD 1.1 context. Opaque ordinary storage is not a declaration of W3C validity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.ExplicitResolvedPublicationRejectsMissingTdContextButOrdinaryStorageDoesNot",
+          "CapturedRegistryReadSourceTests.ProducerIdentityUsesOnlyAuthoredDirectModelTargetsAndChecksMarkers",
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -85576,11 +85592,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Resolved TD publication checks the 1.1 context. Closure also checks the TM declaration and its expansion. Ordinary storage intentionally accepts missing markers, so is not evidence of valid Producer documents. Open check: Check context and type at every claimed publication boundary, including missing and misleading expanded markers."
+        "note": "Captured TM identity preparation and WoT closure admission require the TD 1.1 context and top-level tm:ThingModel spelling with the correct expanded type. Raw storage remains separate from publication."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.ProducerIdentityUsesOnlyAuthoredDirectModelTargetsAndChecksMarkers",
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86572,11 +86591,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Both kinds require wotid and allow the derivedfrom array. A helper derives target identities, but automatic Producer population and optional index consistency checks were not demonstrated. Open check: Test a produced index against resolved type, import, extension and submodel targets, or declare verification unused."
+        "note": "Hosts may opt into pre-write verification against a captured graph. An existing derivedfrom must contain exactly the direct target identities; a mismatched identifier or locator fails preparation. Generic Registry storage does not dereference links or treat the advisory index as authoritative."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.ProducerIdentityUsesOnlyAuthoredDirectModelTargetsAndChecksMarkers",
+          "CapturedRegistryReadSourceTests.CapturedThingDescriptionLineageNeverUsesTheAdvisoryIndexAsAuthority"
+        ],
         "nativeEvidence": []
       }
     },
