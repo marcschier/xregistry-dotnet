@@ -145837,11 +145837,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Reader requires matching concrete type IDs for Version and logical Resource, and a typed HasComponent Versions Object. It does not fall back to a Group sibling. Subtype matching alone does not establish nonabstract type declarations. Open check: Assert concrete Group, Resource and Versions classes and exposed structure on a production Server."
+        "note": "The client rejects an abstract Group subtype and verifies the actual declaration on a live named collection. The fixture is not a production Server implementing the RC2 GroupType hierarchy."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.AbstractActualTypesCannotSupplyRegistryEntries",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.NamedGroupCollectionIsReadThroughTheOpcUaSessionAdapter"
+        ],
         "nativeEvidence": []
       }
     },
@@ -145870,12 +145873,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Reader requires matching concrete type IDs for Version and logical Resource, and a typed HasComponent Versions Object. It does not fall back to a Group sibling. Subtype matching alone does not establish nonabstract type declarations. Open check: Assert concrete Group, Resource and Versions classes and exposed structure on a production Server."
+        "note": "The client checks both actual declarations against the configured Resource type, requires a nonabstract ObjectType for each, and compares their NodeIds. A different admissible subtype fails before reading the Version. A live Session reads a matching document-backed pair. This does not establish RC2 Server conformance."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "OpcUaRegistryReaderTests.ExactVersionMustShareTheLogicalResourceConcreteType"
+          "OpcUaRegistryReaderTests.ExactVersionMustShareTheLogicalResourceConcreteType",
+          "OpcUaRegistryReaderTests.AbstractActualTypesCannotSupplyRegistryEntries",
+          "OpcUaSessionAdapterTests.ConcreteDeclarationsRequireObjectTypeAndBooleanFalse",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.PublicationBindingReadsLiveChannelAndExactVersionAndRetainsConnectionOwnership"
         ],
         "nativeEvidence": []
       }
@@ -145906,11 +145912,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Reader requires matching concrete type IDs for Version and logical Resource, and a typed HasComponent Versions Object. It does not fall back to a Group sibling. Subtype matching alone does not establish nonabstract type declarations. Open check: Assert concrete Group, Resource and Versions classes and exposed structure on a production Server."
+        "note": "The reader checks the unique Versions HasComponent, its declared ancestry and its actual nonabstract ObjectType before browsing Versions. Production Server ownership and RC2 subtype declarations remain open."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.AbstractActualTypesCannotSupplyRegistryEntries",
+          "OpcUaRegistryReaderTests.ReaderExplicitVersionRejectsInvalidVersionsContainer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146082,11 +146091,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Reader requires matching concrete type IDs for Version and logical Resource, and a typed HasComponent Versions Object. It does not fall back to a Group sibling. Subtype matching alone does not establish nonabstract type declarations. Open check: Assert concrete Group, Resource and Versions classes and exposed structure on a production Server."
+        "note": "The reader rejects absent or conflicting Versions components and never substitutes Group siblings for Version children. The live test reads through the separate hierarchy. Production Server exposure remains open."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.ReaderExplicitVersionRejectsInvalidVersionsContainer",
+          "OpcUaRegistryReaderTests.ReaderExplicitVersionRejectsInvalidChildWithoutUsingGroupSibling",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.PublicationBindingReadsLiveChannelAndExactVersionAndRetainsConnectionOwnership"
+        ],
         "nativeEvidence": []
       }
     },

@@ -6683,6 +6683,48 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments("group")]
+    [Arguments("resource")]
+    [Arguments("versions")]
+    [Arguments("version")]
+    public async Task AbstractActualTypesCannotSupplyRegistryEntries(string role)
+    {
+        var session = new FakeSession();
+        var reader = await ModelReader(session);
+        var subtype = new NodeId("DomainType", 1);
+        var parent = role switch
+        {
+            "group" => GroupType,
+            "versions" => ResourceVersionsType,
+            _ => ResourceType
+        };
+        session.Subtypes.Add((subtype, parent));
+        session.AbstractType = subtype;
+        session.BrowsePages[File] = new([new([TypedObjectRef("team-a", GroupNode, subtype)])]);
+        session.BrowsePages[SchemaCollection] = new([new([
+            TypedObjectRef("schema-a", LogicalResourceNode, role == "resource" ? subtype : ResourceType)])]);
+        session.BrowsePages[LogicalResourceNode] = new([new([
+            TypedObjectRef("Versions", VersionsNode, role == "versions" ? subtype : ResourceVersionsType)])]);
+        session.BrowsePages[VersionsNode] = new([new([TypedObjectRef("v2", VersionTwoNode, subtype)])]);
+
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+        {
+            if (role == "group")
+            {
+                await reader.ResolveGroupNodeAsync(File, "teams", "team-a", GroupType);
+            }
+            else
+            {
+                await reader.ResolveResourceNodeAsync(SchemaCollection, "/teams/team-a", "schemas", "schema-a",
+                    ResourceType, "v2", ResourceVersionsType);
+            }
+        });
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(session.CheckedTypes.Last()).IsEqualTo(subtype);
+        await Assert.That(session.BrowsedNodes).DoesNotContain(VersionTwoNode);
+    }
+
+    [Test]
     public async Task ExactVersionMustShareTheLogicalResourceConcreteType()
     {
         var session = new FakeSession();
@@ -12925,6 +12967,14 @@ public partial class OpcUaRegistryReaderTests
             new(new NamespaceTable(NamespaceArray));
 
         public ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken) => new(IsRegistry);
+
+        public NodeId? AbstractType { get; set; }
+        public List<NodeId> CheckedTypes { get; } = [];
+        public ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken)
+        {
+            CheckedTypes.Add(type);
+            return new(AbstractType is not { } invalid || type != invalid);
+        }
 
         public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
             CancellationToken cancellationToken) => new(actualType == declaredType ||

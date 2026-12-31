@@ -1002,6 +1002,12 @@ to 10,000, to internal type, encoding and Method discovery. These internal
 enumerations do not pass through the reader's budget. They count empty pages,
 permit exact-limit completion and retain release failures on the limit error.
 
+For Group, Resource and exact Version entries and the `Versions` component,
+the reader checks the actual TypeDefinition, not just its ancestry. The
+Session adapter reads `NodeClass` and `IsAbstract` on the declaration. Only
+an ObjectType with Boolean `false` for `IsAbstract` passes. An exact Version
+must also have the same TypeDefinition as its logical Resource.
+
 Root admission requires one ObjectType TypeDefinition and follows only that
 definition's ObjectType supertypes. Competing definitions or supertypes,
 cycles and non-ObjectType parents are rejected; an absent or unrelated

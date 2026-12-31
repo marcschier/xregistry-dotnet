@@ -35,6 +35,8 @@ public interface IOpcUaRegistrySession
     ValueTask<NamespaceTable> ReadNamespaceArrayAsync(CancellationToken cancellationToken);
     /// <summary>Returns true when the node exists and its TypeDefinition is the RegistryType or a subtype.</summary>
     ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken);
+    /// <summary>Checks that the actual TypeDefinition is a nonabstract ObjectType.</summary>
+    ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken);
     /// <summary>Checks an OPC UA ObjectType against a declared type or its supertypes.</summary>
     ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType, CancellationToken cancellationToken);
     /// <summary>Checks an OPC UA ReferenceType against a declared type or its supertypes.</summary>
@@ -1969,6 +1971,7 @@ public sealed class OpcUaRegistryReader
             throw new FederationException(FederationErrorCode.NotFound,
                 "The logical Resource has no ResourceVersionsType component named Versions.");
         }
+        await RequireConcreteTypeAsync(actualType, cancellationToken).ConfigureAwait(false);
         return versions;
     }
 
@@ -3021,6 +3024,7 @@ public sealed class OpcUaRegistryReader
         NodeId expectedType, CancellationToken cancellationToken, ushort? identifierNamespace = null)
     {
         var matches = new List<OpcUaReference>();
+        var checkedTypes = new HashSet<NodeId>();
         var namespaces = await session.ReadNamespaceArrayAsync(cancellationToken).ConfigureAwait(false);
         if (identifierNamespace is null)
         {
@@ -3050,10 +3054,23 @@ public sealed class OpcUaRegistryReader
                 {
                     continue;
                 }
+                if (checkedTypes.Add(actualType))
+                {
+                    await RequireConcreteTypeAsync(actualType, cancellationToken).ConfigureAwait(false);
+                }
                 matches.Add(reference);
             }
         }
         return matches;
+    }
+
+    private async ValueTask RequireConcreteTypeAsync(NodeId type, CancellationToken cancellationToken)
+    {
+        if (!await session.IsConcreteObjectTypeAsync(type, cancellationToken).ConfigureAwait(false))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "An OPC UA Registry entry or Versions component must have a concrete ObjectType.");
+        }
     }
 
     private static JsonElement BuildEntityProperties(Dictionary<string, OpcUaJsonValue> properties,

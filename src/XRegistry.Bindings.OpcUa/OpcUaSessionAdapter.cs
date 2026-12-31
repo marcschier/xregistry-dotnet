@@ -115,7 +115,8 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
     public async ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken)
     {
         var initialSession = session.SessionId;
-        var nodeClass = await ReadAttributeAsync(node, Attributes.NodeClass).ConfigureAwait(false);
+        var nodeClass = await ReadAttributeAsync(node, Attributes.NodeClass, initialSession, cancellationToken)
+            .ConfigureAwait(false);
         if (!nodeClass.TryGetValue(out int actualClass) || actualClass != (int)NodeClass.Object)
         {
             throw Invalid("The OPC UA Registry root must be an Object.");
@@ -129,7 +130,8 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
                 "The OPC UA Registry root must have one local ObjectType TypeDefinition.");
         }
         var type = Local(definitions[0].NodeId);
-        var abstractAttribute = await ReadAttributeAsync(type, Attributes.IsAbstract).ConfigureAwait(false);
+        var abstractAttribute = await ReadAttributeAsync(type, Attributes.IsAbstract, initialSession, cancellationToken)
+            .ConfigureAwait(false);
         if (!abstractAttribute.TryGetValue(out bool isAbstract) || isAbstract ||
             !await IsTypeOrSubtypeAsync(type, registryType, NodeClass.ObjectType, cancellationToken,
                 expectedSession: initialSession).ConfigureAwait(false))
@@ -137,15 +139,31 @@ public sealed partial class OpcUaSessionAdapter : IOpcUaRegistrySession
             throw Invalid("The OPC UA Registry root must have a concrete RegistryType or subtype.");
         }
         return true;
+    }
 
-        async ValueTask<Variant> ReadAttributeAsync(NodeId target, uint attribute)
+    /// <inheritdoc />
+    public async ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken)
+    {
+        var initialSession = session.SessionId;
+        var nodeClass = await ReadAttributeAsync(type, Attributes.NodeClass, initialSession, cancellationToken)
+            .ConfigureAwait(false);
+        if (!nodeClass.TryGetValue(out int actualClass) || actualClass != (int)NodeClass.ObjectType)
         {
-            var response = await InvokeAsync(() => session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
-                [new ReadValueId { NodeId = target, AttributeId = attribute }], cancellationToken)).ConfigureAwait(false);
-            RequireFileSession(initialSession);
-            return Single(response.Results, static value => value.StatusCode, response.DiagnosticInfos, response.ResponseHeader)
-                .WrappedValue;
+            return false;
         }
+        var attribute = await ReadAttributeAsync(type, Attributes.IsAbstract, initialSession, cancellationToken)
+            .ConfigureAwait(false);
+        return attribute.TryGetValue(out bool isAbstract) && !isAbstract;
+    }
+
+    private async ValueTask<Variant> ReadAttributeAsync(NodeId target, uint attribute, NodeId initialSession,
+        CancellationToken cancellationToken)
+    {
+        var response = await InvokeAsync(() => session.ReadAsync(new RequestHeader(), 0, TimestampsToReturn.Neither,
+            [new ReadValueId { NodeId = target, AttributeId = attribute }], cancellationToken)).ConfigureAwait(false);
+        RequireFileSession(initialSession);
+        return Single(response.Results, static value => value.StatusCode, response.DiagnosticInfos, response.ResponseHeader)
+            .WrappedValue;
     }
 
     /// <inheritdoc />

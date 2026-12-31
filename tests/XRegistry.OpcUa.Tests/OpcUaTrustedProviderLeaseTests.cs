@@ -518,6 +518,7 @@ public class OpcUaTrustedProviderLeaseTests
             new(new NamespaceTable(["http://opcfoundation.org/UA/", NamespaceUri]));
         public ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken) =>
             new(node == Root);
+        public ValueTask<bool> IsConcreteObjectTypeAsync(NodeId type, CancellationToken cancellationToken) => new(true);
         public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
             CancellationToken cancellationToken) => new(actualType == declaredType ||
                 actualType == ResourceType && declaredType == ObjectTypeIds.FileType);

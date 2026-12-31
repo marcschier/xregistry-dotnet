@@ -2793,6 +2793,25 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    public async Task ConcreteDeclarationsRequireObjectTypeAndBooleanFalse()
+    {
+        var (adapter, proxy) = CreateAdapter();
+        var type = new NodeId("DomainResourceType", 1);
+        proxy.RootNodeClass = new Variant((int)NodeClass.VariableType);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsFalse();
+        proxy.RootNodeClass = new Variant((int)NodeClass.ObjectType);
+        proxy.TypeIsAbstract = new Variant(0);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsFalse();
+        proxy.TypeIsAbstract = new Variant(true);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsFalse();
+        proxy.TypeIsAbstract = new Variant(false);
+        await Assert.That(await adapter.IsConcreteObjectTypeAsync(type, CancellationToken.None)).IsTrue();
+        await Assert.That(proxy.ReadRequests[^2].AttributeId).IsEqualTo(Attributes.NodeClass);
+        await Assert.That(proxy.ReadRequests[^1].AttributeId).IsEqualTo(Attributes.IsAbstract);
+        await Assert.That(proxy.ReadRequests.All(request => request.NodeId == type)).IsTrue();
+    }
+
+    [Test]
     [Arguments("variable", FederationErrorCode.InvalidPackage)]
     [Arguments("bad-class", FederationErrorCode.InvalidPackage)]
     [Arguments("abstract", FederationErrorCode.InvalidPackage)]
