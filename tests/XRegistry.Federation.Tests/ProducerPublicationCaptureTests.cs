@@ -1151,7 +1151,7 @@ public class ProducerPublicationCaptureTests
                 advanced.Completeness, advanced.Channel, [sources[1], sources[0]]);
             var mismatch = await Assert.That(async () => await store.ReplayOfflineBundleAsync(reversed))
                 .Throws<PublicationException>();
-            await Assert.That(mismatch!.Code).IsEqualTo("source_context_mismatch");
+            await Assert.That(mismatch!.Code).IsEqualTo("inconsistent_snapshot");
             var bundle = await store.ReplayOfflineBundleAsync(repeated);
             await bundle.WritePackageAsync(directory);
             var materialized = await PublicationPackage.OpenDirectoryAsync(directory);

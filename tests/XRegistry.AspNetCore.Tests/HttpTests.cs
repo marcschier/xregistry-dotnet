@@ -1115,7 +1115,7 @@ public class HttpTests
         {
             var failure = await Assert.That(async () => await application.MapPublicationSnapshotAsync(backend, snapshot))
                 .Throws<PublicationException>();
-            await Assert.That(failure!.Code).IsEqualTo("source_context_mismatch");
+            await Assert.That(failure!.Code).IsEqualTo("inconsistent_snapshot");
         }
         else
         {

@@ -1609,11 +1609,12 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     }
 
     private async ValueTask<JsonElement> ReadMetadataBodyAsync(XRegistryHttpResponse response, CancellationToken token,
-        Action<CancellationToken>? checkReadPolicy = null)
+        Action<CancellationToken>? checkReadPolicy = null, bool collectionPage = false)
     {
         token.ThrowIfCancellationRequested();
         _ = ReadMetadataMediaType(response);
-        var bytes = await BodyAsync(response, token, checkReadPolicy: checkReadPolicy).ConfigureAwait(false);
+        var bytes = await BodyAsync(response, token, checkReadPolicy: checkReadPolicy, collectionPage: collectionPage)
+            .ConfigureAwait(false);
         try
         {
             return FederationJson.Parse(bytes, _budget, token);
@@ -1742,7 +1743,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
 
     private async ValueTask<byte[]> BodyAsync(XRegistryHttpResponse response, CancellationToken token,
         PublicationByteDescriptor? pinnedDocument = null, Action<CancellationToken>? checkReadPolicy = null,
-        bool returnsDocument = false)
+        bool returnsDocument = false, bool collectionPage = false)
     {
         if ((int)response.StatusCode is >= 200 and < 300 && response.ContentHeaders.NonValidated.Contains("Content-Range"))
         {
@@ -1794,7 +1795,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         catch (OperationCanceledException exception) when (!token.IsCancellationRequested)
         {
-            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+            throw new FederationException(collectionPage ? FederationErrorCode.Unavailable : FederationErrorCode.InconsistentSnapshot,
                 "The HTTP request expired before the selected response body could be captured.", innerException: exception)
             { HttpStatusCode = (int)response.StatusCode };
         }

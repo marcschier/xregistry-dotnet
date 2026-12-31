@@ -1211,7 +1211,7 @@ public sealed class OpcUaRegistryReader
             }
             else if (versionId is not null)
             {
-                throw new FederationException(FederationErrorCode.NotFound,
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
                     "The metadata Resource has no observed VersionId to select.");
             }
             if (!TryReadUaString(properties, "ResourceId", out var observedId) || observedId != resourceId)

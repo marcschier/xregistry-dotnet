@@ -128,8 +128,7 @@ public partial class OpcUaRegistryReaderTests
         var error = await Assert.ThrowsAsync<FederationException>(
             async () => await binding.ReadChannelMetadataAsync(PublicationChannel));
 
-        await Assert.That(error!.Code).IsEqualTo(missing == "epoch"
-            ? FederationErrorCode.InvalidPackage : FederationErrorCode.UnsupportedOperation);
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles)).IsEqualTo("Model|Capabilities|Metadata");
     }
 

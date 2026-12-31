@@ -341,7 +341,13 @@ body carries bytes or a URL in `document` and an optional epoch in
 prepares the complete reply before committing and never fetches the URL.
 On the Document address, `doc: true` changes only the accompanying
 metadata. The Document still appears separately, and the same Document
-is not repeated in inlined metadata.
+is not repeated in inlined metadata. When a document is inlined, the
+four bytes `null` use the Base64 attribute even for `text/plain`, without
+requiring `binary`. Native API metadata uses the local `document/read`
+topic for `documenturl` or preserves the external Resource URL. If the
+required topic exceeds MQTT limits, the read returns `unsupported_operation`.
+A serving Registry that cannot supply bytes or a permitted locator for an
+existing Version returns `data_retrieval_error`, distinct from `not_found`.
 `EnableDocumentMetadataWrites` separately enables `replace`, `update`, and
 `delete` on a document-bearing exact Version's metadata address. The
 Document's bytes are retained when a metadata write does not supply new
@@ -509,7 +515,10 @@ The internal MQTT deployment codec uses `xreg-deploy/1` independently of
 `mrpc/1.0`. It checks the configured topic pair, MQTT request properties,
 and canonical Base64 chunks. Request encoding bounds both the chunk bytes
 and the expanded JSON. It matches reply properties, correlation, and
-expiry before interpreting the result or error; a transport acknowledgment
+expiry before interpreting the result or error. A delivered reply must
+have positive expiry no greater than the sent request interval. The local
+deadline still bounds the exchange; the sender does not subtract elapsed
+time from a broker-adjusted interval. A transport acknowledgment
 is not an operation result. PUBLISH encoding bounds the whole packet,
 including wire properties, and adds no MRPC user properties. The codec
 alone does not provide a broker connection. The shared receiver can prepare
@@ -669,7 +678,9 @@ It uses the persisted offset to discard uncommitted bytes after reopening.
 The internal stage index uses generation-checked Registry persistence for
 offsets, fixed expiry, and byte and stage reservations. An internal Core
 commit can publish an exact Version and consume its completed stage in
-one generation. It rejects a stage that is missing or expired, a stale
+one generation. HTTPS, MQTT and OPC UA validation replies retain recognized
+Core error names in `coreError`, not submitted values, exception text or
+diagnostic arguments. The receiver rejects a stage that is missing or expired, a stale
 generation, and writes that would remove an existing entity. Newly
 deployed Resources and Versions carry internal owner and incarnation
 records. A normal delete and recreate does not inherit ownership, and a
@@ -1167,7 +1178,9 @@ because the binding exposes no retrievable Core API URL. Metadata-only
 `MetadataResourceType` Resources with `hasdocument=false` and `maxversions=1`
 are projected from their read-only `Metadata` FileType. Resource Properties
 are read while that file handle pins the committed revision; exact Version
-selection requires an observed `VersionId`, and the source does not invent a
+selection requires an observed `VersionId`. Missing identity reports
+`unsupported_operation`; an observed different ID reports `not_found`.
+The source does not invent a
 `Versions` hierarchy or document bytes. `MetaDeprecated` is decoded only when
 its ExtensionObject encoding resolves to `DeprecationDataType`; its optional
 fields retain their JSON types. Other model-defined Properties are projected
@@ -1715,7 +1728,7 @@ and discards an in-flight result rather than reusing a Session-local root.
 
 For a channel mapped to `MetadataResourceType`, the binding reads `scope`, the
 complete `head` and the Meta epoch from the same pinned `Metadata` file.
-Missing extensions or another metadata-only representation report
+Missing scope, head or authoritative epoch, or another metadata-only representation, report
 `unsupported_operation`. Invalid metadata is reported as an error. Exact
 Version reads return local FileType bytes only when the selected Version XID
 matches the requested XID. An external document descriptor is not fetched,
@@ -2171,6 +2184,10 @@ regular-file sizes before reading. This prevents a concurrent path replacement
 from redirecting a read outside the package root. Handle-anchored package reads
 support Windows and Linux x64/arm64. Other operating systems and Linux
 architectures throw `PlatformNotSupportedException`.
+Distinct listed paths that collide under Windows case folding fail with
+`invalid_package`, even if the bytes agree. Identical path spellings can
+share one verified file. An unrepresentable host filename reports
+`unsupported_operation`; an absent file at a usable path reports `unavailable`.
 Readers apply object and traversal limits and verify bytes against their
 descriptors. They check the JSON byte limit before opening manifest and
 composition files. They reuse verified manifest buffers, including those for
@@ -2270,6 +2287,9 @@ verifies both descriptors, and returns a record without channel provenance.
 Online reads check the JSON byte limit before opening bindings for manifests
 or composition records. Before opening any constituent, the reader checks
 the declared sizes of all constituent manifests.
+If an open record repeats the composition sources, their order, access and
+pins must agree with the verified record. A mismatch reports
+`inconsistent_snapshot` before the reader opens constituent inputs.
 `PublicationOpenedSnapshot.OpenAlternateBindingAsync` checks an explicit
 mapping to a pinned alternate binding. Supply the Version holding the
 Registry JSON and one exact alternate Version for each authored

@@ -65,6 +65,7 @@ internal sealed class MqttNativePagination(RegistryEngine engine, bool retainSin
         byte[]? frame = null;
         var context = new RegistryOperationContext(caller)
         {
+            Base64InlineNullBytes = true,
             EncodeReadNavigation = nativeBroker is null ? null :
                 path => MqttNavigationAddress.EncodeMetadataRead(nativeBroker, request.TopicBase ?? envelope.Topic, path),
             EncodeDocumentNavigation = nativeBroker is null ? null :

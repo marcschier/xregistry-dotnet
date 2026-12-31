@@ -1198,6 +1198,11 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
             {
                 RejectAliasVersionView(parts, metadataMeta);
             }
+            if (snapshot.ObservedVersionId is null)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                    "The metadata Resource has no observed VersionId to select.");
+            }
             if (!string.Equals(snapshot.ObservedVersionId, parts[5], StringComparison.Ordinal))
             {
                 throw new FederationException(FederationErrorCode.NotFound,

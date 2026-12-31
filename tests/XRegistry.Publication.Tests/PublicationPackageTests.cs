@@ -1080,6 +1080,36 @@ public class PublicationPackageTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task PackageDoesNotCoalesceDistinctLocalPathSpellings(bool matching)
+    {
+        var fixture = Fixture.Create(documentMatchesRegistry: matching);
+        await using var directory = await PackageDirectory.CreateAsync(fixture);
+        var package = PublicationPackage.Create(fixture.Context, fixture.Package.Objects.Select(item =>
+            item.Path == "objects/document.bin" ? item with { Path = "objects/REGISTRY.json" } : item).ToArray());
+        var error = await Assert.That(async () => await package.OpenSnapshotAsync(directory.PackagePath))
+            .Throws<PublicationException>();
+        await Assert.That(error!.Code).IsEqualTo(OperatingSystem.IsWindows() ? "invalid_package" : "unavailable");
+    }
+
+    [Test]
+    public async Task PackageRejectsUnrepresentablePortableFileNamesSeparatelyFromMissingObjects()
+    {
+        var fixture = Fixture.Create();
+        await using var directory = await PackageDirectory.CreateAsync(fixture);
+        foreach (var name in OperatingSystem.IsWindows() ? new[] { "NUL.bin", new string('x', 1024) + ".bin" }
+            : new[] { new string('x', 1024) + ".bin" })
+        {
+            var package = PublicationPackage.Create(fixture.Context, fixture.Package.Objects.Select(item =>
+                item.Path == "objects/document.bin" ? item with { Path = "objects/" + name } : item).ToArray());
+            var error = await Assert.That(async () => await package.OpenSnapshotAsync(directory.PackagePath))
+                .Throws<PublicationException>();
+            await Assert.That(error!.Code).IsEqualTo("unsupported_operation");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task SharedPackageFileRequiresOneByteIdentity(bool matching)
     {
         var fixture = Fixture.Create(documentMatchesRegistry: matching);

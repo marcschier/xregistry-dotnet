@@ -642,6 +642,28 @@ public sealed class MqttNativePaginationTests
     }
 
     [Test]
+    [Arguments("text/plain")]
+    [Arguments("application/json")]
+    public async Task NativeInlinePreservesLiteralNullBytesWithoutBinaryFlag(string contentType)
+    {
+        var caller = Principal("authorized");
+        var engine = await SeedAsync(caller, populate: false, hasDocument: true);
+        using var bytes = new MemoryStream("null"u8.ToArray());
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/gs/g/rs/a"))
+        {
+            Document = bytes,
+            ContentType = contentType
+        }, new(caller));
+        var request = Parse("""
+            {"operation":"read","target":"/gs/g/rs","flags":{"doc":true,"inline":["versions.r"]},"page":{"limit":1}}
+            """);
+        var page = await Read(new MqttNativePagination(engine), request, caller, s_request);
+        var version = page.GetProperty("value").GetProperty("a").GetProperty("versions").EnumerateObject().Single().Value;
+        await Assert.That(version.GetProperty("rbase64").GetString()).IsEqualTo("bnVsbA==");
+        await Assert.That(version.TryGetProperty("r", out _)).IsFalse();
+    }
+
+    [Test]
     public async Task NativeInlineValidatesEachEntryAndBinaryControlsOnlyInlinedDocuments()
     {
         var caller = Principal("authorized");

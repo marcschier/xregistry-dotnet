@@ -14,14 +14,13 @@ internal static class MqttNativeResourceRoute
     // The host must authenticate the caller, preauthorize the Response Topic and make the configured
     // MQTT metadata addresses retrievable before enabling this bridge.
     internal static async ValueTask<byte[]> ExecuteAsync(MqttVersionDeletion configuration, ClaimsPrincipal caller,
-        MqttNativeRequest request, Uri metadataBroker, MqttPublishProperties envelope, ushort replyIdentifier,
+        MqttNativeRequest request, Uri? metadataBroker, MqttPublishProperties envelope, ushort replyIdentifier,
         uint expiry, int maxPacketBytes, RegistryJsonLimits limits, CancellationToken cancellationToken,
         MqttCapabilityProjection? capabilityProjection = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(caller);
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(metadataBroker);
         ArgumentNullException.ThrowIfNull(limits);
         cancellationToken.ThrowIfCancellationRequested();
         var engine = configuration.Engine;
@@ -58,11 +57,12 @@ internal static class MqttNativeResourceRoute
         var route = await engine.DescribeAsync(action, path, preparationContext, parameters, cancellationToken)
             .ConfigureAwait(false);
         var resource = route.ResourceDefinition;
+        request.ValidateDocumentAddress(resource);
         var enabled = replacingModelSource ? configuration.EnableModelSourceMutation && configuration.EnableRegistryServiceReads
             : mutatingCapabilities ? capabilityProjection?.HasCapabilityMutations == true && configuration.EnableCapabilityMutations &&
                 configuration.EnableRegistryServiceReads
             : ownerTarget ? SupportsOwnerMutation(configuration, path.Kind) : resource is not null && SupportsMutation(resource.HasDocument);
-        if (!enabled)
+        if (!enabled || metadataBroker is null)
         {
             throw Error("unsupported_operation", "The destination does not expose this native entity operation.");
         }
@@ -93,6 +93,7 @@ internal static class MqttNativeResourceRoute
         var context = new RegistryOperationContext(caller)
         {
             RequireAbsoluteDocumentRedirect = request.DocumentView,
+            Base64InlineNullBytes = true,
             SeparateDocumentResponse = request.DocumentView,
             EncodeReadNavigation = target => MqttNavigationAddress.EncodeMetadataRead(metadataBroker, request.TopicBase ?? envelope.Topic, target),
             EncodeDocumentNavigation = target => MqttNavigationAddress.EncodeRead(metadataBroker,
@@ -178,7 +179,7 @@ internal static class MqttNativeResourceRoute
         MqttNativeRequest request, RegistryJsonLimits limits,
         CancellationToken cancellationToken)
     {
-        RequireReadRoute(configuration, caller, request);
+        RequireAuthenticatedCaller(caller);
         if (request.Operation != "options")
         {
             throw Error("unsupported_operation", "A native options request is required.");
@@ -188,6 +189,8 @@ internal static class MqttNativeResourceRoute
         var route = await configuration.Engine.DescribeAsync(RegistryAction.Options, ReadPath(request), new(caller),
             parameters, cancellationToken)
             .ConfigureAwait(false);
+        request.ValidateDocumentAddress(route.ResourceDefinition);
+        RequireReadRoute(configuration, request);
         if (IsOwnerRead(request.Target.Kind))
         {
             if (!route.AllowedActions.Contains(RegistryAction.Read))
@@ -317,7 +320,8 @@ internal static class MqttNativeResourceRoute
         MqttNativeRequest request, Uri broker, string requestTopic, MqttCapabilityProjection? capabilityProjection,
         RegistryJsonLimits limits, CancellationToken cancellationToken)
     {
-        RequireReadRoute(configuration, caller, request);
+        RequireAuthenticatedCaller(caller);
+        RequireReadRoute(configuration, request);
         if (request.Operation != "read")
         {
             throw Error("unsupported_operation", "The request is not a native Resource or Version read.");
@@ -326,6 +330,7 @@ internal static class MqttNativeResourceRoute
         var context = new RegistryOperationContext(caller)
         {
             RequireAbsoluteDocumentRedirect = true,
+            Base64InlineNullBytes = true,
             SeparateDocumentResponse = request.DocumentView,
             EncodeReadNavigation = target => MqttNavigationAddress.EncodeMetadataRead(broker, requestTopic, target),
             EncodeDocumentNavigation = target => MqttNavigationAddress.EncodeRead(broker, requestTopic, target.PathWithoutView, null, true),
@@ -420,7 +425,6 @@ internal static class MqttNativeResourceRoute
         var input = body.GetProperty("document");
         var contentType = input.TryGetProperty("contenttype", out var mediaType) ? mediaType.GetString() : null;
         var urlAttribute = documentAttribute + "url";
-        var binaryAttribute = documentAttribute + "base64";
         var metadata = RegistryJson.Create(writer =>
         {
             writer.WriteStartObject();
@@ -428,11 +432,6 @@ internal static class MqttNativeResourceRoute
             {
                 foreach (var member in supplied.EnumerateObject())
                 {
-                    if (member.Name is "contenttype" || member.Name == documentAttribute ||
-                        member.Name == urlAttribute || member.Name == binaryAttribute)
-                    {
-                        throw Error("bad_request", "Document content and media type belong in the document object, not metadata.");
-                    }
                     member.WriteTo(writer);
                 }
             }
@@ -533,12 +532,16 @@ internal static class MqttNativeResourceRoute
     internal static bool HasOnlyVersionNegotiation(MqttNativeRequest request) =>
         HasNoFlags(request) || !request.Flags.EnumerateObject().Any(static flag => flag.Name != "specversion");
 
-    private static void RequireReadRoute(MqttVersionDeletion configuration, ClaimsPrincipal caller, MqttNativeRequest request)
+    private static void RequireAuthenticatedCaller(ClaimsPrincipal caller)
     {
         if (!caller.Identities.Any(static identity => identity.IsAuthenticated))
         {
             throw Error("policy_denied", "The native MQTT Resource route requires an authenticated caller.");
         }
+    }
+
+    private static void RequireReadRoute(MqttVersionDeletion configuration, MqttNativeRequest request)
+    {
         var groupReads = configuration.GroupReadRoutesEnabled;
         var registry = request.Target.Kind == RegistryPathKind.Registry;
         var service = IsRegistryService(request);

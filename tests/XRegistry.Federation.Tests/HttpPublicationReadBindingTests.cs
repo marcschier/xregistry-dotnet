@@ -29,6 +29,36 @@ public class HttpPublicationReadBindingTests
     private static readonly XRegistryHttpClientOptions Loopback = new() { AllowLoopbackHttp = true };
 
     [Test]
+    [Arguments("format", FederationErrorCode.UnsupportedVersion, "unsupported_version")]
+    [Arguments("missing", FederationErrorCode.InvalidPackage, "missing_property")]
+    [Arguments("scope", FederationErrorCode.InconsistentSnapshot, "inconsistent_snapshot")]
+    [Arguments("size", FederationErrorCode.IntegrityError, "size_mismatch")]
+    public async Task AdvertisedSnapshotReportsFederationErrorsAndKeepsThePublicationDiagnostic(
+        string mutation, FederationErrorCode expected, string cause)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var reader = new PublicationReadClient(async (access, token) =>
+            await HttpPublicationReadBinding.OpenAsync(access, Loopback, cancellationToken: token));
+        var original = await reader.OpenChannelAsync(fixture.Access, Channel);
+        var record = JsonNode.Parse(original.OpenRecord.GetExactBytes())!.AsObject();
+        switch (mutation)
+        {
+            case "format": record["format"] = "xregistry-open/2"; break;
+            case "missing": record.Remove("snapshot"); break;
+            case "scope": record["scope"] = "urn:example:other"; break;
+            case "size": record["snapshot"]!["size"] = fixture.Manifest.Length + 1; break;
+        }
+        var bytes = Encoding.UTF8.GetBytes(record.ToJsonString());
+        var failure = await Assert.That(async () => await PublicationHttpContext.OpenAdvertisedSnapshotAsync(
+            new Uri(fixture.Access.Endpoint + "/"), [$"""<context>; rel="{PublicationHttpContext.Relation}" """],
+            (_, _) => ValueTask.FromResult<FederationDocument?>(new(bytes, "application/json")), reader))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(expected);
+        await Assert.That((failure.InnerException as PublicationException)?.Code).IsEqualTo(cause);
+        await Assert.That(fixture.ChannelReads).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task AdvertisedHttpContextOpensItsPinnedRecordWithoutReselectingTheChannel()
     {
         await using var fixture = await Fixture.StartAsync();

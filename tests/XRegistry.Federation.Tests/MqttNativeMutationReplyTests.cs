@@ -126,7 +126,7 @@ public sealed class MqttNativeMutationReplyTests
         if (documentView || !allowRead)
         {
             await Assert.That(outcome.Error.GetProperty("code").GetString())
-                .IsEqualTo(documentView ? "unsupported_operation" : "forbidden");
+                .IsEqualTo(documentView ? "bad_request" : "forbidden");
         }
         else
         {
@@ -320,6 +320,10 @@ public sealed class MqttNativeMutationReplyTests
             """;
         var disabled = await Dispatch(create, enableWrites: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+        var wrongView = await Dispatch("""
+            {"operation":"replace","target":"/gs/g/rs/r/versions/new","view":"document","body":{"document":{"base64":""}}}
+            """, enableWrites: false);
+        await Assert.That(wrongView.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
         var limited = await Dispatch(create, maxPacketBytes: 192);
         await Assert.That(limited.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("limit_exceeded");
         using (var before = await persistence.ReadSnapshotAsync())
@@ -435,6 +439,14 @@ public sealed class MqttNativeMutationReplyTests
             """;
         var disabled = await Dispatch(create, enabled: false);
         await Assert.That(disabled.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+        foreach (var name in new[] { "contenttype", "r", "rurl", "rbase64" })
+        {
+            var invalid = await Dispatch($$$"""
+                {"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document",
+                 "body":{"document":{"base64":""},"metadata":{"{{{name}}}":"wrong"}} }
+                """, enabled: false);
+            await Assert.That(invalid.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+        }
         var limited = await Dispatch(create, maxPacketBytes: 192);
         await Assert.That(limited.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("limit_exceeded");
         using (var before = await persistence.ReadSnapshotAsync())

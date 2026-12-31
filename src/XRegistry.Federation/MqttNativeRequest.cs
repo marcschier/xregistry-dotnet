@@ -203,12 +203,9 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         {
             return new(Target, resource, false);
         }
+        ValidateDocumentAddress(resource);
         if (resource?.HasDocument != true)
         {
-            if (DocumentView && Operation != "read")
-            {
-                throw Bad("Only read accepts the document view of a metadata-only Resource or Version.");
-            }
             return new(Target, resource, false);
         }
         if (DocumentView)
@@ -217,6 +214,21 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
         }
         // DELETE is an entity operation even for a document-bearing Resource.
         return new(Operation == "delete" ? Target : RegistryPath.Parse(Target.EscapedPath + "$details"), resource, false);
+    }
+
+    internal void ValidateDocumentAddress(RegistryResourceDefinition? resource)
+    {
+        if (!DocumentView || Operation == "read") { return; }
+        if (resource?.HasDocument != true)
+        {
+            throw Bad("Only read accepts the document view of a metadata-only Resource or Version.");
+        }
+        if (Body.ValueKind == JsonValueKind.Object && Body.TryGetProperty("metadata", out var metadata) &&
+            (metadata.TryGetProperty("contenttype", out _) || metadata.TryGetProperty(resource.Singular, out _) ||
+             metadata.TryGetProperty(resource.Singular + "url", out _) || metadata.TryGetProperty(resource.Singular + "base64", out _)))
+        {
+            throw Bad("Document content and media type belong in the document object, not metadata.");
+        }
     }
 
     // Checks the decoded binding portion of a continuation. A cursor store must additionally
@@ -386,8 +398,7 @@ internal sealed record MqttNativeRequest(string Operation, string AuthoredTarget
     {
         if (!body.TryGetProperty("document", out var document) || document.ValueKind != JsonValueKind.Object ||
             body.EnumerateObject().Any(static member => member.Name is not ("document" or "metadata")) ||
-            body.TryGetProperty("metadata", out var metadata) &&
-                (metadata.ValueKind != JsonValueKind.Object || metadata.TryGetProperty("contenttype", out _)) ||
+            body.TryGetProperty("metadata", out var metadata) && metadata.ValueKind != JsonValueKind.Object ||
             document.EnumerateObject().Any(static member => member.Name is not ("base64" or "url" or "contenttype")))
         {
             throw Bad("Invalid MQTT document write wrapper.");

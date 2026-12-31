@@ -89,7 +89,13 @@ internal sealed record MqttNavigationAddress(Uri Broker, string RequestTopic, Mq
     internal static string EncodeRead(Uri broker, string topicBase, string target, string? surface, bool document)
     {
         if (!CatalogBindingSyntax.IsMqttTlsEndpoint(broker)) { throw Invalid("Invalid MQTT navigation broker."); }
-        var topic = MqttNativeRequest.Topic(topicBase, "read", target, surface, document);
+        string topic;
+        try { topic = MqttNativeRequest.Topic(topicBase, "read", target, surface, document); }
+        catch (RegistryException exception) when (exception.Diagnostic.Code == "bad_request")
+        {
+            throw new RegistryException(new("unsupported_operation", target,
+                "The required read address cannot be represented by an MQTT topic."), exception);
+        }
         return broker.OriginalString + "/" + string.Join('/', topic.Split('/').Select(Uri.EscapeDataString));
     }
 

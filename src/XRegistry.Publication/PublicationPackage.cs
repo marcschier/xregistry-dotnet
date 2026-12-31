@@ -285,12 +285,19 @@ public sealed class PublicationPackage
         cancellationToken.ThrowIfCancellationRequested();
         CheckObjectCount(Objects.Count, maxObjects);
 
-        if (maxPathDepth != int.MaxValue)
+        HashSet<string>? spellings = OperatingSystem.IsWindows() ? new(PathComparer) : null;
+        foreach (var item in Objects)
         {
-            foreach (var item in Objects)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (maxPathDepth != int.MaxValue)
             {
-                cancellationToken.ThrowIfCancellationRequested();
                 CheckPathDepth(item.Path, maxPathDepth);
+            }
+            if (spellings is not null && !spellings.Add(item.Path) &&
+                spellings.TryGetValue(item.Path, out var previous) && previous != item.Path)
+            {
+                throw PublicationJson.Error("invalid_package", item.Path,
+                    "Distinct package paths are ambiguous on this host.");
             }
         }
 

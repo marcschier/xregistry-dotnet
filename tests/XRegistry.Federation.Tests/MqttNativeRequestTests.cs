@@ -73,7 +73,7 @@ public sealed class MqttNativeRequestTests
     [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":"text/plain; charset"}}}""", "bad_request")]
     [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":"text/plain; p=one; P=two"}}}""", "bad_request")]
     [Arguments("""{"operation":"replace","target":"/gs/g/rs/r/versions/v","view":"document","body":{"document":{"base64":"","contenttype":"text/plain; name=\"caf\u00e9\""}}}""", "bad_request")]
-    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":""},"metadata":{"contenttype":"text/plain"}}}""", "bad_request")]
+    [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":""},"metadata":{"contenttype":"text/plain"}}}""", "malformed_xid")]
     [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"url":"../invalid%XX"}}}""", "bad_request")]
     [Arguments("""{"operation":"replace","target":"invalid","view":"document","body":{"document":{"base64":"AP8="}}}""", "malformed_xid")]
     public async Task BindingShapeErrorsPrecedeTargetAndApplicabilityErrors(string json, string expected)

@@ -365,6 +365,8 @@ public sealed class HttpsDeploymentReceiverTests
                 .IsEqualTo(new HttpsDeploymentReply.Error("unsupported_operation", null, null, null));
             var commit = new DeploymentRequest.Commit(stage.Id, observed.Token!,
                 RegistryJson.Parse("""{"name":"bounded"}""").RootElement);
+            await Assert.That(await SendMqtt(commit with { Metadata = InvalidName() }, attempt: stage))
+                .IsEqualTo(InvalidNameReply);
             await Assert.That(await SendMqtt(commit, asGrant: other))
                 .IsEqualTo(new HttpsDeploymentReply.Error("stage_unavailable", null, null, null));
             var expectedError = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
@@ -432,10 +434,12 @@ public sealed class HttpsDeploymentReceiverTests
                 Binding = "opcua-deploy/1:test",
                 StagingDirectory = staging.FullName
             });
-            _ = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], []));
-            var observed = (HttpsDeploymentReply.Inspection)await SendUa(new DeploymentRequest.InspectTarget(target, []));
+            _ = await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], ["name"]));
+            var observed = (HttpsDeploymentReply.Inspection)await SendUa(new DeploymentRequest.InspectTarget(target, ["name"]));
             var stage = (HttpsDeploymentReply.Stage)await SendUa(new DeploymentRequest.Begin(target, DeploymentMode.Create, null));
             var commit = new DeploymentRequest.Commit(stage.Id, observed.Token!, RegistryJson.Parse("{}").RootElement);
+            await Assert.That(await SendUa(commit with { Metadata = InvalidName() }, attempt: stage))
+                .IsEqualTo(InvalidNameReply);
             var expected = new HttpsDeploymentReply.Error("limit_exceeded", null, null, null);
             var expectedBytes = OpcUaDeploymentReply.Encode(expected, new()).Result.Length;
             using var before = await persistence.ReadSnapshotAsync();
@@ -538,6 +542,8 @@ public sealed class HttpsDeploymentReceiverTests
             await Assert.That(rejected.Code).IsEqualTo("invalid_request");
             var fresh = (HttpsDeploymentReply.Inspection)await Send(resumed, inspect);
             var commit = previous with { Token = fresh.Token! };
+            await Assert.That(await Send(resumed, commit with { Metadata = InvalidName() }, stage: observed with { NextOffset = 3 }))
+                .IsEqualTo(InvalidNameReply);
             var result = (HttpsDeploymentReply.Committed)await Send(resumed, commit, stage: observed with { NextOffset = 3 });
             await Assert.That(result.Created).IsTrue();
             await Assert.That(result.Descriptor).IsEqualTo(descriptor);
@@ -944,6 +950,11 @@ public sealed class HttpsDeploymentReceiverTests
 
     private static ClaimsPrincipal Caller(string subject) =>
         new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, subject)], "test"));
+
+    private static System.Text.Json.JsonElement InvalidName() =>
+        RegistryJson.Parse("""{"name":{"private":"must not appear in a reply"}}""").RootElement;
+
+    private static HttpsDeploymentReply.Error InvalidNameReply => new("validation_error", null, "invalid_attribute", null);
 
     private static async ValueTask<HttpsDeploymentReply> Send(HttpsDeploymentReceiver receiver, DeploymentRequest request,
         string subject = "alice", HttpsDeploymentReply.Stage? stage = null)

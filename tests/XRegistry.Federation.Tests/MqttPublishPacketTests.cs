@@ -15,6 +15,22 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttPublishPacketTests
 {
     [Test]
+    public async Task DeploymentReplyExpiryIsComparedToTheSentIntervalNotTheLocalRemainingTime()
+    {
+        const string requestTopic = "deployment/request";
+        const string replyTopic = "deployment/reply";
+        var target = RegistryPath.Parse("/gs/g/rs/r/versions/v");
+        using var broker = new DeploymentRequesterBroker(requestTopic, replyTopic,
+            new HttpsDeploymentReply.Committed(true, target, 1, null), false, delayReply: true);
+        var session = await MqttShortReadSession.OpenDeploymentAsync(broker, "deploymentrequester", replyTopic, 30,
+            4096, 4096, 0, CancellationToken.None);
+        var reply = await session.RequestDeploymentAsync(requestTopic, new DeploymentRequest.Limits(), 5, new(), 4,
+            null, null, CancellationToken.None);
+        await Assert.That(reply).IsEqualTo(new HttpsDeploymentReply.Limits(16, 4, 4096, 16, 1, 60, 10));
+        await Assert.That(broker.ReplyAcknowledgments).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments(512, 4096)]
     [Arguments(4096, 384)]
     public async Task MqttUploadFitsEveryAppendInBothThePacketAndExpandedControlLimits(int packetLimit, int controlLimit)
@@ -764,7 +780,7 @@ public sealed class MqttPublishPacketTests
     private sealed class DeploymentRequesterBroker(string requestTopic, string replyTopic,
         HttpsDeploymentReply.Committed committed, bool successArrives,
         Func<DeploymentRequest, HttpsDeploymentReply?>? respond = null, int maxChunkBytes = 4,
-        int brokerPacketLimit = 4096) : MemoryStream
+        int brokerPacketLimit = 4096, bool delayReply = false) : MemoryStream
     {
         private readonly Queue<byte> _incoming = new();
         private ushort _nextReply = 20;
@@ -801,6 +817,7 @@ public sealed class MqttPublishPacketTests
                     Reply(packet, first);
                     Enqueue(MqttPubAckPacket.EncodeSuccess(packet.PacketIdentifier!.Value));
                     if (request is DeploymentRequest.Commit && successArrives) { Reply(packet, committed); }
+                    if (delayReply) { return new ValueTask(Task.Delay(TimeSpan.FromSeconds(1.1), cancellationToken)); }
                     break;
                 case 0x40:
                     _ = MqttPubAckPacket.Decode(buffer, (ushort)(20 + ReplyAcknowledgments), 4, 0);

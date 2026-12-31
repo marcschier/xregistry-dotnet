@@ -144,19 +144,40 @@ public static class PublicationHttpContext
             }
         }
         budget.ChargeWork(context.Length);
-        var open = PublicationOpenRecord.Parse(context.ExactBytes, new()
+        try
         {
-            MaxBytes = budget.Limits.MaxObjectBytes,
-            MaxDepth = budget.Limits.MaxJsonDepth
-        });
-        if (open.Snapshot.Size > budget.Limits.MaxObjectBytes || open.Registry.Size > budget.Limits.MaxObjectBytes)
-        {
-            throw new FederationException(FederationErrorCode.LimitExceeded,
-                "The advertised manifest or Registry Document exceeds the object limit.");
+            var open = PublicationOpenRecord.Parse(context.ExactBytes, new()
+            {
+                MaxBytes = budget.Limits.MaxObjectBytes,
+                MaxDepth = budget.Limits.MaxJsonDepth
+            });
+            if (open.Snapshot.Size > budget.Limits.MaxObjectBytes || open.Registry.Size > budget.Limits.MaxObjectBytes)
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded,
+                    "The advertised manifest or Registry Document exceeds the object limit.");
+            }
+            ReservePinnedReads((long)open.Snapshot.Size + (long)open.Registry.Size, 2);
+            return await reader.OpenRecordAsync(open, budget.Limits.MaxObjectBytes, ReservePinnedReads, cancellationToken)
+                .ConfigureAwait(false);
         }
-        ReservePinnedReads((long)open.Snapshot.Size + (long)open.Registry.Size, 2);
-        return await reader.OpenRecordAsync(open, budget.Limits.MaxObjectBytes, ReservePinnedReads, cancellationToken)
-            .ConfigureAwait(false);
+        catch (PublicationException exception)
+        {
+            var code = exception.Code switch
+            {
+                "unsupported_binding" => FederationErrorCode.UnsupportedBinding,
+                "unsupported_version" => FederationErrorCode.UnsupportedVersion,
+                "unsupported_operation" or "unsupported_required_extension" or "atomic_capture_provenance_unsupported" or
+                    "atomic_capture_unavailable" or "missing_profile_extension" => FederationErrorCode.UnsupportedOperation,
+                "binding_mismatch" or "inconsistent_snapshot" or "snapshot_identity_mismatch" or
+                    "registry_mapping_mismatch" => FederationErrorCode.InconsistentSnapshot,
+                "size_mismatch" or "digest_mismatch" => FederationErrorCode.IntegrityError,
+                "policy_denied" => FederationErrorCode.PolicyDenied,
+                "unavailable" or "object_not_found" => FederationErrorCode.Unavailable,
+                "object_limit" or "byte_limit" or "node_limit" or "depth_limit" => FederationErrorCode.LimitExceeded,
+                _ => FederationErrorCode.InvalidPackage
+            };
+            throw new FederationException(code, "The advertised Publication could not be verified.", innerException: exception);
+        }
 
         void ReservePinnedReads(long bytes, int count)
         {

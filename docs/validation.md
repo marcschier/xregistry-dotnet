@@ -332,7 +332,8 @@ decimal precision does not acquire a host decimal range limit.
 This policy does not validate application logical values or serialize them.
 
 `AvroIDL/1.12.0` validation requires a protocol as the root document. A
-schema-only root returns `Unsupported`, while a caller-resolved schema-only
+schema-only root returns `Invalid` (`avroidl.schema_only`) even when Registry
+validation is advisory, while a caller-resolved schema-only
 import can supply named types. A protocol file cannot contain top-level
 namespace, schema, import or named schema declarations. Protocol imports
 belong inside the protocol body. A schema-only file can begin with an optional

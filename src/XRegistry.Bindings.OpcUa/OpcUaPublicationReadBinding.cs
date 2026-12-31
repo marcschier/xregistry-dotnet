@@ -110,14 +110,13 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
         RequireVerifiedSession(_isVerifiedSessionCurrent);
         var meta = result.Metadata.GetProperty("entity");
         if (!meta.TryGetProperty("scope", out var scopeValue) ||
-            !meta.TryGetProperty("head", out _))
+            !meta.TryGetProperty("head", out _) || !meta.TryGetProperty("epoch", out var epochValue))
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "The selected channel Meta does not expose scope and a complete head.");
+                "The selected channel Meta does not expose scope, head and authoritative epoch.");
         }
         if (scopeValue.ValueKind != JsonValueKind.String ||
             !UriSyntax.IsReference(scopeValue.GetString()!, out var absoluteScope) || !absoluteScope ||
-            !meta.TryGetProperty("epoch", out var epochValue) ||
             epochValue.ValueKind != JsonValueKind.Number)
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,

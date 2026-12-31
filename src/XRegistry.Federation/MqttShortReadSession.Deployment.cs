@@ -1,7 +1,6 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 
@@ -104,7 +103,6 @@ internal sealed partial class MqttShortReadSession
                 await beforeCommit!(deadline.Token).ConfigureAwait(false);
             }
             deadline.Token.ThrowIfCancellationRequested();
-            var started = Stopwatch.GetTimestamp();
             sent = true;
             await WriteAsync(frame, deadline.Token).ConfigureAwait(false);
             var receipt = await ReadUntilAsync(0x40, deadline.Token).ConfigureAwait(false);
@@ -122,9 +120,7 @@ internal sealed partial class MqttShortReadSession
                 {
                     await WriteAsync(MqttPubAckPacket.EncodeSuccess(identifier), deadline.Token).ConfigureAwait(false);
                 }
-                var elapsed = Stopwatch.GetElapsedTime(started, delivery.ReceivedTimestamp).Ticks / TimeSpan.TicksPerSecond;
-                var remaining = elapsed < expiry ? expiry - (uint)Math.Max(elapsed, 0) : 0;
-                if (!MqttDeploymentReply.MatchesExchange(delivery.Properties, _topic, correlation, remaining))
+                if (!MqttDeploymentReply.MatchesExchange(delivery.Properties, _topic, correlation, expiry))
                 {
                     continue;
                 }

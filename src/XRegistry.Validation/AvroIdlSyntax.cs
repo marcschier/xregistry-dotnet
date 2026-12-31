@@ -44,7 +44,7 @@ internal sealed class AvroIdlSyntax(ValidationContext context, Action<AvroSyntax
         _activeDocuments.Remove(rootKey);
         if (!result.IsProtocol)
         {
-            ValidationContext.Fail(DocumentValidationStatus.Unsupported, "$", "avroidl.schema_only",
+            ValidationContext.Fail(DocumentValidationStatus.Invalid, "$", "avroidl.schema_only",
                 "The Avro IDL API profile requires a protocol, not a schema-only document.");
         }
         _rootResult = result;

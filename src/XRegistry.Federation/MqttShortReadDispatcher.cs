@@ -108,7 +108,7 @@ internal static class MqttShortReadDispatcher
                     Encoding.UTF8.GetBytes(json.RootElement.GetRawText()), maxReplyPacketBytes);
             }
             return await MqttNativeResourceRoute.ExecuteAsync(versionDeletion, caller,
-                request, metadataBroker ?? throw new InvalidOperationException("The selected MQTT broker is required."),
+                request, metadataBroker,
                 publish, replyPacketIdentifier, replyExpiry, maxReplyPacketBytes, jsonLimits, token, capabilityProjection).ConfigureAwait(false);
         }
 
@@ -213,13 +213,11 @@ internal static class MqttShortReadDispatcher
                 {
                     { Operation: "delete", Target.Kind: RegistryPathKind.Version } or
                     { Operation: "options", Target.Kind: RegistryPathKind.Version, DocumentView: false } => resourceRoute,
-                    { Operation: "options", Target.Kind: RegistryPathKind.Version } when versionConfiguration?.EnableDocumentReads == true => resourceRoute,
+                    { Operation: "options" or "replace" or "upsert", DocumentView: true } => resourceRoute,
                     { Operation: "read", Target.Kind: RegistryPathKind.Version }
                         when versionConfiguration is { EnableMetadataReads: true } or { EnableDocumentReads: true } => resourceRoute,
                     { Operation: "replace" or "update", Target.Kind: RegistryPathKind.Version, DocumentView: false }
                         when versionConfiguration is { MetadataWritesEnabled: true } or { DocumentMetadataWritesEnabled: true } => resourceRoute,
-                    { Operation: "replace", Target.Kind: RegistryPathKind.Version, DocumentView: true }
-                        when versionConfiguration?.DocumentWritesEnabled == true => resourceRoute,
                     { Operation: "upsert", Target.Kind: RegistryPathKind.Resource }
                         when versionConfiguration is { EnableResourceUpsert: true, EnableResourceReads: true } => resourceRoute,
                     { Operation: "replace" or "update" or "delete", Target.Kind: RegistryPathKind.Resource }
@@ -297,9 +295,10 @@ internal static class MqttShortReadDispatcher
         {
             return (Error("limit_exceeded"), null);
         }
-        catch (RegistryException exception) when (exception.Diagnostic.Code == "unsupported_specversion")
+        catch (RegistryException exception) when (exception.Diagnostic.Code is "unsupported_specversion" or
+            "data_retrieval_error" or "unsupported_operation")
         {
-            return (Error("unsupported_specversion"), null);
+            return (Error(exception.Diagnostic.Code), null);
         }
         catch (FederationException exception)
         {

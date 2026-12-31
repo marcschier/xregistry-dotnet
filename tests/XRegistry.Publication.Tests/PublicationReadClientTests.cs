@@ -2439,7 +2439,8 @@ public class PublicationReadClientTests
         {
             var failure = await Assert.That(async () => await opened.ReadCompositionAsync())
                 .Throws<PublicationException>();
-            await Assert.That(failure!.Code).IsEqualTo("source_context_mismatch");
+            await Assert.That(failure!.Code).IsEqualTo("inconsistent_snapshot");
+            await Assert.That(failure.Path).IsEqualTo(variation == "empty" ? "/sources" : "/sources/0");
         }
         else
         {

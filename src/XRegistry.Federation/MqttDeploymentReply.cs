@@ -8,10 +8,10 @@ namespace XRegistry.Federation;
 internal static class MqttDeploymentReply
 {
     internal static HttpsDeploymentReply Decode(DeploymentRequest request, MqttPublishProperties reply,
-        string replyTopic, ReadOnlySpan<byte> correlation, uint remainingExpiry, ReadOnlySpan<byte> payload,
+        string replyTopic, ReadOnlySpan<byte> correlation, uint sentExpiry, ReadOnlySpan<byte> payload,
         RegistryJsonLimits limits, HttpsDeploymentReply.Stage? commitStage = null)
     {
-        if (!MatchesExchange(reply, replyTopic, correlation, remainingExpiry))
+        if (!MatchesExchange(reply, replyTopic, correlation, sentExpiry))
         {
             throw new RegistryException(new("invalid_deployment_reply", "",
                 "The MQTT reply does not match the deployment exchange."));
@@ -20,11 +20,11 @@ internal static class MqttDeploymentReply
     }
 
     internal static bool MatchesExchange(MqttPublishProperties reply, string replyTopic, ReadOnlySpan<byte> correlation,
-        uint remainingExpiry) =>
+        uint sentExpiry) =>
         CatalogBindingSyntax.IsMqttTopicName(replyTopic) && reply.Topic == replyTopic && reply.ResponseTopic is null &&
         reply.QualityOfService == 1 && !reply.Retain && correlation.Length == 16 &&
         reply.CorrelationData.Span.SequenceEqual(correlation) &&
-        reply.MessageExpiryInterval is { } expiry && expiry > 0 && expiry <= remainingExpiry &&
+        reply.MessageExpiryInterval is { } expiry && expiry > 0 && expiry <= sentExpiry &&
         reply.ContentType == "application/json" && reply.PayloadFormatIndicator == 1 &&
         !reply.UserProperties.Any(static property => property.Key is "__protVer" or "__stat" or "xregtxid");
 }

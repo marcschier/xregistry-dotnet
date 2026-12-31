@@ -46,7 +46,7 @@ internal static class MqttShortReadSource
         }
         else if (model is not null && request.Target.GroupType is { } groupType &&
             (!model.Groups.TryGetValue(groupType, out var declared) ||
-             request.Target.ResourceType is { } resourceType && !declared.Resources.ContainsKey(resourceType)))
+             request.Target.ResourceType is { } resourceType && !declared.Resources.TryGetValue(resourceType, out resource)))
         {
             throw FederationJson.Invalid("The MQTT short read target type is not in the exposed Model.");
         }
@@ -62,6 +62,11 @@ internal static class MqttShortReadSource
         }
         if (operation == FederationOperation.Document && read.Document is null)
         {
+            if (native is not null)
+            {
+                throw new RegistryException(new("data_retrieval_error", target,
+                    "The serving Registry did not obtain the selected Document bytes."));
+            }
             throw new FederationException(FederationErrorCode.Unavailable, "The binding did not obtain the selected Document bytes.");
         }
         if (operation != FederationOperation.Document && read.Document is not null)
@@ -210,16 +215,22 @@ internal static class MqttShortReadSource
                         "The Registry cannot supply API-view MQTT navigation without its broker.");
                 }
                 var topicBase = native.TopicBase!;
+                string? documentUrl = null;
+                if (resource?.HasDocument == true && request.Target.Kind is RegistryPathKind.Resource or RegistryPathKind.Version)
+                {
+                    var url = resource.Singular + "url";
+                    documentUrl = metadata.TryGetProperty(url, out _)
+                        ? FederationJson.String(metadata, url)
+                        : MqttNavigationAddress.EncodeRead(broker, topicBase, target, null, true);
+                }
                 writer.WriteStartObject();
                 foreach (var member in metadata.EnumerateObject())
                 {
-                    if (member.Name is not ("self" or "shortself")) { member.WriteTo(writer); }
+                    if (member.Name is "self" or "shortself" || documentUrl is not null && member.Name == "documenturl") { continue; }
+                    member.WriteTo(writer);
                 }
                 writer.WriteString("self", MqttNavigationAddress.EncodeMetadataRead(broker, topicBase, request.Target));
-                if (resource?.HasDocument == true)
-                {
-                    writer.WriteString("documenturl", MqttNavigationAddress.EncodeRead(broker, topicBase, target, null, true));
-                }
+                if (documentUrl is not null) { writer.WriteString("documenturl", documentUrl); }
                 writer.WriteEndObject();
             }
         }, limits);

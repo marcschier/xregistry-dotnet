@@ -13,6 +13,33 @@ namespace XRegistry.Server.Tests;
 public class BuiltInValidationAdapterTests
 {
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EnabledAvroIdlRequiresAProtocolEvenForAdvisoryValidation(bool strict)
+    {
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "validated",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"sets":{"singular":"set","resources":{"apis":{"singular":"api",
+                  "validateformat":true,"strictvalidation":STRICT}}}}}
+                """.Replace("STRICT", strict ? "true" : "false", StringComparison.Ordinal))),
+            ResourceValidator = new BuiltInRegistryResourceValidator(null, null, null, enableAvroIdl: true)
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        const string path = "/sets/g/apis/a$details";
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, path, """
+            {"format":"AvroIDL/1.12.0","contenttype":"text/plain","api":"record Standalone { string value; }"}
+            """), "format_violation");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path), "not_found");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(0);
+        var accepted = await Send(engine, RegistryAction.Replace, path, """
+            {"format":"AvroIDL/1.12.0","contenttype":"text/plain","api":"protocol Service { string Get(); }"}
+            """);
+        await Assert.That(accepted.Metadata!.RootElement.GetProperty("formatvalidated").GetBoolean()).IsTrue();
+    }
+
+    [Test]
     public async Task CompatibilityPatternUsesOnlyAsteriskAsAWildcard()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""

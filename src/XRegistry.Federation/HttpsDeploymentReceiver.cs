@@ -314,7 +314,14 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
                 "limit_exceeded" or "byte_limit" or "depth_limit" or "node_limit" or "number_limit" or "too_large" => "limit_exceeded",
                 _ => "validation_error"
             };
-            return encode(Error(code));
+            var coreError = exception.Diagnostic.Code switch
+            {
+                "invalid_attribute" or "unknown_attribute" or "required_attribute_missing" or
+                    "constraint_failure" or "versionid_not_allowed" or "format_violation" or "format_unknown" or
+                    "compatibility_violation" or "model_compliance_error" or "multiple_roots" => exception.Diagnostic.Code,
+                _ => null
+            };
+            return encode(new HttpsDeploymentReply.Error(code, null, coreError, null));
         }
         finally
         {

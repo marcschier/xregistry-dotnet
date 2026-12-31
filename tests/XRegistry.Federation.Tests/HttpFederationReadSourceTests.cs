@@ -1430,6 +1430,7 @@ public class HttpFederationReadSourceTests
     [Arguments(false, false, false)]
     [Arguments(true, false, false)]
     [Arguments(true, false, true)]
+    [Arguments(false, false, true)]
     [Arguments(true, true, false)]
     public async Task CollectionRequestDeadlineDistinguishesInitialReadFromContinuation(
         bool continuation, bool cancelCaller, bool stallBody)
@@ -1474,8 +1475,7 @@ public class HttpFederationReadSourceTests
         else
         {
             var failure = await FailureAsync(() => new(read));
-            await Assert.That(failure.Code).IsEqualTo(
-                stallBody ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.Unavailable);
+            await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.Unavailable);
             await Assert.That(failure.InnerException is OperationCanceledException).IsTrue();
             await Assert.That(failure.HttpStatusCode).IsEqualTo(stallBody ? 200 : (int?)null);
         }

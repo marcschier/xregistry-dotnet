@@ -13549,7 +13549,7 @@ public partial class OpcUaRegistryReaderTests
             async () => await source.ReadAsync(new(FederationOperation.Entity,
                 "/teams/team-a/schemas/metadata-a/versions/not-observed")));
 
-        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
         await Assert.That(session.FileReads).IsEqualTo(readsBefore + 2);
         await Assert.That(session.Opened).IsEqualTo(openedBefore + 1);
         await Assert.That(session.Closed).IsEqualTo(closedBefore + 1);
@@ -13568,7 +13568,7 @@ public partial class OpcUaRegistryReaderTests
             await source.ReadAsync(new(FederationOperation.Entity,
                 "/teams/team-a/schemas/metadata-a/versions/metadata-v1")));
 
-        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
     }
 
     [Test]

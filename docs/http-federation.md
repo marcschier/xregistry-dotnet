@@ -500,9 +500,9 @@ Set `HttpFederationReadOptions.CanReferenceExternalDocument` to filter these
 descriptors. The policy receives the original URL reference and the actual
 response URI after the reference matches Version metadata. A denial returns
 `policy_denied`; admission does not authorize later retrieval.
-A transport request deadline has the same outcome during body capture or a
-collection continuation. A deadline before the initial response reports
-`unavailable`; caller cancellation still propagates as cancellation.
+An HTTP page request timeout reports `unavailable` before or during body
+capture, including on a continuation. An interrupted byte stream is not a
+complete page. Caller cancellation still propagates as cancellation.
 Conflicting member IDs across pages also produce `inconsistent_snapshot`,
 including IDs that differ only by case. A case collision within one page
 makes that page invalid (`invalid_package`).

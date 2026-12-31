@@ -34393,10 +34393,9 @@ public class ApiOperationReferenceTests
     {
         var result = ResolveAvroIdl("record Standalone { string value; }", "Get");
 
-        await Assert.That(result.Status is ApiOperationResolutionStatus.Invalid or
-            ApiOperationResolutionStatus.Unsupported).IsTrue();
+        await Assert.That(result.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
         await Assert.That(result.Operation.ValueKind).IsEqualTo(JsonValueKind.Undefined);
-        await Assert.That(result.Diagnostic!.Code).IsNotEqualTo("");
+        await Assert.That(result.Diagnostic!.Code).IsEqualTo("avroidl.schema_only");
         await Assert.That(result.Diagnostic.Detail.Length).IsGreaterThan(0);
     }
 

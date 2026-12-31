@@ -139,6 +139,7 @@ public sealed class RegistryOperationContext
     /// <remarks>The returned Document is not also inlined into the accompanying metadata.</remarks>
     public bool SeparateDocumentResponse { get; init; }
     internal bool CaptureInlineDocumentDigests { get; init; }
+    internal bool Base64InlineNullBytes { get; init; }
     internal bool CaptureNestedDescriptorMetadata { get; init; }
     /// <summary>Gets an optional trusted encoder for unqualified metadata navigation in the response.</summary>
     /// <remarks>Does not change external Document references, creation results, or query-bearing collection links.</remarks>

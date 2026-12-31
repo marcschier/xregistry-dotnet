@@ -664,6 +664,51 @@ public class MqttShortReadSourceTests
     }
 
     [Test]
+    [Arguments("read", "local")]
+    [Arguments("read", "external")]
+    [Arguments("read", "long-topic")]
+    [Arguments("document/read", "external")]
+    [Arguments("document/read", "missing")]
+    public async Task NativeSourceRepliesDistinguishMetadataLocatorsFromMissingDocumentBytes(string operation, string scenario)
+    {
+        const string xid = "/gs/g/rs/r/versions/v1";
+        const string uri = "https://documents.example/item";
+        var topicBase = scenario == "long-topic" ? new string('a', ushort.MaxValue - "/read".Length - xid.Length) : "registry/req";
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}
+                """)),
+            MetadataOverride = scenario == "external" ? """{"entity":{"self":"#/entity","rurl":"https://documents.example/item"}}""" : null,
+            ExternalDocument = scenario == "external" ? RegistryJson.Parse("""{"kind":"external","uri":"https://documents.example/item"}""").RootElement : default,
+            ReadError = scenario == "missing" ? FederationErrorCode.NotFound : null
+        };
+        var publish = new MqttPublishProperties(topicBase + "/" + operation + xid, 1, false, "client/reply",
+            Convert.FromHexString("00112233445546778899AABBCCDDEEFF"), 10, "application/json", 1, [new("__protVer", "1.0")]);
+        var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(new(publish, 42, false, "{}"u8.ToArray()),
+            topicBase, 19, 5, 4096, new(), new(), static (_, _) => ValueTask.FromResult(true), source,
+            static _ => "local", CancellationToken.None, metadataBroker: new Uri("mqtts://broker.example"));
+        var reply = RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 4096, 2).Payload.Span).RootElement;
+        if (operation == "read" && scenario != "long-topic")
+        {
+            var metadata = reply.GetProperty("result").GetProperty("value");
+            await Assert.That(metadata.GetProperty("self").GetString()).IsEqualTo("mqtts://broker.example/registry/req/read" + xid);
+            await Assert.That(metadata.GetProperty("documenturl").GetString()).IsEqualTo(scenario == "external"
+                ? uri : "mqtts://broker.example/registry/req/document/read" + xid);
+        }
+        else
+        {
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(scenario switch
+            {
+                "long-topic" => "unsupported_operation",
+                "missing" => "not_found",
+                _ => "data_retrieval_error"
+            });
+        }
+        await Assert.That(source.ReadCalls).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments("external", "unavailable")]
     [Arguments("missing", "not_found")]
     [Arguments("denied", "policy_denied")]

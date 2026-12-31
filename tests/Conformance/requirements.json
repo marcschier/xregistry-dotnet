@@ -60584,13 +60584,21 @@
       ],
       "text": "For embedded documents in a supported format, `validateformat: true` requires validation against the selected API profile. Parsing JSON or XML alone does not establish conformance. Malformed or invalid documents MUST be rejected; successful checks set `formatvalidated: true` under Core's result rules.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The enabled Avro IDL profile rejects schema-only roots atomically even with advisory validation and marks valid protocols validated. Complete profile-by-profile semantic validation evidence remains open.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "BuiltInValidationAdapterTests.EnabledAvroIdlRequiresAProtocolEvenForAdvisoryValidation",
+          "ApiOperationReferenceTests.AvroIdlSchemaOnlyDocumentIsNotAnApiRoot",
+          "AvroValidationTests.AvroIdlValidatorAcceptsValidProtocol",
+          "AvroValidationTests.AvroIdlValidatorReportsInvalidSyntaxTypesAndDefaults",
+          "BuiltInValidationCapabilityIsolationTests.AdapterValidatesAvroIdlUsingOnlyCallerAuthorizedImports"
+        ],
         "nativeEvidence": []
       }
     },
@@ -61148,13 +61156,23 @@
       ],
       "text": "The `format` identifier for Apache Avro IDL is `AvroIDL`. The version identifies the Apache Avro release used to define the IDL. `AvroIDL/1.12.0` identifies text conforming to the [Avro 1.12.0 IDL rules][avroidl]. The IDL MUST produce a protocol, not only a data schema. Schema-only IDL is outside this API profile.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "AvroIDL/1.12.0 requires a protocol at the root. A recognized schema-only document is invalid, not an unsupported format. Caller-authorized imports remain available.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BuiltInValidationAdapterTests.EnabledAvroIdlRequiresAProtocolEvenForAdvisoryValidation",
+          "ApiOperationReferenceTests.AvroIdlSchemaOnlyDocumentIsNotAnApiRoot",
+          "AvroValidationTests.AvroIdlValidatorAcceptsValidProtocol",
+          "AvroValidationTests.AvroIdlValidatorReportsInvalidSyntaxTypesAndDefaults",
+          "BuiltInValidationCapabilityIsolationTests.AdapterValidatesAvroIdlUsingOnlyCallerAuthorizedImports",
+          "AvroValidationTests.AvroIdlValidatorRejectsUnsupportedProfiles"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69732,13 +69750,20 @@
       ],
       "text": "If a default or representation changes or membership conflicts, the resolver MUST report `inconsistent_snapshot`. The resolver MUST NOT present an interrupted page or byte sequence as complete or consistent. For example, the resolver reports `policy_denied` if policy denies the next page and `unavailable` if the page request times out. The resolver MAY start a new, separately identified operation; that fresh capture does not continue the previous operation with mixed old and new state.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Page deadlines before headers and during capture are unavailable. Caller cancellation propagates, and changed defaults, conflicting members and incomplete collections cannot produce a complete result.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.CollectionRequestDeadlineDistinguishesInitialReadFromContinuation",
+          "HttpFederationReadSourceTests.CollectionFailuresCannotTurnIntoFirstPageSuccess",
+          "HttpFederationReadSourceTests.ChangedDefaultInvalidatesDependentDocumentCapture",
+          "HttpFederationReadSourceTests.HttpSelectionCountsRepeatedIdentitiesOnceAndRejectsChangedMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -77513,13 +77538,21 @@
       ],
       "text": "5. The Registry MUST apply [Section A.1](#a1-native-requests-and-targets) for a known action.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Known document operations use model applicability before route support. Remaining service and source-only dispatch combinations need independent coverage.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
+          "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
+          "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78555,13 +78588,18 @@
       ],
       "text": "Under [MQTT 5.0 Message Expiry Interval][mqtt-expiry], the broker reduces the interval while a message waits for delivery. The sender MUST check that the expiry on its delivered reply is positive and no greater than the interval it sent with the request. It cannot compare against the interval the receiver observed.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Match each positive reply expiry to the interval actually sent. The sender deadline bounds the exchange independently of the broker-adjusted value.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttPublishPacketTests.DeploymentReplyExpiryIsComparedToTheSentIntervalNotTheLocalRemainingTime",
+          "HttpsDeploymentReplyTests.MqttReplyMustMatchTopicCorrelationAndRemainingExpiry"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78713,13 +78751,21 @@
       ],
       "text": "The serving Registry MUST validate a request for a known operation in this order:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Wrapper shape, address applicability and support are separate stages. Remaining service and source-only dispatch combinations need independent coverage.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
+          "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
+          "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78775,13 +78821,21 @@
       ],
       "text": "2. The Registry MUST check address syntax and kind, action applicability, and applicability under Core. The Registry MUST reject a missing target, malformed XID, or malformed typed collection path on an entity or document route with `malformed_xid`. On a service route, the Registry MUST reject any suffix after the action with `bad_request`, including a trailing `/`. The Registry MUST reject an invalid combination of action and address with `bad_request` unless a specific Core error applies. The Registry MUST check target-dependent `body` rules after determining the target kind, including model-dependent document field placement under [Section A.2](#a2-inputs-and-results). The Registry MUST reject a single-entity `delete` that includes `body` with `bad_request`, even for `{}` or `null`. The Registry MUST report `bad_flag` where Core defines it for an inapplicable flag. Section A.4 governs `page` applicability.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Metadata-only targets reject document writes and options. Model-dependent document fields are checked before disabled writes. Remaining service and source-only dispatch combinations need independent coverage.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
+          "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
+          "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78838,13 +78892,21 @@
       ],
       "text": "The serving Registry MAY report any applicable error when independent checks fail in the same validation stage. The Registry MUST NOT report a later-stage error in place of an earlier-stage error.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Malformed wrappers precede malformed XIDs, and invalid document inputs precede unsupported writes. Remaining service and source-only dispatch combinations need independent coverage.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
+          "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
+          "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79153,13 +79215,22 @@
       ],
       "text": "For a domain-document `replace` or `upsert`, `body` MUST be an object with `document` and at most one other member, the OPTIONAL `metadata` object. The `document` object MUST contain exactly one of `base64` (exact bytes) or `url` (a Core external document reference). It MAY also contain `contenttype`, but no other member. The Registry MUST reject a malformed wrapper with `bad_request` during shape validation, including one with an unknown member of `body` or `document`. Document content follows the [byte and media-type rules](#document-bytes). An empty Base64 string supplies a zero-byte document. Only `body.document` supplies the bytes, media type, or external document locator. At applicability validation, the Registry MUST report `bad_request` if `body.metadata` supplies any of those inputs under the selected model. The Registry MUST NOT reject an attribute by spelling alone. An attribute with a different meaning under that model follows Core rules. This binding does not support partial updates of domain bytes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Validate wrapper shape first and reject only the modeled document, locator, Base64 and contenttype inputs in metadata when checking applicability. Zero-byte content remains present.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
+          "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
+          "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativeRequestTests.ZeroByteDocumentDoesNotBecomeMissingAndCoreMetadataStaysSeparate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79339,13 +79410,20 @@
       ],
       "text": "For a successful `document/read`, the serving Registry MUST return the document wrapper for a document-bearing type or direct Core metadata for a metadata-only type. If the Registry cannot retrieve the data needed for an existing document-bearing Version, it reports the applicable [Core data retrieval error][core-retrieval] (`data_retrieval_error`), not metadata or `not_found`. A missing requested Version is `not_found`. Returning a permitted external locator is a successful document result. Under [Federation's MQTT read rules][federation-mqtt], the resolver reports `policy_denied` if policy denies retrieval and `unavailable` if permitted retrieval fails, unless a more specific integrity or consistency error applies.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A native document reply for an existing target without deliverable bytes or an approved locator reports data_retrieval_error. Missing Versions remain not_found. Short resolver failures retain their own outcomes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.NativeSourceRepliesDistinguishMetadataLocatorsFromMissingDocumentBytes",
+          "MqttNativeMutationReplyTests.BrokerDocumentReadReturnsExactContentAndSeparatesMetadata",
+          "MqttNativeMutationReplyTests.BrokerCanServeNativeVersionMetadataNavigation",
+          "MqttShortReadSourceTests.ShortDocumentRepliesPreserveRetrievalOutcomesWithoutSubstitutingLocators"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79589,13 +79667,19 @@
       ],
       "text": "An MQTT-only Registry MUST use retrievable MQTT URIs for Core API-view navigation. A Registry that supports another binding MAY use that binding's URI scheme if lookup is defined and the URI is retrievable. The client MUST apply caller policy before following a URI for either binding. A Core [`self` URI][self] locates retrievable metadata. For MQTT navigation, this binding adapts [Core's local `documenturl` construction][core-documenturl]. Instead of removing `$details` from a metadata URL, the Registry uses `read<target>` for `self` and `document/read<target>` for a locally stored document's `documenturl`. For external content, `documenturl` equals `<RESOURCE>url`. Core's omission rules for metadata-only types and document view apply.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Source-backed Version metadata includes local MQTT or external documenturl. Full nested API-view navigation across sources still needs coverage.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttShortReadSourceTests.NativeSourceRepliesDistinguishMetadataLocatorsFromMissingDocumentBytes",
+          "MqttNativeMutationReplyTests.BrokerCanServeNativeVersionMetadataNavigation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79620,13 +79704,18 @@
       ],
       "text": "If none of the supported bindings can represent a Core-required navigation URI in a retrievable form for a Registry API read, the serving Registry MUST fail the read with `unsupported_operation` rather than supply a placeholder URI. This rule does not override applicable access-policy, transient-failure, size-limit, or more specific errors.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "When a valid read topic fits but the required document/read topic does not, reject the response as unsupported_operation rather than returning a placeholder.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.NativeSourceRepliesDistinguishMetadataLocatorsFromMissingDocumentBytes",
+          "MqttNativeMutationReplyTests.RequiredButUnrepresentableNavigationRejectsTheCandidate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79784,13 +79873,21 @@
       ],
       "text": "The Registry MUST apply Core's semantics and applicability rules for each supported flag with the adaptations specified in this binding. The client MUST set a presence-only flag (`binary`, `collections`, or `doc`) to JSON `true` to request it, and omit it otherwise. The Registry MUST reject `false` for these flags with `bad_request`. The [Core `binary` flag][binary] selects the `<RESOURCE>base64` attribute instead of `<RESOURCE>` for an inlined domain document; it does not cause an inline or change the JSON reply payload format. This binding adds an exception to the pinned [Core inline representation][core-resource]: when inlining the four document bytes `null`, the Registry MUST use `<RESOURCE>base64` even without `binary`. Under [Core document attribute processing][core-document-input], an explicit JSON `null` in `<RESOURCE>` in a metadata write requests an empty document. [Section A.2](#a2-inputs-and-results) defines how `doc` and `inline` apply to the separate document wrapper.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Native MQTT uses Base64 for the literal four null bytes even in text. A JSON null input requests an empty document. Binary does not force inlining, and false presence flags fail shape validation.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
+          "MqttNativePaginationTests.NativeInlinePreservesLiteralNullBytesWithoutBinaryFlag",
+          "MqttNativePaginationTests.NativeInlineValidatesEachEntryAndBinaryControlsOnlyInlinedDocuments",
+          "DocumentTests.MetadataReplacementPreservesDocumentAndNullMakesItPresentEmpty"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87933,13 +88030,19 @@
       ],
       "text": "For federated reads, the reader MUST report the following [Federation outcomes](../federation/spec.md#errors). These are not new Core protocol errors. More specific binding and domain failures apply where defined, including failures while obtaining bytes for verification.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Advertised HTTP context opening translates publication failures into Federation outcomes and retains the diagnostic. Additional native and captured-source error paths still need independent evidence.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "HttpPublicationReadBindingTests.AdvertisedSnapshotReportsFederationErrorsAndKeepsThePublicationDiagnostic",
+          "HttpPublicationReadBindingTests.VerifiedHttpContextRequiresTheActualRootToMatchTheCapturedRegistry",
+          "HttpPublicationReadBindingTests.VerifiedHttpBodyChecksTheDigestThroughTheLastDecodedChunk"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89332,13 +89435,20 @@
       ],
       "text": "The grammar does not guarantee that every host can represent each path. The reader MUST report `unsupported_operation` for an otherwise valid path that the host cannot represent. If distinct listed paths are ambiguous on the host, such as case-only spellings that identify the same file, the reader MUST report `invalid_package`. If a listed file at an otherwise usable path is missing, the reader reports `unavailable`. The publisher can choose new local filenames without changing the document references or bytes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Distinct case-colliding Windows paths are invalid even for identical bytes. A single exact spelling may be shared. Host component limits and device names are unsupported, distinct from absent files and traversal errors.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationPackageTests.PackageDoesNotCoalesceDistinctLocalPathSpellings",
+          "PublicationPackageTests.PackageRejectsUnrepresentablePortableFileNamesSeparatelyFromMissingObjects",
+          "PublicationPackageTests.SharedPackageFileRequiresOneByteIdentity",
+          "PublicationPackageTests.PackageRejectsSymbolicLinksThatResolveOutsideItsDirectory"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89644,13 +89754,20 @@
       ],
       "text": "Before reconstructing, the reader MUST verify the manifest and the composition record's bytes against their descriptors. It MUST use the checked composition record as its source list and reject a mismatch in repeated `sources` with `inconsistent_snapshot`. It MUST verify the policy and model bytes and verify each selected source snapshot before using it. The reader MUST support the recorded policy and model semantics; this extension does not define a common policy language. An open record listing source pins does not by itself establish reproducible composition.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Compare repeated access, order and exact source descriptors against the checked composition before opening inputs. Disagreement reports inconsistent_snapshot with the affected source path. Verify policy, model and pinned snapshots independently.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationReadClientTests.CompositionReadUsesCheckedSourcesAndRejectsDifferentRepeatedSources",
+          "PublicationReadClientTests.CompositionInputsVerifyExactModelBeforeOpeningPinnedConstituent",
+          "ProducerPublicationCaptureTests.MaterializedCompositionRetainsOrderedSourcePinsAsAnOptionalExtension",
+          "HttpTests.PublicationProjectionChecksRepeatedSourcesBeforeServingItsRecord"
+        ],
         "nativeEvidence": []
       }
     },
@@ -137561,13 +137678,22 @@
       ],
       "text": "To select the sole metadata Version by exact XID, the Client uses the observed `VersionId` or a declared mapping that establishes the Version's exact identity. If the Client cannot establish that identity, the resolver MUST report `unsupported_operation` for the exact-Version read. An identity lookup that fails for a more specific reason retains that failure. The resolver reports `not_found` when evidence establishes that the requested Version is absent. It MUST NOT guess an ID or substitute the sole Version for a different one. If the Server assigns that sole identifier, it MUST NOT add an unauthored `versionid` to retained raw metadata or native `PresentFields`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An observed mismatching sole VersionId establishes absence. Missing identity is unsupported even if raw Metadata happens to contain versionid. Raw metadata is not rewritten.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.FederationMetadataVersionDoesNotResolveWhenVersionIdIsAbsent",
+          "OpcUaRegistryReaderTests.FederationMetadataVersionRequiresAnObservedVersionIdEvenWhenJsonContainsOne",
+          "OpcUaRegistryReaderTests.FederationMetadataVersionIsSelectedByObservedVersionId",
+          "OpcUaRegistryReaderTests.FederationMetadataVersionDoesNotResolveUnobservedVersionId",
+          "OpcUaRegistryReaderTests.FederationMetadataProjectionDoesNotInventAnUnobservedVersionId",
+          "OpcUaRegistryReaderTests.FederationMetadataReadRejectsMalformedObservedVersionId"
+        ],
         "nativeEvidence": []
       }
     },
@@ -141284,13 +141410,21 @@
       ],
       "text": "To open a publication channel, the adapter obtains the channel Meta's `scope`, complete `head` and authoritative epoch in one coherent observation under [Publication OPC UA Access](../publication/spec.md#opc-ua-access). The domain mapping identifies the authoritative channel Meta counter. The adapter uses a metadata-only Resource's `Epoch` only if that mapping equates it to the channel's Core Meta `epoch`. A logical Resource Meta mapping uses `MetaEpoch`, never a Registry or delegated Version counter. If a declared mapping cannot supply that Meta state, or no such mapping exists, the adapter MUST report `unsupported_operation`. If it observes a mixed `head` or an epoch from a different update, it MUST report `inconsistent_snapshot`. For other read failures, it MUST apply [Section 11.1](#111-federation-resolver-outcomes). It MUST NOT substitute the default Version or a live view.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The channel binding reads scope, head and authoritative epoch from one pinned Metadata file. Missing state is unsupported, malformed epochs are invalid. Mixed-observation detection beyond the pinned representation remains to be demonstrated.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryReaderTests.PublicationBindingRejectsIncompleteChannelMeta",
+          "OpcUaRegistryReaderTests.PublicationBindingKeepsMetadataRevisionPinnedDuringChannelMovement",
+          "OpcUaRegistryReaderTests.PublicationBindingRejectsInvalidOrOutOfRangeEpochs",
+          "OpcUaRegistryReaderTests.PublicationBindingRejectsMalformedHeadWithoutSelectingADefault",
+          "OpcUaRegistryReaderTests.PublicationBindingRejectsSessionReplacementBeforeOrDuringRead"
+        ],
         "nativeEvidence": []
       }
     },
@@ -152207,13 +152341,22 @@
       ],
       "text": "The receiver MUST retain a safe Core diagnostic when available without disclosing protected data or credentials. A transport acknowledgment or missing authenticated operation result MUST NOT be represented as a successful write. The binding defines the wire encoding of these errors. A request exceeding a transport limit can fail before the receiver can encode an operation result. If the sender dispatched `commit` and did not receive a usable result, it follows [Recovery and Synchronization](#recovery-and-synchronization).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The shared receiver retains allowlisted Core error names but no submitted values or internal diagnostic text. HTTP, MQTT and OPC UA distinguish rejection from commit success. Lost replies require recovery.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.MqttCommitPreparesABoundedReplyBeforePublishingOrConsumingTheStage",
+          "HttpsDeploymentReceiverTests.OpcUaCommitChecksTheResultStringBudgetBeforePublishing",
+          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit",
+          "HttpsDeploymentClientTests.LostCommitResponseRequiresRetainedAbortBeforeExactInspection",
+          "MqttDeploymentBrokerTests.BrokerEnforcesPublisherRolesAndDeploymentConvergesAfterLostCommitReply"
+        ],
         "nativeEvidence": []
       }
     },

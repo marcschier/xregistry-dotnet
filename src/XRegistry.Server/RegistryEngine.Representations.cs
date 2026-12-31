@@ -655,7 +655,8 @@ public sealed partial class RegistryEngine
                 _inlinedDocuments.Add(version.Key, new(version.Key, bytes.LongLength, digest));
             }
             var contentType = ServerJson.Text(version.Attributes, "contenttype");
-            var format = _flags.Binary ? RegistryDocumentFormat.Binary :
+            var format = _flags.Binary || _context.Base64InlineNullBytes && bytes.AsSpan().SequenceEqual("null"u8)
+                ? RegistryDocumentFormat.Binary :
                 definition.ResolveInlineDocumentFormat(contentType);
             if (bytes.Length != 0 && format == RegistryDocumentFormat.Json)
             {

@@ -65,7 +65,7 @@ public sealed partial class HttpFederationReadSource
                 {
                     throw await FailureAsync(response, token, checkReadPolicy).ConfigureAwait(false);
                 }
-                var page = await ReadMetadataBodyAsync(response, token, checkReadPolicy).ConfigureAwait(false);
+                var page = await ReadMetadataBodyAsync(response, token, checkReadPolicy, collectionPage: true).ConfigureAwait(false);
                 var pageStart = (ulong)records.Count;
                 foreach (var record in page.EnumerateObject())
                 {
