@@ -68,17 +68,35 @@ public class OciMetadataTests
     [Arguments("/dirs/main/files/chain", "/dirs/main/files/alias")]
     public async Task AliasMetadataRemainsUnexpandedEvenWhenUnresolvable(string target, string xref)
     {
-        await using var snapshot = await OciSnapshot.OpenLayoutAsync(MemoryLayout.Load(), "offline");
+        var tree = MemoryLayout.Load();
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+        await VerifyAlias(snapshot, target, xref);
+        var capture = GraphFixture.Capture(tree);
+        var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
+        await using var reopened = await OciSnapshot.OpenAsync(package.CreateReader(), package.RootDigest);
+        await VerifyAlias(reopened, target, xref);
+    }
+
+    private static async Task VerifyAlias(OciSnapshot snapshot, string target, string xref)
+    {
         var result = await snapshot.ReadAsync(new(FederationOperation.Entity, target));
         await Assert.That(result.Value.GetProperty("xid").GetString()).IsEqualTo(target);
         await Assert.That(result.Value.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo(xref);
         await Assert.That(string.Join(",", result.Value.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)))
             .IsEqualTo("fileid,meta,metaurl,self,xid");
         await Assert.That(result.Value.GetProperty("meta").EnumerateObject().Count()).IsEqualTo(4);
-        await Check.Error(() => snapshot.ReadAsync(new(FederationOperation.Entity, target + "/versions/v1")).AsTask(),
-            FederationErrorCode.UnsupportedOperation);
-        await Check.Error(() => snapshot.ReadAsync(new(FederationOperation.Collection, target + "/versions")).AsTask(),
-            FederationErrorCode.UnsupportedOperation);
+        foreach (var request in new[]
+        {
+            new FederationReadRequest(FederationOperation.Entity, target + "/versions/v1"),
+            new FederationReadRequest(FederationOperation.Collection, target + "/versions")
+        })
+        {
+            var native = await Check.Error(() => snapshot.ReadAsync(request).AsTask(), FederationErrorCode.UnsupportedOperation);
+            var shared = await Check.Error(() => ((IFederationReadSource)snapshot).ReadAsync(request).AsTask(),
+                FederationErrorCode.UnsupportedOperation);
+            await Assert.That(native.Diagnostic).IsEqualTo("cannot_doc_xref");
+            await Assert.That(shared.Diagnostic).IsEqualTo("cannot_doc_xref");
+        }
     }
 
     [Test]

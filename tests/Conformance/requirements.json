@@ -71430,11 +71430,16 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Procedural record and index checks, compiled-model checks and closure traversal operate on the supplied file graph. Preparing a validated copy is not independent proof of both Draft 2020-12 schemas or all semantic combinations. Open check: Compare prepared mixed graphs against both pinned schemas and negative fixtures; close the root and inline gaps below."
+        "note": "Reopen an installed mixed graph with independent Draft 2020-12 validators for records and indexes using only local URNs. Both implementations reject a missing inline count or ancestor. A schema-valid broken ancestor fails the producer semantic check. Root and complete alias-index constraints are checked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.PublishedMixedTreeMatchesBothDraftSchemasAndRejectsInvalidInlineObjects",
+          "DirectoryMappingTests.RegistryFileCannotContainAGroupRecord",
+          "DirectoryMappingInlineTests.AliasCannotOwnEvenAnEmptyVersionIndex",
+          "DirectoryMappingVersionStateTests.SelectiveReadChecksInlineSiblingInExternalVersionIndex"
+        ],
         "nativeEvidence": []
       }
     },
@@ -71917,11 +71922,16 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Immediate typed children and decoded sibling uniqueness are checked. Stored XIDs are ASCII under this grammar, so ordinal comparison implements byte order. Collision tests do not directly establish every ordering case. Open check: Mutate both collections and entries with percent-spelled keys sorting differently when decoded, including external and inline targets."
+        "note": "Both collection and member references sort by stored spelling, not decoded ID. Percent-spelled second elements sort first in valid inline and external graphs. Reject reversed order at read and preparation, duplicate decoded names, case collisions and conflicting allocation roles."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingVersionStateTests.ReferenceOrderUsesStoredXidBytesBeforeDecoding",
+          "DirectoryMappingVersionStateTests.StoredOrderDoesNotExcuseDuplicateOrCaseCollidingIdentities",
+          "DirectoryMappingVersionStateTests.SharedDocumentPathsRequireMatchingDescriptorsAndOneRole",
+          "DirectoryMappingInlineTests.PortablePathCollisionsUseFullCaseFoldingBeforeOpeningEitherFile"
+        ],
         "nativeEvidence": []
       }
     },
@@ -71948,17 +71958,21 @@
       "text": "Version indexes MUST include all locally owned Versions. An ordinary Resource MUST have at least one Version. Exactly one Version MUST have `isdefault: true`. The consumer MUST check that the owning Resource's [Meta `defaultversionid`](../../core/spec.md#defaultversionid-attribute) identifies that Version in the index. It MUST check each consumed Version's `ancestorid` against the same index under [Core's lineage rules][core-ancestorid]. An alias MUST NOT own a Version index, including a fabricated empty index.",
       "review": {
         "status": "reviewed",
-        "note": "Check complete Version index membership and Meta default, each opened inline sibling and the selected ancestry chain. Validate all default flags on complete reads. Producer completeness and alias-index exclusion still need separate trace review.",
+        "note": "Check complete Version membership, Meta selection, default flags, selected ancestry and inline siblings in external indexes. Even an empty index on an alias fails selective reads and full producer preparation with inline or external Meta. The consumer does not open the forbidden external index.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DirectoryMappingVersionStateTests.SelectiveReadChecksInlineSiblingInExternalVersionIndex",
           "DirectoryMappingVersionStateTests.CompleteVersionCollectionsRejectMissingAndDuplicateDefaultFlags",
-          "DirectoryMappingVersionStateTests.SelectedAncestryCannotBeMissingOrCyclic"
+          "DirectoryMappingVersionStateTests.SelectedAncestryCannotBeMissingOrCyclic",
+          "DirectoryMappingInlineTests.AliasCannotOwnEvenAnEmptyVersionIndex",
+          "DirectoryMappingVersionStateTests.TheCompleteIndexEnforcesRetentionBeforeReturningASelectedVersion",
+          "DirectoryMappingVersionStateTests.SingleVersionRootIsCheckedAcrossTheResourcesVersionMetadata",
+          "GitMappingCompletionTests.GitValidatesInlineSiblingsInAnExternalVersionIndex"
         ],
         "nativeEvidence": []
       }
@@ -73309,11 +73323,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Absent members, broken references, stable corruption and unavailable pinned Git data have separate outcomes. Wrong initial root kind, mixed-inline semantics and competing File failures remain exceptions. Open check: Close IDs 24, 59 and 72 and assert precise federation outcomes on both transports."
+        "note": "The same seven mutations on actual File and both Git formats distinguish a missing requested member from an unmodeled type, missing indexed object, wrong kind, inconsistent default, stable size and stable digest failures. Failed access to a pinned Git object and interrupted File reads retain their own outcomes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileBindingCompletionTests.DocumentTreeReadPreservesTheSpecificFileFailure",
+          "GitMappingCompletionTests.DocumentTreeReadPreservesTheSpecificGitFailure",
+          "GitMappingCompletionTests.MissingPinnedObjectsHaveAnExactErrorDistinctFromAbsentTreeNames",
+          "FileDocumentTreeReaderTests.ActiveReadPreventsOrDetectsFileMutation",
+          "FileDocumentTreeReaderTests.InterruptedLogicalReadIsInconsistentSnapshot",
+          "GitMappingCompletionTests.GitValidatesInlineSiblingsInAnExternalVersionIndex"
+        ],
         "nativeEvidence": []
       }
     },
@@ -73343,11 +73364,17 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): OCI stages verified files, then replaces the index under a writer lease. Prepared directory mappings isolate bytes, but their caller performs physical file creation and installation. Open check: Document and verify regular-file creation, exclusion of aliases and atomic handoff for the document-tree publishing role as well."
+        "note": "Use private staging, create-new regular files and an exact-name no-follow reopen before installing the tree. Reject dot paths, device names, streams and nested destination names. The host must prevent untrusted writes to its private parent."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.PreparedPublicationReopensAsAnIndependentFileRegistry",
+          "FileDocumentTreeReaderTests.DocumentTreePublicationNeverReplacesAnExistingSnapshotOrLeavesAStage",
+          "FileDocumentTreeReaderTests.UnsafeHrefsAreRejectedBeforeFileAccess",
+          "DirectoryMappingInlineTests.PortablePathCollisionsUseFullCaseFoldingBeforeOpeningEitherFile",
+          "FileOciLayoutPublicationTests.PublicationNeverFollowsAReparseBlobDirectory"
+        ],
         "nativeEvidence": []
       }
     },
@@ -73376,11 +73403,19 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Windows holds ancestor handles, rejects reparse points and compares final names. Linux walks by no-follow openat and checks statx type. Static link and case tests do not establish all concurrent, special-file and filesystem-name cases. Open check: Exercise concurrent component replacement and nonregular entries on supported platforms; verify exact spelling on non-ordinal Linux filesystems."
+        "note": "No-follow traversal verifies root and intermediate components. Windows pins names and rejects reparse points. Linux opens a leaf as O_PATH before checking regular-file type and opens the verified descriptor rather than resolving the pathname again. Replacing a component never redirects an active read and a fresh traversal denies the link. Dedicated checks cover case, directory, FIFO and socket entries. Normalizing-volume evidence is tracked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.DirectoryLinksAreRejectedAtTheRootAndAtEveryTraversalComponent",
+          "FileRegistrySourceTests.AuthorizedRootsAndSelectedRootsNeverFollowReparseOrSymbolicLinks",
+          "FilePathIdentityTests.ReplacingAComponentCannotRedirectAnOpenReadOrAFreshTraversal",
+          "FilePathIdentityTests.NonregularLeavesAreDeniedBeforeReading",
+          "FilePathIdentityTests.RootAndIntermediateDirectoryCaseAliasesCannotRedirectReads",
+          "FilePathIdentityTests.LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks",
+          "FileDocumentTreeReaderTests.UnsafeHrefsAreRejectedBeforeFileAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -73863,11 +73898,17 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Both reader layouts are explicit. OCI has a local publisher; document-tree preparation captures a validated file set, not the operation that installs it on disk. Open check: Identify the document-tree deployment owner and verify the final published directory contains exactly the required reachable graph."
+        "note": "The document-tree installer writes only the verified closure into a fresh directory. A reader reopens the selected name and recovers the root hash and exact binary bytes. The explicit OCI layout publisher and reader use their separate entrypoint contract."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.PreparedPublicationReopensAsAnIndependentFileRegistry",
+          "FileDocumentTreeReaderTests.CompetingDocumentTreePublicationsLeaveOneCompleteSnapshot",
+          "DirectoryMappingInlineTests.PreparedPublicationIncludesOnlyReachableFilesAndSurvivesSourceChanges",
+          "FileOciLayoutPublicationTests.FreshLayoutPublishesExactBytesAndDurableReference",
+          "FileRegistrySourceTests.FrozenLayoutsDispatchExplicitly"
+        ],
         "nativeEvidence": []
       }
     },
@@ -74160,11 +74201,19 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Windows holds ancestor handles, rejects reparse points and compares final names. Linux walks by no-follow openat and checks statx type. Static link and case tests do not establish all concurrent, special-file and filesystem-name cases. Open check: Exercise concurrent component replacement and nonregular entries on supported platforms; verify exact spelling on non-ordinal Linux filesystems."
+        "note": "No-follow traversal verifies root and intermediate components. Windows pins names and rejects reparse points. Linux opens a leaf as O_PATH before checking regular-file type and opens the verified descriptor rather than resolving the pathname again. Replacing a component never redirects an active read and a fresh traversal denies the link. Dedicated checks cover case, directory, FIFO and socket entries. Normalizing-volume evidence is tracked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.DirectoryLinksAreRejectedAtTheRootAndAtEveryTraversalComponent",
+          "FileRegistrySourceTests.AuthorizedRootsAndSelectedRootsNeverFollowReparseOrSymbolicLinks",
+          "FilePathIdentityTests.ReplacingAComponentCannotRedirectAnOpenReadOrAFreshTraversal",
+          "FilePathIdentityTests.NonregularLeavesAreDeniedBeforeReading",
+          "FilePathIdentityTests.RootAndIntermediateDirectoryCaseAliasesCannotRedirectReads",
+          "FilePathIdentityTests.LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks",
+          "FileDocumentTreeReaderTests.UnsafeHrefsAreRejectedBeforeFileAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -74230,11 +74279,19 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Windows holds ancestor handles, rejects reparse points and compares final names. Linux walks by no-follow openat and checks statx type. Static link and case tests do not establish all concurrent, special-file and filesystem-name cases. Open check: Exercise concurrent component replacement and nonregular entries on supported platforms; verify exact spelling on non-ordinal Linux filesystems."
+        "note": "No-follow traversal verifies root and intermediate components. Windows pins names and rejects reparse points. Linux opens a leaf as O_PATH before checking regular-file type and opens the verified descriptor rather than resolving the pathname again. Replacing a component never redirects an active read and a fresh traversal denies the link. Dedicated checks cover case, directory, FIFO and socket entries. Normalizing-volume evidence is tracked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.DirectoryLinksAreRejectedAtTheRootAndAtEveryTraversalComponent",
+          "FileRegistrySourceTests.AuthorizedRootsAndSelectedRootsNeverFollowReparseOrSymbolicLinks",
+          "FilePathIdentityTests.ReplacingAComponentCannotRedirectAnOpenReadOrAFreshTraversal",
+          "FilePathIdentityTests.NonregularLeavesAreDeniedBeforeReading",
+          "FilePathIdentityTests.RootAndIntermediateDirectoryCaseAliasesCannotRedirectReads",
+          "FilePathIdentityTests.LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks",
+          "FileDocumentTreeReaderTests.UnsafeHrefsAreRejectedBeforeFileAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -74530,11 +74587,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): OCI stages verified files, then replaces the index under a writer lease. Prepared directory mappings isolate bytes, but their caller performs physical file creation and installation. Open check: Document and verify regular-file creation, exclusion of aliases and atomic handoff for the document-tree publishing role as well."
+        "note": "Inside an authorized private parent, stage a complete snapshot before one non-replacing directory rename. Two competing linked and offline publishers leave exactly one intact selection. A failed attempt cannot replace an old tree or leave a staging directory. This is not a crash-durability claim."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.CompetingDocumentTreePublicationsLeaveOneCompleteSnapshot",
+          "FileDocumentTreeReaderTests.DocumentTreePublicationNeverReplacesAnExistingSnapshotOrLeavesAStage",
+          "FileDocumentTreeReaderTests.PreparedPublicationReopensAsAnIndependentFileRegistry",
+          "FileOciLayoutPublicationTests.ExistingReferencesArePreservedAndSameReferenceMovesAtomically"
+        ],
         "nativeEvidence": []
       }
     },
@@ -75062,11 +75124,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Ordinary and executable modes supply raw blob data through the shared reader, with independent mapping digest verification and common reads. Shared mixed-inline validation limitations also apply here. Open check: Recheck mixed-inline errors from ID 72 via both Git object formats; retain binary and executable-mode controls."
+        "note": "In SHA-1 and SHA-256 snapshots a valid external Version index with an inline sibling preserves the selected raw bytes and a zero-byte sibling. A missing ancestor or contradictory default in the consumed inline record fails even when requesting the external member. Executable mode remains data; descriptor integrity is independent of Git object identity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "GitMappingCompletionTests.GitValidatesInlineSiblingsInAnExternalVersionIndex",
+          "GitMappingCompletionTests.GitObjectIdentityDoesNotReplaceAnIndependentMappingDocumentDigest",
+          "GitMappingCompletionTests.SelectedGitIndirectionsFailButUnrelatedIndirectionsDoNotInvalidateOrdinaryBytes",
+          "GitDirectoryMappingXidTests.PinnedGitMappingReadsInlineAndMixedTreesWithoutChangingBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -75132,11 +75199,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Ordinary and executable modes supply raw blob data through the shared reader, with independent mapping digest verification and common reads. Shared mixed-inline validation limitations also apply here. Open check: Recheck mixed-inline errors from ID 72 via both Git object formats; retain binary and executable-mode controls."
+        "note": "Under a pinned commit, shared mapping reads compose mixed and inline records, complete label selection and one-hop aliases. A malformed inline sibling fails before document delivery. Missing pinned blobs and unvisited missing documents remain distinct."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "GitMappingCompletionTests.GitValidatesInlineSiblingsInAnExternalVersionIndex",
+          "GitMappingCompletionTests.GitBackedLabelsInspectLaterMetadataAndKeepWildcardLookingValuesLiteral",
+          "GitMappingCompletionTests.GitBackedExternalDescriptorsAndOneHopAliasesRetainContextAndClosureRules",
+          "GitMappingCompletionTests.GitBackedFullClosureFindsAnUnvisitedMissingDocumentAfterAValidSelectiveRead",
+          "GitMappingCompletionTests.MissingPinnedObjectsHaveAnExactErrorDistinctFromAbsentTreeNames",
+          "GitDirectoryMappingXidTests.PinnedGitMappingReadsInlineAndMixedTreesWithoutChangingBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78162,11 +78236,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Alias metadata stays local and unexpanded for ordinary, missing and chained targets. Both Version view paths return unsupported_operation with cannot_doc_xref in code, but the cited OCI tests check the code only. Open check: Assert the exact cannot_doc_xref diagnostic on alias Version and Versions collection requests in native and shared results."
+        "note": "Reopen both independent layout and writer-produced OCI packages. Ordinary, dangling and chained aliases retain source identity and only Meta xref. Native and shared reads of an alias Version or Versions collection report unsupported_operation with cannot_doc_xref."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciMetadataTests.AliasMetadataRemainsUnexpandedEvenWhenUnresolvable",
+          "OciWriterTests.WriterPreservesIndependentFixtureRecordsAndExactDocuments"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78274,11 +78351,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Bootstrap validates model and capabilities; expected identity is checked before routing. Direct Version paths fetch Meta and selected config without unrelated payloads. Dedicated OCI evidence for mismatching or omitted expected registryuri before routing was not located. Open check: Add Distribution and layout tests proving malformed, missing and unequal identity outcomes before any child route is opened."
+        "note": "Both Distribution and layout reject malformed registryuri at bootstrap and missing or case-different expected identity before any child lookup. Exact identity permits routing to v2 metadata without its payload. Document reads separately check the pinned root, selected routing path and exact payload."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciDistributionTests.ExpectedRegistryIdentityIsCheckedBeforeOpeningAnyChild",
+          "OciDistributionTests.DistributionUsesManifestAndBlobRoutesAndPinsTagOnce",
+          "OciDocumentTests.FrozenVersionLookupReadsOnlyItsRoutingPathAndPayload",
+          "OciBootstrapTests.FrozenRootsPinExactBytesAndPreserveCapturedModel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78382,11 +78464,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Bootstrap validates model and capabilities; expected identity is checked before routing. Direct Version paths fetch Meta and selected config without unrelated payloads. Dedicated OCI evidence for mismatching or omitted expected registryuri before routing was not located. Open check: Add Distribution and layout tests proving malformed, missing and unequal identity outcomes before any child route is opened."
+        "note": "Both Distribution and layout reject malformed registryuri at bootstrap and missing or case-different expected identity before any child lookup. Exact identity permits routing to v2 metadata without its payload. Document reads separately check the pinned root, selected routing path and exact payload."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciDistributionTests.ExpectedRegistryIdentityIsCheckedBeforeOpeningAnyChild",
+          "OciDistributionTests.DistributionUsesManifestAndBlobRoutesAndPinsTagOnce",
+          "OciDocumentTests.FrozenVersionLookupReadsOnlyItsRoutingPathAndPayload",
+          "OciBootstrapTests.FrozenRootsPinExactBytesAndPreserveCapturedModel"
+        ],
         "nativeEvidence": []
       }
     },

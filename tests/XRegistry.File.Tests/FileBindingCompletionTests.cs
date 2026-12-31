@@ -8,11 +8,38 @@ using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
+using XRegistry.Federation.Tests;
 
 namespace XRegistry.File.Tests;
 
 public class FileBindingCompletionTests
 {
+    [Test]
+    [Arguments("absent", FederationErrorCode.NotFound)]
+    [Arguments("unknown-type", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing", FederationErrorCode.InvalidPackage)]
+    [Arguments("kind", FederationErrorCode.InvalidPackage)]
+    [Arguments("default", FederationErrorCode.InvalidPackage)]
+    [Arguments("digest", FederationErrorCode.IntegrityError)]
+    [Arguments("length", FederationErrorCode.IntegrityError)]
+    public async Task DocumentTreeReadPreservesTheSpecificFileFailure(string scenario, FederationErrorCode code)
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        try
+        {
+            foreach (var (path, bytes) in MappingUriFixture.ReadFailure(scenario))
+            {
+                var target = Path.Combine(root.FullName, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                await System.IO.File.WriteAllBytesAsync(target, bytes);
+            }
+            await using var source = await FileRegistrySource.OpenAsync(FileIntegrationFixture.Uri(root.FullName),
+                FileRegistryLayout.DocumentTree);
+            await FileIntegrationFixture.Error(() => source.ReadAsync(MappingUriFixture.FailureRequest(scenario)).AsTask(), code);
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Test]
     public async Task AbsentFileAuthoritySelectsTheSameApprovedDirectory()
     {

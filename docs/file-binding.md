@@ -20,7 +20,9 @@ follows a drive letter.
 
 Windows traversal holds ancestor handles without delete sharing and opens each
 component with reparse-point checks. Linux traversal uses directory-relative
-`openat` with no-follow flags and `statx` regular-file/type checks. It does not
+`openat` with no-follow flags and `statx` regular-file/type checks. An `O_PATH`
+descriptor pins each leaf without opening a device, socket or FIFO for I/O.
+Only a verified regular file is reopened through `/proc/self/fd`. It does not
 normalize or URI-decode a mapping href into another path.
 Access denials and link violations report `policy_denied`. Native I/O failures,
 including a sharing violation while opening an OCI index, report `unavailable`.
@@ -124,6 +126,25 @@ its spelling or bytes. Inline records do not allocate files. The producer can
 copy the returned `Paths` using `OpenReadAsync` without reopening the input.
 The returned tree does not make a live source atomic or authorize writes to
 the destination.
+
+To install a prepared tree, give `FileDocumentTreePublisher.PublishAsync`
+an existing private parent directory authorized by the host and a new,
+single-component snapshot name:
+
+```csharp
+var prepared = await DirectoryMapping.PreparePublicationAsync(reader);
+var published = await FileDocumentTreePublisher.PublishAsync(
+    prepared, authorizedParent, "snapshot-42", cancellationToken);
+```
+
+The publisher writes only reachable files to a fresh sibling staging
+directory, checks their exact names through the File reader, then renames
+the directory without replacing an existing destination. Use a local
+filesystem with atomic same-directory rename. Keep other writers out of the
+parent and staging area, never advertise `.xregistry-stage-` names and retain
+old directories while readers use them. The returned URI names a complete
+tree. This operation does not switch a moving alias or promise crash durability.
+
 An interrupted file read reports `inconsistent_snapshot`; a short read
 that returns bytes is progress, not a failure. A stable EOF followed by a
 descriptor size or digest mismatch reports `integrity_error`.

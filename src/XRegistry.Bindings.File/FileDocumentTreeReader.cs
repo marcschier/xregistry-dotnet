@@ -274,7 +274,8 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
 
     private static SafeFileHandle OpenLinuxAt(SafeFileHandle parent, string name, bool directory)
     {
-        var descriptor = OpenAt(parent, name, LinuxOpenFlags(directory) | 0x800);
+        // O_PATH pins a leaf without opening a device, socket or FIFO for I/O.
+        var descriptor = OpenAt(parent, name, LinuxOpenFlags(directory) | (directory ? 0 : 0x200000));
         if (descriptor < 0)
         {
             var error = Marshal.GetLastPInvokeError();
@@ -304,7 +305,15 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
             }
             if (name != ".") { VerifyLinuxName(handle, name); }
 
-            return handle;
+            if (directory) { return handle; }
+            // Reopen the verified regular file, never its potentially replaced directory entry.
+            var readable = OpenNative($"/proc/self/fd/{handle.DangerousGetHandle()}", 0x80000);
+            if (readable < 0)
+            {
+                throw NativeError("The verified File object cannot be opened for reading.", Marshal.GetLastPInvokeError());
+            }
+            handle.Dispose();
+            return new SafeFileHandle(readable, true);
         }
         catch
         {

@@ -18,6 +18,60 @@ public class GitMappingCompletionTests
     private static readonly Uri Repository = new("https://git.example/completion.git");
 
     [Test]
+    [Arguments("absent", FederationErrorCode.NotFound)]
+    [Arguments("unknown-type", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing", FederationErrorCode.InvalidPackage)]
+    [Arguments("kind", FederationErrorCode.InvalidPackage)]
+    [Arguments("default", FederationErrorCode.InvalidPackage)]
+    [Arguments("digest", FederationErrorCode.IntegrityError)]
+    [Arguments("length", FederationErrorCode.IntegrityError)]
+    public async Task DocumentTreeReadPreservesTheSpecificGitFailure(string scenario, FederationErrorCode code)
+    {
+        var files = MappingUriFixture.ReadFailure(scenario);
+        foreach (var algorithm in new[] { GitHashAlgorithm.Sha1, GitHashAlgorithm.Sha256 })
+        {
+            var snapshot = BinaryTestData.Snapshot(algorithm, files);
+            await using var mapping = await DirectoryMapping.OpenAsync(new GitDocumentTreeReader(snapshot, Repository));
+            await Failure(() => mapping.ReadAsync(MappingUriFixture.FailureRequest(scenario)).AsTask(), code);
+        }
+    }
+
+    [Test]
+    [Arguments(GitHashAlgorithm.Sha1, "valid")]
+    [Arguments(GitHashAlgorithm.Sha256, "valid")]
+    [Arguments(GitHashAlgorithm.Sha1, "ancestor")]
+    [Arguments(GitHashAlgorithm.Sha256, "ancestor")]
+    [Arguments(GitHashAlgorithm.Sha1, "default")]
+    [Arguments(GitHashAlgorithm.Sha256, "default")]
+    public async Task GitValidatesInlineSiblingsInAnExternalVersionIndex(GitHashAlgorithm algorithm, string scenario)
+    {
+        var files = MappingUriFixture.Inline(Original(), path => path == "records/nb.json", record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() != Item + "/versions/v2") { return; }
+            if (scenario == "ancestor") { record["entity"]!["ancestorid"] = "missing"; }
+            if (scenario == "default") { record["entity"]!["isdefault"] = true; }
+        });
+        await Assert.That(files.ContainsKey("indexes/n6.json")).IsTrue();
+        await Assert.That(files.ContainsKey("records/nb.json")).IsFalse();
+        var snapshot = BinaryTestData.Snapshot(algorithm, files);
+        await using var mapping = await DirectoryMapping.OpenAsync(new GitDocumentTreeReader(snapshot, Repository));
+        var request = new FederationReadRequest(FederationOperation.Document, Item + "/versions/v1");
+        if (scenario != "valid")
+        {
+            await Failure(() => mapping.ReadAsync(request).AsTask(), FederationErrorCode.InvalidPackage);
+            return;
+        }
+        var result = await mapping.ReadAsync(request);
+        await Assert.That(result.Context.Revision).IsEqualTo(snapshot.CommitId.ToString());
+        using var input = result.Document!.OpenRead();
+        using var buffer = new MemoryStream();
+        await input.CopyToAsync(buffer);
+        await Assert.That(buffer.ToArray().SequenceEqual(files["documents/n1.bin"])).IsTrue();
+        var empty = await mapping.ReadAsync(new(FederationOperation.Document, Item + "/versions/v2"));
+        await Assert.That(empty.Document!.Length).IsEqualTo(0L);
+    }
+
+    [Test]
     [Arguments("ambiguous", FederationErrorCode.Ambiguous)]
     [Arguments("late-invalid", FederationErrorCode.InvalidPackage)]
     [Arguments("literal", null)]

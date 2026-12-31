@@ -13,6 +13,74 @@ public class FilePathIdentityTests
 {
     [Test]
     [RunOn(OS.Linux)]
+    public async Task NonregularLeavesAreDeniedBeforeReading()
+    {
+        var root = FileIntegrationFixture.CreateDirectory("xreg-special-");
+        try
+        {
+            using var fifo = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("mkfifo")
+            {
+                UseShellExecute = false,
+                ArgumentList = { Path.Combine(root.FullName, "pipe") }
+            }) ?? throw new InvalidOperationException("Could not create a test FIFO.");
+            await fifo.WaitForExitAsync();
+            await Assert.That(fifo.ExitCode).IsZero();
+            using var socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+                System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+            socket.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(Path.Combine(root.FullName, "socket")));
+            root.CreateSubdirectory("directory");
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            foreach (var name in new[] { "pipe", "socket", "directory" })
+            {
+                await FileIntegrationFixture.Error(async () =>
+                {
+                    using var unexpected = await reader.OpenReadAsync(name);
+                }, FederationErrorCode.PolicyDenied);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Test]
+    public async Task ReplacingAComponentCannotRedirectAnOpenReadOrAFreshTraversal()
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        var outside = FileIntegrationFixture.CreateDirectory();
+        var child = root.CreateSubdirectory("child").FullName;
+        var linked = false;
+        try
+        {
+            System.IO.File.WriteAllBytes(Path.Combine(child, "file"), [1, 2]);
+            System.IO.File.WriteAllBytes(Path.Combine(outside.FullName, "file"), [3, 4]);
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            using var opened = await reader.OpenReadAsync("child/file");
+            await Assert.That(opened!.ReadByte()).IsEqualTo(1);
+            var moved = Path.Combine(root.FullName, "old");
+            try { Directory.Move(child, moved); }
+            catch (IOException) when (OperatingSystem.IsWindows() && Directory.Exists(child) && !Directory.Exists(moved))
+            {
+                await Assert.That(opened.ReadByte()).IsEqualTo(2);
+                opened.Dispose();
+                Directory.Move(child, moved);
+            }
+            await FileIntegrationFixture.CreateDirectoryLink(child, outside.FullName);
+            linked = true;
+            if (opened.CanRead) { await Assert.That(opened.ReadByte()).IsEqualTo(2); }
+            await FileIntegrationFixture.Error(async () =>
+            {
+                using var unexpected = await reader.OpenReadAsync("child/file");
+            }, FederationErrorCode.PolicyDenied);
+        }
+        finally
+        {
+            if (linked) { Directory.Delete(child); }
+            root.Delete(recursive: true);
+            outside.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    [RunOn(OS.Linux)]
     public async Task LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks()
     {
         var root = FileIntegrationFixture.CreateDirectory();

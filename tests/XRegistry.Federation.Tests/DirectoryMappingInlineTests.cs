@@ -289,6 +289,40 @@ public class DirectoryMappingInlineTests
     }
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task AliasCannotOwnEvenAnEmptyVersionIndex(bool inlineMeta, bool inlineIndex)
+    {
+        const string alias = "/mirrors/local/assets/copy";
+        var index = JsonNode.Parse("""
+            {"format":"xregistry-document-tree","formatversion":"1","kind":"collection",
+             "xid":"/mirrors/local/assets/copy/versions","count":0,"entries":[]}
+            """)!;
+        var bytes = Encoding.UTF8.GetBytes(index.ToJsonString());
+        var tree = Rewrite(path => inlineMeta && path == "records/n14.json", record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() != alias) { return; }
+            var reference = new JsonObject { ["kind"] = "collection", ["xid"] = alias + "/versions" };
+            if (inlineIndex) { reference["inline"] = index; }
+            else
+            {
+                reference["href"] = "indexes/forbidden.json";
+                reference["size"] = bytes.Length;
+                reference["sha256"] = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            }
+            record["collections"]!.AsArray().Add(reference);
+        });
+        if (!inlineIndex) { tree.Files.Add("indexes/forbidden.json", bytes); }
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, alias)).AsTask(),
+            FederationErrorCode.InvalidPackage);
+        await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Contains("indexes/forbidden.json")).IsFalse();
+    }
+
+    [Test]
     public async Task PreparedPublicationRejectsAnInvalidOrOverBudgetClosure()
     {
         var tree = MemoryTreeReader.Load();

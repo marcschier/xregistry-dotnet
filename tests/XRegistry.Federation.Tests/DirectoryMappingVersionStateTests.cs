@@ -17,6 +17,80 @@ public class DirectoryMappingVersionStateTests
     private static readonly string[] VersionIdentityFields = ["versionid", "ancestorid", "defaultversionid"];
 
     [Test]
+    [Arguments(false, false)]
+    [Arguments(false, true)]
+    [Arguments(true, false)]
+    [Arguments(true, true)]
+    public async Task ReferenceOrderUsesStoredXidBytesBeforeDecoding(bool collections, bool inline)
+    {
+        foreach (var storedOrder in new[] { true, false })
+        {
+            var files = MappingUriFixture.Inline(MemoryTreeReader.Load().Files,
+                path => inline && path == (collections ? "indexes/n3.json" : "records/nb.json"), record =>
+                {
+                    if (collections ? record["entity"]?["xid"]?.GetValue<string>() != "/" :
+                        record["xid"]?.GetValue<string>() != Item + "/versions") { return; }
+                    var references = record[collections ? "collections" : "entries"]!.AsArray();
+                    var second = references[1]!;
+                    second["xid"] = collections ? "/%64ocuments" : Item + "/versions/%762";
+                    if (storedOrder)
+                    {
+                        references.RemoveAt(1);
+                        references.Insert(0, second);
+                    }
+                });
+            var tree = Tree(files);
+            async Task Read()
+            {
+                await using var mapping = await DirectoryMapping.OpenAsync(tree);
+                var result = await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+                await Assert.That(result.SelectedXid).IsEqualTo(Version);
+                await Assert.That(result.Metadata.GetProperty("entity").GetProperty("versionid").GetString()).IsEqualTo("v1");
+            }
+            if (storedOrder) { await Read(); }
+            else { await Check.Error(Read, FederationErrorCode.InvalidPackage); }
+            await NoDocuments(tree);
+            if (storedOrder)
+            {
+                var prepared = await DirectoryMapping.PreparePublicationAsync(tree);
+                await using var reopened = await DirectoryMapping.OpenAsync(prepared);
+                await Assert.That(await reopened.ValidateAsync()).IsEqualTo(prepared.Validation);
+            }
+            else
+            {
+                await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("v1")]
+    [Arguments("V1")]
+    public async Task StoredOrderDoesNotExcuseDuplicateOrCaseCollidingIdentities(string id)
+    {
+        var files = MappingUriFixture.Inline(MemoryTreeReader.Load().Files, path => path == "records/nb.json", record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() == Item + "/versions/v2")
+            {
+                record["entity"]!["xid"] = Item + "/versions/" + id;
+                record["entity"]!["versionid"] = id;
+            }
+            if (record["xid"]?.GetValue<string>() != Item + "/versions") { return; }
+            var entries = record["entries"]!.AsArray();
+            var second = entries[1]!;
+            second["xid"] = Item + "/versions/" + (id == "V1" ? "%561" : "%761");
+            entries.RemoveAt(1);
+            entries.Insert(0, second);
+        });
+        var tree = Tree(files);
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, Version)).AsTask(),
+            FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Contains("records/na.json")).IsFalse();
+        await NoDocuments(tree);
+    }
+
+    [Test]
     [Arguments("same")]
     [Arguments("size")]
     [Arguments("digest")]
