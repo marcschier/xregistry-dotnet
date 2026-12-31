@@ -171,7 +171,7 @@ public sealed partial class RegistryEngine
             return version;
         }
 
-        private JsonObject DanglingResource(RegistryPath path, Entity source, string pointer)
+        private JsonObject DanglingResource(RegistryPath path, Entity source, string pointer, bool inlineMeta)
         {
             var definition = ResourceDefinition(path);
             var key = ResourceKey(path);
@@ -183,11 +183,6 @@ public sealed partial class RegistryEngine
                 ["xid"] = key + "/meta",
                 ["xref"] = source.Attributes["xref"]!.DeepClone()
             };
-            if (!DocumentView)
-            {
-                meta["epoch"] = source.Attributes["epoch"]?.DeepClone();
-            }
-
             if (EmitShortSelf && !DocumentView)
             {
                 meta["shortself"] = ShortSelf(RegistryPath.Parse(key + "/meta"));
@@ -204,14 +199,9 @@ public sealed partial class RegistryEngine
                 ["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : EntityUrl(key, definition.HasDocument)),
                 ["xid"] = key,
                 ["metaurl"] = NavigationAttribute("metaurl",
-                    DocumentView ? Relative(pointer + "/meta") : NavigationUrl(key + "/meta")),
-                ["meta"] = meta
+                    DocumentView && inlineMeta ? Relative(pointer + "/meta") : NavigationUrl(key + "/meta"))
             };
-            if (!DocumentView)
-            {
-                resource["epoch"] = source.Attributes["epoch"]?.DeepClone();
-            }
-
+            if (!DocumentView || inlineMeta) { resource["meta"] = meta; }
             return resource;
         }
     }

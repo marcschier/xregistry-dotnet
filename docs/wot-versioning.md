@@ -79,6 +79,12 @@ The publisher supplies `wotid` even when the Document has an `id`. The server
 checks that the two match exactly. The helper computes an assignment; it does
 not reserve an ID or perform a write.
 
+For `PublishResolvedWotDescriptionAsync`, include `wotid` in the Version
+metadata. `PublishResolvedWotDescriptionIfChangedAsync` acts as the producer:
+it reads the resolved TD's `id` and supplies the decoded string as `wotid`
+without rewriting the document. Both paths use the same Registry identity
+checks.
+
 Incremental-profile allocation, durable revision counters, publication channels, retained snapshots and publication storage are outside this API's implemented scope. No production registry adapter calls this resolver automatically.
 
 ## Verify

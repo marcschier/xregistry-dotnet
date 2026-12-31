@@ -1163,6 +1163,60 @@ public class ModelAndVersionTests
     }
 
     [Test]
+    [Arguments("/versions", """{"absent":{}}""")]
+    [Arguments("/versions", "{}")]
+    [Arguments("/versions/Root", null)]
+    public async Task DeleteCannotSelectAMissingVersionEvenWhenNoMembersRemain(string suffix, string? body)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        const string path = "/teams/g/notes/n";
+        await Send(engine, RegistryAction.Replace, path + "/versions/Root", "{}");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Delete, path + suffix, body,
+            new KeyValuePair<string, string?>("setdefaultversionid", "missing")), "unknown_id");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var retained = await Send(engine, RegistryAction.Read, path + "/versions/Root");
+        await Assert.That(retained.Metadata!.RootElement.GetProperty("isdefault").GetBoolean()).IsTrue();
+    }
+
+    [Test]
+    public async Task EmptyVersionsPatchAppliesTheDefaultSelectionAndRejectsMissingIds()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        const string path = "/teams/g/notes/n";
+        await Send(engine, RegistryAction.Replace, path + "/versions/Root", "{}");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path + "/versions", "{}",
+            new KeyValuePair<string, string?>("setdefaultversionid", "missing")), "unknown_id");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Send(engine, RegistryAction.Patch, path + "/versions", "{}",
+            new KeyValuePair<string, string?>("setdefaultversionid", "Root"));
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
+    }
+
+    [Test]
+    [Arguments("Selected")]
+    [Arguments("null")]
+    public async Task InitialDefaultFlagPrecedesConflictingMetaWithoutCreatingExtraVersion(string flag)
+    {
+        var engine = Create();
+        const string path = "/teams/g/notes/n";
+        await Send(engine, RegistryAction.Replace, path, """
+            {"meta":{"defaultversionid":"Ignored","defaultversionsticky":true},"versions":{"Selected":{"name":"only"}}}
+            """, new KeyValuePair<string, string?>("setdefaultversionid", flag));
+        var versions = (await Send(engine, RegistryAction.Read, path + "/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Single().Name).IsEqualTo("Selected");
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("Selected");
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsEqualTo(flag != "null");
+    }
+
+    [Test]
     public async Task DefaultSelectionFlagRejectsInvalidUsesWithoutPersistingMutations()
     {
         var store = new InMemoryRegistryPersistence();

@@ -5067,12 +5067,12 @@ public class WotRegistryResolverTests
                 metadata["entities"]!["competitor"] = new JsonObject { ["xid"] = competitor };
                 metadata["entities"]!["excluded"] = new JsonObject { ["xid"] = excluded };
             }
-            if (request.Target == source.Resource + "/meta" && metadata["entity"] is JsonObject assigned)
+            if (request.Target == source.Resource + "/versions/1.0.0" && metadata["entity"] is JsonObject assigned)
             {
                 if (maturity is not null) { assigned["maturity"] = maturity; }
                 if (standardsBody is not null) { assigned["standardsbody"] = standardsBody; }
             }
-            if (request.Target == competitor + "/meta")
+            if (request.Target == competitor + "/versions/1.0.0")
             {
                 metadata["entity"]!["maturity"] = competitorMaturity;
                 metadata["entity"]!["canonicalurl"] = canonical;

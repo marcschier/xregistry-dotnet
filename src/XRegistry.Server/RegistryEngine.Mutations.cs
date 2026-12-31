@@ -471,9 +471,13 @@ public sealed partial class RegistryEngine
             {
                 EnsureGroup(path);
             }
-            else if (path.Kind == RegistryPathKind.VersionCollection && collection.Count == 0 && Find(ResourceKey(path)) is null)
+            else if (path.Kind == RegistryPathKind.VersionCollection && collection.Count == 0)
             {
-                throw ServerErrors.Create("missing_versions", key, "A new Resource requires at least one Version.");
+                if (Find(ResourceKey(path)) is null)
+                {
+                    throw ServerErrors.Create("missing_versions", key, "A new Resource requires at least one Version.");
+                }
+                if (_flags.SetDefault is not null) { EnsureResource(path); }
             }
 
             foreach (var entry in collection.OrderBy(static entry => entry.Key, StringComparer.OrdinalIgnoreCase))
@@ -534,14 +538,19 @@ public sealed partial class RegistryEngine
             var explicitVersion = previousDefault is not null && versions?.ContainsKey(previousDefault) == true
                 ? null : Identifier(versionInput, "versionid", resource.Key);
             var metaInput = body.TryGetPropertyValue("meta", out var metaValue) ? Map(metaValue, resource.Key + "/meta") : null;
-            var chosen = previousDefault ?? explicitVersion ?? (metaInput is null ? null : Identifier(metaInput, "defaultversionid", resource.Key));
-            if (chosen is null && _flags.SetDefault is { } requested && requested is not ("request" or "null"))
+            var chosen = previousDefault ?? explicitVersion;
+            if (chosen is null)
             {
-                chosen = requested;
+                chosen = _flags.SetDefault switch
+                {
+                    null => metaInput is null ? null : Identifier(metaInput, "defaultversionid", resource.Key),
+                    "request" or "null" => null,
+                    var requested => requested
+                };
             }
 
             var applyDefault = chosen is not null ? versions?.ContainsKey(chosen) != true : versions is null || versions.Count == 0;
-            if (patch && versionInput.Count == 0 && metaInput is not null && !resource.IsNew)
+            if (patch && versionInput.Count == 0 && metaInput is not null && previousDefault is not null && !resource.IsNew)
             {
                 applyDefault = false;
             }
@@ -576,7 +585,12 @@ public sealed partial class RegistryEngine
                     ("name", "compatibility"));
             }
             var input = (JsonObject)body.DeepClone();
-            if (patch && input.ContainsKey("defaultversionid") && !input.ContainsKey("defaultversionsticky"))
+            if (_flags.SetDefault is not null)
+            {
+                input.Remove("defaultversionid");
+                input.Remove("defaultversionsticky");
+            }
+            else if (patch && input.ContainsKey("defaultversionid") && !input.ContainsKey("defaultversionsticky"))
             {
                 input["defaultversionsticky"] = input["defaultversionid"] is not null;
             }
@@ -896,6 +910,7 @@ public sealed partial class RegistryEngine
                 else if (path.Kind == RegistryPathKind.VersionCollection)
                 {
                     Require(ResourceKey(path));
+                    if (_flags.SetDefault is not null) { EnsureResource(path); }
                 }
 
                 if (body is null)

@@ -38,7 +38,7 @@ it does not transfer historical qualification to a successor.
 | api | 53 | 3 | 0 |
 | catalog | 141 | 141 | 0 |
 | cloudevents | 8 | 5 | 0 |
-| core | 1247 | 717 | 0 |
+| core | 1247 | 734 | 0 |
 | descriptor | 38 | 24 | 0 |
 | endpoint | 187 | 117 | 0 |
 | events | 139 | 96 | 0 |
@@ -50,7 +50,7 @@ it does not transfer historical qualification to a successor.
 | mapping | 96 | 41 | 0 |
 | media-endpoints | 45 | 27 | 0 |
 | message | 193 | 122 | 0 |
-| model | 500 | 259 | 0 |
+| model | 500 | 261 | 0 |
 | mqtt | 113 | 23 | 0 |
 | oci | 153 | 63 | 0 |
 | opcua | 219 | 21 | 0 |
@@ -59,7 +59,7 @@ it does not transfer historical qualification to a successor.
 | publication | 90 | 10 | 0 |
 | registry | 154 | 62 | 0 |
 | schema | 48 | 29 | 0 |
-| wot | 163 | 5 | 0 |
+| wot | 163 | 7 | 0 |
 
 ## Artifacts and procedural coverage
 

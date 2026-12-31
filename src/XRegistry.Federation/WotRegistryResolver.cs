@@ -512,7 +512,7 @@ public static partial class WotRegistryResolver
     /// <remarks>
     /// Supply an independent writer trust decision for each Resource XID in the captured source context.
     /// Both an alias and its target must be trusted. Supply stable policies for the duration of the request.
-    /// Authored maturity and standards body are advisory; an independently trusted canonical URL can only
+    /// The default Version's maturity and standards body are advisory; an independently trusted canonical URL can only
     /// break a maturity tie. Equal preferences remain ambiguous. No canonical URL is fetched, and only
     /// the selected Resource's Version rules are applied.
     /// </remarks>
@@ -1213,6 +1213,7 @@ public static partial class WotRegistryResolver
             VersionInventory? matchedVersions = null;
             string? matchedExternalDefaultId = null;
             var bestMaturity = -1;
+            JsonElement preferredVersion = default;
             var ambiguous = false;
             foreach (var member in resources)
             {
@@ -1263,6 +1264,7 @@ public static partial class WotRegistryResolver
                 }
                 VersionInventory? resourceVersions = null;
                 string? externalDefaultId = null;
+                JsonElement defaultVersion = default;
                 string? wotId;
                 if (_exactVersionId is not null)
                 {
@@ -1277,7 +1279,7 @@ public static partial class WotRegistryResolver
                 {
                     var defaultVersionId = FederationJson.String(selectionMeta, "defaultversionid");
                     var defaultPath = selectionXid + "/versions/" + Uri.EscapeDataString(defaultVersionId);
-                    var defaultVersion = Entity(await MetadataAsync(new(FederationOperation.Entity, defaultPath))
+                    defaultVersion = Entity(await MetadataAsync(new(FederationOperation.Entity, defaultPath))
                         .ConfigureAwait(false), defaultPath);
                     if (defaultVersion.TryGetProperty("versionid", out _) &&
                         FederationJson.String(defaultVersion, "versionid") != defaultVersionId)
@@ -1301,15 +1303,16 @@ public static partial class WotRegistryResolver
                 }
                 else
                 {
-                    var maturity = MaturityPreference(selectionMeta);
+                    var maturity = MaturityPreference(defaultVersion);
                     if (maturity < bestMaturity) { continue; }
                     if (maturity == bestMaturity)
                     {
-                        var preference = HasTrustedCanonicalUrl(selectionMeta).CompareTo(HasTrustedCanonicalUrl(meta));
+                        var preference = HasTrustedCanonicalUrl(defaultVersion).CompareTo(HasTrustedCanonicalUrl(preferredVersion));
                         if (preference == 0) { ambiguous = true; }
                         if (preference <= 0) { continue; }
                     }
                     bestMaturity = maturity;
+                    preferredVersion = defaultVersion;
                     ambiguous = false;
                 }
 

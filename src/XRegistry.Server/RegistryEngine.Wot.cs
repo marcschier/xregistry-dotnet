@@ -26,7 +26,7 @@ public sealed partial class RegistryEngine
 
     /// <summary>Publishes already resolved WoT Thing Description bytes as a new Version.</summary>
     /// <remarks>
-    /// The caller resolves the view and retains the authored sources separately. This operation uses
+    /// The caller supplies wotid in metadata, resolves the view and retains the authored sources separately. This operation uses
     /// the configured WoT profile to assign the Version and refuses to replace an existing Version.
     /// The new Version's Document, WoT identity, and format are retained in the same commit, so later
     /// operations cannot overwrite or remove that view. An optional captured closure fingerprint is
@@ -123,8 +123,30 @@ public sealed partial class RegistryEngine
             }
         }
 
+        // This producer has the resolved TD, not a separate identity supplied by a publisher.
+        RegistryJson metadata;
+        try
+        {
+            using var resolved = RegistryJson.ParseDocument(bytes, Limits.Json);
+            if (resolved.RootElement.ValueKind != JsonValueKind.Object ||
+                !resolved.RootElement.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String)
+            {
+                throw ServerErrors.With("invalid_attribute", resourceKey,
+                    "Conditional publication requires the resolved Thing Description's id.", ("name", "wotid"));
+            }
+            metadata = RegistryJson.Create(writer =>
+            {
+                writer.WriteStartObject();
+                writer.WriteString("wotid", id.GetString());
+                writer.WriteEndObject();
+            }, Limits.Json);
+        }
+        catch (RegistryException exception) when (exception.Diagnostic.Code != "invalid_attribute")
+        {
+            throw ServerErrors.Wrap(exception, "invalid_attribute", resourceKey, ("name", "thingdescription"));
+        }
         using var buffered = new MemoryStream(bytes, writable: false);
-        var published = await PublishResolvedWotDescriptionCoreAsync(resource, buffered, context, null, closureFingerprint,
+        var published = await PublishResolvedWotDescriptionCoreAsync(resource, buffered, context, metadata, closureFingerprint,
             new(previousVersion), expectedModelRevision, cancellationToken).ConfigureAwait(false);
         return new(published.Path, true);
     }
@@ -392,7 +414,7 @@ public sealed partial class RegistryEngine
                         "A published Thing Description must include the WoT TD 1.1 context.", ("name", definition.Singular));
                 }
 
-                if (!input.ContainsKey("wotid") && !_operation.CreateResolvedWotDescriptionVersion)
+                if (!input.ContainsKey("wotid"))
                 {
                     if (requestedVersionId is null ||
                         Find(resource.Key + "/versions/" + Uri.EscapeDataString(requestedVersionId)) is not { } existingVersion)

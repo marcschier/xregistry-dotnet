@@ -2133,7 +2133,10 @@ For Thing Model lookup within one captured Group, use
 `WotRegistryResolver.ResolvePreferredThingModelAsync` to rank candidates after
 checking writer trust. Supply a writer policy based on the captured source and
 Resource XID, not on authored provenance fields. Both an alias and its target
-must pass that policy. An optional canonical URL policy breaks maturity ties
+must pass that policy. Ranking uses the default Version's `maturity`,
+`standardsbody` and `canonicalurl`, not Resource Meta. The selected Resource's
+Version rules then determine which document to read.
+An optional canonical URL policy breaks maturity ties
 using URLs you already trust. The resolver does not fetch those URLs. If
 preferences are equal, lookup reports ambiguity. Ordinary lookup does not rank
 competing Resources.

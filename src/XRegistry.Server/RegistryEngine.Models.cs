@@ -130,6 +130,18 @@ public sealed partial class RegistryEngine
 
                 if (path.Kind == RegistryPathKind.Resource)
                 {
+                    if (ServerJson.Text(entity.Attributes, "xref") is { } reference)
+                    {
+                        try
+                        {
+                            _ = CrossReferencePath(path, reference);
+                        }
+                        catch (RegistryException exception) when (exception.Diagnostic.Code == "malformed_xref")
+                        {
+                            throw new RegistryException(new("model_compliance_error", "/model",
+                                "The proposed model separates the types of an existing cross-reference."), exception);
+                        }
+                    }
                     _resources.Add(entity.Key);
                 }
                 else if (path.Kind == RegistryPathKind.Version)

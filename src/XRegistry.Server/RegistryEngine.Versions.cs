@@ -260,6 +260,11 @@ public sealed partial class RegistryEngine
             var candidates = Children(resource.Key + "/versions");
             if (candidates.Count == 0)
             {
+                if (_flags.SetDefault is { } requested && requested is not ("null" or "request"))
+                {
+                    throw ServerErrors.With("unknown_id", resource.Key, "The requested default Version does not exist.",
+                        ("singular", "version"), ("id", requested));
+                }
                 DeleteEntity(resource, new JsonObject());
                 return;
             }

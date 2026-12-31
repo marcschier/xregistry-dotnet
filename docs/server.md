@@ -616,16 +616,31 @@ Version until the promised instant, with atomic rollback. The promise remains
 mutable. Timestamp comparisons retain full fractional precision, including
 values more precise than the host clock.
 
-Changes only to readonly format/compatibility validation flags or reasons are
-persisted without marking the Version updated: its epoch, modified time,
-Version ordering and update events remain unchanged. User-initiated metadata
-or Document changes still follow the usual update rules.
+When a format or compatibility validation flag or reason changes, the
+Version's epoch and modification time advance once for the interaction.
+The Registry recomputes `modifiedat` ordering and emits a Version update
+and, for the default Version, a Resource update. Repeating validation with
+the same result does not itself advance the Version.
 
 Same-actual-type cross references use one hop only. Imported Resource definition
 identity survives persistence/restart; structurally similar independent types
 are not interchangeable. Inaccessible or cross-referenced targets produce the
 prescribed dangling shape. Alias URLs and IDs remain local to the source.
+Neither the dangling Resource nor its Meta exposes the stored source epoch.
+Document view does not follow the target. Without `inline=meta`, the
+Resource supplies the absolute `metaurl` instead of embedding Meta.
 Converting an alias back to a normal Resource creates fresh Version metadata.
+Even a Resource PATCH containing only `{"meta":{"xref":null}}` creates a
+local default Version with model defaults, not a copy of the target.
+A model replacement must preserve the shared Resource type of every
+stored cross-reference, even if the referring Group has no constraints.
+
+`setdefaultversionid` overrides both default-selection fields in `meta`
+before the Registry chooses an initial Version. A conflicting Meta ID
+therefore cannot create a second Version. An empty Versions PATCH still
+applies the flag and rejects a missing target with `unknown_id`.
+The same check applies to a Versions DELETE that matches no entries or
+would remove the last Version.
 
 Referring Group `enum` and `equals` constraints now apply to every retained
 Version of an xref target, including target updates and later creation behind a

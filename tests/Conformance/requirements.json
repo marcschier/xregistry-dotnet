@@ -81982,13 +81982,18 @@
       ],
       "text": "A Consumer choosing between candidate Thing Models SHOULD prefer, in order:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Compare only trusted candidates. Read maturity and standards body from each default Version before applying the canonical tie breaker.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotRegistryResolverTests.PreferredThingModelRanksTrustedWritersAndLeavesUnbrokenTiesAmbiguous",
+          "WotRegistryResolverTests.PreferredThingModelDoesNotFollowTrustedAliasToUntrustedWriter"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82014,13 +82019,19 @@
       ],
       "text": "If the choice remains open, the Consumer SHOULD prefer the document whose `canonicalurl` it already trusts. [model.json](model.json) declares the `maturity` enumeration as [`strict`][Core strict enum], so the Registry rejects other values with `invalid_attribute`. A Consumer that encounters an unrecognized value, for example from a federated Registry, MUST NOT rank it above `Experimental`. This specification defines no precedence for it.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Rank trusted candidates using the default Version, breaking remaining ties with trusted canonical URLs. Unknown maturity cannot outrank Experimental; publication rejects unknown values.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotRegistryResolverTests.PreferredThingModelRanksTrustedWritersAndLeavesUnbrokenTiesAmbiguous",
+          "WotVersionAssignmentContractTests.WotPublicationRetainsAdvisoryMetadataAndRejectsAnUnrecognizedMaturity"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82546,7 +82557,7 @@
       "text": "The Producer MUST supply the Version's `wotid` on creation. If the document contains `id`, the Producer MUST set `wotid` to that member's decoded string without normalization. Otherwise the Producer supplies the stable WoT identifier as `wotid`. The Registry MUST reject creation without a supplied `wotid`, even when the document contains `id`. This input requirement is specific to WoT. Under the Core Model's `attributes.<STRING>.required` rule the Registry reports [`invalid_attribute`][Core invalid attribute] if the resulting Version does not have a non-null `wotid`.",
       "review": {
         "status": "reviewed",
-        "note": "Creation requires explicit wotid. The document id must agree exactly, and an absent id is not inserted into the bytes.",
+        "note": "Creation requires explicit wotid. The document id must agree exactly, and an absent id is not inserted into the bytes. Explicit resolved publication requires publisher identity in both profiles. The conditional producer supplies its own identity from the resolved document.",
         "roles": [
           "server"
         ]
@@ -82556,7 +82567,8 @@
         "testIds": [
           "WotVersionAssignmentContractTests.AuthoredIdAloneCannotSupplyTheRequiredWotId",
           "WotVersionAssignmentContractTests.DeclaredWotIdMustMatchTheAuthoredIdVerbatim",
-          "WotVersionAssignmentContractTests.DocumentsWithoutIdUseExplicitPublisherIdentityWithoutRewritingBytes"
+          "WotVersionAssignmentContractTests.DocumentsWithoutIdUseExplicitPublisherIdentityWithoutRewritingBytes",
+          "WotVersionAssignmentContractTests.ExplicitResolvedPublicationRequiresMatchingPublisherIdentity"
         ],
         "nativeEvidence": []
       }
@@ -98437,13 +98449,18 @@
       ],
       "text": "- Servers MUST ensure that the representation of all entities within the Registry adheres to the new model prior to completing the model update request.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Replacement rejects a split imported type with model_compliance_error and preserves the model, events and generation. Coverage of every affected entity class remains open.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "RegistryCrossReferenceConstraintTests.ReplacementModelCannotSplitAnImportedAliasType",
+          "RegistryCrossReferenceConstraintTests.InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases"
+        ],
         "nativeEvidence": []
       }
     },
@@ -98468,13 +98485,18 @@
       ],
       "text": "Any request to update the model that does not adhere to those requirements MUST generate an error ([model_compliance_error](./spec.md#model_compliance_error)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Replacement rejects a split imported type with model_compliance_error and preserves the model, events and generation. Coverage of every affected entity class remains open.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "RegistryCrossReferenceConstraintTests.ReplacementModelCannotSplitAnImportedAliasType",
+          "RegistryCrossReferenceConstraintTests.InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases"
+        ],
         "nativeEvidence": []
       }
     },
@@ -101107,7 +101129,7 @@
       "text": "- MUST be generated when: - A Resource's attribute (from the default Version entity) is updated. Note that a `io.xregistry.version.updated` event MUST also be generated.",
       "review": {
         "status": "reviewed",
-        "note": "Switching defaults updates the Resource projection without inventing updates to either Version.",
+        "note": "Switching defaults updates the Resource projection without inventing updates to either Version. Validation-only changes notify the Version and its default Resource projection; unchanged results do not advance the Version.",
         "roles": [
           "server"
         ]
@@ -101117,7 +101139,9 @@
         "testIds": [
           "EventTests.DefaultPointerEventsIncludeBothVersionProjectionsWithoutInventingVersionUpdates",
           "EventTests.DefaultPointerEventsIncludeTheStoredDocumentAttributeWithoutUpdatingVersions",
-          "EventTests.AttributeEventsMatchTheChangedEntityAndItsDefaultProjection"
+          "EventTests.AttributeEventsMatchTheChangedEntityAndItsDefaultProjection",
+          "RegistryReadonlyValidationEpochTests.ValidationChangeUpdatesVersionEpochAndBothProjectedEventsOnce",
+          "RegistryReadonlyValidationEpochTests.ReasonOnlyChangesAdvanceEpochOnceAndSurviveReopen"
         ],
         "nativeEvidence": []
       }
@@ -101456,7 +101480,7 @@
       "text": "- MUST be generated when a Version attribute is updated. Note that a `io.xregistry.resource.updated` event MUST also be generated if this Version is also the Resource's default Version.",
       "review": {
         "status": "reviewed",
-        "note": "Direct changes notify the affected entity and update the Resource projection only when applicable.",
+        "note": "Direct changes notify the affected entity and update the Resource projection only when applicable. Validation-only changes notify the Version and its default Resource projection; unchanged results do not advance the Version.",
         "roles": [
           "server"
         ]
@@ -101465,7 +101489,9 @@
         "status": "implemented",
         "testIds": [
           "EventTests.AttributeEventsMatchTheChangedEntityAndItsDefaultProjection",
-          "EventTests.UpdatedLifecycleEventsCarryFinalEpochsAndResourceMetaEpoch"
+          "EventTests.UpdatedLifecycleEventsCarryFinalEpochsAndResourceMetaEpoch",
+          "RegistryReadonlyValidationEpochTests.ValidationChangeUpdatesVersionEpochAndBothProjectedEventsOnce",
+          "RegistryReadonlyValidationEpochTests.ReasonOnlyChangesAdvanceEpochOnceAndSurviveReopen"
         ],
         "nativeEvidence": []
       }
@@ -115923,7 +115949,7 @@
       "text": "- MUST NOT be included in API and Document views unless requested via the [Inline Flag](#inline-flag).",
       "review": {
         "status": "reviewed",
-        "note": "Meta is optional inline content. Its link becomes a JSON Pointer when included in Document view.",
+        "note": "Document view does not follow aliases. Without inline selection the Resource supplies an absolute Meta link, not embedded Meta. API dangling identity follows the specific xref example.",
         "roles": [
           "server"
         ]
@@ -115933,7 +115959,8 @@
         "testIds": [
           "RegistryRepresentationTests.MetaSerializationKeepsVersionAttributesOnTheirOwnEntity",
           "RegistryRepresentationTests.ResourceSerializationKeepsNavigationSeparateFromDefaultVersionMetadata",
-          "RegistryWireTests.DocKeepsUnselectedVersionLinksAbsolute"
+          "RegistryWireTests.DocKeepsUnselectedVersionLinksAbsolute",
+          "CrossReferenceTests.DocumentViewMetaInlineKeepsResourceShapeWithoutDuplicatingTargetMetadataForAliases"
         ],
         "nativeEvidence": []
       }
@@ -116244,13 +116271,20 @@
       ],
       "text": "- If the operation is converting a cross-reference Resource back into a \"normal\" Resource then the new Version created MUST adhere the rules specified in the [Cross Referencing Resources](#cross-referencing-resources) section.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Conversion creates a local Version using incoming attributes or defaults instead of reviving the former source or copying the target.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget",
+          "CoreCompletionRegressionTests.ExplicitMetaReplacementConvertsAnAliasAtEveryContainingRoute",
+          "CrossReferenceTests.ClearingCrossReferenceCreatesFreshVersionWithoutResurrectingOldMetadata",
+          "CoreCompletionRegressionTests.AliasConversionPreservesIncomingVersionAttributesWithoutRevivingOldOnes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -116868,13 +116902,19 @@
       ],
       "text": "- The request MUST delete the `xref` attribute or set it to `null`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Explicit replacement of Meta or an explicit null xref unlinks the source. A Resource write that omits Meta cannot implicitly unlink it.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CoreCompletionRegressionTests.ExplicitMetaReplacementConvertsAnAliasAtEveryContainingRoute",
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget",
+          "CoreCompletionRegressionTests.ResourceWritesWithoutExplicitMetaCannotImplicitlyUnlinkAnAlias"
+        ],
         "nativeEvidence": []
       }
     },
@@ -116899,13 +116939,19 @@
       ],
       "text": "- A default Version of the Resource MUST be created.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Direct Meta and containing Resource writes create one local default Version on unlink, including a patch with no Version attributes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget",
+          "CrossReferenceTests.ClearingCrossReferenceCreatesFreshVersionWithoutResurrectingOldMetadata",
+          "CoreCompletionRegressionTests.ExplicitMetaReplacementConvertsAnAliasAtEveryContainingRoute"
+        ],
         "nativeEvidence": []
       }
     },
@@ -116930,13 +116976,18 @@
       ],
       "text": "- Any attributes specified at the Resource level MUST be interpreted as a request to set the default Version attributes. Absence of any attributes MUST result in a default Version being created with all attributes set to their default values. Note that normal Resource update semantics apply. See [Creating or Updating Resources and Versions](#creating-or-updating-resources-and-versions) for more information.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Incoming Resource attributes apply to the new local Version. Omitted attributes use model defaults, not the target or former source values.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget",
+          "CoreCompletionRegressionTests.AliasConversionPreservesIncomingVersionAttributesWithoutRevivingOldOnes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -116961,13 +117012,17 @@
       ],
       "text": "- When not specified in the request, the Resource's `meta.createdat` value MUST be reset to the timestamp of when this source Resource was originally created.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unlink restores the original source creation time even after the target is deleted.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkRestoresOriginalCreationTimeAndUsesCurrentModificationTime"
+        ],
         "nativeEvidence": []
       }
     },
@@ -116992,13 +117047,17 @@
       ],
       "text": "- When not specified in the request, the Resource's `meta.modifiedat` value MUST be set to \"now\".",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The unlinked source modification time reflects the current interaction, not the target timestamp.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkRestoresOriginalCreationTimeAndUsesCurrentModificationTime"
+        ],
         "nativeEvidence": []
       }
     },
@@ -117023,13 +117082,17 @@
       ],
       "text": "- The Resource's `meta.epoch` value MUST be greater than the original Resource's previously known value (if any) and greater than the target Resource's `meta.epoch` value. In pseudocode this is: `epoch = max(original_Epoch, target_Resource_Epoch) + 1`. This will ensure that the Resource's `epoch` value will never decrease as a result of this operation. Note that going from a \"normal\" Resource to a cross-reference Resource does not have this guarantee. If the target Resource no longer exists then `target_Resource_Epoch` MUST be treated as zero.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unlink advances the larger retained source or target Meta epoch by one. A deleted target contributes zero.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkEpochUsesTheGreaterRetainedEpochAndTreatsADeletedTargetAsZero"
+        ],
         "nativeEvidence": []
       }
     },
@@ -117054,13 +117117,18 @@
       ],
       "text": "- Aside from the processing rules specified above, the Resource's attributes that might have existed prior to the Resource being converted from a \"normal\" Resource into a cross-reference Resource MUST NOT be resurrected with their old values.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The old local Versions, labels and sticky selection do not return when the source is unlinked.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.ClearingCrossReferenceCreatesFreshVersionWithoutResurrectingOldMetadata",
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget"
+        ],
         "nativeEvidence": []
       }
     },
@@ -117085,13 +117153,18 @@
       ],
       "text": "- Any relationship with the target Resource MUST be deleted.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "After reopening, the source has no xref and owns a new Version. The former target is unchanged.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget",
+          "CrossReferenceTests.ClearingCrossReferenceCreatesFreshVersionWithoutResurrectingOldMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -117147,13 +117220,18 @@
       ],
       "text": "Both the source and target Resources MUST be of the same Resource model type, simply having similar Resource type definitions is not sufficient. When the source and target Resources belong to different Group types, the [`ximportresources`](./model.md#groupsstringximportresources) feature MUST be used to share the Resource type definition.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Only a shared Resource type permits cross-Group aliases. Replacement models cannot substitute an independent copy, even without Group constraints.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.ImportedTypeIdentitySurvivesPersistenceButIndependentCopiesAreRejected",
+          "RegistryCrossReferenceConstraintTests.ReplacementModelCannotSplitAnImportedAliasType"
+        ],
         "nativeEvidence": []
       }
     },
@@ -117178,13 +117256,20 @@
       ],
       "text": "An `xref` value that points to a non-existing Resource, either because it was deleted, never existed or the current client does not have permission to see it, is not an error and is not a condition that a server is REQUIRED to detect. In these \"dangling xref\" situations, the serialization of the source Resource will not include any target Resource attributes or nested collections. Rather, it will only show the `xref` and ID-like attributes. Therefore, a client that receives a response containing only those attributes can treat this as an indicator that the target Resource is inaccessible, and can make the determination as to whether this is something to investigate or not.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Dangling reads retain identity and xref without the stored epoch or target collections. Event fallback epochs use stored state independently of the response.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CrossReferenceTests.DanglingCrossReferenceKeepsXrefInDirectAndInlinedMeta",
+          "CrossReferenceTests.CrossReferencesFollowOneHopOfTheSameActualType",
+          "EventTests.TargetVersionAndDeprecationChangesAlsoReachDirectAliases",
+          "EventTests.CrossReferenceResourceEventsUseTheFinalVisibleEpochs"
+        ],
         "nativeEvidence": []
       }
     },
@@ -120307,13 +120392,17 @@
       ],
       "text": "- Despite being read-only, if this attribute's value changes then the owning Version MUST be considered \"changed\" for the interaction and its `epoch` and `modifiedat` values MUST be updated accordingly.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Changes to formatvalidated advance the owning Version epoch and modifiedat once per interaction. A reason can change independently of its flag.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryReadonlyValidationEpochTests.ReasonOnlyChangesAdvanceEpochOnceAndSurviveReopen"
+        ],
         "nativeEvidence": []
       }
     },
@@ -120524,13 +120613,17 @@
       ],
       "text": "- Despite being read-only, if this attribute's value changes then the owning Version MUST be considered \"changed\" for the interaction and its `epoch` and `modifiedat` values MUST be updated accordingly.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Changes to formatvalidatedreason advance the owning Version epoch and modifiedat once per interaction. A reason can change independently of its flag.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryReadonlyValidationEpochTests.ReasonOnlyChangesAdvanceEpochOnceAndSurviveReopen"
+        ],
         "nativeEvidence": []
       }
     },
@@ -120804,13 +120897,19 @@
       ],
       "text": "- Despite being read-only, if this attribute's value changes then the owning Version MUST be considered \"changed\" for the interaction and its `epoch` and `modifiedat` values MUST be updated accordingly.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Changes to compatibilityvalidated advance the owning Version epoch and modifiedat once per interaction. A reason can change independently of its flag.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryReadonlyValidationEpochTests.ReasonOnlyChangesAdvanceEpochOnceAndSurviveReopen",
+          "RegistryReadonlyValidationEpochTests.ValidationChangeUpdatesVersionEpochAndBothProjectedEventsOnce",
+          "RegistryReadonlyValidationEpochTests.ValidationUpdatesReconcileModifiedTimeOrderingWithTheVersionIdTieBreaker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -121021,13 +121120,17 @@
       ],
       "text": "- Despite being read-only, if this attribute's value changes then the owning Version MUST be considered \"changed\" for the interaction and its `epoch` and `modifiedat` values MUST be updated accordingly.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Changes to compatibilityvalidatedreason advance the owning Version epoch and modifiedat once per interaction. A reason can change independently of its flag.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryReadonlyValidationEpochTests.ReasonOnlyChangesAdvanceEpochOnceAndSurviveReopen"
+        ],
         "nativeEvidence": []
       }
     },
@@ -124763,13 +124866,19 @@
       ],
       "text": "- If a non-`null` and non-`request` value does not reference an existing Version of the Resource, after all Version processing is completed, then an error ([unknown_id](#unknown_id)) MUST be generated.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Explicit selection is checked against the final Versions, even for empty patches, unmatched deletions and deletion of the last Version. A missing ID aborts the interaction.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.DeleteCannotSelectAMissingVersionEvenWhenNoMembersRemain",
+          "ModelAndVersionTests.EmptyVersionsPatchAppliesTheDefaultSelectionAndRejectsMissingIds",
+          "ModelAndVersionTests.DefaultSelectionFlagRejectsInvalidUsesWithoutPersistingMutations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -124856,13 +124965,18 @@
       ],
       "text": "- Use of this flag MUST override any `meta.defaultversionid` and `meta.defaultversionsticky` values that are present in the request.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The flag overrides both Meta selection attributes before default creation and during updates.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.InitialDefaultFlagPrecedesConflictingMetaWithoutCreatingExtraVersion",
+          "ModelAndVersionTests.DefaultSelectionFlagOverridesMetaAndAtomicallyReplacesDeletedDefault"
+        ],
         "nativeEvidence": []
       }
     },

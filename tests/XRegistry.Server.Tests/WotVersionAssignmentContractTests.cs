@@ -738,8 +738,27 @@ public class WotVersionAssignmentContractTests
         async Task<RegistryResult> Publish(string bytes)
         {
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(bytes), writable: false);
-            return await fixture.Engine.PublishResolvedWotDescriptionAsync(view, stream, Writer());
+            return await fixture.Engine.PublishResolvedWotDescriptionAsync(view, stream, Writer(),
+                RegistryJson.Parse("""{"wotid":"urn:example:lamp"}"""));
         }
+    }
+
+    [Test]
+    [Arguments(WotVersionProfile.SemVer)]
+    [Arguments(WotVersionProfile.Incremental)]
+    public async Task ExplicitResolvedPublicationRequiresMatchingPublisherIdentity(WotVersionProfile profile)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var fixture = CreateWotFixture(profile, persistence: store);
+        var path = fixture.ResourcePath("thingdescription", "resolved");
+        using var before = await store.ReadSnapshotAsync();
+        foreach (var metadata in new[] { null, RegistryJson.Parse("{}"), RegistryJson.Parse("""{"wotid":"urn:example:Lamp"}""") })
+        {
+            using var stream = new MemoryStream("""{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:lamp"}"""u8.ToArray());
+            await ExpectCode(() => fixture.Engine.PublishResolvedWotDescriptionAsync(path, stream, Writer(), metadata), "invalid_attribute");
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
     }
 
     [Test]
@@ -770,7 +789,8 @@ public class WotVersionAssignmentContractTests
         const string changed = """{"id":"urn:example:lamp","version":{"instance":"2.0.0"},"title":"replacement"}""";
         using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(view), writable: false))
         {
-            await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, stream, Writer());
+            await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, stream, Writer(),
+                RegistryJson.Parse("""{"wotid":"urn:example:lamp"}"""));
         }
 
         var engine = CreateWotFixture(persistence: persistence, descriptionMaxVersions: maxVersions).Engine;
@@ -841,7 +861,7 @@ public class WotVersionAssignmentContractTests
         {
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(view), writable: false);
             return await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, stream, Writer(),
-                closureFingerprint: fingerprint);
+                RegistryJson.Parse("""{"wotid":"urn:example:lamp"}"""), closureFingerprint: fingerprint);
         }
     }
 

@@ -471,7 +471,7 @@ public sealed partial class RegistryEngine
                 var target = await ResolveCrossReferenceAsync(source).ConfigureAwait(false);
                 if (target is null)
                 {
-                    return DanglingResource(path, source, pointer);
+                    return DanglingResource(path, source, pointer, RequestFlags.Includes(inline, "meta"));
                 }
 
                 resource = target;

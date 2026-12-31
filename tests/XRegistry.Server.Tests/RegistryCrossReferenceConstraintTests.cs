@@ -240,6 +240,32 @@ public class RegistryCrossReferenceConstraintTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplacementModelCannotSplitAnImportedAliasType(bool constrained)
+    {
+        var model = JsonNode.Parse(ConstrainedModel(equals: false))!;
+        var referring = model["groups"]!["b"]!.AsObject();
+        if (!constrained) { referring.Remove("constraints"); }
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model.ToJsonString(), store);
+        await Seed(engine, "red");
+        const string alias = "/b/g/rs/alias";
+        await Send(engine, RegistryAction.Replace, alias, """{"meta":{"xref":"/a/g/rs/target"}}""");
+        var beforeModel = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        referring.Remove("ximportresources");
+        referring["resources"] = model["groups"]!["a"]!["resources"]!.DeepClone();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", model.ToJsonString()), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        await Assert.That((await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText()).IsEqualTo(beforeModel);
+        await Assert.That((await Send(engine, RegistryAction.Read, alias)).Metadata!.RootElement.GetProperty("color").GetString()).IsEqualTo("red");
+    }
+
+    [Test]
     public async Task InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases()
     {
         var initial = JsonNode.Parse(ConstrainedModel(equals: false))!;

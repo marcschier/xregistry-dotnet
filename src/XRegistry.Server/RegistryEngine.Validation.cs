@@ -150,7 +150,7 @@ public sealed partial class RegistryEngine
                         definition.StrictValidation, external, resource.Meta);
                     if (!entity.Deleted && !ServerJson.Equal(before, entity.Attributes))
                     {
-                        entity.StorageDirty = true;
+                        Touch(entity);
                     }
                 }
             }
