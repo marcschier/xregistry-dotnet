@@ -1046,6 +1046,12 @@ each returned view. Document reads return exact local FileType bytes or an
 unfetched external ExpandedNodeId descriptor; the source does not fetch remote
 content.
 
+The client exports by browsing and reading the selected hierarchy. It does
+not call a domain export Method or interpret a domain Property as an export.
+To import documents, use the writer's normal creation and replacement
+operations. There is no bulk import Method or implicit transaction across
+those calls.
+
 Use `ReadExportAsync` for an offline export of local Version documents or
 `ReadLinkedExportAsync` to retain mapped external document URLs. To select
 subtrees, use `ReadInlineExportAsync` or `ReadInlineLinkedExportAsync` with Core

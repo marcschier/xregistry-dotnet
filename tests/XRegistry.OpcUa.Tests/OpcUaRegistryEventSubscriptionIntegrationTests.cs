@@ -1982,6 +1982,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(acknowledgement.SubscriptionId).IsEqualTo(id);
         await Assert.That(acknowledgement.SequenceNumber).IsGreaterThan(0u);
         await Assert.That(status).IsEqualTo(StatusCodes.Good);
+        await Assert.That(server.HistoryReadRequests).IsZero();
         await Assert.That(connection.Session.Endpoint.SecurityMode)
             .IsEqualTo(encrypted ? MessageSecurityMode.SignAndEncrypt : MessageSecurityMode.None);
     }
@@ -3277,6 +3278,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             server.DeliverEventBatchesAsync(engine, context, resolver, onReport, cancellationToken);
         public Task SubscriptionDeletionEntered => server.SubscriptionDeletionEntered.Task;
         public Task<(SubscriptionAcknowledgement, StatusCode)> EventAcknowledged => server.EventAcknowledged.Task;
+        public int HistoryReadRequests => server.HistoryReadRequests;
         public (uint SubscriptionId, NodeId Node, uint Attribute, MonitoringMode Mode, bool HasEventFilter) EventMonitor =>
             server.EventMonitor;
         public int SubscriptionDeletionRequests => server.SubscriptionDeletionRequests;
@@ -3777,10 +3779,17 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             return response;
         }
 
+        private int historyReadRequests;
+        public int HistoryReadRequests => Volatile.Read(ref historyReadRequests);
+
         protected override async ValueTask OnRequestValidatedAsync(OperationContext context)
         {
             await base.OnRequestValidatedAsync(context);
-            if (context.RequestType == RequestType.ActivateSession && BlockSessionActivation)
+            if (context.RequestType == RequestType.HistoryRead)
+            {
+                Interlocked.Increment(ref historyReadRequests);
+            }
+            else if (context.RequestType == RequestType.ActivateSession && BlockSessionActivation)
             {
                 BlockSessionActivation = false;
                 SessionActivationEntered.TrySetResult();

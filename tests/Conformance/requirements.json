@@ -147446,11 +147446,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Baseline multi-call export exists. No optimized domain export or import Method path identified. Open check: Record optional exclusions or compare the optimized shape and normal create/update import semantics."
+        "note": "This client uses the baseline Browse and Read export, not an optional optimized domain Method or Property. Document import uses ordinary writer creation and replacement. The live tests check selected metadata and document shape, then separately verify exact readback for creation and update. No bulk import or server optimization is claimed."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.InlineExportReadsMixedResourceKindsThroughLiveOpcUaServices",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.WriterWritesPropertiesDeleteAndFileDocumentsOnARealServer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149608,11 +149611,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Membership is rechecked and optional labels, empty collections and structured extensions have focused tests. Open check: Assert complete exported empty maps, counts and structured catalog advertisements together across paged traversal."
+        "note": "A paged export crosses an empty intermediate Browse page and includes both Versions in versionscount. The same view retains an empty requested Resource map, distinguishes absent and empty labels, and preserves a structured advertisement with Boolean and numeric options. Changes during traversal invalidate the view."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.PagedExportPreservesStructuredAdvertisementsEmptyCollectionsAndLabelPresence",
+          "OpcUaRegistryReaderTests.FederationOfflineExportUsesExactVersionBytesAndRejectsIncompleteViews"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151138,11 +151144,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Live subscription path only; no independent Event History capability discovery or replay workflow located. Open check: Record optional history exclusion or test separately discovered historical access."
+        "note": "The client offers live events only. It neither advertises nor assumes Event History. The live Server observes Reporting, delivery and a successful Publish acknowledgment without a HistoryRead on either channel policy. Historical access would require separate capability discovery and authorization."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SubsequentPublishAcknowledgesTheDeliveredEventOnTheSelectedChannel"
+        ],
         "nativeEvidence": []
       }
     },

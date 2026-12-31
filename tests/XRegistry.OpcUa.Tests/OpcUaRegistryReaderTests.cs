@@ -8920,6 +8920,63 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    public async Task PagedExportPreservesStructuredAdvertisementsEmptyCollectionsAndLabelPresence()
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","attributes":{
+                "catalog":{"type":"object","attributes":{
+                    "federationprofiles":{"type":"array","item":{"type":"object","attributes":{
+                        "binding":"string","endpoint":"string","options":{"type":"map","item":{"type":"any"}}
+                    }}}
+                }}
+            },"resources":{"schemas":{"singular":"schema"},"artifacts":{"singular":"artifact"}}}}}
+            """;
+        var session = SourceSession(model);
+        ConfigureResourceAddressSpace(session);
+        session.BrowsePages[File] = new([new(session.BrowsePages[File].Skip(1)
+            .SelectMany(page => page.References).ToArray())]);
+        session.BrowsePages[GroupNode] = new([new([
+            .. session.BrowsePages[GroupNode].Peek().References, VariableRef("Catalog", "group")
+        ])]);
+        session.JsonValues["group:Catalog"] = Value("""
+            {"Federationprofiles":[{"Binding":"http","Endpoint":"https://registry.example/root",
+                "Options":{"active":true,"priority":3}}]}
+            """, BuiltInType.ExtensionObject, "CatalogDataType");
+        AddSecondVersion(session);
+        var entries = session.BrowsePages[VersionsNode].Peek().References;
+        session.BrowsePages[VersionsNode] = new([new([entries[0]], [1])]);
+        session.NextPage = (point, _) => point switch
+        {
+            [1] => new(new OpcUaBrowsePage([], [2])),
+            [2] => new(new OpcUaBrowsePage([entries[1]])),
+            _ => throw new InvalidOperationException("Unexpected Version continuation.")
+        };
+        var source = await OpenSource(session, new OpcUaRegistryTypeMap(
+            new Dictionary<string, NodeId> { ["teams"] = GroupType },
+            new Dictionary<(string, string), OpcUaResourceTypeBinding>
+            {
+                [("teams", "schemas")] = new(ResourceType, ResourceVersionsType),
+                [("teams", "artifacts")] = new(new NodeId("ArtifactType", 1), ResourceVersionsType)
+            }, AttributesType, GroupCollectionType, ResourceCollectionType));
+
+        var result = await source.ReadInlineExportAsync(0,
+            ["teams.schemas.meta", "teams.schemas.versions", "teams.artifacts"]);
+        var group = result.Metadata.GetProperty("entity").GetProperty("teams").GetProperty("team-a");
+        var advertisement = group.GetProperty("catalog").GetProperty("federationprofiles")[0];
+        await Assert.That(advertisement.GetProperty("binding").GetString()).IsEqualTo("http");
+        await Assert.That(advertisement.GetProperty("endpoint").GetString()).IsEqualTo("https://registry.example/root");
+        await Assert.That(advertisement.GetProperty("options").GetProperty("active").GetBoolean()).IsTrue();
+        await Assert.That(advertisement.GetProperty("options").GetProperty("priority").GetInt32()).IsEqualTo(3);
+        await Assert.That(group.GetProperty("artifacts").GetRawText()).IsEqualTo("{}");
+        var resource = group.GetProperty("schemas").GetProperty("schema-a");
+        var versions = resource.GetProperty("versions");
+        await Assert.That(resource.GetProperty("versionscount").GetInt32()).IsEqualTo(2);
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(versions.GetProperty("v1").GetProperty("labels").GetRawText()).IsEqualTo("{}");
+        await Assert.That(versions.GetProperty("v2").TryGetProperty("labels", out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("schemas", true)]
     [Arguments("artifacts", false)]
     public async Task FederationInlineExportIncludesOnlyTheSelectedResourceSubtree(string collection, bool populated)
