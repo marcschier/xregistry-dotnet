@@ -3788,6 +3788,16 @@ known-not-committed conflict can be retried against the new state. Missing,
 malformed or inconsistent retained allocation history fails instead of restarting
 the sequence.
 
+`RegistryResult.WotRevisions` returns the exact Version XID and `sha256:`
+digest for each incremental TM or TD Document published or replayed by the
+operation. The digest covers the stored bytes, including whitespace. A
+nested write returns receipts in ordinal XID order. They are provisional
+until the operation commits. Metadata-only changes and reads return none.
+For a single Document write that returns the published bytes, the HTTP
+adapter sends `xRegistry-versionid` and the corresponding SHA-256
+`Content-Digest` in HTTP structured field syntax. A metadata response does
+not carry a digest for a different representation.
+
 An incremental revision's `compatibilityline`, including absence, is fixed at
 creation. Authorized metadata can supply an absolute URI; a document declaration
 using the expanded `http://opcfoundation.org/UA/WoT-Binding/compatibilityLine`

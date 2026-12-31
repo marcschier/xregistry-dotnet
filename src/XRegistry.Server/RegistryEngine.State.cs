@@ -246,7 +246,7 @@ public sealed partial class RegistryEngine
             if (write)
             {
                 SetOutcome(result);
-                result.Notices = WotPublicationNotices();
+                SetWotPublicationResults(result);
                 result.CorrelationId = NewCorrelationId();
                 preparedEvents = EventMutation(result.CorrelationId);
             }

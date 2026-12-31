@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using TUnit.Assertions;
@@ -33,12 +34,17 @@ public class WotIncrementalPublicationTests
         await Assert.That(created.Kind).IsEqualTo(RegistryResultKind.Created);
         var replay = await Publish(engine, path + "/versions/1", Document, "{}");
         await Assert.That(replay.Notices.Single()).IsEqualTo(notice);
+        var digest = "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Document))).ToLowerInvariant();
+        await Assert.That(created.WotRevisions.Single()).IsEqualTo(new WotRevisionReceipt(path + "/versions/1", digest));
+        await Assert.That(replay.WotRevisions.Single()).IsEqualTo(created.WotRevisions.Single());
         var read = await Send(engine, RegistryAction.Read, path + "/versions/1");
         using var reader = new StreamReader(read.Document!.OpenRead());
         await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(Document);
         await Assert.That(read.Notices.Count).IsEqualTo(0);
+        await Assert.That(read.WotRevisions.Count).IsZero();
         var next = await Publish(engine, path, Document, Line, RegistryAction.Post);
         await Assert.That(next.Path.VersionId!.Value).IsEqualTo("2");
+        await Assert.That(next.WotRevisions.Single()).IsEqualTo(new WotRevisionReceipt(path + "/versions/2", digest));
         await Assert.That(next.Notices.Count).IsEqualTo(0);
         var details = await Send(engine, RegistryAction.Read, path + "/versions/1$details");
         await Assert.That(details.Metadata!.RootElement.TryGetProperty("compatibilityline", out _)).IsFalse();
@@ -57,6 +63,10 @@ public class WotIncrementalPublicationTests
         await Assert.That(string.Join(",", result.Notices.Select(notice => notice.Path)))
             .IsEqualTo("/thingmodelgroups/g/thingmodels/a/versions/1,/thingmodelgroups/g/thingmodels/z/versions/1");
         await Assert.That(result.Notices.All(notice => notice.Code == "wot-line-ineligible")).IsTrue();
+        await Assert.That(result.WotRevisions.Select(receipt => receipt.VersionXid).SequenceEqual([
+            "/thingmodelgroups/g/thingmodels/a/versions/1",
+            "/thingmodelgroups/g/thingmodels/lined/versions/1",
+            "/thingmodelgroups/g/thingmodels/z/versions/1"])).IsTrue();
     }
 
     [Test]
@@ -67,8 +77,10 @@ public class WotIncrementalPublicationTests
         var patched = await Send(engine, RegistryAction.Patch, Resource + "/versions/1$details",
             """{"description":"updated metadata"}""");
         await Assert.That(patched.Notices.Count).IsEqualTo(0);
+        await Assert.That(patched.WotRevisions.Count).IsZero();
         var deleted = await Send(engine, RegistryAction.Delete, Resource);
         await Assert.That(deleted.Notices.Count).IsEqualTo(0);
+        await Assert.That(deleted.WotRevisions.Count).IsZero();
     }
 
     [Test]
@@ -77,6 +89,7 @@ public class WotIncrementalPublicationTests
         var engine = Create(WotRegistryProfiles.Compile(WotVersionProfile.SemVer).Source.RootElement.GetRawText());
         var result = await Publish(engine, Resource, Document, "{}");
         await Assert.That(result.Notices.Count).IsEqualTo(0);
+        await Assert.That(result.WotRevisions.Count).IsZero();
     }
 
     [Test]

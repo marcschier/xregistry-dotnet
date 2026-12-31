@@ -95123,11 +95123,15 @@
           "producer",
           "server"
         ],
-        "note": "Incremental TM and TD writes retain line and assigned revision after restart. Verify the design workflow returns both the assigned revision and stored document digest in the publisher response."
+        "note": "Incremental TM and TD publication returns exact Version XIDs and stored Document digests in RegistryResult.WotRevisions. Single Document writes return the revision and Content-Digest over the exact stored bytes. Kestrel tests compare creation, exact replay and a new revision against independent readback. Metadata-only changes do not issue receipts."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "RegistryConditionalDocumentHeaderHttpTests.IncrementalPublicationIdentifiesTheStoredRevisionAndExactDocumentDigest",
+          "WotIncrementalPublicationTests.LinelessPublicationAndExactReplayReportTheAssignedVersionWithoutChangingBytes",
+          "WotIncrementalPublicationTests.NestedLinelessPublicationsReportOnlyTheirExactVersionsInStableOrder",
+          "WotIncrementalPublicationTests.MetadataChangesAndDeletionDoNotRepeatPublicationNotices",
           "WotIncrementalPublicationTests.PublishedAuthoredAndGeneratedRevisionsShareOneAtomicHighWaterSequence"
         ],
         "nativeEvidence": []

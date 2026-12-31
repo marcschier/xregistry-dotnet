@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.Buffers;
-using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -261,7 +260,6 @@ public sealed partial class RegistryEngine
         private bool _publishingWotVersion;
         private readonly Dictionary<string, string> _wotAllocations = new(StringComparer.Ordinal);
         private readonly Dictionary<string, byte[]> _wotRevisionDocuments = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _wotPublishedVersions = new(StringComparer.Ordinal);
         private WotVersionAssignment? _activeWotAssignment;
         private Entity? _resolvedWotPublicationVersion;
         private sealed record WotVersionAssignment(string VersionId, string Origin, string WotId, byte[] Bytes);
@@ -454,26 +452,31 @@ public sealed partial class RegistryEngine
             if (assignment is not null)
             {
                 _publishingWotVersion = true;
-                if (IsIncrementalWot(definition)) { _wotPublishedVersions.Add(version.Key); }
+                if (IsIncrementalWot(definition)) { _wotRevisionDocuments[version.Key] = assignment.Bytes; }
             }
             if (_operation.CreateResolvedWotDescriptionVersion) { _resolvedWotPublicationVersion = version; }
 
             return version;
         }
 
-        private ReadOnlyCollection<RegistryOperationNotice> WotPublicationNotices()
+        private void SetWotPublicationResults(RegistryResult result)
         {
+            if (_wotRevisionDocuments.Count == 0) { return; }
             var notices = new List<RegistryOperationNotice>();
-            foreach (var key in _wotPublishedVersions.Order(StringComparer.Ordinal))
+            var receipts = new List<WotRevisionReceipt>();
+            foreach (var key in _wotRevisionDocuments.Keys.Order(StringComparer.Ordinal))
             {
                 Work();
-                if (Find(key) is { } version && ServerJson.Text(version.Attributes, "compatibilityline") is null)
+                if (Find(key) is not { } version) { continue; }
+                receipts.Add(new(key, WotPublicationDigest(_wotRevisionDocuments[key])));
+                if (ServerJson.Text(version.Attributes, "compatibilityline") is null)
                 {
                     notices.Add(new("wot-line-ineligible", key,
                         "This revision is not eligible for automatic compatibility-line selection."));
                 }
             }
-            return notices.AsReadOnly();
+            result.Notices = notices.AsReadOnly();
+            result.WotRevisions = receipts.AsReadOnly();
         }
 
         private bool IsIncrementalWot(RegistryResourceDefinition definition)
@@ -730,7 +733,6 @@ public sealed partial class RegistryEngine
                     ("singular", "version"), ("invalid_id", candidate!), ("expected_id", expected));
             }
             _wotAllocations[key] = assignment.HighWaterMark;
-            _wotRevisionDocuments[resource.Key + "/versions/" + Uri.EscapeDataString(assignment.VersionId)] = bytes;
             return new(assignment.VersionId, assignment.Origin, wotId, bytes);
         }
 

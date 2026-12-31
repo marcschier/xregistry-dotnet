@@ -195,6 +195,9 @@ public sealed class RegistryDocument
 /// <param name="Message">The advisory without Document content or rejected values.</param>
 public sealed record RegistryOperationNotice(string Code, string Path, string Message);
 
+/// <summary>Identifies an incremental WoT revision and the SHA-256 digest of its exact stored Document.</summary>
+public sealed record WotRevisionReceipt(string VersionXid, string DocumentDigest);
+
 /// <summary>A fully prepared result. A mutation result is returned only after its atomic commit succeeds.</summary>
 public sealed class RegistryResult
 {
@@ -277,6 +280,9 @@ public sealed class RegistryResult
     /// callers must not report them as committed until ExecuteAsync succeeds.
     /// </summary>
     public IReadOnlyList<RegistryOperationNotice> Notices { get; internal set; } = [];
+    /// <summary>Gets the incremental TM and TD revisions published or replayed by this operation.</summary>
+    /// <remarks>These receipts are provisional during response preparation and confirmed only after commit.</remarks>
+    public IReadOnlyList<WotRevisionReceipt> WotRevisions { get; internal set; } = [];
 }
 
 internal readonly record struct InlinedRegistryDocument(string VersionXid, long Length, string? Digest);

@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1366,6 +1367,41 @@ public class RegistryConditionalDocumentHeaderHttpTests
         await Assert.That(after.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(RegistryJson.Parse(await after.Content.ReadAsByteArrayAsync()).RootElement.GetRawText()).IsEqualTo(original);
         await Assert.That(await host.Client.GetStringAsync("/gs/g/rs/r")).IsEqualTo("before");
+    }
+
+    [Test]
+    [Arguments("thingmodel", "application/tm+json")]
+    [Arguments("thingdescription", "application/td+json")]
+    public async Task IncrementalPublicationIdentifiesTheStoredRevisionAndExactDocumentDigest(string kind, string type)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(
+            model: WotRegistryProfiles.Compile(WotVersionProfile.Incremental));
+        var path = $"/{kind}groups/g/{kind}s/pump";
+        var bytes = Encoding.UTF8.GetBytes("""
+            { "id":"urn:example:pump",
+              "http://opcfoundation.org/UA/WoT-Binding/compatibilityLine":"urn:example:line:a" }
+            """ + "\r\n");
+        foreach (var (method, target, revision) in new[]
+        {
+            (HttpMethod.Put, path, "1"),
+            (HttpMethod.Put, path + "/versions/1", "1"),
+            (HttpMethod.Post, path, "2")
+        })
+        {
+            using var request = new HttpRequestMessage(method, target) { Content = new ByteArrayContent(bytes) };
+            request.Content.Headers.ContentType = new(type);
+            request.Headers.Add("xRegistry-wotid", "urn:example:pump");
+            using var response = await host.Client.SendAsync(request);
+            await Assert.That(response.IsSuccessStatusCode).IsTrue().Because(await response.Content.ReadAsStringAsync());
+            await Assert.That(response.Headers.GetValues("xRegistry-versionid").Single()).IsEqualTo(revision);
+            var stored = await host.Client.GetByteArrayAsync(path + "/versions/" + revision);
+            await Assert.That(stored.SequenceEqual(bytes)).IsTrue();
+            await Assert.That((await response.Content.ReadAsByteArrayAsync()).SequenceEqual(stored)).IsTrue();
+            await Assert.That(response.Headers.GetValues("Content-Digest").Single())
+                .IsEqualTo("sha-256=:" + Convert.ToBase64String(SHA256.HashData(stored)) + ":");
+        }
+        using var metadata = await host.Client.GetAsync(path + "$details");
+        await Assert.That(metadata.Headers.Contains("Content-Digest")).IsFalse();
     }
 
     [Test]

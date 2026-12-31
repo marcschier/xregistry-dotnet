@@ -111,6 +111,11 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
                 body = new byte[document.Length];
                 using var input = document.OpenRead();
                 await input.ReadExactlyAsync(body, cancellationToken).ConfigureAwait(false);
+                if (result.WotRevisions is [var revision] && result.DocumentVersion?.ToXid() == revision.VersionXid)
+                {
+                    var digest = Convert.FromHexString(revision.DocumentDigest["sha256:".Length..]);
+                    headers["Content-Digest"] = "sha-256=:" + Convert.ToBase64String(digest) + ":";
+                }
                 if (documentValidatorRequest is not null && status == StatusCodes.Status200OK)
                 {
                     ApplyDocumentValidator(documentValidatorRequest, result.Path, headers, body, cancellationToken);
