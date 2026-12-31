@@ -68,6 +68,7 @@ public sealed class MqttPublicationReadBinding : IPublicationReadBinding
         {
             throw new FederationException(FederationErrorCode.UnsupportedOperation, "A Publication document requires an exact Version XID.");
         }
+        FederationPublicationReadBinding.ValidateDocumentVersion(target, _model);
         var (value, document) = await ReadAsync(version, document: true, cancellationToken).ConfigureAwait(false);
         if (document is null)
         {

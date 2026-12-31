@@ -1145,10 +1145,14 @@ public class ProducerPublicationCaptureTests
         var compositionDirectory = Path.Combine(root, "inputs");
         try
         {
-            var repeated = PublicationOpenRecord.Create(scope, advanced.Snapshot, advanced.Registry,
-                advanced.Completeness, advanced.Channel, sources);
-            var reversed = PublicationOpenRecord.Create(scope, advanced.Snapshot, advanced.Registry,
-                advanced.Completeness, advanced.Channel, [sources[1], sources[0]]);
+            var repeated = PublicationOpenRecord.CreateWithSources(composed.Manifest, advanced.Snapshot,
+                retained.GetExactBytes(), advanced.Channel);
+            await Assert.That(repeated.Sources.Select(source => source.Registry.Endpoint)
+                .SequenceEqual(sources.Select(source => source.Registry.Endpoint))).IsTrue();
+            var wire = JsonNode.Parse(repeated.GetExactBytes())!;
+            var pins = wire["sources"]!.AsArray();
+            wire["sources"] = new JsonArray(pins[1]!.DeepClone(), pins[0]!.DeepClone());
+            var reversed = PublicationOpenRecord.Parse(System.Text.Encoding.UTF8.GetBytes(wire.ToJsonString()));
             var mismatch = await Assert.That(async () => await store.ReplayOfflineBundleAsync(reversed))
                 .Throws<PublicationException>();
             await Assert.That(mismatch!.Code).IsEqualTo("inconsistent_snapshot");

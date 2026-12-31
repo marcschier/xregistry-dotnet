@@ -3917,10 +3917,15 @@ public class HttpTests
         var binding = new ProjectionPublicationBinding(access, channelMetadata, objects);
         var client = new PublicationReadClient((_, _) =>
             ValueTask.FromResult<IPublicationReadBinding>(binding), canReadVersion: canReadVersion);
-        var snapshot = repeatedSourcesCase is null
-            ? await client.OpenChannelAsync(access, "/publications/team/channels/stable")
-            : await client.OpenRecordAsync(PublicationOpenRecord.Create(channelMetadata.Scope, snapshotDescriptor,
-                registryDescriptor, "offline-complete", sources: sources));
+        if (repeatedSourcesCase is null)
+        {
+            return (await client.OpenChannelAsync(access, "/publications/team/channels/stable"), client);
+        }
+        var wire = JsonNode.Parse(PublicationOpenRecord.Create(channelMetadata.Scope, snapshotDescriptor,
+            registryDescriptor, "offline-complete").GetExactBytes())!;
+        wire["sources"] = JsonNode.Parse(PublicationComposition.Encode(sources, registryDescriptor, registryDescriptor))!
+            ["sources"]!.DeepClone();
+        var snapshot = await client.OpenRecordAsync(PublicationOpenRecord.Parse(Encoding.UTF8.GetBytes(wire.ToJsonString())));
         return (snapshot, client);
     }
 

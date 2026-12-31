@@ -755,9 +755,8 @@ public class PublicationPackageTests
         {
             Reference = new PublicationVersionReference(sourceAccess, "/publications/source/snapshots/pinned/versions/manifest")
         };
-        var context = PublicationOpenRecord.Create(fixture.Context.Scope, fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, fixture.Context.Completeness,
-            sources: [new PublicationSnapshotSource(sourceAccess, sourceSnapshot)]);
+        var context = PublicationOpenRecordTests.ParseWithSource(fixture.Context.Scope, fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, fixture.Context.Completeness, new(sourceAccess, sourceSnapshot));
         var package = PublicationPackage.Create(context, fixture.Package.Objects);
         await using var directory = await PackageDirectory.CreateAsync(fixture, package);
 
@@ -1356,9 +1355,8 @@ public class PublicationPackageTests
         var sourceDescriptor = new PublicationByteDescriptor(new(sourceAccess,
             "/publications/source/snapshots/" + new string('b', 64) + "/versions/manifest"),
             "sha256:" + new string('b', 64), 37);
-        var context = PublicationOpenRecord.Create(fixture.Context.Scope, fixture.ManifestDescriptor,
-            fixture.RegistryDescriptor, fixture.Context.Completeness,
-            sources: [new(sourceAccess, sourceDescriptor)]);
+        var context = PublicationOpenRecordTests.ParseWithSource(fixture.Context.Scope, fixture.ManifestDescriptor,
+            fixture.RegistryDescriptor, fixture.Context.Completeness, new(sourceAccess, sourceDescriptor));
         var package = PublicationPackage.Create(context, fixture.Package.Objects);
         await using var directory = await PackageDirectory.CreateAsync(fixture, package);
 

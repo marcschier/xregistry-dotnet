@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text.Json;
+using XRegistry.Publication;
 
 namespace XRegistry.Federation;
 
@@ -35,6 +36,25 @@ public enum FederationErrorCode
 /// <summary>A failed federation operation, optionally retaining a safe Core diagnostic.</summary>
 public sealed class FederationException : Exception
 {
+    internal static FederationException FromPublication(PublicationException exception)
+    {
+        var code = exception.Code switch
+        {
+            "unsupported_binding" => FederationErrorCode.UnsupportedBinding,
+            "unsupported_version" => FederationErrorCode.UnsupportedVersion,
+            "unsupported_operation" or "unsupported_required_extension" or "atomic_capture_provenance_unsupported" or
+                "atomic_capture_unavailable" or "missing_profile_extension" => FederationErrorCode.UnsupportedOperation,
+            "binding_mismatch" or "inconsistent_snapshot" or "snapshot_identity_mismatch" or
+                "registry_mapping_mismatch" => FederationErrorCode.InconsistentSnapshot,
+            "size_mismatch" or "digest_mismatch" => FederationErrorCode.IntegrityError,
+            "policy_denied" => FederationErrorCode.PolicyDenied,
+            "unavailable" or "object_not_found" or "bundle_object_missing" => FederationErrorCode.Unavailable,
+            "object_limit" or "byte_limit" or "node_limit" or "depth_limit" => FederationErrorCode.LimitExceeded,
+            _ => FederationErrorCode.InvalidPackage
+        };
+        return new FederationException(code, "The selected Publication could not be verified.", innerException: exception);
+    }
+
     /// <summary>Creates a failure. Messages and diagnostics must not contain credentials.</summary>
     public FederationException(FederationErrorCode code, string message, string? diagnostic = null,
         Exception? innerException = null)

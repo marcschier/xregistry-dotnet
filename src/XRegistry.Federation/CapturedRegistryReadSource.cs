@@ -163,6 +163,53 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         CancellationToken cancellationToken = default) =>
         FromPublicationAsync(snapshot, model, budget, sourceAndRegistryReserved: false, cancellationToken);
 
+    /// <summary>Opens a pinned Publication through its authorized bindings and checks the materialized graph.</summary>
+    /// <remarks>Uses one budget for the manifest, Registry, required extensions and associated documents.
+    /// The reader controls binding authorization, per-Version policy and atomic capture requirements.
+    /// Publication failures retain their diagnostic as the inner exception of a Federation failure.</remarks>
+    public static async ValueTask<CapturedRegistryReadSource> OpenPublicationAsync(
+        PublicationReadClient reader, PublicationOpenRecord record, RegistryModel? model = null,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentNullException.ThrowIfNull(record);
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new();
+        budget.ChargeSource();
+        try
+        {
+            var snapshot = await OpenPinnedRecordAsync(reader, record, budget, cancellationToken).ConfigureAwait(false);
+            return await FromPublicationAsync(snapshot, model, budget, sourceAndRegistryReserved: true, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (PublicationException exception)
+        {
+            throw FederationException.FromPublication(exception);
+        }
+        catch (RegistryException exception)
+        {
+            throw FederationJson.FromCore(exception);
+        }
+    }
+
+    internal static ValueTask<PublicationOpenedSnapshot> OpenPinnedRecordAsync(PublicationReadClient reader,
+        PublicationOpenRecord record, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
+        if (record.Snapshot.Size > budget.Limits.MaxObjectBytes || record.Registry.Size > budget.Limits.MaxObjectBytes)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded,
+                "The selected manifest or Registry Document exceeds the object limit.");
+        }
+        ReservePinnedReads((long)record.Snapshot.Size + (long)record.Registry.Size, 2);
+        return reader.OpenRecordAsync(record, budget.Limits.MaxObjectBytes, ReservePinnedReads, cancellationToken);
+
+        void ReservePinnedReads(long bytes, int count)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.ReserveReads(bytes, count, sourceCount: 0, workCount: bytes);
+        }
+    }
+
     internal static async ValueTask<CapturedRegistryReadSource> FromPublicationAsync(
         PublicationOpenedSnapshot snapshot, RegistryModel? model, FederationReadBudget? budget,
         bool sourceAndRegistryReserved, CancellationToken cancellationToken)
@@ -221,10 +268,9 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             {
                 bytes = await snapshot.ReadDocumentAsync(association.ViewVersion, cancellationToken).ConfigureAwait(false);
             }
-            catch (PublicationException exception) when (exception.Code == "policy_denied")
+            catch (PublicationException exception)
             {
-                throw new FederationException(FederationErrorCode.PolicyDenied,
-                    "The retained Publication Document is not authorized.", innerException: exception);
+                throw FederationException.FromPublication(exception);
             }
             cancellationToken.ThrowIfCancellationRequested();
             source.CheckEncodedDocument(key, bytes, cancellationToken);

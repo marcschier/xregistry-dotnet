@@ -92040,11 +92040,17 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Loading the model alone adds no publication context link. The dedicated store enforces immutability and epochs, with caller-supplied read policy and trusted in-process writes. Open check: Establish write authorization at the actual adapter boundary and verify policy denial cannot move a head or retain candidate objects."
+        "note": "The Core-only host does not advertise Publication support. The channel adapter checks the host's write policy before processing and again at commit. Denial, including revocation during validation, leaves persistence and the selected head unchanged. Retained Versions cannot be rebound, including after retirement. Hosts without a write policy must keep the store behind a trusted boundary."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.CoreHostWithPublicationModelDoesNotAdvertisePublicationSupport",
+          "PublicationChannelStoreTests.ChannelWritePolicyRejectsUnauthorizedAndRevokedChangesWithoutRetainingObjects",
+          "PublicationChannelStoreTests.ADocumentVersionCannotBeReboundToDifferentBytes",
+          "PublicationChannelStoreTests.StoreReadBindingRetainsPinnedDocumentsAfterChannelMovementAndDeletion",
+          "PublicationChannelStoreTests.StaleEpochIsRejectedWithoutMovingTheChannelHead"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92187,11 +92193,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): The reader follows the head's selected access separately from channel access and checks exact scope. Parent references can cross Registries; the store synthesizes its own local manifest reference. Open check: Demonstrate an authorized foreign-head fork or document the adapter's optional local-head-only write scope."
+        "note": "The reader authorizes the selected manifest separately from the channel and verifies exact scope. A foreign manifest can point back to the original Registry for bytes. Denial and scope mismatch prevent the Registry read. Parent is not a fallback. The local store writes only locally retained heads."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationReadClientTests.ForeignChannelHeadRequiresIndependentAccessAndMatchingScope",
+          "PublicationReadClientTests.ConstrainedChannelOpenDoesNotFallBackToACompatibleParent",
+          "PublicationChannelStoreTests.OfflineReplayDoesNotRequireOrReturnParentManifestBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92298,11 +92308,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Built-in source bindings resolve an exact typed Version and check the returned selection. The generic reader and retained-object binding operate on reference keys and do not independently obtain each referenced Registry's model. Open check: Require or demonstrate model validation by each binding or trusted adapter, including an unknown collection with a syntactically valid Version XID."
+        "note": "Model-backed Federation and MQTT bindings check the exact Group and document-bearing Resource type before acquisition. The trusted retained adapter uses PublicationVersionReference.ValidateAgainstModel against the selected storage context, not the captured view. Even available exact bytes fail under a model missing that collection. Returned Version identity must match; no fallback to a default or NodeId is allowed."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.RetainedAdapterChecksStorageModelBeforeReadingEvenWhenExactBytesExist",
+          "HttpPublicationReadBindingTests.PublicationRejectsUndeclaredOrMetadataOnlyVersionsBeforeRetrieval",
+          "HttpPublicationReadBindingTests.RejectsResourceAndDetailsDocumentRequestsWithoutReadingThem",
+          "HttpPublicationReadBindingTests.RejectsAnExactVersionResponseWithADifferentVersionHeader",
+          "OpcUaRegistryReaderTests.PublicationBindingResolvesEquivalentEscapingButRejectsWrongCaseVersion",
+          "MqttNativePaginationTests.PublicationSnapshotReplaysExactObjectsThroughAnAuthenticatedBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92514,14 +92531,17 @@
       "text": "For federated reads, the reader MUST report the following [Federation outcomes](../federation/spec.md#errors). These are not new Core protocol errors. More specific binding and domain failures apply where defined, including failures while obtaining bytes for verification.",
       "review": {
         "status": "reviewed",
-        "note": "Advertised HTTP context opening translates publication failures into Federation outcomes and retains the diagnostic. Additional native and captured-source error paths still need independent evidence.",
+        "note": "HTTP context and binding-independent pinned opens translate Publication failures to Federation outcomes while retaining the original diagnostic. Malformed and unsupported records, unsupported bindings, atomic-only policy, scope, denied access, missing objects, truncation and same-length corruption have distinct checks. A captured document failure does not select a substitute or retry a channel.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "CapturedRegistryReadSourceTests.NativePublicationOpeningMapsFailuresWithoutReadingAnotherChannel",
+          "CapturedRegistryReadSourceTests.FederatedPublicationRequiresCompleteGraphsAndHonorsAtomicCapture",
+          "CapturedRegistryReadSourceTests.PublicationCapturePropagatesByteFailuresAndNeverSubstitutesDocuments",
           "HttpPublicationReadBindingTests.AdvertisedSnapshotReportsFederationErrorsAndKeepsThePublicationDiagnostic",
           "HttpPublicationReadBindingTests.VerifiedHttpContextRequiresTheActualRootToMatchTheCapturedRegistry",
           "HttpPublicationReadBindingTests.VerifiedHttpBodyChecksTheDigestThroughTheLastDecodedChunk"
@@ -92980,11 +93000,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): An atomic-only request refuses non-atomic capture classes, but exposes atomic_capture_unavailable rather than unsupported_operation. Association completeness is checked at graph reconstruction, not mere descriptor opening. Open check: Translate the failure for federation and verify all three classes with incomplete graph fixtures through the consuming path."
+        "note": "The pinned Federation reader rejects assembled and live-observation under atomic policy with unsupported_operation before opening Registry bytes. All three capture classes reject incomplete offline document associations before payload reads. Source snapshots require a trusted mandatory provenance validator, and success retains an immutable graph."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.FederatedPublicationRequiresCompleteGraphsAndHonorsAtomicCapture",
+          "CapturedRegistryReadSourceTests.PinnedPublicationReservesBothRootsAndAllAssociationsBeforeReadingPayloads",
+          "ProducerPublicationCaptureTests.SourceSnapshotPreparationRequiresOneMatchingImmutableSourceAndRetainsItsEvidence"
+        ],
         "nativeEvidence": []
       }
     },
@@ -93053,11 +93077,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Candidate validation sees the previous head; objects and new selection are made durable together. The caller supplies the expected epoch to an already-prepared candidate, so a pre-preparation Meta observation is not enforced by the store. Open check: Demonstrate a publisher workflow reading and retaining scope, head and epoch before preparation, with an intervening winner preventing publication."
+        "note": "An authorized publisher prepares the candidate from the observed channel state. The adapter verifies all required bytes before selecting the head in one persistence batch. An intervening selection, even of the same manifest, leaves the stale candidate unpublished."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.PublisherRetainsPrePreparationEpochEvenWhenTheWinnerReselectsTheSameManifest",
+          "PublicationChannelStoreTests.OfflineCompletePublicationRequiresAllReferencedBytesBeforeCommit",
+          "ProducerPublicationCaptureTests.PreparedCandidateSurvivesPublicationChannelMovementAndOfflinePackageReplay"
+        ],
         "nativeEvidence": []
       }
     },
@@ -94466,11 +94494,18 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The HTTP mapper verifies a repeated list against a composition record. Generic record creation accepts arbitrary sources without the checked manifest, and ValidateAgainstManifest alone does not require the extension. Open check: Require a verified composition when creating or serving repeated sources; test an absent extension and same pins in reversed order without forcing materialized readers to reconstruct."
+        "note": "Create omits sources; CreateWithSources verifies the selected manifest and exact composition bytes and derives the ordered pins. Full manifest validation requires the extension even for a repeated empty array. Replays and HTTP serving reject changes in order, identity or size. Materialized-only readers can ignore raw source claims without opening constituents."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationOpenRecordTests.RepeatingSourcesRequiresTheManifestCompositionEvenForAnEmptyWireList",
+          "PublicationReadClientTests.OpenRecordCreationVerifiesBothPinsBeforeRepeatingCompositionSources",
+          "PublicationReadClientTests.CompositionReadUsesCheckedSourcesAndRejectsDifferentRepeatedSources",
+          "ProducerPublicationCaptureTests.MaterializedCompositionRetainsOrderedSourcePinsAsAnOptionalExtension",
+          "HttpTests.PublicationProjectionChecksRepeatedSourcesBeforeServingItsRecord",
+          "PublicationReadClientTests.MaterializedReadsRetainUnavailableSourceWithoutResolvingOrOpeningIt"
+        ],
         "nativeEvidence": []
       }
     },
@@ -166030,11 +166065,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Candidate validation sees the previous head; objects and new selection are made durable together. The caller supplies the expected epoch to an already-prepared candidate, so a pre-preparation Meta observation is not enforced by the store. Open check: Demonstrate a publisher workflow reading and retaining scope, head and epoch before preparation, with an intervening winner preventing publication."
+        "note": "The publisher opens the channel before capture and carries its scope, selected head and epoch into preparation and conditional publication. Graph and domain checks run on candidate content. A competing publisher reselecting the identical manifest still advances the epoch and prevents stale publication without retaining candidate objects."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "PublicationChannelStoreTests.PublisherRetainsPrePreparationEpochEvenWhenTheWinnerReselectsTheSameManifest",
+          "ProducerPublicationCaptureTests.PreparedCandidateSurvivesPublicationChannelMovementAndOfflinePackageReplay",
+          "ProducerPublicationCaptureTests.CandidateGraphValidationRejectsInvalidDefaultsBeforePublication",
+          "ProducerPublicationCaptureTests.CandidateGraphValidationRejectsInvalidCatalogMetadataBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },

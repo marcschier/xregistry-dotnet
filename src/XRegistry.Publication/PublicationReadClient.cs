@@ -34,6 +34,8 @@ public interface IPublicationReadBinding : IAsyncDisposable
         CancellationToken cancellationToken = default);
 
     /// <summary>Opens the exact document on the requested Version; the caller owns the returned stream.</summary>
+    /// <remarks>The binding or its trusted adapter must validate the XID against this Registry's model.
+    /// A Resource default or a Version from another access context cannot substitute for it.</remarks>
     ValueTask<Stream> OpenVersionDocumentAsync(string version,
         CancellationToken cancellationToken = default);
 }
@@ -224,7 +226,7 @@ public sealed class PublicationReadClient
         ValidateManifestPin(openRecord.Snapshot, "/snapshot");
 
         var manifest = await ReadManifestAsync(openRecord.Snapshot, null, cancellationToken).ConfigureAwait(false);
-        openRecord.ValidateAgainstManifest(manifest);
+        openRecord.ValidateMaterializedView(manifest);
         RequireRequestedProfile(manifest);
         RequireSupportedCaptureAndExtensions(manifest);
         var extensionBytes = PreflightRequiredExtensions(manifest, cancellationToken, maxExtensionBytes);

@@ -317,7 +317,7 @@ public sealed class PublicationPackage
         reader.CheckJsonDescriptorSize(Context.Snapshot, jsonLimits);
         var manifestBytes = await RetainAsync(Context.Snapshot).ConfigureAwait(false);
         var manifest = PublicationManifest.ParseOwned(manifestBytes, jsonLimits);
-        Context.ValidateAgainstManifest(manifest);
+        Context.ValidateMaterializedView(manifest);
         reader.RequireRequestedProfile(manifest);
         reader.RequireSupportedCaptureAndExtensions(manifest);
         reader.PreflightRequiredExtensions(manifest, cancellationToken);

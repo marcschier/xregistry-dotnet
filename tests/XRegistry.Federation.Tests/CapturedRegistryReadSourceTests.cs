@@ -19067,6 +19067,141 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
+    [Arguments("assembled", true, false)]
+    [Arguments("live-observation", true, false)]
+    [Arguments("assembled", false, false)]
+    [Arguments("live-observation", false, false)]
+    [Arguments("source-snapshot", true, false)]
+    [Arguments("source-snapshot", true, true)]
+    public async Task FederatedPublicationRequiresCompleteGraphsAndHonorsAtomicCapture(
+        string capture, bool atomic, bool complete)
+    {
+        var fixture = new Fixture();
+        var evidence = new CaptureEvidence(fixture.Bytes());
+        var publication = new PublicationFixture(fixture, manifest =>
+        {
+            manifest["capture"] = capture;
+            manifest["completeness"] = "offline-complete";
+            if (!complete) { manifest["documents"]!.AsArray().RemoveAt(1); }
+            if (capture == "source-snapshot")
+            {
+                manifest["extensions"] = new JsonObject
+                {
+                    [evidence.ExtensionUri] = PublicationFixture.Descriptor(CaptureEvidence.Version, evidence.Bytes)
+                };
+                manifest["requiredExtensions"] = new JsonArray(evidence.ExtensionUri);
+            }
+        });
+        publication.Objects[CaptureEvidence.Version] = evidence.Bytes;
+        var reader = publication.Reader(atomic, evidence);
+        var record = publication.Record();
+        var budget = new FederationReadBudget();
+        if (complete)
+        {
+            var retained = await CapturedRegistryReadSource.OpenPublicationAsync(reader, record, budget: budget);
+            await Assert.That(retained.GetExactRegistryBytes().SequenceEqual(fixture.Bytes())).IsTrue();
+            await Assert.That(budget.Requests).IsEqualTo(5L);
+            await Assert.That(publication.OpenedVersions.Count).IsEqualTo(5);
+            await Assert.That(evidence.Checked).IsTrue();
+        }
+        else
+        {
+            var failure = await Assert.That(async () =>
+                await CapturedRegistryReadSource.OpenPublicationAsync(reader, record, budget: budget))
+                .Throws<FederationException>();
+            var refused = atomic && capture != "source-snapshot";
+            await Assert.That(failure!.Code).IsEqualTo(refused
+                ? FederationErrorCode.UnsupportedOperation : FederationErrorCode.InvalidPackage);
+            if (refused)
+            {
+                await Assert.That((failure.InnerException as PublicationException)?.Code).IsEqualTo("atomic_capture_unavailable");
+            }
+            await Assert.That(evidence.Checked).IsEqualTo(capture == "source-snapshot");
+            await Assert.That(publication.OpenedVersions.Count).IsEqualTo(refused ? 1 : capture == "source-snapshot" ? 3 : 2);
+        }
+        await Assert.That(publication.ChannelReads).IsZero();
+    }
+
+    private sealed class CaptureEvidence(byte[] registry) : IPublicationAtomicSourceCaptureValidator
+    {
+        public const string Version = "/captures/team/objects/evidence/versions/fixed";
+        public string ExtensionUri => "urn:example:source-revision";
+        public byte[] Bytes { get; } = SHA256.HashData(registry);
+        public bool Checked { get; private set; }
+
+        public ValueTask ValidateAsync(PublicationOpenedSnapshot snapshot, ReadOnlyMemory<byte> exactExtensionBytes,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!exactExtensionBytes.Span.SequenceEqual(Bytes) ||
+                !snapshot.GetExactRegistryBytes().SequenceEqual(registry))
+            {
+                throw new PublicationException("inconsistent_snapshot", "/capture", "Unexpected source revision.");
+            }
+            Checked = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Test]
+    [Arguments(1, 0)]
+    [Arguments(3, 2)]
+    [Arguments(4, 4)]
+    public async Task PinnedPublicationReservesBothRootsAndAllAssociationsBeforeReadingPayloads(
+        int requests, int opened)
+    {
+        var publication = new PublicationFixture(new Fixture());
+        var record = publication.Record();
+        var budget = new FederationReadBudget(new(maxRequests: requests));
+        if (requests < 4)
+        {
+            var failure = await Assert.That(async () =>
+                await CapturedRegistryReadSource.OpenPublicationAsync(publication.Reader(), record, budget: budget))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        }
+        else
+        {
+            var source = await CapturedRegistryReadSource.OpenPublicationAsync(publication.Reader(), record, budget: budget);
+            await Assert.That(source.Context.Revision).IsEqualTo(record.Snapshot.Digest["sha256:".Length..]);
+            await Assert.That(budget.BytesRead).IsEqualTo(publication.Objects.Values.Sum(value => value.LongLength));
+        }
+        await Assert.That(publication.OpenedVersions.Count).IsEqualTo(opened);
+        await Assert.That(publication.ChannelReads).IsZero();
+    }
+
+    [Test]
+    [Arguments("digest", FederationErrorCode.IntegrityError, "digest_mismatch")]
+    [Arguments("missing", FederationErrorCode.Unavailable, "object_not_found")]
+    [Arguments("denied", FederationErrorCode.PolicyDenied, "policy_denied")]
+    [Arguments("binding", FederationErrorCode.UnsupportedBinding, "unsupported_binding")]
+    [Arguments("format", FederationErrorCode.UnsupportedVersion, "unsupported_version")]
+    [Arguments("malformed", FederationErrorCode.InvalidPackage, "missing_property")]
+    [Arguments("scope", FederationErrorCode.InconsistentSnapshot, "inconsistent_snapshot")]
+    public async Task NativePublicationOpeningMapsFailuresWithoutReadingAnotherChannel(
+        string scenario, FederationErrorCode expected, string cause)
+    {
+        var publication = new PublicationFixture(new Fixture(), manifest =>
+        {
+            if (scenario == "format") { manifest["format"] = "xregistry-publication/2"; }
+            if (scenario == "malformed") { manifest.Remove("capture"); }
+            if (scenario == "scope") { manifest["scope"] = "urn:test:different"; }
+        });
+        var record = publication.Record();
+        if (scenario == "missing") { publication.Objects.Remove(record.Snapshot.Reference.Version); }
+        if (scenario == "digest") { publication.Objects[record.Snapshot.Reference.Version][0] ^= 1; }
+        var reader = scenario == "binding"
+            ? new PublicationReadClient((_, _) => throw new PublicationException("unsupported_binding", "", "Unavailable binding."))
+            : publication.Reader(canReadVersion: _ => scenario != "denied");
+        var error = await Assert.That(async () => await CapturedRegistryReadSource.OpenPublicationAsync(reader, record))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(expected);
+        await Assert.That((error.InnerException as PublicationException)?.Code).IsEqualTo(cause);
+        await Assert.That(publication.OpenedVersions.Count).IsEqualTo(scenario is "binding" or "denied" ? 0 : 1);
+        await Assert.That(publication.ChannelReads).IsZero();
+    }
+
+    [Test]
     [Arguments("size")]
     [Arguments("digest")]
     [Arguments("missing")]
@@ -19094,8 +19229,10 @@ public class CapturedRegistryReadSourceTests
         else
         {
             var failure = await Assert.That(async () => await CapturedRegistryReadSource.FromPublicationAsync(opened, fixture.Model))
-                .Throws<PublicationException>() ?? throw new InvalidOperationException("Expected exact descriptor failure.");
-            await Assert.That(failure.Code).IsEqualTo(change switch
+                .Throws<FederationException>() ?? throw new InvalidOperationException("Expected exact descriptor failure.");
+            await Assert.That(failure.Code).IsEqualTo(change == "missing"
+                ? FederationErrorCode.Unavailable : FederationErrorCode.IntegrityError);
+            await Assert.That((failure.InnerException as PublicationException)?.Code).IsEqualTo(change switch
             {
                 "size" => "size_mismatch",
                 "digest" => "digest_mismatch",
@@ -23223,12 +23360,23 @@ public class CapturedRegistryReadSourceTests
             Objects[manifestXid] = manifestBytes;
         }
 
-        internal ValueTask<PublicationOpenedSnapshot> OpenAsync(IPublicationExtensionValidator? validator = null,
+        internal PublicationOpenRecord Record()
+        {
+            var manifest = RegistryJson.Parse(Objects[ManifestDescriptor.Reference.Version]).RootElement;
+            return PublicationOpenRecord.Create("urn:test:scope", ManifestDescriptor,
+                PublicationByteDescriptor.Parse(manifest.GetProperty("registry")),
+                manifest.GetProperty("completeness").GetString()!);
+        }
+
+        internal PublicationReadClient Reader(bool atomic = false, IPublicationExtensionValidator? validator = null,
             Func<PublicationVersionReference, bool>? canReadVersion = null) =>
             new PublicationReadClient((_, _) => ValueTask.FromResult<IPublicationReadBinding>(new Binding(this)),
                 extensionValidators: validator is WotPublicationGraphValidator wot ? wot.ProfileValidators :
-                    validator is null ? null : [validator], canReadVersion: canReadVersion)
-                .OpenChannelAsync(Access, "/publications/team/channels/stable");
+                    validator is null ? null : [validator], canReadVersion: canReadVersion, requireAtomicSourceCapture: atomic);
+
+        internal ValueTask<PublicationOpenedSnapshot> OpenAsync(IPublicationExtensionValidator? validator = null,
+            Func<PublicationVersionReference, bool>? canReadVersion = null) =>
+            Reader(validator: validator, canReadVersion: canReadVersion).OpenChannelAsync(Access, "/publications/team/channels/stable");
 
         internal static PublicationFixture WithClosure(byte[] bytes)
         {

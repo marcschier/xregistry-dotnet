@@ -290,7 +290,24 @@ public sealed record PublicationRegistryAccess(string Binding, string Endpoint,
     IReadOnlyDictionary<string, string> Parameters);
 
 /// <summary>An exact Registry Version reference.</summary>
-public sealed record PublicationVersionReference(PublicationRegistryAccess Registry, string Version);
+public sealed record PublicationVersionReference(PublicationRegistryAccess Registry, string Version)
+{
+    /// <summary>Checks the exact Version XID against the effective model of its selected storage Registry.</summary>
+    /// <remarks>This does not prove that the instance exists, authorize access or select a default Version.</remarks>
+    public void ValidateAgainstModel(RegistryModel model) =>
+        ValidateDocumentType(PublicationJson.ParseVersion(Version, "/reference/version"), model);
+
+    internal static void ValidateDocumentType(RegistryPath path, RegistryModel model)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        if (!model.Groups.TryGetValue(path.GroupType!, out var group) ||
+            !group.Resources.TryGetValue(path.ResourceType!, out var resource) || !resource.HasDocument)
+        {
+            throw PublicationJson.Error("invalid_version_xid", "/reference/version",
+                "The selected Registry model does not declare a document-bearing Resource at this Version XID.");
+        }
+    }
+}
 
 /// <summary>A Version reference paired with the expected digest and encoded byte length.</summary>
 public sealed record PublicationByteDescriptor(PublicationVersionReference Reference, string Digest, BigInteger Size)
@@ -930,12 +947,18 @@ internal static class PublicationJson
 
     internal static string RequireVersion(string value, string path)
     {
+        _ = ParseVersion(value, path);
+        return value;
+    }
+
+    internal static RegistryPath ParseVersion(string value, string path)
+    {
         try
         {
             var parsed = RegistryPath.Parse(value);
             if (parsed.Kind == RegistryPathKind.Version && !parsed.HasView)
             {
-                return value;
+                return parsed;
             }
         }
         catch (RegistryException)

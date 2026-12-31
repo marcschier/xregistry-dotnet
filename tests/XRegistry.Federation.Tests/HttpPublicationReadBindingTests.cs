@@ -1651,6 +1651,21 @@ public class HttpPublicationReadBindingTests
     }
 
     [Test]
+    [Arguments("/unknown/team/objects/document/versions/content")]
+    [Arguments("/publications/team/unknown/document/versions/content")]
+    [Arguments("/publications/team/channels/stable/versions/content")]
+    public async Task PublicationRejectsUndeclaredOrMetadataOnlyVersionsBeforeRetrieval(string xid)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        await using var binding = await HttpPublicationReadBinding.OpenAsync(fixture.Access, Loopback);
+        var before = fixture.Paths.Count;
+        var error = await Assert.ThrowsAsync<FederationException>(async () => await binding.OpenVersionDocumentAsync(xid));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That((error.InnerException as PublicationException)?.Code).IsEqualTo("invalid_version_xid");
+        await Assert.That(fixture.Paths.Count).IsEqualTo(before);
+    }
+
+    [Test]
     public async Task RejectsResourceAndDetailsDocumentRequestsWithoutReadingThem()
     {
         await using var fixture = await Fixture.StartAsync();

@@ -1613,7 +1613,16 @@ its buffer as bytes arrive, up to the pinned size. The store rejects a changed
 object at an existing
 reference, and commits new objects with the channel-head update in one
 `IRegistryPersistence` batch. A channel update must supply the current epoch;
-the publication scope remains fixed after channel creation.
+the publication scope remains fixed after channel creation. Before preparing
+a replacement, call `OpenChannelAsync` and retain the returned scope, snapshot
+descriptor and channel epoch. Pass that epoch to `PublishAsync`, even if a
+second publisher selects the same manifest again. A stale candidate must
+not acquire a newer epoch and overwrite the winner.
+
+The store writes heads for manifests retained under its own storage access.
+It does not offer a foreign-head write operation. `PublicationReadClient`
+can open a channel that selects a foreign manifest. It authorizes the
+manifest separately and compares its scope before reading the Registry.
 A persistence provider must implement generation-checked atomic commits to
 support writes. With read-only persistence, the store can open an existing
 head but rejects publication and channel deletion.
@@ -1630,8 +1639,13 @@ before committing. Invalid storage access leaves an existing head and retained
 objects unchanged, or leaves an uncreated channel absent. The store captures
 its access parameters at construction. `PublicationStoredObject` also copies
 the parameters in its supplied descriptor. Later changes to the caller's
-dictionaries cannot change those retained references. The store does not
-authorize the publisher or automatically validate the captured Core graph.
+dictionaries cannot change those retained references. Supply `canWriteChannel`
+bound to the authenticated publisher to authorize the parsed channel path
+and `Create`, `Update` or `Delete` access. The store checks on entry and
+again before committing each prepared batch. A denial returns `policy_denied`
+without retaining candidate objects or changing the channel. Without this
+callback the in-process writer is for trusted callers only. The store does
+not automatically validate the captured Core graph.
 
 For a manifest with `requiredExtensions`, or when a `candidateValidator` is
 configured, the store checks the channel epoch and releases that persistence
@@ -1996,6 +2010,15 @@ Online and offline opens reject a selected snapshot that omits the extension
 or declares it only as optional, before opening its Registry Document.
 This request applies to the selected snapshot, not to constituent manifests
 retained for composition.
+
+The storage Registry's model determines whether a Version XID names a
+document-bearing Resource. This is not the model inside the captured Registry
+document. For a custom or retained-object binding, check the selected access
+context and call `reference.ValidateAgainstModel(storageModel)` in the trusted
+Version policy before returning permission. Select the model by the whole
+authorized access context, including binding parameters. The check does not
+prove existence or authorize a read. A binding that supplies no model must
+perform the equivalent validation itself.
 
 Hosts can also give `PublicationReadClient` a thread-safe `canReadVersion`
 policy for exact Version references. The reader checks it before binding
@@ -2425,6 +2448,14 @@ but its file is missing, opening reports
 opening reports `digest_mismatch`. Neither case falls back to a live source
 or a newer channel head.
 
+`PublicationOpenRecord.Create` omits `sources`. To repeat them, use
+`PublicationOpenRecord.CreateWithSources` with the selected manifest, its
+snapshot descriptor and the exact composition bytes. The factory checks
+both pins and copies the source list in composition order. It does not
+open the source snapshots. Parsing an incoming open record checks syntax,
+not the provenance of a repeated list. A materialized reader can ignore
+that list and use the verified Registry document alone.
+
 `PublicationOpenedSnapshot.ReadCompositionAsync` verifies the composition
 extension's bytes against the manifest and checks any repeated source list
 against the extension in order. It returns the checked source list and the
@@ -2538,7 +2569,17 @@ By default, `PublicationReadClient.OpenRecordAsync` and package readers open
 only the materialized top-level snapshot. They do not use repeated `sources`
 to fetch constituents.
 
-`CapturedRegistryReadSource.FromPublicationAsync` reconstructs the captured
+Use `CapturedRegistryReadSource.OpenPublicationAsync` to open an existing
+record through a `PublicationReadClient` without reading the channel again.
+The manifest, Registry, required extensions and associated documents share a
+Federation read budget. A reader requiring atomic capture rejects `assembled`
+and `live-observation` with `UnsupportedOperation` before opening the Registry.
+`source-snapshot` still requires a trusted validator for mandatory provenance.
+Publication failures retain their original diagnostic as the inner exception
+of `FederationException`. In particular, missing bytes are `Unavailable`,
+whereas a wrong size or digest is `IntegrityError`.
+
+If the snapshot is already open, `CapturedRegistryReadSource.FromPublicationAsync` reconstructs the captured
 document-view graph from the retained Registry JSON and its model. It validates
 modeled Registry, Group, non-alias Meta and Version attributes, including
 nested values, enumerations, conditional attributes and read-only values.
