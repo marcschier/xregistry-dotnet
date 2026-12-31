@@ -246,6 +246,37 @@ public class RegistryDocumentHeaderTests
     }
 
     [Test]
+    [Arguments("PUT", "")]
+    [Arguments("POST", "")]
+    [Arguments("PUT", "/versions/v1")]
+    public async Task ClientLeavesNavigationAndDefaultSelectionToTheServer(string method, string suffix)
+    {
+        string[]? submitted = null;
+        await using var app = await StartRegistryAsync(context =>
+        {
+            if (context.Request.Method == method) { submitted = context.Request.Headers.Keys.ToArray(); }
+        });
+        using var client = Client(app);
+        using var bytes = new MemoryStream([1]);
+        using var result = await client.SendDocumentAsync(new HttpMethod(method), DocumentPath + suffix, bytes,
+            RegistryJson.Parse("""{"versionid":"v1","documenturl":"https://wrong.example/","isdefault":false}"""), s_resource);
+        await Assert.That(result.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        await Assert.That(submitted).IsNotNull();
+        await Assert.That(submitted!.Contains("xRegistry-versionid", StringComparer.OrdinalIgnoreCase)).IsTrue();
+        foreach (var name in new[] { "xRegistry-detailsurl", "xRegistry-documenturl", "xRegistry-isdefault" })
+        {
+            await Assert.That(submitted!.Contains(name, StringComparer.OrdinalIgnoreCase)).IsFalse();
+        }
+        var metadata = result.ReadHeaderMetadata(s_resource).RootElement;
+        await Assert.That(metadata.GetProperty("isdefault").GetBoolean()).IsTrue();
+        var document = metadata.GetProperty("documenturl").GetString();
+        await Assert.That(document).IsEqualTo(metadata.GetProperty("self").GetString());
+        await Assert.That(document).DoesNotContain("wrong.example");
+        await Assert.That(RegistryHeaderEncoding.Decode(result.Headers.GetValues("xRegistry-detailsurl").Single()))
+            .IsEqualTo(document + "$details");
+    }
+
+    [Test]
     public async Task ActualMapAcceptsPostAndExplicitVersionDocumentTargets()
     {
         await using var app = await StartRegistryAsync();

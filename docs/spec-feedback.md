@@ -865,6 +865,14 @@ proposals, not selected requirements.
   fields named `versionid` or `digest`. A captured exact Version URI is
   a separate identity mapping. [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
   asks which authored representations require rejection.
+- **Document request headers (W94).** The [Resource PUT outline](https://github.com/xregistry/spec/blob/cbce9e42d867398e27a6aaed924952883e7bb8d9/core/http.md#L2183-L2211)
+  and the corresponding Resource POST and Version PUT outlines omit optional
+  markers on the two navigation headers. Version PUT also shows `isdefault`
+  without a marker. The [update rule](https://github.com/xregistry/spec/blob/cbce9e42d867398e27a6aaed924952883e7bb8d9/core/http.md#L1712-L1718)
+  and creation examples allow omission. The client leaves those values to
+  the server, which accepts replay without trusting the submitted links.
+  [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks
+  for consistent request notation. W44 covers explicit extension collisions.
 
 The grouped header example needs no correction. Markdown code spans remove one
 leading and one trailing space, so the rendered grouped values match the

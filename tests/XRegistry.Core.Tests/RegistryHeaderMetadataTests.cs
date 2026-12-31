@@ -881,6 +881,18 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
+    public async Task ReplayedDetailsLinkDoesNotBecomeAWildcardButExplicitExtensionsStillBind()
+    {
+        var fields = Fields(("XREGISTRY-DetailsURL", "https://registry.example/files/f$details"), ("xRegistry-name", "kept"));
+        var wildcard = RegistryHeaderMetadata.Decode(fields, Resource("""{"*":"string"}"""),
+            RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(wildcard.RootElement.EnumerateObject().Single().Name).IsEqualTo("name");
+        var named = RegistryHeaderMetadata.Decode(fields, Resource("""{"detailsurl":"string"}"""),
+            RegistryHeaderMetadataDirection.ClientInput);
+        await Assert.That(named.RootElement.GetProperty("detailsurl").GetString()).IsEqualTo("https://registry.example/files/f$details");
+    }
+
+    [Test]
     public async Task ResponseControlsDoNotBecomeDeclaredDocumentExtensions()
     {
         var resource = Resource("""{"detailsurl":{"type":"string"},"txid":{"type":"string"}}""");

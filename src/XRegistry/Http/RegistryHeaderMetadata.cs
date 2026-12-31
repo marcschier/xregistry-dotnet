@@ -403,6 +403,12 @@ public static class RegistryHeaderMetadata
             }
 
             var definition = definitions.Find(attribute, field.Name);
+            if (direction == RegistryHeaderMetadataDirection.ClientInput && dot < 0 &&
+                attribute == "detailsurl" && !definitions.IsDeclared(attribute))
+            {
+                // The document write outlines include this navigation header, not a wildcard value.
+                continue;
+            }
             if (definition is null)
             {
                 throw Error("header_error", path, "The header attribute is not defined by the model.", field.Name);

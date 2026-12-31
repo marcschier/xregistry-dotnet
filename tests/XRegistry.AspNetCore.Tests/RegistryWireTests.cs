@@ -464,6 +464,48 @@ public class RegistryWireTests
 
     [Test]
     [Arguments("PUT", Resource, ResourceUrl)]
+    [Arguments("POST", Resource, VersionUrl)]
+    [Arguments("PUT", Version, VersionUrl)]
+    public async Task DocumentUpdatesAcceptOutlinedHeadersWithoutTrustingResponseLinks(string method, string target, string self)
+    {
+        await using var host = new RegistryWireHost();
+        var created = await host.DocumentAsync(method, target, "first", ("xRegistry-versionid", "1"));
+        await created.AssertDocumentAsync(201, "first");
+        var updated = await host.DocumentAsync(method, target, "next",
+            ("xRegistry-fileid", "f"), ("xRegistry-versionid", "1"), ("xRegistry-epoch", created.Headers["xRegistry-epoch"]),
+            ("xRegistry-name", "updated"), ("xRegistry-description", "example"),
+            ("xRegistry-documentation", "https://docs.example/"), ("xRegistry-icon", "https://docs.example/icon"),
+            ("xRegistry-labels.team", "blue"), ("xRegistry-createdat", "2026-01-01T00:00:00Z"),
+            ("xRegistry-modifiedat", "2026-01-02T00:00:00Z"), ("xRegistry-ancestorid", "1"),
+            ("xRegistry-format", "example"), ("xRegistry-formatvalidated", "true"),
+            ("xRegistry-formatvalidatedreason", "forged"), ("xRegistry-compatibilityvalidated", "true"),
+            ("xRegistry-compatibilityvalidatedreason", "forged"), ("xRegistry-isdefault", "false"),
+            ("xRegistry-documenturl", "https://other.example/doc"), ("xRegistry-detailsurl", "https://other.example/meta"));
+        await updated.AssertDocumentAsync(200, "next");
+        await Assert.That(updated.Headers["xRegistry-documenturl"]).IsEqualTo(self);
+        await Assert.That(updated.Headers["xRegistry-detailsurl"]).IsEqualTo(self + "$details");
+        var details = await host.GetJsonAsync(Version + "$details");
+        await Assert.That(details.GetProperty("isdefault").GetBoolean()).IsTrue();
+        await Assert.That(details.GetProperty("name").GetString()).IsEqualTo("updated");
+        await Assert.That(details.GetProperty("description").GetString()).IsEqualTo("example");
+        await Assert.That(details.GetProperty("documentation").GetString()).IsEqualTo("https://docs.example/");
+        await Assert.That(details.GetProperty("icon").GetString()).IsEqualTo("https://docs.example/icon");
+        await Assert.That(details.GetProperty("labels").GetProperty("team").GetString()).IsEqualTo("blue");
+        await Assert.That(details.GetProperty("createdat").GetString()).IsEqualTo("2026-01-01T00:00:00Z");
+        await Assert.That(details.GetProperty("modifiedat").GetString()).IsEqualTo("2026-01-02T00:00:00Z");
+        await Assert.That(details.GetProperty("ancestorid").GetString()).IsEqualTo("1");
+        await Assert.That(details.GetProperty("format").GetString()).IsEqualTo("example");
+        await Assert.That(details.TryGetProperty("detailsurl", out _)).IsFalse();
+        await Assert.That(details.GetRawText()).DoesNotContain("forged");
+        foreach (var field in new[] { "formatvalidated", "compatibilityvalidated" })
+        {
+            await Assert.That(details.TryGetProperty(field, out var value) && value.GetBoolean()).IsFalse();
+        }
+        await (await host.GetAsync(Version)).AssertDocumentAsync(200, "next");
+    }
+
+    [Test]
+    [Arguments("PUT", Resource, ResourceUrl)]
     [Arguments("PUT", Version, VersionUrl)]
     [Arguments("POST", Resource, VersionUrl)]
     public async Task ExternalWriteRedirectsOnlyOnRead(string method, string target, string self)

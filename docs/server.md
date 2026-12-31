@@ -775,6 +775,13 @@ unrepresentable metadata headers fail explicitly before publication.
 extension values. When a scalar extension would use either header, the
 document response fails with `header_error` before a write commits. Use
 `$details` to read or write the extension in JSON instead.
+For Resource PUT and POST and exact Version PUT, callers need not synthesize
+`xRegistry-detailsurl`, `xRegistry-documenturl` or `xRegistry-isdefault`.
+When replayed, those values cannot redirect a write or select a default.
+The request decoder ignores the scalar Details link rather than storing
+it through a wildcard. An explicitly declared `detailsurl` extension still
+uses the collision rule above. Use `xRegistry-<RESOURCE>url` with an empty
+body and an authorized reference policy to set an external locator.
 For typed top-level scalar headers, the logical attribute name and decoded
 value share the 4,096-byte limit, including numeric tokens.
 For binary headers, the Base64 value and serialized attribute name, including

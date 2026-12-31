@@ -142526,11 +142526,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Raw requests carry bytes and selected metadata. The client does not synthesize documenturl or detailsurl, or isdefault on exact Version PUT, though the method outlines show them without optional markers. General update rules allow sending only changed headers. Open check: Reconcile the outlines with optional input and read-only semantics and verify explicit replay of all outlined request headers."
+        "note": "Resource PUT: apply the optional update header rule (HTTP 1712-1718), read-only input rule (392-396) and creation example at 2265. Client sends the Version ID but does not predict navigation or default selection. The server accepts explicitly replayed headers without trusting those values, applies writable metadata and stores exact bytes. The alternative external reference uses an empty body. W94 requests consistent outline notation; W44 remains separate for explicit extension collisions."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryDocumentHeaderTests.ClientLeavesNavigationAndDefaultSelectionToTheServer",
+          "RegistryWireTests.DocumentUpdatesAcceptOutlinedHeadersWithoutTrustingResponseLinks",
+          "RegistryWireTests.ExternalWriteRedirectsOnlyOnRead",
+          "RegistryHeaderMetadataTests.ReplayedDetailsLinkDoesNotBecomeAWildcardButExplicitExtensionsStillBind",
+          "RegistryRepresentationHttpTests.DocumentResponseCannotOverwriteAnExtensionWithAControlHeader"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142775,11 +142781,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Raw requests carry bytes and selected metadata. The client does not synthesize documenturl or detailsurl, or isdefault on exact Version PUT, though the method outlines show them without optional markers. General update rules allow sending only changed headers. Open check: Reconcile the outlines with optional input and read-only semantics and verify explicit replay of all outlined request headers."
+        "note": "Resource POST: apply the optional update header rule (HTTP 1712-1718), read-only input rule (392-396) and creation example at 2450. Client sends the Version ID but does not predict navigation or default selection. The server accepts explicitly replayed headers without trusting those values, applies writable metadata and stores exact bytes. The alternative external reference uses an empty body. W94 requests consistent outline notation; W44 remains separate for explicit extension collisions."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryDocumentHeaderTests.ClientLeavesNavigationAndDefaultSelectionToTheServer",
+          "RegistryWireTests.DocumentUpdatesAcceptOutlinedHeadersWithoutTrustingResponseLinks",
+          "RegistryWireTests.ExternalWriteRedirectsOnlyOnRead",
+          "RegistryHeaderMetadataTests.ReplayedDetailsLinkDoesNotBecomeAWildcardButExplicitExtensionsStillBind",
+          "RegistryRepresentationHttpTests.DocumentResponseCannotOverwriteAnExtensionWithAControlHeader"
+        ],
         "nativeEvidence": []
       }
     },
@@ -143913,11 +143925,17 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Raw requests carry bytes and selected metadata. The client does not synthesize documenturl or detailsurl, or isdefault on exact Version PUT, though the method outlines show them without optional markers. General update rules allow sending only changed headers. Open check: Reconcile the outlines with optional input and read-only semantics and verify explicit replay of all outlined request headers."
+        "note": "Version PUT: apply the optional update header rule (HTTP 1712-1718), read-only input rule (392-396) and creation example at 3122. Client sends the Version ID but does not predict navigation or default selection. The server accepts explicitly replayed headers without trusting those values, applies writable metadata and stores exact bytes. The alternative external reference uses an empty body. W94 requests consistent outline notation; W44 remains separate for explicit extension collisions."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryDocumentHeaderTests.ClientLeavesNavigationAndDefaultSelectionToTheServer",
+          "RegistryWireTests.DocumentUpdatesAcceptOutlinedHeadersWithoutTrustingResponseLinks",
+          "RegistryWireTests.ExternalWriteRedirectsOnlyOnRead",
+          "RegistryHeaderMetadataTests.ReplayedDetailsLinkDoesNotBecomeAWildcardButExplicitExtensionsStillBind",
+          "RegistryRepresentationHttpTests.DocumentResponseCannotOverwriteAnExtensionWithAControlHeader"
+        ],
         "nativeEvidence": []
       }
     },
