@@ -62812,7 +62812,7 @@
       "text": "For `producer` Endpoints, validation MUST apply the selected mapping's defaults before checking option combinations. It MUST NOT reject a codec identifier solely because it is absent from this document or unknown to the validator. It MUST reject known invalid format/codec combinations, both codecs set to `none`, and producer-only options on `consumer` Endpoints. RTP producers require a session-description URI; RTMP Endpoints require application and stream names.",
       "review": {
         "status": "reviewed",
-        "note": "Metadata validation applies protocol defaults, enforces the declared carriage, known codec kinds, role and required RTP and RTMP fields. Unknown codecs remain exact. Receiver compatibility is a separate connector obligation.",
+        "note": "Metadata validation applies protocol defaults, enforces the declared carriage, known codec kinds, role and required RTP and RTMP fields. Unknown codecs remain exact. Receiver compatibility is a separate connector obligation. Historical FLV excludes known codecs requiring enhanced signaling; unknown identifiers remain open. See W26 and W65.",
         "roles": [
           "server",
           "client"
@@ -62828,7 +62828,8 @@
           "EndpointAuthoredStorageTests.MediaDeclarationFailuresAreAtomicAcrossDirectPatchAndNestedWrites",
           "MediaEndpointDefinitionTests.KnownCodecsCannotBeDeclaredForTheOtherMediaKind",
           "MediaEndpointDefinitionTests.UnrecognizedCodecNamesRemainExactForBothMediaKinds",
-          "EndpointAuthoredStorageTests.MediaDeclarationsPreserveExactCodecNamesAcrossWritesAndPersistenceRestart"
+          "EndpointAuthoredStorageTests.MediaDeclarationsPreserveExactCodecNamesAcrossWritesAndPersistenceRestart",
+          "MediaEndpointDefinitionTests.HistoricalRtmpCannotAssumeEnhancedFlvCarriage"
         ],
         "nativeEvidence": []
       }
@@ -68753,7 +68754,7 @@
       "text": "The resolver MUST preserve [Core HTTP `self` rules][http-self] in API view and [Core document-view pointers][core-doc] in document view. It MUST NOT replace `self` with an endpoint label. Core's [`documenturl` rules][core-documenturl] govern the API-view document locator and its omission from document view.",
       "review": {
         "status": "reviewed",
-        "note": "API metadata carries documenturl for document-bearing entities; Document view uses response-local pointers instead.",
+        "note": "API metadata carries documenturl for document-bearing entities; Document view uses response-local pointers instead. Missing self cannot bypass required documenturl validation.",
         "roles": [
           "client"
         ]
@@ -68762,7 +68763,8 @@
         "status": "implemented",
         "testIds": [
           "HttpFederationCompletionTests.DocumentLocatorIsRequiredOnlyInTheDocumentBearingApiView",
-          "HttpFederationCompletionTests.AdvertisedRegistryExportChecksLocalPointersWithoutClaimingASnapshot"
+          "HttpFederationCompletionTests.AdvertisedRegistryExportChecksLocalPointersWithoutClaimingASnapshot",
+          "HttpFederationCompletionTests.ApiViewSelfSuffixFollowsTheResourceModel"
         ],
         "nativeEvidence": []
       }
@@ -70146,13 +70148,21 @@
       ],
       "text": "The selected directory MUST contain `registry.json`. Its record MUST have `kind: \"registry\"` and `entity.xid: \"/\"`. Git's `parameters.path` and File's endpoint select this same directory. Neither adds an implicit extra directory.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Open registry.json directly at the selected root. The bootstrap parser requires the Registry kind and matching root XID before model compilation.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingTests.RegistryFileCannotContainAGroupRecord",
+          "DirectoryMappingTests.MissingRootObjectAndXidAreDistinct",
+          "DirectoryMappingTests.FrozenRootHashAndRevisionArePreserved",
+          "GitSnapshotRegressionTests.MissingRootPathAndRootDocumentRemainNotFound",
+          "FileDocumentTreeReaderTests.ActualFilesystemMappingReturnsPinnedBinaryBytesAndNoImmutableClaim"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70283,13 +70293,19 @@
       ],
       "text": "An implementation MUST report `limit_exceeded` if it cannot represent a conforming path length or object count. It MUST NOT truncate, normalize or replace an entity ID.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The path and object budgets fail explicitly. Windows and Linux native component length failures report limit_exceeded instead of silently selecting another file or reporting absence.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.UnrepresentableNativeComponentIsALimitNotAMissingFile",
+          "GitAdvertisementValidationTests.TotalRootLengthHasASeparateInclusiveBudget",
+          "DirectoryMappingInlineTests.InlineObjectsCountAgainstTheCumulativeObjectLimit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -72116,13 +72132,19 @@
       ],
       "text": "The resolver MUST validate URI escapes and reject encoded separators before decoding the path as UTF-8. It MUST decode the path exactly once under [RFC 3986 \u00a72.4][uri-decode]. The UTF-8 requirement is specific to this binding; [RFC 8089 \u00a74][file-uri-encoding] describes filename encoding.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Reject escaped separators as bytes before UTF-8 conversion, even when the component also contains invalid UTF-8. Escaped literal percent sequences decode once.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileRegistrySourceTests.UnsafeOriginalLocatorsCannotBecomeNormalizedAuthorizedPaths",
+          "FileBindingCompletionTests.EscapedLiteralPercentNamesAreDecodedOnceWithoutTraversal",
+          "FileBindingCompletionTests.OriginalMalformedEscapesCannotSelectAnExistingLiteralPercentDirectory"
+        ],
         "nativeEvidence": []
       }
     },
@@ -72618,13 +72640,23 @@
       ],
       "text": "The resolver MUST detect incomplete logical reads and changes during open/read operations or to already captured selection state. A nonempty operating-system read that returns fewer bytes than requested is progress. The resolver MUST continue as needed to complete the logical read. Reaching normal end of file on a stable file completes the read, even if the file is shorter than the descriptor declares. The resolver MUST report `inconsistent_snapshot` if the logical read is interrupted or otherwise incomplete, or if it observes a change. If the read yields complete, stable bytes that do not match the descriptor's size or digest, the resolver MUST report `integrity_error`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Partial reads continue to EOF. A changed handle on close takes precedence over overlength. Stable size or digest mismatch is integrity_error; interruption is inconsistent_snapshot.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "FileDocumentTreeReaderTests.ObservedPrematureEndIsInconsistentSnapshot",
+          "FileDocumentTreeReaderTests.InterruptedLogicalReadIsInconsistentSnapshot",
+          "FileDocumentTreeReaderTests.ActiveReadPreventsOrDetectsFileMutation",
+          "DirectoryMappingTests.ShortReadsCompleteAtTheExactOrMaximumObjectLimit",
+          "DirectoryMappingTests.AChangedFileIsNotAStableSizeMismatch",
+          "DirectoryMappingTests.IntegrityPrecedesParsing",
+          "DirectoryMappingResultLimitTests.OversizedMappingObjectStopsAfterThePinnedSizePlusOneByte"
+        ],
         "nativeEvidence": []
       }
     },
@@ -75518,7 +75550,7 @@
       "text": "Under [Federation's snapshot rules][snapshots], the producer MUST preserve known reference bases and content integrity descriptors. For `external`, `document.base` records the known absolute base for references inside the document, not its retrieval locator. The OPTIONAL pair `document.size` and `document.digest` records the nonnegative byte count and `sha256:` digest (64 lowercase hexadecimal digits) of the external bytes. Omission means the information was unavailable. An omitted pair does not indicate a zero-byte document. When retrieving external bytes with this pair, the resolver MUST verify both values and report `integrity_error` for a mismatch.",
       "review": {
         "status": "reviewed",
-        "note": "The writer preserves the external base and optional size/digest pair. Reading an authorized stream checks length and digest before returning bytes, and does not infer an empty body or a base from the locator.",
+        "note": "The writer preserves the external base and optional size/digest pair. Reading an authorized stream checks length and digest before returning bytes, and does not infer an empty body or a base from the locator. API and OpenUSD readers check the OCI-prefixed digest and size before returning externally acquired bytes.",
         "roles": [
           "producer",
           "client"
@@ -75528,7 +75560,10 @@
         "status": "implemented",
         "testIds": [
           "OciProtocolCompletionTests.LinkedDocumentRetainsTheBaseAndOnlyAPairedIntegrityAssertion",
-          "OciProtocolCompletionTests.AuthorizedExternalContentChecksExactSizeDigestAndBase"
+          "OciProtocolCompletionTests.AuthorizedExternalContentChecksExactSizeDigestAndBase",
+          "ApiRegistryDocumentAcquirerTests.ExternalApiAcquisitionChecksTheCapturedSizeAndSha256",
+          "ApiRegistryDocumentAcquirerTests.ExternalApiIntegrityDescriptorsAreValidatedBeforeResolverDispatch",
+          "OpenUsdDeclaredClosureTests.DelegatedAcquisitionRequiresExplicitPolicyAndChecksTheCapturedReferenceAndIntegrity"
         ],
         "nativeEvidence": []
       }
@@ -80969,13 +81004,17 @@
       ],
       "text": "For migration, an operator SHOULD inventory every Version and root of a legacy Resource before enabling this model. Compatible TM roots SHOULD be imported into one SemVer-ordered lineage with ids assigned by the rules above. Incompatible roots MUST be placed in distinct Resources with distinct major-version `wotid`s.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Operator procedure in docs/wot-versioning.md: Inventory every legacy root, combine compatible models under SemVer and split distinct major identities into separate Resources.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.LegacyRootsMigrateByCopyWithExactPinsAndIndependentDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81000,13 +81039,17 @@
       ],
       "text": "The operator SHOULD inventory legacy TD Resources with manually assigned `versionid`s and re-import them with ids assigned from `version.instance` or generated by these rules.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Operator procedure in docs/wot-versioning.md: Reimport manually numbered descriptions using version.instance or the generated Version ID.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.LegacyRootsMigrateByCopyWithExactPinsAndIndependentDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81031,13 +81074,17 @@
       ],
       "text": "Where changing an old immutable id or authored document would be necessary, the operator SHOULD preserve the legacy Resource outside the conforming collection and import a copy under a new Resource ID.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Operator procedure in docs/wot-versioning.md: Keep the legacy source separate and import copies without mutating the original identity or bytes.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.LegacyRootsMigrateByCopyWithExactPinsAndIndependentDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81063,13 +81110,18 @@
       ],
       "text": "The operator MUST preserve authored bytes, record old-to-new Registry paths for callers holding pins, and establish a valid default before enabling `singleversionroot`. The path mapping records the migration; it does not redirect an exact pin or guarantee that the old path remains available. An operator MUST NOT claim that an unresolved multiple-root Resource conforms to this model.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Operator procedure in docs/wot-versioning.md: Record old and new exact paths and compare bytes and defaults after reopening. Tightening a multiple-root model fails until the lineage is repaired.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.LegacyRootsMigrateByCopyWithExactPinsAndIndependentDefaults",
+          "ModelAndVersionTests.ManualSingleRootDefaultsAllowIndependentRootsAndRejectInvalidModelTightening"
+        ],
         "nativeEvidence": []
       }
     },
@@ -92889,13 +92941,18 @@
       ],
       "text": "Once set, any attempt to update the value MUST be silently ignored by the server.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Ignore replacement of an already-set immutable value before validating its type or applying timestamps. Initial values are validated and ID guards still apply.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryConditionalPatchTests.ImmutableAssignmentsAreIgnoredBeforeTypeAndTimestampValidation",
+          "RegistryConditionalPatchTests.ImmutableValuesIgnorePatchAndReplaceChangesAfterTheyAreSet"
+        ],
         "nativeEvidence": []
       }
     },
@@ -95005,13 +95062,19 @@
       ],
       "text": "This aspect defines the set of values that the referenced Resource attribute MUST be restricted to regardless of whether the Resource's [`strict`](#attributesstringstrict) attribute is set to `true` or not. The list's values MUST be valid per the Resource attribute's model definition (i.e. a proper subset of any `enum` defined if the Resource's `enum` is [`strict`](#attributesstringstrict), and of the same type).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Require a proper subset of a nonempty strict Resource enumeration, including reordered equal sets. Advisory enumerations do not restrict Group choices. See W75.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryConstraintTests.StrictResourceEnumRequiresAProperSubsetEvenWithRepeatedValues",
+          "RegistryGroupConstraintValidationTests.ConstraintOnlyEnumsCheckPresentValuesWithoutRequiringMissingOnes",
+          "RegistryModelCompilerBudgetTests.CompilationChargesConstraintComparisonsActuallyMade"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108778,13 +108841,19 @@
       ],
       "text": "If an attribute's value refers to an entity defined by an xRegistry model, a namespace can distinguish it from similarly named entities. The base namespace for entities defined by xRegistry specifications is `io.xregistry`. For finer-grained namespaces, append the Group and Resource type plural names, separated by dots. Additional components MAY distinguish nested entities. Vendor-defined entities MUST use namespaces outside `io.xregistry` and its subnamespaces.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The shipped models and samples introduce no vendor entities under io.xregistry. Runtime names there are the Events types, their OPC UA mapping, and OCI annotations defined by the binding. Vendor Avro checks use effective names only when ownership is explicit.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "AvroValidationTests.VendorNamespacePolicyUsesEffectiveDeclarationNamesWithoutChangingGenericAvro",
+          "AvroValidationTests.VendorNamespacePolicyChecksEffectiveProtocolTypeDeclarations",
+          "AvroValidationTests.VendorNamespacePolicyChecksImportedAndHiddenAvroIdlTypeDeclarations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113786,13 +113855,18 @@
       ],
       "text": "Metadata not listed in this capability is to be assumed to be unavailable via all mechanisms. Attempts to access unavailable metadata MUST generate an error ([not_available](#not_available)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unavailable surfaces reject direct, OPTIONS and inline retrieval.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.DisabledFlagsAreIgnoredAndUnavailableMetadataRejectsAllRetrievalForms",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113817,13 +113891,18 @@
       ],
       "text": "- [`capabilities`](#registry-capabilities) (MUST always be present in the list)",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The available map cannot omit capabilities.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113848,13 +113927,18 @@
       ],
       "text": "- `entities` (xRegistry root entity, Groups, Resource and Versions. MUST always be present in the list.)",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The available map cannot omit entities.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113879,13 +113963,18 @@
       ],
       "text": "- [`model`](#model-attribute) (MUST have a `mutable` value of `false`. MUST always be present in the list.)",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The model is mandatory and cannot be mutable.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents",
+          "RegistryCapabilityTests.OfferedChoicesPreserveImmutableModelAndHostControlledCapabilityMutability"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113910,13 +113999,18 @@
       ],
       "text": "- When not specified, the default value MUST be:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An omitted available map on replacement enables only entities, model and capabilities. Only entities are writable, even after reopening.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog",
+          "MqttNativeGroupReadTests.OwnerMutationsReturnProcessedMembersAndKeepServiceWritesSeparate"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114003,13 +114097,18 @@
       ],
       "text": "- It is STRONGLY RECOMMENDED that implementations also support at least `capabilities` and `model`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The server exposes capabilities and model on both initial and replaced profiles.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog",
+          "RegistryCapabilityTests.CapabilityReadsIncludeDefaultAndEmptySettingsInBothRepresentations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114066,13 +114165,17 @@
       ],
       "text": "When configuring this capability, an error ([capability_error](#capability_error)) MUST be generated if a specified key/format isn't in Capabilities `formats` list or the compatibility rule specified is not supported for that `format` (i.e. that combination of `format`/`compatibility` is not listed in the `compatibilities` offered capabilities).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unsupported compatibility formats and modes reject without committing configuration or events.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.UnsupportedOfferedCompatibilityCombinationsRejectWithoutChangingTheProfile"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114097,13 +114200,17 @@
       ],
       "text": "- When not specified, the default value MUST be an empty map and no support for Version compatibility is supported.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A replacement omitting compatibilities enables no rules even with a validator installed.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114128,13 +114235,18 @@
       ],
       "text": "- When not specified, the default value MUST be an empty list and no flags are supported.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Omitting flags on replacement starts with an empty list. Pagination can add limit.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog",
+          "RegistryCapabilityTests.PaginationValueNormalizesTheLimitFlagAcrossCapabilityUpdates"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114160,13 +114272,17 @@
       ],
       "text": "- Implementations MAY include additional values based on other supported features. For example, if the [pagination](../pagination/spec.md) specification is supported then the `limit` flag SHOULD also appear.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The server supports limit when pagination is enabled.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.PaginationValueNormalizesTheLimitFlagAcrossCapabilityUpdates"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114191,13 +114307,17 @@
       ],
       "text": "- Description: The list of case-insensitive Version [`format`](#format-attribute) values that can be validated. An error ([capability_error](#capability_error)) MUST be generated if any value specified is not supported by the server (i.e. not listed in the `formats` offered capabilities).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An unoffered format yields capability_error. Malformed list elements remain capability_value.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114222,13 +114342,17 @@
       ],
       "text": "- When not specified, the default value MUST be an empty list and no formats are supported.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The validator catalog remains an offer, not an implicit list of enabled formats on replacement.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114253,13 +114377,17 @@
       ],
       "text": "- When not specified, the default value MUST be an empty list and no ignore flags are supported.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Replacement without ignores disables all ignore choices.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114285,13 +114413,18 @@
       ],
       "text": "- When not specified, the default value MUST be `false` and the pagination related flags SHOULD NOT appear in the `flags` capability.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Pagination defaults off and limit is absent without it.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues",
+          "RegistryCapabilityTests.CapabilityChangesArePersistedAndDrivePaginationRatherThanOnlyAdvertisingIt"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114316,13 +114449,17 @@
       ],
       "text": "- When set to `true`, the pagination related flags SHOULD appear in the `flags` capability.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Enabling pagination adds limit to the returned flags.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.PaginationValueNormalizesTheLimitFlagAcrossCapabilityUpdates"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114347,13 +114484,17 @@
       ],
       "text": "- During an update of the capabilities, if the `flags` and `pagination` capabilities are inconsistent, then the `pagination` capability value SHOULD result in changing the `flags` capability as needed to make them consistent.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Explicit pagination controls the presence of limit, including contradictory supplied lists.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.PaginationValueNormalizesTheLimitFlagAcrossCapabilityUpdates"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114378,13 +114519,17 @@
       ],
       "text": "- Use of a pagination type of feature on a non-collection result MUST generate an error ([pagination_noncollection](#pagination_noncollection)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Pagination on a single read reports pagination_noncollection for both limit and cursor.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryErrorContractTests.PaginationFlagsOnRootReadsUseNoncollectionDiagnostics"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114445,13 +114590,17 @@
       ],
       "text": "- When not specified, the default value MUST be `false`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The initial shortself value is false.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.CapabilityReadsIncludeDefaultAndEmptySettingsInBothRepresentations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114476,13 +114625,17 @@
       ],
       "text": "- When not specified, the default value MUST be the latest version of this specification supported by the server.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The only current supported specification version is selected by default.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.UnspecifiedSpecVersionUsesTheNewestSupportedVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114508,13 +114661,18 @@
       ],
       "text": "Implementations MAY support clients updating the capabilities of the server. If so, they SHOULD support it via updates to the Registry entity's `capabilities` attribute as well as updates via a stand-alone map independent of the Registry entity (e.g. [`PUT /capabilities`](./http.md#patch-and-put-capabilities) in the HTTP case).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An opted-in server permits root and standalone capability updates.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114572,13 +114730,19 @@
       ],
       "text": "For any capability that is an array of strings, a value of `\"*\"` MAY be used to indicate that the server MUST replace `\"*\"` with the full set of items that are available. An error ([capability_wildcard](#capability_wildcard)) MUST be generated if `\"*\"` appears along with any other value in the list. `\"*\"` MUST NOT appear in the serialization in any server's response.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A lone wildcard expands offered choices without returning a wildcard. Mixed lists fail.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents",
+          "RegistryCapabilityTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114603,13 +114767,18 @@
       ],
       "text": "A request to update a capability with a value that is compliant with the format of the `capabilities` definition MAY still generate an error ([capability_error](#capability_error)) if the server determines it cannot support the request. For example, due to authorization concerns or the value, while syntactically valid, isn't allowed in certain situations.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An otherwise well-formed attempt to make the model mutable is an unsupported change.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.OfferedChoicesPreserveImmutableModelAndHostControlledCapabilityMutability",
+          "RegistryRepresentationHttpTests.RejectedCapabilityWritesPreserveTheEnabledConfiguration"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114634,13 +114803,17 @@
       ],
       "text": "A request to update a capability that doesn't include a mandatory value (such as the current specification version for `specversions`), MUST generate an error ([capability_missing_value](#capability_missing_value)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Mandatory availability entries, manual mode and the active spec version cannot be removed.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114665,13 +114838,17 @@
       ],
       "text": "A request to update a capability with an invalid value MUST generate an error ([capability_value](#capability_value)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Invalid list, boolean and events values fail without persisting changes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents"
+        ],
         "nativeEvidence": []
       }
     },
@@ -114696,13 +114873,18 @@
       ],
       "text": "A request to update an unknown capability MUST generate an error ([capability_unknown](#capability_unknown)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unknown keys use the specific Core capability_unknown diagnostic. See W76 for the HTTP conflict.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryCapabilityTests.InvalidCapabilityChangesDoNotPublishConfigurationOrEvents",
+          "RegistryRepresentationHttpTests.RejectedCapabilityWritesPreserveTheEnabledConfiguration"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122405,13 +122587,19 @@
       ],
       "text": "Since each entity has an `epoch` value associated with it, the server MUST perform `epoch` value checking and reject the entire request if any fail. This is similar to what an \"update\" operation would look like.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A stale epoch aborts all selected deletions.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.PostCollectionsReturnsOnlyProcessedChildrenAndDeleteGuardsAreAtomic",
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure",
+          "LifecycleTests.EpochFlagGuardsSingleEntityDeletes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122436,13 +122624,17 @@
       ],
       "text": "Since a Resource's `epoch` value is part of its `meta` entity, and not a top-level Resource attribute, for consistency with what the retrieval of a Resource would look like, the `epoch` value in this case MUST appear under a `meta` entity within the Resource. And then normal `epoch` value checking rules would apply.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Resource deletion uses the Meta epoch rather than the default Version epoch.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122467,13 +122659,17 @@
       ],
       "text": "If an `epoch` value only appears at the top-level (and not within `meta`) then an error ([misplaced_epoch](./spec.md#misplaced_epoch)) MUST be generated. If `epoch` appears in both places then the top-level one MUST be silently ignored.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Top-level epoch alone is misplaced. With a Meta guard, even malformed top-level epoch is ignored.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122498,13 +122694,17 @@
       ],
       "text": "- A map with no entities MUST NOT delete any entities.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An empty map preserves all members.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.PostCollectionsReturnsOnlyProcessedChildrenAndDeleteGuardsAreAtomic"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122529,13 +122729,19 @@
       ],
       "text": "- Each key of the map MUST be the `<SINGULAR>id` of the entity to be deleted.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Collection deletion identifies members by the keys of the submitted map.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.PostCollectionsReturnsOnlyProcessedChildrenAndDeleteGuardsAreAtomic",
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure",
+          "LifecycleTests.CollectionDeleteChecksMemberIdentityEvenWhenTheKeyIsAbsent"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122560,13 +122766,17 @@
       ],
       "text": "- If the request body is absent (does not include a map), then all entities in the collection MUST be deleted.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A missing body removes the entire collection, unlike an empty map.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.PostCollectionsReturnsOnlyProcessedChildrenAndDeleteGuardsAreAtomic"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122591,13 +122801,18 @@
       ],
       "text": "- If the entity's `<SINGULAR>id` is present in the request, then it MUST match its corresponding `<KEY>` value, otherwise a [mismatched_id](#mismatched_id) MUST be generated.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Member IDs must match the map key, even when no entity is found.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.CollectionDeleteChecksMemberIdentityEvenWhenTheKeyIsAbsent",
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122622,13 +122837,18 @@
       ],
       "text": "- Any other entity attributes that appear in the request MUST be silently ignored, even if their values are invalid.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Ignore nested collection content and the owning Resource ID on a Version deletion. Only member identity and applicable epoch guards participate.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.CollectionDeleteIgnoresUnrelatedAttributes",
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122653,13 +122873,19 @@
       ],
       "text": "- If one of the referenced entities cannot be found, then the server MUST silently ignore this condition and not treat it as an error.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A well-formed absent member does not prevent deletion of existing siblings.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.CollectionDeleteChecksMemberIdentityEvenWhenTheKeyIsAbsent",
+          "LifecycleTests.PostCollectionsReturnsOnlyProcessedChildrenAndDeleteGuardsAreAtomic",
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122684,13 +122910,17 @@
       ],
       "text": "- If the entity cannot be found, then an error ([not_found](./spec.md#not_found)) MUST be generated.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A second single delete of the absent Resource reports not_found.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.ResourceCollectionDeletionUsesOnlyTheNestedEpochAndRollsBackOnFailure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -123838,13 +124068,19 @@
       ],
       "text": "Invalid filter expressions MUST generate an error ([bad_filter](#bad_filter)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The shared filter compiler checks ordinary reads and bodyless results before commit, including pruned writes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody",
+          "RegistryQueryTests.InvalidFilterLiteralsAndUnsupportedPathOperatorsRejectExplicitly",
+          "ModelAndVersionTests.BackdatedSingleVersionWritesMayPruneTheirOwnResponse"
+        ],
         "nativeEvidence": []
       }
     },
@@ -124587,13 +124823,18 @@
       ],
       "text": "A request to inline an unknown, or non-inlineable, attribute MUST generate an error ([bad_inline](#bad_inline)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Unknown inline paths fail for reads, OPTIONS and DELETE.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody",
+          "RegistryRepresentationTests.InlinePathsAreRelativeToTheTargetAndCanBeCombined"
+        ],
         "nativeEvidence": []
       }
     },
@@ -125033,13 +125274,18 @@
       ],
       "text": "When a request is directed to a collection of Groups, Resources or Versions, the `Sort` flag MAY be used to indicate the order in which the entities of that collection are to be returned (i.e. sorted). Use of the `sort` flag on a non-collection result MUST generate an error ([sort_noncollection](#sort_noncollection)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Collection sorting supports both directions; noncollection results reject sort even without a body.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody",
+          "RegistryQueryTests.SortingUsesScalarValuesMissingLowAndSameDirectionIdTies"
+        ],
         "nativeEvidence": []
       }
     },
@@ -125255,13 +125501,19 @@
       ],
       "text": "An invalid usage of, or value for, the `sort` flag MUST generate an error ([bad_sort](#bad_sort)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Invalid projections and sort directions fail even when no body is rendered.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "LifecycleTests.InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody",
+          "RegistryQueryTests.SortRejectsUnknownComplexWildcardAndNestedCollectionProjections",
+          "RegistryQueryTests.SortRejectsRepeatedParameters"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130145,13 +130397,19 @@
       ],
       "text": "A server MAY support clients updating its supported [capabilities](./spec.md#registry-capabilities) (features) via an HTTP `PATCH` or `PUT` directed to the stand-alone `capabilities` map.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Authorized standalone patch and replacement are supported.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130176,13 +130434,19 @@
       ],
       "text": "A `PUT` MUST be interpreted as a request to update the entire set of capabilities and any missing capability MUST be interpreted as a request to reset it to its default value.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Replacement resets omitted members to Core defaults rather than the host offer.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130207,13 +130471,19 @@
       ],
       "text": "A `PATCH` is used to update a subset of capabilities. Each capability included MUST be fully specified, and only those specified in the request MUST be fully replaced by the incoming values. In other words, `PATCH` is done at a capability level, not any deeper within the JSON structure.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "PATCH replaces supplied capabilities in full and preserves omitted members.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130269,13 +130539,19 @@
       ],
       "text": "- The HTTP body MUST contain the full representation of all capabilities in the case of `PUT`, or the full representation of just the modified capabilities in the case of `PATCH`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Updates take maps and reject partial available entries. Omitted PUT members reset.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130300,13 +130576,19 @@
       ],
       "text": "A successful response MUST be of the form:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Both operations return 200 with the enabled JSON map matching a subsequent GET.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryEffectiveInputHttpTests.CapabilityUpdatesAndRetrievalAgreeAcrossRootAndStandaloneApis",
+          "RegistryEffectiveInputHttpTests.CapabilityPatchReplacesWholeMembersAndPutResetsOmittedValues",
+          "RegistryCapabilityTests.ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130331,13 +130613,17 @@
       ],
       "text": "Any change to the configuration of the server that is not supported MUST result in an error ([capability_error](./spec.md#capability_error)) and no changes applied. Likewise, any unknown capability keys specified MUST generate an error ([capability_error](./spec.md#capability_error)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "W76: Unsupported changes fail atomically. Unknown keys retain the more specific Core capability_unknown instead of the conflicting HTTP capability_error.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "RegistryRepresentationHttpTests.RejectedCapabilityWritesPreserveTheEnabledConfiguration"
+        ],
         "nativeEvidence": []
       }
     },
@@ -131418,13 +131704,20 @@
       ],
       "text": "On responses, unless otherwise stated, all top-level scalar attributes of the Resource SHOULD appear as HTTP headers where the header name is the name of the attribute prefixed with `xRegistry-`. See the [HTTP Header Names](#http-header-names) section for more details. The optionality of this requirement is not to allow for servers to decide whether or not to do so, rather it is to allow for [No-Code Servers](#no-code-servers) that might not be able to control the HTTP response headers.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "W44: Ordinary scalar headers are projected. A name collision with txid or detailsurl fails before publication rather than overwriting metadata. JSON remains available. The two values cannot both occupy one header.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "HttpTests.ScalarAndMapHeadersUseIndependentEscapedWireValues",
+          "RegistryRepresentationHttpTests.DocumentResponseCannotOverwriteAnExtensionWithAControlHeader",
+          "RegistryHeaderMetadataTests.ResponseControlsDoNotBecomeDeclaredDocumentExtensions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -131931,13 +132224,20 @@
       ],
       "text": "Scalar requested Version extension attributes MUST also appear as `xRegistry-` HTTP headers.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "W44: Ordinary scalar headers are projected. A name collision with txid or detailsurl fails before publication rather than overwriting metadata. JSON remains available. The two values cannot both occupy one header.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "HttpTests.ScalarAndMapHeadersUseIndependentEscapedWireValues",
+          "RegistryRepresentationHttpTests.DocumentResponseCannotOverwriteAnExtensionWithAControlHeader",
+          "RegistryHeaderMetadataTests.ResponseControlsDoNotBecomeDeclaredDocumentExtensions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -141636,13 +141936,17 @@
       ],
       "text": "| REQUIRED Method argument absent | `Bad_ArgumentsMissing` |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An encrypted authenticated SDK Call omitting the required Append chunk returns Bad_ArgumentsMissing on the Method with no outputs or principal dispatch. A complete GetLimits reaches the handler.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EncryptedUsernameSessionDeploysExactBytesAndThenConverges"
+        ],
         "nativeEvidence": []
       }
     },

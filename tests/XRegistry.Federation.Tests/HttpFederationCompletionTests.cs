@@ -507,6 +507,8 @@ public class HttpFederationCompletionTests
     [Arguments("external", null)]
     [Arguments("mismatch", FederationErrorCode.InconsistentSnapshot)]
     [Arguments("missing", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing-self", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing-both", FederationErrorCode.InvalidPackage)]
     [Arguments("document-view", FederationErrorCode.InvalidPackage)]
     public async Task DocumentLocatorIsRequiredOnlyInTheDocumentBearingApiView(string variant, FederationErrorCode? error)
     {
@@ -515,7 +517,8 @@ public class HttpFederationCompletionTests
         var doc = variant == "document-view";
         var value = new JsonObject { ["xid"] = xid, ["self"] = doc ? "#" : url + "$details" };
         if (variant is "external" or "mismatch") { value["asseturl"] = "https://example.test/doc"; }
-        if (variant != "missing") { value["documenturl"] = variant == "external" ? "https://example.test/doc" : url; }
+        if (variant is "missing-self" or "missing-both") { value.Remove("self"); }
+        if (variant is not ("missing" or "missing-both")) { value["documenturl"] = variant == "external" ? "https://example.test/doc" : url; }
         await using var app = await StartAsync(app =>
         {
             Bootstrap(app, []);
@@ -566,16 +569,16 @@ public class HttpFederationCompletionTests
                 if (!splitPages)
                 {
                     return Json("""
-                        {"a":{"xid":"/documents/g/assets/a","assetid":"a"},
-                         "A":{"xid":"/documents/g/assets/A","assetid":"A"}}
+                        {"a":{"xid":"/documents/g/assets/a","self":"https://registry.example/documents/g/assets/a$details","assetid":"a"},
+                         "A":{"xid":"/documents/g/assets/A","self":"https://registry.example/documents/g/assets/A$details","assetid":"A"}}
                         """);
                 }
                 if (context.Request.Query["page"] == "two")
                 {
-                    return Json("""{"A":{"xid":"/documents/g/assets/A","assetid":"A"}}""");
+                    return Json("""{"A":{"xid":"/documents/g/assets/A","self":"https://registry.example/documents/g/assets/A$details","assetid":"A"}}""");
                 }
                 context.Response.Headers.Link = "<?page=two>;rel=next;count=2";
-                return Json("""{"a":{"xid":"/documents/g/assets/a","assetid":"a"}}""");
+                return Json("""{"a":{"xid":"/documents/g/assets/a","self":"https://registry.example/documents/g/assets/a$details","assetid":"a"}}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
@@ -723,7 +726,7 @@ public class HttpFederationCompletionTests
             app.MapGet("/mount" + xid + "$details", (HttpContext context) =>
             {
                 requests.Add(context.Request.Path);
-                return Json($$$"""{"xid":"{{{xid}}}","versionid":"v1","labels":{"stage":"prod"}}""");
+                return Json($$$"""{"xid":"{{{xid}}}","self":"https://registry.example{{{xid}}}$details","documenturl":"https://registry.example{{{xid}}}","versionid":"v1","labels":{"stage":"prod"}}""");
             });
             app.MapGet("/mount" + xid + "/meta", (HttpContext context) =>
             {
@@ -1148,7 +1151,7 @@ public class HttpFederationCompletionTests
             app.MapGet("/mount" + xid + "$details", (HttpContext context) =>
             {
                 context.Response.Headers.ContentLocation = location;
-                return Json("""{"xid":"/documents/g/assets/a","versionid":"v:1"}""");
+                return Json("""{"xid":"/documents/g/assets/a","versionid":"v:1","self":"https://registry.example/documents/g/assets/a$details","documenturl":"https://registry.example/documents/g/assets/a"}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
@@ -1363,7 +1366,7 @@ public class HttpFederationCompletionTests
             app.MapGet("/mount/documents/g/assets/a$details", (HttpContext context) =>
             {
                 paths.Add(context.Request.Path);
-                return Json($$$"""{"xid":"/documents/g/assets/a","versionid":"{{{returnedVersion}}}","labels":{"stage":"prod"}}""");
+                return Json($$$"""{"xid":"/documents/g/assets/a","self":"https://registry.example/documents/g/assets/a$details","documenturl":"https://registry.example/documents/g/assets/a","versionid":"{{{returnedVersion}}}","labels":{"stage":"prod"}}""");
             });
             app.MapGet("/mount/documents/g/assets/a", (Func<IResult>)(() =>
                 throw new InvalidOperationException("Selection must not acquire domain bytes.")));
@@ -1501,7 +1504,7 @@ public class HttpFederationCompletionTests
                 if (previouslyRead && requests == 1)
                 {
                     context.Response.Headers.ETag = "W/\"observed\"";
-                    return Json("""{"xid":"/documents/g/assets/a","assetid":"a"}""");
+                    return Json("""{"xid":"/documents/g/assets/a","self":"https://registry.example/documents/g/assets/a$details","assetid":"a"}""");
                 }
                 return Results.StatusCode(304);
             });

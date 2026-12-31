@@ -728,12 +728,12 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
 
                 budget.CheckObjectBytes((long)bytes.WrittenCount + count);
                 budget.ChargeBytes(count);
-                if (expectedSize is { } size && (long)bytes.WrittenCount + count > size)
-                {
-                    throw new FederationException(FederationErrorCode.IntegrityError,
-                        "A mapping object exceeds its declared size.");
-                }
                 bytes.Advance(count);
+                if (expectedSize is { } size && bytes.WrittenCount > size)
+                {
+                    // Verify the mismatch only after disposal has checked the open file for changes.
+                    break;
+                }
             }
         }
         catch (Exception failure)

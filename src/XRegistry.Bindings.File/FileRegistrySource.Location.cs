@@ -150,6 +150,10 @@ internal static class FileRegistryLocation
                         throw Invalid("A File URI contains an invalid percent escape.");
                     }
                     current = (byte)((Hex(input[index + 1]) << 4) | Hex(input[index + 2]));
+                    if (current is (byte)'/' or (byte)'\\')
+                    {
+                        throw Denied("Encoded File path separators are forbidden.");
+                    }
                     index += 2;
                 }
                 decoded[count++] = current;

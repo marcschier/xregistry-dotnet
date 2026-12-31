@@ -605,6 +605,9 @@ under the configured Registry root and verifies that its type is
 in the same namespace and confirms the profile and limits with `GetLimits`.
 The profile name alone does not select a component. Deployment requires
 `SignAndEncrypt` and an authorized Session user.
+The OPC UA SDK checks required inputs before the deployment handler runs.
+For example, omitting the `Append` chunk returns `Bad_ArgumentsMissing`
+on the Method result with no output arguments, not a JSON error payload.
 
 `MaxControlBytes` applies separately to the OPC UA Binary inputs and
 outputs, without Call or Service framing. Count String and array lengths

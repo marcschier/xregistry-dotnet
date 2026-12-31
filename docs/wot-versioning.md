@@ -4,6 +4,33 @@
 
 The implementation follows the [WoT Registry Service 1.0-rc4 draft, sections 1.3 and 5.4](https://github.com/xregistry/spec/pull/571). The [resolution evidence](../tests/XRegistry.Core.Tests/Wot/Resolution/README.md) separates the current shared collection from the implementation-owned regression corpus. Source identities and file hashes are recorded in its manifest; neither the examples nor the informative design notes replace the specification's requirements.
 
+## Import legacy Resources without changing pins
+
+This procedure applies to operator-owned data, not to earlier library
+releases. Keep the legacy collection separate. Before cutover, inventory
+every Resource, Version, `ancestorid`, default and exact path. Capture the
+authored bytes, content type and publisher identity for each Version.
+
+1. Check each Thing Model against all earlier revisions. Copy compatible
+   roots into one SemVer lineage, oldest first. Give incompatible major
+   versions distinct Resource IDs and distinct major-version `wotid` values.
+   If that would require editing an authored `id`, stop and obtain a distinct
+   publication from the publisher. Do not rewrite the captured document.
+2. POST the original bytes to each new Resource with explicit `wotid`.
+   Do not reuse manual Thing Description Version IDs. Use `version.instance`
+   when supplied and the generated ID otherwise. Record each old exact path
+   and the returned Version path in a durable migration manifest.
+3. Reopen the destination. Compare every exact Version byte for byte,
+   verify the ancestor chains and read back each default. Do not enable
+   `singleversionroot` on an unresolved multi-root Resource or advertise
+   it as conforming. For a fresh single-root collection, verify these
+   conditions before making the collection available to callers.
+
+The manifest records a correspondence, not a redirect. It does not
+guarantee availability of the old paths. `LegacyRootsMigrateByCopyWithExactPinsAndIndependentDefaults`
+exercises this procedure with compatible roots, a separate major version
+and both authored and generated Thing Description Version IDs.
+
 ## Normalize a reference
 
 `WotReferenceParser.Parse` accepts one compact JSON link or definition-reference object. It recognizes `tm:extends`, `tm:submodel`, `type`, `td:extends`, `td:subthing`, `tm:ref` and `td:ref`. TM floors use `tm:minVersion`; TD-to-TD floors use `td:minVersion`. The [OPC UA WoT Binding draft](https://github.com/OPCF-Members/OPC10100-WoT/pull/56) also permits `uav:minVersion` as a target-kind-neutral alternative. This parser supports that compact term under SemVer, not arbitrary JSON-LD aliases or context expansion.

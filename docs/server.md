@@ -726,6 +726,10 @@ For non-XML text, explicitly endian-labelled text retains a leading U+FEFF as
 content. Body selection does not infer the metadata or Document plane from
 Content-Type. Scalar/map HTTP headers use the Core header encoding; unknown or
 unrepresentable metadata headers fail explicitly before publication.
+`xRegistry-detailsurl` and `xRegistry-txid` are response controls, not
+extension values. When a scalar extension would use either header, the
+document response fails with `header_error` before a write commits. Use
+`$details` to read or write the extension in JSON instead.
 For typed top-level scalar headers, the logical attribute name and decoded
 value share the 4,096-byte limit, including numeric tokens.
 For binary headers, the Base64 value and serialized attribute name, including
@@ -760,15 +764,20 @@ readonly capability input retains its prior ignored-input behavior.
 
 When opted in, PUT/PATCH `/capabilities` and root `capabilities` updates are
 implemented. PATCH replaces each supplied top-level capability in full, not
-nested pieces. PUT resets omitted capabilities to the server defaults; root
-`capabilities: null` resets the full profile. A lone `"*"` in a string list
+nested pieces. PUT defaults omitted `flags`, `formats` and `ignores` to
+empty lists and `compatibilities` to an empty map. Omitting `available`
+leaves only mutable entities and read-only capabilities and model. Include
+`available.capabilities.mutable: true` in the replacement map to keep
+capability editing enabled. Root `capabilities: null` restores the initial
+host profile while updates are enabled. A lone `"*"` in a string list
 expands offered choices. Mixing it with other values, case-insensitive
 duplicates, unsupported choices, wrong JSON types and unknown capabilities fail
 explicitly.
 
 `available` remains a map of objects containing `mutable`. Capabilities,
 entities and model must remain available. Model, export and capabilitiesoffered
-are immutable; capability-edit mutability is fixed by the host opt-in. Entities
+are immutable. A profile can disable host-authorized capability editing,
+including across restarts, but cannot enable it without host opt-in. Entities
 and modelsource can be restricted to read-only, and optional metadata surfaces
 can be disabled. Enabled availability governs direct and inline retrieval;
 disabled surfaces return `not_available`. Mutation attempts on enabled but
@@ -998,7 +1007,10 @@ Default paginated order is ID ascending. Both ID comparisons use the same
 collation as explicit ID sorting, with an ordinal case-insensitive tie-break
 if the collation treats distinct IDs as equivalent. Complex or unknown sort
 projections fail as `bad_sort`, and sorting a non-collection result fails as
-`sort_noncollection`.
+`sort_noncollection`. OPTIONS, DELETE and writes whose Version is pruned
+immediately validate inline, filter and sort expressions without reading
+the result set. A collection DELETE checks the member ID and epoch guards
+but ignores unrelated fields, including nested collections.
 
 Filtered collection counts reflect the same authorized subset as their maps.
 Empty API collection links carry `filter=excludeall`; nonempty filtered links

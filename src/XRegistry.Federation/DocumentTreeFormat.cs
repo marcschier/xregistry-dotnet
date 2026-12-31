@@ -46,6 +46,10 @@ internal static class DocumentTreeFormat
             throw new FederationException(FederationErrorCode.UnsupportedVersion, "Unsupported document-tree format version.");
         }
         var kind = FederationJson.String(data, "kind");
+        if (model is null && kind != "registry")
+        {
+            throw FederationJson.Invalid("registry.json must contain a Registry record.");
+        }
         if (kind == "collection")
         {
             FederationJson.Fields(data, "format", "formatversion", "kind", "xid", "count", "entries");
@@ -301,10 +305,21 @@ internal static class DocumentTreeFormat
     internal static TreeFileReference LocalDocument(JsonElement data, string xid) =>
         new("document", xid, Path(data), Size(data), Digest(data));
 
-    internal static (long Size, string Sha256)? ExternalIntegrity(JsonElement data) =>
-        data.TryGetProperty("size", out _) || data.TryGetProperty("sha256", out _)
+    internal static (long Size, string Sha256)? ExternalIntegrity(JsonElement data)
+    {
+        if (data.TryGetProperty("digest", out _))
+        {
+            var digest = FederationJson.String(data, "digest");
+            if (data.TryGetProperty("sha256", out _) || !digest.StartsWith("sha256:", StringComparison.Ordinal))
+            {
+                throw FederationJson.Invalid("An OCI external document requires a single sha256: digest.");
+            }
+            return (Size(data), ValidateDigest(digest[7..]));
+        }
+        return data.TryGetProperty("size", out _) || data.TryGetProperty("sha256", out _)
             ? (Size(data), Digest(data))
             : null;
+    }
 
     internal static bool Boolean(JsonElement data, string name)
     {
@@ -374,9 +389,10 @@ internal static class DocumentTreeFormat
         return (long)size;
     }
 
-    private static string Digest(JsonElement data)
+    private static string Digest(JsonElement data) => ValidateDigest(FederationJson.String(data, "sha256"));
+
+    private static string ValidateDigest(string digest)
     {
-        var digest = FederationJson.String(data, "sha256");
         if (digest.Length != 64 || !digest.All(c => char.IsAsciiDigit(c) || c is >= 'a' and <= 'f'))
         {
             throw FederationJson.Invalid("A SHA-256 digest requires 64 lowercase hexadecimal digits.");

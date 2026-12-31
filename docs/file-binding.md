@@ -9,6 +9,7 @@ authorities are not accepted by the pinned binding.
 The direct `FileDocumentTreeReader.Open(Uri)` seam and `FileRegistrySource`
 now use the same original-spelling locator validation. `System.Uri` repair of
 malformed percent escapes cannot open an existing literal-percent directory.
+Encoded separators are rejected before UTF-8 decoding.
 Valid `%25` escapes are decoded once; a literal `%2e%2e` filename is not a
 parent traversal. Original encoded dot aliases remain rejected even when a
 `Uri` was constructed from a native path. Foreign native path forms and legacy
@@ -35,8 +36,11 @@ on stream disposal. A non-empty read that reaches end of file before the
 captured length reports `InconsistentSnapshot`, even if the length and
 timestamp are later restored. A positive partial read alone is valid. A missing
 file is null to the mapping adapter; permissions, links, invalid types and
-exhausted limits are not represented as missing files.
+exhausted limits are not represented as missing files. An unrepresentable
+native component reports `limit_exceeded`. If the reader detects a change
+on close, `inconsistent_snapshot` takes precedence over a size mismatch.
 
+`registry.json` must contain a Registry record with `xid` set to `/`.
 The mapping layer verifies descriptor length/SHA-256 before parsing or
 returning content and distinguishes empty Documents from documentless Versions.
 When the selected context supplies a root SHA-256, the reader checks it before

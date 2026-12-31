@@ -239,6 +239,24 @@ public class RegistryConditionalPatchTests
     }
 
     [Test]
+    [Arguments(RegistryAction.Replace)]
+    [Arguments(RegistryAction.Patch)]
+    public async Task ImmutableAssignmentsAreIgnoredBeforeTypeAndTimestampValidation(RegistryAction action)
+    {
+        var engine = Create("""
+            {"groups":{"gs":{"singular":"g","attributes":{"name":{"immutable":true},"createdat":{"immutable":true}}}}}
+            """);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/gs/g", """{"name":42}"""), "invalid_attribute");
+        var original = await Send(engine, RegistryAction.Replace, "/gs/g", """{"name":"kept","createdat":"2024-01-01T00:00:00Z"}""");
+        var updated = await Send(engine, action, "/gs/g", """{"name":{},"createdat":false,"description":"new"}""");
+        var entity = updated.Metadata!.RootElement;
+        await Assert.That(entity.GetProperty("name").GetString()).IsEqualTo("kept");
+        await Assert.That(entity.GetProperty("createdat").GetString()).IsEqualTo("2024-01-01T00:00:00Z");
+        await Assert.That(entity.GetProperty("description").GetString()).IsEqualTo("new");
+        await Assert.That(entity.GetProperty("epoch").GetInt32()).IsEqualTo(original.Metadata!.RootElement.GetProperty("epoch").GetInt32() + 1);
+    }
+
+    [Test]
     public async Task ImmutableValuesIgnorePatchAndReplaceChangesAfterTheyAreSet()
     {
         var engine = Create("""

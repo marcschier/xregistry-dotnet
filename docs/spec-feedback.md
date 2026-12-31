@@ -588,9 +588,10 @@ the no-matrix decision for #571. W65 records the conflicting #716 rule and the
 
 Proposed correction: reconcile the two validator requirements and their vectors
 before either draft is treated as a shared conformance contract. The local
-validator follows the #571 codec and format boundary and separately rejects two
-`none` codecs as required by #716. The pinned codec vectors and model tests
-verify that boundary. The [#571 model](https://github.com/xregistry/spec/blob/2d072a03bc8647f1d07efddede571076e8cf6553/workingdrafts/models/media-endpoints/model.json#L11-L23)
+validator follows #716 for known incompatibilities. The historical FLV
+mapping does not imply enhanced RTMP signaling, so the validator rejects
+AV1, H265, VP8, VP9 and Opus there. It also rejects two `none` codecs but
+keeps unknown identifiers open. The [#571 model](https://github.com/xregistry/spec/blob/2d072a03bc8647f1d07efddede571076e8cf6553/workingdrafts/models/media-endpoints/model.json#L11-L23)
 defines `usage` as an optional array of `subscriber`, `consumer` and
 `producer` roles and prefers single-role declarations, while #716 requires one
 `producer` or `consumer` role. The model's optional shape and the
@@ -627,7 +628,8 @@ records its proposal.
   Clarify whether an authored model supplied at startup counts as a model
   source even if no client has sent `PUT /modelsource`.
 - **Equal Group and Resource enums (W75).** The [Core model](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/model.md#L669-L674)
-  says a Group enum must be a proper subset of a strict Resource enum. Specify
+  says a Group enum must be a proper subset of a strict Resource enum. The
+  compiler rejects equality, including reordered or repeated values. Specify
   whether identical sets are valid, and use "subset" if equality is allowed.
 - **Required-attribute diagnostics (W39).** The [Core model](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/model.md#L376-L384)
   requires `invalid_attribute` when a required value is absent after processing.
@@ -775,7 +777,10 @@ proposals, not selected requirements.
   uses `xRegistry-xregcorrelationid` for an interaction ID, while
   [document serialization](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/http.md#L1605-L1610)
   uses the same prefix for admitted scalar attributes. Proposed: distinguish
-  interaction-control headers from colliding Resource attribute names.
+  interaction-control headers from colliding Resource attribute names. With
+  the selected `xRegistry-txid` and `xRegistry-detailsurl` controls, this
+  implementation rejects ambiguous document responses with `header_error`
+  instead of overwriting the extension. The JSON metadata view retains it.
 - **Document-view validation reasons (W37).** The [document-view rule](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/spec.md#L3903-L3907)
   removes the two Version validation statuses, while the corresponding
   [reason attributes](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/spec.md#L3493-L3506)

@@ -724,6 +724,8 @@ public sealed class OpenUsdDeclaredClosureTests
     [Arguments("local-instead-of-delegated-without-resolver")]
     [Arguments("corrupt")]
     [Arguments("wrong-size-without-origin")]
+    [Arguments("oci-verified")]
+    [Arguments("oci-corrupt")]
     [Arguments("declared-over-budget")]
     public async Task DelegatedAcquisitionRequiresExplicitPolicyAndChecksTheCapturedReferenceAndIntegrity(string scenario)
     {
@@ -731,7 +733,7 @@ public sealed class OpenUsdDeclaredClosureTests
             mismatchedReference: scenario is "mismatch" or "mismatch-without-resolver",
             useModeledUrl: scenario == "modeled-url",
             localBytesForExternal: scenario.StartsWith("local-instead-of-delegated", StringComparison.Ordinal),
-            omitExternalUrl: scenario == "undeclared-external");
+            omitExternalUrl: scenario == "undeclared-external", ociDigest: scenario is "oci-verified" or "oci-corrupt");
         var calls = 0;
         ValueTask<FederationDocument?> Resolve(string reference, string? documentBase, CancellationToken _)
         {
@@ -741,7 +743,7 @@ public sealed class OpenUsdDeclaredClosureTests
             }
             calls++;
             return ValueTask.FromResult<FederationDocument?>(new FederationDocument(
-                scenario == "wrong-size-without-origin" ? "bad"u8 : scenario == "corrupt" ? "wrong"u8 : "child"u8,
+                scenario == "wrong-size-without-origin" ? "bad"u8 : scenario is "corrupt" or "oci-corrupt" ? "wrong"u8 : "child"u8,
                 documentBase: scenario == "explicit-document-base" ? "https://assets.example/authored/child.usda" : null,
                 documentOrigin: scenario == "wrong-size-without-origin" ? null : "https://cdn.example/child.usda"));
         }
@@ -750,7 +752,7 @@ public sealed class OpenUsdDeclaredClosureTests
             budget: scenario == "declared-over-budget" ? new(new FederationReadLimits(maxResultBytes: 8)) : null,
             resolveExternal: scenario is "unapproved" or "local-instead-of-delegated-without-resolver" or "mismatch-without-resolver" or
                 "undeclared-external" ? null : Resolve);
-        if (scenario is "verified" or "modeled-url" or "explicit-document-base")
+        if (scenario is "verified" or "oci-verified" or "modeled-url" or "explicit-document-base")
         {
             var result = await Acquire();
             await Assert.That(result[1].Document.Base).IsEqualTo(scenario == "explicit-document-base" ?
@@ -765,12 +767,12 @@ public sealed class OpenUsdDeclaredClosureTests
                 "mismatch" or "mismatch-without-resolver" or "undeclared-external" or
                     "local-instead-of-delegated" or "local-instead-of-delegated-without-resolver" =>
                     FederationErrorCode.InconsistentSnapshot,
-                "corrupt" or "wrong-size-without-origin" => FederationErrorCode.IntegrityError,
+                "corrupt" or "oci-corrupt" or "wrong-size-without-origin" => FederationErrorCode.IntegrityError,
                 "declared-over-budget" => FederationErrorCode.LimitExceeded,
                 _ => FederationErrorCode.Unavailable
             });
         }
-        await Assert.That(calls).IsEqualTo(scenario is "verified" or "modeled-url" or "corrupt" or
+        await Assert.That(calls).IsEqualTo(scenario is "verified" or "oci-verified" or "oci-corrupt" or "modeled-url" or "corrupt" or
             "wrong-size-without-origin" or "explicit-document-base" ? 1 : 0);
     }
 
@@ -1645,7 +1647,8 @@ public sealed class OpenUsdDeclaredClosureTests
         (FederationDocument Root, FederationDocument Child)? scene = null, string? rootIdentifier = null,
         string? defaultVersion = null, string? metaFault = null, bool useModeledUrl = false,
         string? rootContentType = null, bool localBytesForExternal = false, bool omitExternalUrl = false,
-        bool changeChildMetadata = false, bool immutable = false, string? externalDescriptorFault = null) : IFederationReadSource
+        bool changeChildMetadata = false, bool immutable = false, string? externalDescriptorFault = null,
+        bool ociDigest = false) : IFederationReadSource
     {
         internal const string RootResource = "/usdassetgroups/site/usdassets/root";
         internal const string Root = RootResource + "/versions/1";
@@ -1754,7 +1757,9 @@ public sealed class OpenUsdDeclaredClosureTests
                         writer.WriteNumber("size", 5);
                         if (externalDescriptorFault != "size-without-digest")
                         {
-                            writer.WriteString("sha256", Hex(SHA256.HashData("child"u8)));
+                            var hash = Hex(SHA256.HashData("child"u8));
+                            if (ociDigest) { writer.WriteString("digest", "sha256:" + hash); }
+                            else { writer.WriteString("sha256", hash); }
                         }
                         writer.WriteEndObject();
                     }).RootElement),

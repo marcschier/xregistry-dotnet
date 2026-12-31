@@ -543,10 +543,12 @@ public sealed class MqttNativeGroupReadTests
             .Order(StringComparer.Ordinal)
             .SequenceEqual(["binary", "collections", "doc", "epoch", "filter", "ignore", "inline",
                 "setdefaultversionid", "sort", "specversion"])).IsTrue();
+        await Assert.That(restored.GetProperty("available").GetProperty("capabilities").GetProperty("mutable").GetBoolean())
+            .IsFalse();
         var optionsReply = (await Dispatch("""{"operation":"options","target":"/","surface":"capabilities"}"""))
             .GetProperty("result").GetProperty("value").GetProperty("operations");
         await Assert.That(optionsReply.EnumerateArray().Select(static name => name.GetString()!)
-            .Order(StringComparer.Ordinal).SequenceEqual(["options", "read", "replace", "update"])).IsTrue();
+            .Order(StringComparer.Ordinal).SequenceEqual(["options", "read"])).IsTrue();
     }
 
     [Test]

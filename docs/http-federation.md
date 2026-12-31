@@ -354,7 +354,7 @@ integer and match the inlined map. A supplied inlined `xid`, Group or
 Resource ID, or `versionid` must match the entity's position in the Registry
 hierarchy. The reader also checks supplied IDs on API-view entities and
 collection members before using their metadata.
-For API-view Resources and Versions, a supplied `self` URL must identify
+For API-view Resources and Versions, the required `self` URL must identify
 the selected entity and use `$details` only for document-bearing types.
 The URL can use a different public origin and mount and is not fetched.
 A `401` or `403` still produces `policy_denied` when its JSON problem body

@@ -15,6 +15,37 @@ namespace XRegistry.AspNetCore.Tests;
 public class RegistryRepresentationHttpTests
 {
     [Test]
+    [Arguments("detailsurl")]
+    [Arguments("txid")]
+    public async Task DocumentResponseCannotOverwriteAnExtensionWithAControlHeader(string name)
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"files":{"singular":"file",
+              "attributes":{"detailsurl":"string","txid":"string"}}}}}}
+            """));
+        var store = new InMemoryRegistryPersistence();
+        await using var host = await HttpTests.TestHost.StartAsync(model: model, persistence: store);
+        const string path = "/teams/g/files/f";
+        using var before = await store.ReadSnapshotAsync();
+        using var put = new HttpRequestMessage(HttpMethod.Put, path) { Content = new StringContent("content") };
+        put.Headers.Add("xRegistry-" + name, "extension");
+        using var rejected = await host.Client.SendAsync(put);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("header_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        using var created = await host.Client.PutAsync(path + "$details", Json($$"""{"{{name}}":"extension","file":"content"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var details = RegistryJson.Parse(await host.Client.GetByteArrayAsync(path + "$details")).RootElement;
+        await Assert.That(details.GetProperty(name).GetString()).IsEqualTo("extension");
+        using var read = await host.Client.GetAsync(path);
+        await Assert.That(read.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        await Assert.That(RegistryJson.Parse(await read.Content.ReadAsByteArrayAsync()).RootElement.GetProperty("code").GetString())
+            .IsEqualTo("header_error");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task OrdinaryResourcesAlwaysExposeANonemptyVersionsCollection(bool document)

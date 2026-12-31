@@ -128,6 +128,41 @@ public class RegistryCapabilityTests
     }
 
     [Test]
+    [Arguments("{}")]
+    [Arguments("""{"formats":[]}""")]
+    public async Task ReplacementUsesCoreDefaultsInsteadOfOfferedCatalog(string body)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "replacement",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(Model)),
+            AllowCapabilityUpdates = true,
+            ResourceValidator = new BuiltInRegistryResourceValidator()
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        var before = (await Send(engine, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        await Assert.That(before.GetProperty("formats").GetArrayLength()).IsGreaterThan(0);
+        await Send(engine, RegistryAction.Replace, "/capabilities", body);
+        var reopened = new RegistryEngine(options, store, new PermitPolicy());
+        var caps = (await Send(reopened, RegistryAction.Read, "/capabilities")).Metadata!.RootElement;
+        var available = caps.GetProperty("available");
+        await Assert.That(available.EnumerateObject().Select(p => p.Name))
+            .IsEquivalentTo(["capabilities", "entities", "model"], StringComparer.Ordinal);
+        await Assert.That(available.GetProperty("capabilities").GetProperty("mutable").GetBoolean()).IsFalse();
+        await Assert.That(available.GetProperty("entities").GetProperty("mutable").GetBoolean()).IsTrue();
+        await Assert.That(available.GetProperty("model").GetProperty("mutable").GetBoolean()).IsFalse();
+        foreach (var name in new[] { "flags", "formats", "ignores" })
+        {
+            await Assert.That(caps.GetProperty(name).GetArrayLength()).IsEqualTo(0);
+        }
+        await Assert.That(caps.GetProperty("compatibilities").EnumerateObject()).IsEmpty();
+        await ExpectCode(() => Send(reopened, RegistryAction.Patch, "/capabilities", "{}"), "readonly");
+        await ExpectCode(() => Send(reopened, RegistryAction.Read, "/modelsource"), "not_available");
+    }
+
+    [Test]
     public async Task CapabilityPatchReplacesWholeMembersAndPutResetsOmittedDefaults()
     {
         var engine = MutableEngine();
@@ -209,6 +244,8 @@ public class RegistryCapabilityTests
     [Test]
     [Arguments("""{"flags":["filter","*"]}""", "capability_wildcard")]
     [Arguments("""{"flags":["invented"]}""", "capability_value")]
+    [Arguments("""{"formats":["unoffered/1"]}""", "capability_error")]
+    [Arguments("""{"formats":[2]}""", "capability_value")]
     [Arguments("""{"flags":["filter","FILTER"]}""", "capability_value")]
     [Arguments("""{"flags":["ſort"]}""", "capability_value")]
     [Arguments("""{"versionmodes":["manual","ſemver"]}""", "capability_value")]
@@ -317,9 +354,10 @@ public class RegistryCapabilityTests
         await ExpectCode(() => Send(engine, RegistryAction.Patch, "/capabilities", """
             {"available":{"capabilities":{"mutable":true},"entities":{"mutable":true},"model":{"mutable":true}}}
             """), "capability_error");
-        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/capabilities", """
+        await Send(engine, RegistryAction.Patch, "/capabilities", """
             {"available":{"capabilities":{"mutable":false},"entities":{"mutable":true},"model":{"mutable":false}}}
-            """), "capability_error");
+            """);
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, "/capabilities", "{}"), "readonly");
     }
 
     [Test]

@@ -930,11 +930,22 @@ public sealed partial class RegistryEngine
                     foreach (var entry in body)
                     {
                         var id = ParseId(entry.Key);
-                        var child = Find(key + "/" + Uri.EscapeDataString(id.Value));
+                        var childKey = key + "/" + Uri.EscapeDataString(id.Value);
+                        var child = Find(childKey);
                         var input = Map(entry.Value, key);
                         if (child is not null)
                         {
                             DeleteEntity(child, input);
+                        }
+                        else
+                        {
+                            var idName = path.Kind switch
+                            {
+                                RegistryPathKind.GroupCollection => _model.Groups[path.GroupType!].Singular + "id",
+                                RegistryPathKind.ResourceCollection => ResourceDefinition(path).Singular + "id",
+                                _ => "versionid"
+                            };
+                            CheckId(input, idName, id.Value, childKey);
                         }
                     }
                 }
@@ -1004,7 +1015,10 @@ public sealed partial class RegistryEngine
             }
             else if (path.Kind == RegistryPathKind.Version)
             {
-                CheckId(input, ResourceDefinition(path).Singular + "id", path.ResourceId!.Value, entity.Key);
+                if (_operation.Path.Kind != RegistryPathKind.VersionCollection)
+                {
+                    CheckId(input, ResourceDefinition(path).Singular + "id", path.ResourceId!.Value, entity.Key);
+                }
                 Guard(entity, input, "versionid", path.VersionId!.Value);
                 var resource = Require(ResourceKey(path));
                 if (ServerJson.Boolean(resource.Attributes, "readonly"))

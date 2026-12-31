@@ -80,6 +80,15 @@ public class FileDocumentTreeReaderTests
     }
 
     [Test]
+    public async Task UnrepresentableNativeComponentIsALimitNotAMissingFile()
+    {
+        using var reader = FileDocumentTreeReader.Open(new Uri(AppContext.BaseDirectory));
+        var failure = await Assert.That(async () => await reader.OpenReadAsync(new string('a', 1024)))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+    }
+
+    [Test]
     public async Task MissingFileEmptyFileAndDisposedReaderAreDistinct()
     {
         var root = FileIntegrationFixture.CreateDirectory("xregistry-file-reader-");

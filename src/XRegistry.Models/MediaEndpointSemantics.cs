@@ -213,7 +213,17 @@ internal static class MediaEndpointSemantics
         {
             throw Invalid("/protocoloptions/audiocodec", "A producer must declare at least one media kind.");
         }
-
+        if (streamFormat == "flv")
+        {
+            if (videoCodec is "AV1" or "H265" or "VP8" or "VP9")
+            {
+                throw Invalid("/protocoloptions/videocodec", "Historical FLV has no video tag for this codec.");
+            }
+            if (audioCodec == "Opus")
+            {
+                throw Invalid("/protocoloptions/audiocodec", "Historical FLV has no audio tag for Opus.");
+            }
+        }
     }
 
     private static void ValidateCodecKind(string? codec, bool video)

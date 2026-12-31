@@ -392,7 +392,10 @@ public class RegistryEffectiveInputHttpTests
         await Assert.That((await GetMetadataAsync(host.Client, "/capabilities")).RootElement.GetRawText()).IsEqualTo(active);
 
         using var configured = await Write("""
-            {"capabilities":{"flags":["filter"]},"modelsource":{"description":"replacement model"}}
+            {"capabilities":{"flags":["filter"],"available":{
+              "capabilities":{"mutable":true},"entities":{"mutable":true},
+              "model":{"mutable":false},"modelsource":{"mutable":true}}},
+             "modelsource":{"description":"replacement model"}}
             """);
         var current = (await GetMetadataAsync(host.Client, "/capabilities")).RootElement;
         await Assert.That(current.GetProperty("pagination").GetBoolean()).IsEqualTo(!replace);

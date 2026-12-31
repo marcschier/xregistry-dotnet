@@ -2343,13 +2343,17 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             { AllowReplace = true }, token);
             await receiver.ProvisionGrantAsync(new("other", group, "schemas", ["other"], ["name"]), token);
             var resultBudget = """{"error":{"code":"limit_exceeded"}}"""u8.Length;
+            var dispatches = 0;
             var handler = new OpcUaDeploymentMethodHandler(receiver, (identity, _) =>
-                ValueTask.FromResult(identity.DisplayName switch
+            {
+                Interlocked.Increment(ref dispatches);
+                return ValueTask.FromResult(identity.DisplayName switch
                 {
                     "deployer" => new OpcUaDeploymentPrincipal("deployer", caller),
                     "other" => new OpcUaDeploymentPrincipal("other", otherCaller),
                     _ => null
-                }), 4096, _ => Volatile.Read(ref resultBudget));
+                });
+            }, 4096, _ => Volatile.Read(ref resultBudget));
             var commitReply = new DeploymentCommitReplyGate(abandonCommitCall);
             await using var server = await InProcessRegistryServer.StartAsync(deployment: new(handler, password, otherPassword, commitReply));
             var (application, connection) = await OpenEventClientAsync(server, token,
@@ -2364,8 +2368,22 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             }).Throws<FederationException>();
             await Assert.That(unexpectedApplication!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
             await Assert.That(commitReply.CommitCalls).IsEqualTo(0);
+            var deploymentIndex = checked((ushort)connection.Session.NamespaceUris.GetIndex(OpcUaDeploymentAddressSpace.NamespaceUri));
+            var missing = await connection.Session.CallAsync(new RequestHeader(),
+                [new CallMethodRequest
+                {
+                    ObjectId = new NodeId("Registry.Deployment", deploymentIndex),
+                    MethodId = new NodeId("Registry.Deployment.Append", deploymentIndex),
+                    InputArguments = [new Variant("stage"), new Variant(0UL)]
+                }], token);
+            await Assert.That(missing.ResponseHeader.ServiceResult).IsEqualTo(StatusCodes.Good);
+            await Assert.That(missing.Results.Count).IsEqualTo(1);
+            await Assert.That(missing.Results[0].StatusCode).IsEqualTo(StatusCodes.BadArgumentsMissing);
+            await Assert.That(missing.Results[0].OutputArguments.Count).IsEqualTo(0);
+            await Assert.That(Volatile.Read(ref dispatches)).IsEqualTo(0);
             await Assert.That(await Call(connection, new DeploymentRequest.Limits()))
                 .IsEqualTo(new HttpsDeploymentReply.Error("limit_exceeded", null, null, null));
+            await Assert.That(Volatile.Read(ref dispatches)).IsEqualTo(1);
             Volatile.Write(ref resultBudget, 4096);
             using var sender = CreateSender(connection);
             byte[] expected = [0xff, 0x00, 0x0d, 0x0a, 0xfb];

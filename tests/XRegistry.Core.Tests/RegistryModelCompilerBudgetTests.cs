@@ -140,7 +140,8 @@ public class RegistryModelCompilerBudgetTests
 
         var permissive = Work(false);
         var strict = Work(true);
-        await Assert.That(strict - permissive).IsEqualTo(14L);
+        // Two membership comparisons and one reverse comparison proving the subset is proper.
+        await Assert.That(strict - permissive).IsEqualTo(21L);
     }
 
     [Test]

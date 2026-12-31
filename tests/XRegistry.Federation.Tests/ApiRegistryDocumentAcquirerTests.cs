@@ -358,6 +358,8 @@ public class ApiRegistryDocumentAcquirerTests
     [Arguments(true, "wrong-size")]
     [Arguments(true, "wrong-hash")]
     [Arguments(true, "changed-bytes")]
+    [Arguments(false, "oci-exact")]
+    [Arguments(false, "oci-changed")]
     public async Task ExternalApiAcquisitionChecksTheCapturedSizeAndSha256(bool useDefault, string change)
     {
         var source = ExternalSource();
@@ -366,7 +368,12 @@ public class ApiRegistryDocumentAcquirerTests
         source.External["sha256"] = change == "wrong-hash"
             ? new string('0', 64) : Convert.ToHexString(SHA256.HashData(expected)).ToLowerInvariant();
         var supplied = (byte[])expected.Clone();
-        if (change == "changed-bytes") { supplied[0] ^= 1; }
+        if (change is "oci-exact" or "oci-changed")
+        {
+            source.External["digest"] = "sha256:" + source.External["sha256"]!.GetValue<string>();
+            source.External.Remove("sha256");
+        }
+        if (change is "changed-bytes" or "oci-changed") { supplied[0] ^= 1; }
         var calls = 0;
         ValueTask<FederationDocument?> Resolve(Uri uri, CancellationToken token)
         {
@@ -379,7 +386,7 @@ public class ApiRegistryDocumentAcquirerTests
             ? ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a", resolveExternal: Resolve)
             : ApiRegistryDocumentAcquirer.AcquireAsync(source, Source.Path, resolveExternal: Resolve);
 
-        if (change is "exact" or "empty")
+        if (change is "exact" or "empty" or "oci-exact")
         {
             var result = await Acquire();
             await Assert.That(result.VersionXid).IsEqualTo(Source.Path);
@@ -437,6 +444,9 @@ public class ApiRegistryDocumentAcquirerTests
     [Arguments("aggregate-budget", FederationErrorCode.LimitExceeded)]
     [Arguments("short-hash", FederationErrorCode.InvalidPackage)]
     [Arguments("uppercase-hash", FederationErrorCode.InvalidPackage)]
+    [Arguments("mixed-digests", FederationErrorCode.InvalidPackage)]
+    [Arguments("wrong-prefix", FederationErrorCode.InvalidPackage)]
+    [Arguments("digest-only", FederationErrorCode.InvalidPackage)]
     public async Task ExternalApiIntegrityDescriptorsAreValidatedBeforeResolverDispatch(string change, FederationErrorCode code)
     {
         var source = ExternalSource();
@@ -453,6 +463,13 @@ public class ApiRegistryDocumentAcquirerTests
             case "aggregate-budget": source.External["size"] = 8192; break;
             case "short-hash": source.External["sha256"] = "1234"; break;
             case "uppercase-hash": source.External["sha256"] = new string('A', 64); break;
+            case "mixed-digests": source.External["digest"] = "sha256:" + new string('0', 64); break;
+            case "wrong-prefix":
+            case "digest-only":
+                source.External.Remove("sha256");
+                if (change == "digest-only") { source.External.Remove("size"); }
+                source.External["digest"] = (change == "wrong-prefix" ? "sha512:" : "sha256:") + new string('0', 64);
+                break;
         }
         var budget = change == "aggregate-budget" ? new FederationReadBudget(new(maxTotalBytes: 4096)) : null;
         var calls = 0;

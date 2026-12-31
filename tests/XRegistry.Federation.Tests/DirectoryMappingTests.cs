@@ -87,6 +87,18 @@ public class DirectoryMappingTests
     }
 
     [Test]
+    public async Task AChangedFileIsNotAStableSizeMismatch()
+    {
+        var tree = MemoryTreeReader.Load();
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        tree.Open = path => path == "documents/n1.bin"
+            ? new FaultingMappingStream([.. tree.Files[path], 1], false)
+            : new MemoryStream(tree.Files[path], writable: false);
+        await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Document, Version)).AsTask(),
+            FederationErrorCode.InconsistentSnapshot);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task MappingReportsStreamCloseFailuresWithoutReplacingTheReadFailure(bool failRead)
@@ -216,6 +228,18 @@ public class DirectoryMappingTests
         await Assert.That(FederationCapabilities.GetResolutionOwner(capabilities.Metadata))
             .IsEqualTo(FederationResolutionOwner.Consumer);
         await Assert.That(string.Join(",", tree.Reads)).IsEqualTo("registry.json");
+    }
+
+    [Test]
+    public async Task RegistryFileCannotContainAGroupRecord()
+    {
+        var tree = MemoryTreeReader.Load();
+        tree.Files["registry.json"] = """
+            {"format":"xregistry-document-tree","formatversion":"1","kind":"group",
+             "entity":{"xid":"/documents/main","documentid":"main"},"collections":[]}
+            """u8.ToArray();
+        await Check.Error(() => DirectoryMapping.OpenAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
     }
 
     [Test]

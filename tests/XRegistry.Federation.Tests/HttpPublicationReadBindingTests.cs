@@ -2030,7 +2030,12 @@ public class HttpPublicationReadBindingTests
                 });
                 app.MapGet("/mount/publications/team/objects/external/versions/content$details",
                     (HttpContext context) => fixture.Json(context,
-                        $$"""{"xid":"/publications/team/objects/external/versions/content","objecturl":"{{fixture._app.Urls.Single()}}/outside/document"}"""));
+                        $$"""
+                        {"xid":"/publications/team/objects/external/versions/content",
+                         "self":"https://registry.example/publications/team/objects/external/versions/content$details",
+                         "documenturl":"{{fixture._app.Urls.Single()}}/outside/document",
+                         "objecturl":"{{fixture._app.Urls.Single()}}/outside/document"}
+                        """));
                 app.MapGet("/outside/document", (HttpContext context) =>
                 {
                     fixture.Track(context);

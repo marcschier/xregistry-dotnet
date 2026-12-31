@@ -96,7 +96,7 @@ public class HttpFederationRootLinkIdentityTests
             app.MapGet("/mount/documents/g/assets/a$details", (HttpContext context) =>
             {
                 paths.Add(context.Request.Path);
-                return Json("""{"xid":"/documents/g/assets/a","assetid":"a"}""");
+                return Json("""{"xid":"/documents/g/assets/a","self":"https://registry.example/documents/g/assets/a$details","assetid":"a"}""");
             });
         });
 
@@ -138,9 +138,9 @@ public class HttpFederationRootLinkIdentityTests
                 if (!context.Request.QueryString.HasValue)
                 {
                     context.Response.Headers.Link = "<?cursor=two>;rel=next;count=2";
-                    return Json("""{"one":{"xid":"/documents/g/assets/one","assetid":"one"}}""");
+                    return Json("""{"one":{"xid":"/documents/g/assets/one","self":"https://registry.example/documents/g/assets/one$details","assetid":"one"}}""");
                 }
-                return Json("""{"two":{"xid":"/documents/g/assets/two","assetid":"two"}}""");
+                return Json("""{"two":{"xid":"/documents/g/assets/two","self":"https://registry.example/documents/g/assets/two$details","assetid":"two"}}""");
             });
         });
 

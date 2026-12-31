@@ -230,8 +230,10 @@ The `IFederationReadSource` adapter deliberately returns
 `{"kind":"external","uri":"..."}` shape instead. It resolves and validates the
 selected Version under the existing operation guard, preserves the resolved
 XID and snapshot context, and does not fetch external bytes or the unused
-placeholder. OCI external mode already requires an absolute locator and forbids
-`document.base`, so no storage-derived base is invented. This is mode dispatch,
+placeholder. The adapter retains the optional `base` and paired `size` and
+`digest` fields. API and OpenUSD readers check the `sha256:` digest against
+authorized bytes. They reject a descriptor containing both `digest` and
+Mapping's `sha256`. No storage-derived base is invented. This is mode dispatch,
 not a catch/retry fallback for `Unavailable`; actual acquisition failures still
 propagate unchanged.
 

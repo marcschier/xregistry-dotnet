@@ -190,12 +190,22 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
 
     private static SafeFileHandle OpenWindows(string path, bool directory)
     {
+        // An overlong component can surface as a missing path or an invalid name.
+        if (Path.GetFileName(path).Length > 255)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded, "The Windows File component exceeds 255 characters.");
+        }
         var handle = CreateFile(path, directory ? 0x80u : 0x80000000u,
             directory ? 3u : 1u, 0, 3, 0x02200000, 0);
         if (handle.IsInvalid)
         {
             var error = Marshal.GetLastPInvokeError();
             handle.Dispose();
+            if (error == 206) // ERROR_FILENAME_EXCED_RANGE
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "The File path exceeds native limits.",
+                    innerException: new Win32Exception(error));
+            }
             if (error is 2 or 3)
             {
                 throw new FileNotFoundException("The root-relative object is absent.");
@@ -269,6 +279,11 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
         if (descriptor < 0)
         {
             var error = Marshal.GetLastPInvokeError();
+            if (error == 36) // ENAMETOOLONG
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "The File path exceeds native limits.",
+                    innerException: new Win32Exception(error));
+            }
             if (error == 2)
             {
                 throw new FileNotFoundException("The root-relative object is absent.");

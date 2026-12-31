@@ -23,6 +23,14 @@ public static partial class RegistryQuery
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(source);
+        var (path, captured, plan) = Compile(model, request, budget);
+        return new Evaluation(model, source, captured.PublicRootIdentity, budget)
+            .EvaluateAsync(path, captured, plan);
+    }
+
+    internal static (RegistryPath Path, RegistryQueryRequest Request, QueryPlan Plan) Compile(
+        RegistryModel model, RegistryQueryRequest request, RegistryQueryBudget budget)
+    {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(budget);
         ArgumentNullException.ThrowIfNull(request.Filters);
@@ -87,8 +95,7 @@ public static partial class RegistryQuery
 
         var captured = request with { Filters = request.Filters.ToArray() };
         var plan = QueryPlan.Compile(captured, path, model, budget.Limits);
-        return new Evaluation(model, source, captured.PublicRootIdentity, budget)
-            .EvaluateAsync(path, captured, plan);
+        return (path, captured, plan);
     }
 
     private sealed partial class Evaluation(RegistryModel model, IRegistryQuerySource source,

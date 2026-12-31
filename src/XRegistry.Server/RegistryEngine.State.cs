@@ -419,6 +419,16 @@ public sealed partial class RegistryEngine
             bool patch, string idName, string id, bool? defaultMembership = null)
         {
             Guard(entity, input, idName, id);
+            if (!entity.IsNew)
+            {
+                foreach (var definition in definitions.Values)
+                {
+                    if (definition.Immutable && !definition.ReadOnly && entity.Original[definition.Name] is not null)
+                    {
+                        input.Remove(definition.Name);
+                    }
+                }
+            }
             var path = RegistryPath.Parse(entity.Key);
             var subject = path.Kind == RegistryPathKind.Resource ? entity.Key + "/meta" : entity.Key;
             if (path.Kind == RegistryPathKind.Version &&

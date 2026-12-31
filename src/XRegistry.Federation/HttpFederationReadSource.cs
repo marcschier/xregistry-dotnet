@@ -1406,8 +1406,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         {
             throw FederationJson.Invalid("A documenturl must be a URI on a document-bearing Resource or Version.");
         }
-        if (!metadata.TryGetProperty("self", out var self)) { return; }
-        if (self.ValueKind != JsonValueKind.String || self.GetString() is not { } link)
+        if (!metadata.TryGetProperty("self", out var self) ||
+            self.ValueKind != JsonValueKind.String || self.GetString() is not { } link)
         {
             throw FederationJson.Invalid("API-view Resource and Version self values must be absolute HTTP URLs.");
         }

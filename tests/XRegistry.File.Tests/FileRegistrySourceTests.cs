@@ -523,6 +523,8 @@ public class FileRegistrySourceTests
     [Arguments("fragment")]
     [Arguments("missing-scheme")]
     [Arguments("encoded-separator")]
+    [Arguments("separator-before-utf8")]
+    [Arguments("backslash-before-utf8")]
     [Arguments("encoded-control")]
     [Arguments("nested-drive")]
     [Arguments("credentials")]
@@ -545,6 +547,8 @@ public class FileRegistrySourceTests
                 "fragment" => endpoint + "#other",
                 "missing-scheme" => root.FullName,
                 "encoded-separator" => endpoint + "a%2fb",
+                "separator-before-utf8" => endpoint + "%ff%2F",
+                "backslash-before-utf8" => endpoint + "%ff%5c",
                 "encoded-control" => endpoint + "%00/",
                 "nested-drive" => endpoint + "data/D%3A/registry/",
                 "credentials" => "file://user:password@localhost/C:/registry/",

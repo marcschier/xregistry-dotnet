@@ -66,6 +66,10 @@ public sealed partial class RegistryEngine
         result["shortself"]!["enum"] = JsonNode.Parse(SupportsShortSelf ? "[false,true]" : "[false]");
         if (!IsReadOnly)
         {
+            if (_options.AllowCapabilityUpdates)
+            {
+                result["available"]!["attributes"]!["capabilities"]!["attributes"]!["mutable"]!["enum"] = JsonNode.Parse("[false,true]");
+            }
             result["available"]!["attributes"]!["entities"]!["attributes"]!["mutable"]!["enum"] = JsonNode.Parse("[false,true]");
             result["available"]!["attributes"]!["modelsource"]!["attributes"]!["mutable"]!["enum"] = JsonNode.Parse("[false,true]");
         }
@@ -108,11 +112,11 @@ public sealed partial class RegistryEngine
             if (_operation.Action == RegistryAction.Delete ||
                 _responsePath.Kind == RegistryPathKind.Version && WasDeleted(ServerJson.Key(_responsePath)))
             {
+                await InitializeQueryAsync(_responsePath, validateOnly: true).ConfigureAwait(false);
                 return new(RegistryResultKind.NoContent, _responsePath);
             }
 
             var path = _responsePath.Kind == RegistryPathKind.Export ? RegistryPath.Parse("/") : _responsePath;
-            ValidateInline(path, _flags.Inline);
             await InitializeQueryAsync(path).ConfigureAwait(false);
             JsonObject output;
             RegistryResourceDefinition? resource = path.ResourceType is null ? null : ResourceDefinition(path);

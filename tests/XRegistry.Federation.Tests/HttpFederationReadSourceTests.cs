@@ -37,7 +37,7 @@ public class HttpFederationReadSourceTests
         {
             Bootstrap(app, paths);
             app.MapGet("/mount/documents/group:one/assets/item@stable/versions/v:1$details", () => Json(
-                """{"xid":"/documents/group%3Aone/assets/item%40stable/versions/v%3A1","assetid":"item@stable","versionid":"v:1"}"""));
+                """{"xid":"/documents/group%3Aone/assets/item%40stable/versions/v%3A1","self":"https://registry.example/documents/group%3Aone/assets/item%40stable/versions/v%3A1$details","documenturl":"https://registry.example/documents/group%3Aone/assets/item%40stable/versions/v%3A1","assetid":"item@stable","versionid":"v:1"}"""));
         });
         using var source = await HttpFederationReadSource.OpenAsync(
             new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
@@ -107,7 +107,7 @@ public class HttpFederationReadSourceTests
                 if (doc) { context.Response.Headers.Append("xRegistry-txid", "view"); }
                 context.Response.Headers.CacheControl = "private, no-store";
                 return doc ? Json("""{"xid":"/documents/main/assets/item/versions/v1","self":"#","versionid":"v1"}""")
-                    : Json("""{"xid":"/documents/main/assets/item/versions/v1","versionid":"v1"}""");
+                    : Json("""{"xid":"/documents/main/assets/item/versions/v1","self":"https://registry.example/documents/main/assets/item/versions/v1$details","documenturl":"https://registry.example/documents/main/assets/item/versions/v1","versionid":"v1"}""");
             }
             app.MapGet("/mount" + xid, (HttpContext context) =>
             {
@@ -199,9 +199,9 @@ public class HttpFederationReadSourceTests
                 {
                     context.Response.Headers.Link = "<?page=2>;rel=next";
                     context.Response.Headers.Expires = expiry.Split('|');
-                    return Json("""{"one":{"xid":"/documents/main/assets/one"}}""");
+                    return Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details"}}""");
                 }
-                return Json("""{"two":{"xid":"/documents/main/assets/two"}}""");
+                return Json("""{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details"}}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
@@ -243,7 +243,7 @@ public class HttpFederationReadSourceTests
                         "empty-intermediate" or "empty-self-offset" => "<?page=2>;rel=next",
                         _ => "<?page=2>;rel=next;offset=1, <?page=2>;rel=last"
                     };
-                    return Json("""{"one":{"xid":"/documents/main/assets/one"}}""");
+                    return Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details"}}""");
                 }
                 if (outcome == "last-changes")
                 {
@@ -256,7 +256,7 @@ public class HttpFederationReadSourceTests
                         : "<?page=3>;rel=next;offset=1";
                     return Json("{}");
                 }
-                return Json("""{"two":{"xid":"/documents/main/assets/two"}}""");
+                return Json("""{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details"}}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
@@ -302,8 +302,8 @@ public class HttpFederationReadSourceTests
                     context.Response.Headers.ContentRange = "bytes 0-30/60";
                 }
                 return Results.Text(second
-                    ? """{"two":{"xid":"/documents/main/assets/two"}}"""
-                    : """{"one":{"xid":"/documents/main/assets/one"}}""",
+                    ? """{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details"}}"""
+                    : """{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details"}}""",
                     "application/json", statusCode: second ? secondStatus : 202);
             });
         });
@@ -343,9 +343,9 @@ public class HttpFederationReadSourceTests
                 if (!context.Request.QueryString.HasValue)
                 {
                     context.Response.Headers.Link = "<?page=2>;rel=next";
-                    return Json("""{"one":{"xid":"/documents/main/assets/one"}}""");
+                    return Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details"}}""");
                 }
-                return Json("""{"two":{"xid":"/documents/main/assets/two"}}""");
+                return Json("""{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details"}}""");
             });
         });
         var root = new Uri(new Uri(app.Urls.Single()), "/mount/");
@@ -384,11 +384,11 @@ public class HttpFederationReadSourceTests
                 {
                     context.Response.Headers.Link = "<?initial>;rel=self;count=2;offset=0;limit=1, " +
                         "<?opaque=%41+%2B>;rel=\"next last\";offset=1";
-                    return Json("""{"one":{"assetid":"one","xid":"/documents/main/assets/one","labels":{"note":"a*b"}}}""");
+                    return Json("""{"one":{"assetid":"one","xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details","labels":{"note":"a*b"}}}""");
                 }
                 context.Response.Headers.Link = "<?opaque=%41+%2B>;rel=self;offset=1;limit=1, " +
                     "<?initial>;rel=\"first prev\";offset=0";
-                return Json("""{"two":{"assetid":"two","xid":"/documents/main/assets/two","labels":{"note":"axxb"}}}""");
+                return Json("""{"two":{"assetid":"two","xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details","labels":{"note":"axxb"}}}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(
@@ -434,8 +434,8 @@ public class HttpFederationReadSourceTests
             {
                 paths.Add(context.Request.Path + context.Request.QueryString);
                 return Json("""
-                    {"one":{"xid":"/documents/main/assets/one","labels":{"stage":"Production"}},
-                     "two":{"xid":"/documents/main/assets/two","labels":{"stage":"Development"}}}
+                    {"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details","labels":{"stage":"Production"}},
+                     "two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details","labels":{"stage":"Development"}}}
                     """);
             });
         });
@@ -480,7 +480,7 @@ public class HttpFederationReadSourceTests
             app.MapGet("/mount" + xid + "$details", (HttpContext context) =>
             {
                 requests.Add(context.Request.Path);
-                return Json($$"""{"xid":"{{xid}}","asseturl":"{{externalTarget}}"}""");
+                return Json($$"""{"xid":"{{xid}}","self":"https://registry.example{{xid}}$details","documenturl":"{{externalTarget}}","asseturl":"{{externalTarget}}"}""");
             });
             app.MapGet("/mount/representations/" + externalTarget, (HttpContext context) =>
             {
@@ -677,7 +677,7 @@ public class HttpFederationReadSourceTests
                 return Json("{}");
             });
             app.MapGet("/mount/documents/main/assets/item$details",
-                () => Json("""{"xid":"/documents/main/assets/item","assetid":"item","versionid":"v1"}"""));
+                () => Json("""{"xid":"/documents/main/assets/item","self":"https://registry.example/documents/main/assets/item$details","documenturl":"https://registry.example/documents/main/assets/item","assetid":"item","versionid":"v1"}"""));
         });
         using var source = await HttpFederationReadSource.OpenAsync(
             new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true });
@@ -717,7 +717,7 @@ public class HttpFederationReadSourceTests
                 return detailsMissing
                     ? Results.Text("""{"type":"https://github.com/xregistry/spec/blob/main/core/spec.md#not_found"}""",
                         "application/problem+json", statusCode: 404)
-                    : Json($$"""{"xid":"/documents/main/assets/item/versions/v1","versionid":"v1","asseturl":"{{location}}"}""");
+                    : Json($$"""{"xid":"/documents/main/assets/item/versions/v1","self":"https://registry.example/documents/main/assets/item/versions/v1$details","documenturl":"{{location}}","versionid":"v1","asseturl":"{{location}}"}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(
@@ -781,7 +781,7 @@ public class HttpFederationReadSourceTests
                 return Results.StatusCode(303);
             });
             app.MapGet("/mount" + xid + "$details",
-                () => Json($$"""{"xid":"{{xid}}","asseturl":"{{location}}","isdefault":{{details}}}"""));
+                () => Json($$"""{"xid":"{{xid}}","self":"https://registry.example{{xid}}$details","documenturl":"{{location}}","asseturl":"{{location}}","isdefault":{{details}}}"""));
             app.MapGet(location, () =>
             {
                 externalReads++;
@@ -831,7 +831,7 @@ public class HttpFederationReadSourceTests
             app.MapGet("/mount" + xid + "$details", () =>
             {
                 metadataReads++;
-                return Json($$"""{"xid":"{{xid}}","asseturl":"{{location}}","epoch":{{detailsEpoch}}}""");
+                return Json($$"""{"xid":"{{xid}}","self":"https://registry.example{{xid}}$details","documenturl":"{{location}}","asseturl":"{{location}}","epoch":{{detailsEpoch}}}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(
@@ -873,7 +873,7 @@ public class HttpFederationReadSourceTests
                 return Results.StatusCode(303);
             });
             app.MapGet("/mount/documents/main/assets/item/versions/v1$details", () => Json(
-                $$"""{"xid":"/documents/main/assets/item/versions/v1","versionid":"v1","asseturl":{{FederationTestJson.Serialize(reference)}}}"""));
+                $$"""{"xid":"/documents/main/assets/item/versions/v1","self":"https://registry.example/documents/main/assets/item/versions/v1$details","documenturl":{{FederationTestJson.Serialize(reference)}},"versionid":"v1","asseturl":{{FederationTestJson.Serialize(reference)}}}"""));
         });
         var expectedBase = new Uri(new Uri(app.Urls.Single()), "/mount/documents/main/assets/item/versions/v1");
         var admissions = new List<(string Reference, Uri ResponseUri)>();
@@ -989,7 +989,15 @@ public class HttpFederationReadSourceTests
             app.MapGet(path, (HttpContext context) =>
             {
                 paths.Add(context.Request.Path);
-                return Json($$"""{"xid":"{{xid}}","label":"exact","epoch":184467440737095516160}""");
+                var entity = new JsonObject
+                {
+                    ["xid"] = xid,
+                    ["self"] = "https://registry.example" + path,
+                    ["label"] = "exact",
+                    ["epoch"] = JsonNode.Parse("184467440737095516160")
+                };
+                if (kind == "version") { entity["documenturl"] = "https://registry.example/mount" + xid; }
+                return Json(entity.ToJsonString());
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(
@@ -1007,7 +1015,7 @@ public class HttpFederationReadSourceTests
     {
         const string xid = "/documents/main/assets/item";
         const string collectionXid = "/documents/main/assets";
-        const string entity = """{"xid":"/documents/main/assets/item","label":"exact"}""";
+        const string entity = """{"xid":"/documents/main/assets/item","self":"https://registry.example/documents/main/assets/item$details","label":"exact"}""";
         var target = collection ? collectionXid : xid;
         var path = "/mount" + (collection ? collectionXid : xid + "$details");
         var body = collection ? "{\"item\":" + entity + "}" : entity;
@@ -1050,7 +1058,7 @@ public class HttpFederationReadSourceTests
     {
         const string xid = "/documents/main/assets/item";
         const string collectionXid = "/documents/main/assets";
-        const string entity = """{"xid":"/documents/main/assets/item","label":"exact"}""";
+        const string entity = """{"xid":"/documents/main/assets/item","self":"https://registry.example/documents/main/assets/item$details","label":"exact"}""";
         var target = collection ? collectionXid : xid;
         var path = "/mount" + (collection ? collectionXid : xid + "$details");
         var validJson = collection ? "{\"item\":" + entity + "}" : entity;
@@ -1405,8 +1413,8 @@ public class HttpFederationReadSourceTests
                     ? $"<{collection}>;rel=next"
                     : "<?page=two>;rel=next";
                 return secondPage
-                    ? Json("""{"two":{"xid":"/documents/main/assets/two"}}""")
-                    : Json("""{"one":{"xid":"/documents/main/assets/one","labels":{"stage":"production"}}}""");
+                    ? Json("""{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details"}}""")
+                    : Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details","labels":{"stage":"production"}}}""");
             });
         });
         using var source = await HttpFederationReadSource.OpenAsync(
@@ -1437,7 +1445,7 @@ public class HttpFederationReadSourceTests
                 if (continuation && !context.Request.QueryString.HasValue)
                 {
                     context.Response.Headers.Link = "<?cursor=two>;rel=next";
-                    return Json("""{"one":{"xid":"/documents/main/assets/one","labels":{"stage":"production"}}}""");
+                    return Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details","labels":{"stage":"production"}}}""");
                 }
                 if (stallBody)
                 {
@@ -1582,7 +1590,7 @@ public class HttpFederationReadSourceTests
                         "malformed-next" => "<?page=two;rel=next",
                         _ => "<?page=two>;rel=next;count=2"
                     };
-                    return Json("""{"one":{"xid":"/documents/main/assets/one","labels":{"stage":"production"}}}""");
+                    return Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details","labels":{"stage":"production"}}}""");
                 }
                 if (outcome == "later-disconnect")
                 {
@@ -1619,8 +1627,8 @@ public class HttpFederationReadSourceTests
                 return outcome switch
                 {
                     "later-failure" => Results.StatusCode(503),
-                    "duplicate" => Json("""{"one":{"xid":"/documents/main/assets/one","labels":{"stage":"production"}}}"""),
-                    "wrong-xid" => Json("""{"two":{"xid":"/documents/main/assets/different"}}"""),
+                    "duplicate" => Json("""{"one":{"xid":"/documents/main/assets/one","self":"https://registry.example/documents/main/assets/one$details","labels":{"stage":"production"}}}"""),
+                    "wrong-xid" => Json("""{"two":{"xid":"/documents/main/assets/different","self":"https://registry.example/documents/main/assets/different$details"}}"""),
                     "scalar-error" => Results.Text("null", "application/problem+json", statusCode: 404),
                     "malformed-page" => Json("{"),
                     "malformed-401" => Results.Text("null", "application/problem+json", statusCode: 401),
@@ -1630,8 +1638,8 @@ public class HttpFederationReadSourceTests
                     "next-offset-empty-target" or "last-offset-empty-target" => Json("{}"),
                     "self-count-changed" or "self-count-incomplete" or "self-offset-overlap" or "limit-changed" or
                         "last-offset-changed" or "last-offset-unreached" =>
-                        Json("""{"two":{"xid":"/documents/main/assets/two","labels":{"stage":"development"}}}"""),
-                    _ => Json("""{"two":{"xid":"/documents/main/assets/two","labels":{"stage":"PRODUCTION"}}}""")
+                        Json("""{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details","labels":{"stage":"development"}}}"""),
+                    _ => Json("""{"two":{"xid":"/documents/main/assets/two","self":"https://registry.example/documents/main/assets/two$details","labels":{"stage":"PRODUCTION"}}}""")
                 };
             });
         });

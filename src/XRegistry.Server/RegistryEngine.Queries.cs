@@ -44,27 +44,34 @@ public sealed partial class RegistryEngine
             }
         }
 
-        private async ValueTask InitializeQueryAsync(RegistryPath path)
+        internal async ValueTask InitializeQueryAsync(RegistryPath path, bool validateOnly = false)
         {
-            var paging = IsCollection(path.Kind) && ShouldStartPagination();
+            ValidateInline(path, _flags.Inline);
+            var paging = !validateOnly && IsCollection(path.Kind) && ShouldStartPagination();
             if (_flags.Filters.Count == 0 && _flags.FilterGroups.Count == 0 && _flags.Sort is null && !paging)
             {
                 return;
             }
 
             QueryWork.Spend();
-            _readDependencies.Add(ServerJson.Key(path));
-            _readingQuerySource = true;
             try
             {
-                _querySelection = await RegistryQuery.EvaluateAsync(_model, new QuerySource(this),
-                    new(path, _engine.PublicRoot)
-                    {
-                        Filters = _flags.Filters,
-                        FilterGroups = _flags.FilterGroups,
-                        Sort = _flags.Sort,
-                        DefaultSortById = paging
-                    }, QueryWork.Shared).ConfigureAwait(false);
+                var query = new RegistryQueryRequest(path, _engine.PublicRoot)
+                {
+                    Filters = _flags.Filters,
+                    FilterGroups = _flags.FilterGroups,
+                    Sort = _flags.Sort,
+                    DefaultSortById = paging
+                };
+                if (validateOnly)
+                {
+                    _ = RegistryQuery.Compile(_model, query, QueryWork.Shared);
+                    return;
+                }
+                _readDependencies.Add(ServerJson.Key(path));
+                _readingQuerySource = true;
+                _querySelection = await RegistryQuery.EvaluateAsync(_model, new QuerySource(this), query, QueryWork.Shared)
+                    .ConfigureAwait(false);
             }
             catch (RegistryException exception) when (exception.Diagnostic.Code is "bad_filter" or "bad_sort")
             {

@@ -1610,7 +1610,6 @@ public class MediaEndpointDefinitionTests
     [Arguments("RTP/2", "rtp")]
     [Arguments("RTP/2", "rtp-mpegts")]
     [Arguments("MPEGTS-UDP", "mpegts")]
-    [Arguments("RTMP/1.0", "flv")]
     [Arguments("RIST-Simple/2020", "rtp-mpegts")]
     [Arguments("RIST-Main/2024", "rtp-mpegts")]
     public async Task DeclaredStreamFormatsAcceptIndependentKnownCodecDeclarations(string protocol, string streamFormat)
@@ -1625,6 +1624,24 @@ public class MediaEndpointDefinitionTests
         await Assert.That(result.GetProtocolOption("streamformat").GetString()).IsEqualTo(streamFormat);
         await Assert.That(result.GetProtocolOption("videocodec").GetString()).IsEqualTo("AV1");
         await Assert.That(result.GetProtocolOption("audiocodec").GetString()).IsEqualTo("PCMU");
+    }
+
+    [Test]
+    [Arguments("videocodec", "AV1")]
+    [Arguments("videocodec", "H265")]
+    [Arguments("videocodec", "VP8")]
+    [Arguments("videocodec", "VP9")]
+    [Arguments("audiocodec", "Opus")]
+    public async Task HistoricalRtmpCannotAssumeEnhancedFlvCarriage(string field, string codec)
+    {
+        var input = ProducerOptions("RTMP/1.0");
+        input["protocoloptions"]![field] = codec;
+        await Rejects(RegistryJson.Parse(input.ToJsonString()), "/protocoloptions/" + field);
+        input["protocoloptions"]!["streamformat"] = "flv";
+        await Rejects(RegistryJson.Parse(input.ToJsonString()), "/protocoloptions/" + field);
+        input["protocoloptions"]![field] = "VendorCodec";
+        var materialized = EndpointDefinition.MaterializeMedia(RegistryJson.Parse(input.ToJsonString()));
+        await Assert.That(materialized.GetProtocolOption(field).GetString()).IsEqualTo("VendorCodec");
     }
 
     [Test]

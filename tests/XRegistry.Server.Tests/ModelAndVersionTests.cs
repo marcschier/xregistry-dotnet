@@ -26,6 +26,12 @@ public class ModelAndVersionTests
         var store = new InMemoryRegistryPersistence();
         var engine = Create(model, store);
         await Send(engine, RegistryAction.Replace, resource + "/versions/foo", """{"createdat":"2026-12-12T00:00:00Z"}""");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, post ? RegistryAction.Post : RegistryAction.Replace,
+            post ? resource : resource + "/versions/bar", """{"versionid":"bar","createdat":"2000-01-01T00:00:00Z"}""",
+            new KeyValuePair<string, string?>("filter", "name!x")), "bad_filter");
+        using var rejected = await store.ReadSnapshotAsync();
+        await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
         var result = await Send(engine, post ? RegistryAction.Post : RegistryAction.Replace,
             post ? resource : resource + "/versions/bar", """{"versionid":"bar","createdat":"2000-01-01T00:00:00Z"}""");
         await Assert.That(result.Kind).IsEqualTo(RegistryResultKind.NoContent);

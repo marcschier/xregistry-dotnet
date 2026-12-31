@@ -872,6 +872,16 @@ public class RegistryHeaderMetadataTests
     }
 
     [Test]
+    public async Task ResponseControlsDoNotBecomeDeclaredDocumentExtensions()
+    {
+        var resource = Resource("""{"detailsurl":{"type":"string"},"txid":{"type":"string"}}""");
+        var metadata = RegistryHeaderMetadata.Decode(Fields(
+            ("xRegistry-detailsurl", "https://registry.example/files/f$details"), ("xRegistry-txid", "transaction"),
+            ("xRegistry-name", "kept")), resource, RegistryHeaderMetadataDirection.Response);
+        await Assert.That(metadata.RootElement.EnumerateObject().Single().Name).IsEqualTo("name");
+    }
+
+    [Test]
     public async Task ResponseControlHeadersAreNotCapturedByWildcardMapDefinitions()
     {
         var resource = Resource("""{"*":{"type":"map","item":{"type":"string"}}}""");

@@ -232,7 +232,9 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             }
             if (operation.Action == RegistryAction.Options)
             {
-                _ = RequestFlags.Parse(operation, Limits, capabilities);
+                using var options = new Request(this, operation, context, snapshot, model, compiled.Source, capabilities, cancellationToken);
+                var path = operation.Path.Kind == RegistryPathKind.Export ? RegistryPath.Parse("/") : operation.Path;
+                await options.InitializeQueryAsync(path, validateOnly: true).ConfigureAwait(false);
                 var result = new RegistryResult(RegistryResultKind.Success, operation.Path) { AllowedActions = EffectiveAllowed(operation.Path, allowed, capabilities) };
                 if (context.PrepareResponseAsync is { } prepare)
                 {

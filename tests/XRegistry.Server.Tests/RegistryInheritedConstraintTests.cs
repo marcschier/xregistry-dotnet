@@ -164,7 +164,7 @@ public class RegistryInheritedConstraintTests
             {"groups":{"gs":{"singular":"g","attributes":{"color":{"type":"string"}},
               "constraints":{"rs.color":{"enum":["red","blue"]}},
               "resources":{"rs":{"singular":"r","hasdocument":false,
-                "attributes":{"color":{"type":"string","enum":["red","blue"]}}}}}}}
+                "attributes":{"color":{"type":"string","enum":["red","blue","green"]}}}}}}}
             """;
         var engine = Create(model);
         await Send(engine, RegistryAction.Replace, "/gs/g", """{"color":"red","constraints":{"rs.color":{"equals":"color"}}}""");

@@ -68,6 +68,15 @@ public sealed partial class RegistryEngine
                     }
                 }
 
+                if (_operation.Action == RegistryAction.Delete)
+                {
+                    if (path.Kind == RegistryPathKind.Resource && input["meta"] is JsonObject guard && _flags.Ignore.Contains("epoch"))
+                    {
+                        guard.Remove("epoch");
+                    }
+                    return;
+                }
+
                 if (path.Kind == RegistryPathKind.Registry)
                 {
                     foreach (var name in _flags.Ignore.Where(static name => name is "modelsource" or "capabilities"))

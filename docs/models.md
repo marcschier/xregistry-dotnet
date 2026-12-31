@@ -3,6 +3,14 @@
 For an application-specific worked example, start with
 [Define a custom xRegistry model](custom-models.md).
 
+Use a namespace you control for vendor-defined entities. `io.xregistry`
+and all its descendants are reserved for specification-defined entities.
+The built-in event types and their OPC UA mappings use the Events names;
+`io.xregistry.oci.*` names come from the OCI binding. Neither is a prefix
+for application extensions. For vendor-owned Avro declarations, use the
+[explicit namespace checks](validation.md) rather than inferring ownership
+from a document's syntax.
+
 `XRegistry.Models` embeds seven model sources from the pinned specification
 baseline and explicit [source corrections](spec-feedback.md): Core, Endpoint,
 Message, Schema, CloudEvents, Registry-of-Registries, and OpenUSD. It also
@@ -186,6 +194,10 @@ acquire the built-in HTTP behavior.
 Endpoint model rather than replacing it with the Media model.
 Media protocol identifiers also match without regard to case. Authored
 identifiers retain their spelling, and codec identifiers remain case-sensitive.
+The historical `RTMP/1.0` mapping uses FLV 10.1 tag bodies. It does not
+imply enhanced RTMP signaling. Producers cannot use `AV1`, `H265`, `VP8`,
+`VP9` or `Opus` with that carriage. An unknown codec name alone is not an
+error.
 
 The compiled Media model retains the source's `subscriber` role enumeration
 and Message collection inheritance. Compilation does not make those declarations

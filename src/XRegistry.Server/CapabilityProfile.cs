@@ -73,6 +73,19 @@ internal sealed class CapabilityProfile
 
         var baseValues = ServerJson.Object(defaults);
         var result = patch && input is not null ? ServerJson.Object(previous.Metadata) : (JsonObject)baseValues.DeepClone();
+        if (!patch && input is not null)
+        {
+            result["available"] = new JsonObject
+            {
+                ["capabilities"] = new JsonObject { ["mutable"] = false },
+                ["entities"] = new JsonObject { ["mutable"] = true },
+                ["model"] = new JsonObject { ["mutable"] = false }
+            };
+            result["compatibilities"] = new JsonObject();
+            result["flags"] = new JsonArray();
+            result["formats"] = new JsonArray();
+            result["ignores"] = new JsonArray();
+        }
         if (input is not null)
         {
             foreach (var property in input)
@@ -156,7 +169,7 @@ internal sealed class CapabilityProfile
             }
 
             var upper = baseValues["available"]![name]!["mutable"]!.GetValue<bool>();
-            if (name is "capabilities" or "capabilitiesoffered" or "model" or "export" ? mutable != upper : mutable && !upper)
+            if (mutable && !upper)
             {
                 throw Error("capability_error", "The requested metadata mutability is not offered: " + name);
             }
@@ -340,6 +353,10 @@ internal sealed class CapabilityProfile
                 if (compatibilityFormat is not null)
                 {
                     throw Error("capability_error", "The compatibility rule " + item + " is not offered for " + compatibilityFormat + ".");
+                }
+                if (name == "formats")
+                {
+                    throw Error("capability_error", "The requested format is not offered: " + item);
                 }
 
                 throw ValueError(name, JsonValue.Create(item), string.Join(", ", offered),

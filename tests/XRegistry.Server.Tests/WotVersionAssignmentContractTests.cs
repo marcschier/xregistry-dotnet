@@ -14,6 +14,81 @@ namespace XRegistry.Server.Tests;
 public class WotVersionAssignmentContractTests
 {
     [Test]
+    public async Task LegacyRootsMigrateByCopyWithExactPinsAndIndependentDefaults()
+    {
+        var legacy = Create("""
+            {"groups":{"sites":{"singular":"site","resources":{"artifacts":{"singular":"artifact","maxversions":0}}}}}
+            """);
+        const string oldResource = "/sites/plant/artifacts/pump";
+        var inventory = new[]
+        {
+            (Old: "A", Kind: "thingmodel", Resource: "pump-v1", Id: "urn:pump:1", Version: "1.0.0", Term: "model"),
+            (Old: "B", Kind: "thingmodel", Resource: "pump-v1", Id: "urn:pump:1", Version: "1.1.0", Term: "model"),
+            (Old: "C", Kind: "thingmodel", Resource: "pump-v2", Id: "urn:pump:2", Version: "2.0.0", Term: "model"),
+            (Old: "manual", Kind: "thingdescription", Resource: "unit", Id: "urn:pump:unit", Version: "3.2.1", Term: "instance"),
+            (Old: "numbered", Kind: "thingdescription", Resource: "spare", Id: "urn:pump:spare", Version: "0.0.0-1", Term: "")
+        };
+        foreach (var item in inventory)
+        {
+            var version = item.Term.Length == 0 ? "" : $$""", "version":{"{{item.Term}}":"{{item.Version}}"}""";
+            var bytes = Encoding.UTF8.GetBytes($"{{ \"id\":\"{item.Id}\"{version} }}\r\n");
+            using var document = new MemoryStream(bytes);
+            await legacy.ExecuteAsync(new(RegistryAction.Replace, VersionPath(RegistryPath.Parse(oldResource), item.Old))
+            {
+                Metadata = RegistryJson.Parse($$"""{"ancestorid":"{{item.Old}}"}"""),
+                ContentType = "application/json",
+                Document = document
+            }, Writer());
+        }
+        var versions = (await Send(legacy, RegistryAction.Read, oldResource + "/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Select(p => p.Name))
+            .IsEquivalentTo(inventory.Select(item => item.Old), StringComparer.Ordinal);
+        var store = new InMemoryRegistryPersistence();
+        var destination = CreateWotFixture(persistence: store);
+        var pins = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var item in inventory)
+        {
+            await Assert.That(versions.GetProperty(item.Old).GetProperty("ancestorid").GetString()).IsEqualTo(item.Old);
+            var oldPath = oldResource + "/versions/" + item.Old;
+            var original = await legacy.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(oldPath)), Reader());
+            using var stream = original.Document!.OpenRead();
+            var resource = destination.ResourcePath(item.Kind, item.Resource);
+            var created = await destination.Engine.ExecuteAsync(new(RegistryAction.Post, resource)
+            {
+                Metadata = RegistryJson.Parse($$"""{"wotid":"{{item.Id}}"}"""),
+                ContentType = "application/json",
+                Document = stream
+            }, Writer());
+            pins.Add(oldPath, created.Path.EscapedPath);
+            await Assert.That(created.Path.EscapedPath).IsEqualTo(VersionPath(resource, item.Version).EscapedPath);
+        }
+
+        var reopened = CreateWotFixture(persistence: store);
+        foreach (var item in inventory)
+        {
+            var oldPath = oldResource + "/versions/" + item.Old;
+            var oldBytes = await ReadBytes(legacy, oldPath);
+            var newBytes = await ReadBytes(reopened.Engine, pins[oldPath]);
+            await Assert.That(oldBytes.SequenceEqual(newBytes)).IsTrue();
+            var resource = reopened.ResourcePath(item.Kind, item.Resource);
+            var meta = (await Send(reopened.Engine, RegistryAction.Read, resource.EscapedPath + "/meta")).Metadata!.RootElement;
+            await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo(item.Old == "A" ? "1.1.0" : item.Version);
+            var details = (await Send(reopened.Engine, RegistryAction.Read, pins[oldPath] + "$details")).Metadata!.RootElement;
+            await Assert.That(details.GetProperty("ancestorid").GetString()).IsEqualTo(item.Old == "B" ? "1.0.0" : item.Version);
+            await Assert.That(details.GetProperty("wotid").GetString()).IsEqualTo(item.Id);
+        }
+
+        static async Task<byte[]> ReadBytes(RegistryEngine engine, string path)
+        {
+            var result = await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(path)), Reader());
+            using var source = result.Document!.OpenRead();
+            using var bytes = new MemoryStream();
+            await source.CopyToAsync(bytes);
+            return bytes.ToArray();
+        }
+    }
+
+    [Test]
     [Arguments("thingdescription", "instance", "text/html", "application/td+json")]
     [Arguments("thingmodel", "model", "image/svg+xml", "application/tm+json")]
     [Arguments("thingmodel", "model", "application/tm+json; charset=utf-8", "application/tm+json; charset=utf-8")]
