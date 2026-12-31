@@ -13,11 +13,20 @@ internal static class RegistryDeploymentProtection
     private const string RetainedWotViewPrefix = "$publication-wot-view";
     private static readonly SearchValues<char> s_lowercaseHex = SearchValues.Create("0123456789abcdef");
 
-    internal static bool IsPublicationControl(RegistryPath path) =>
-        string.Equals(path.GroupType, "publications", StringComparison.Ordinal);
+    internal static bool IsPublicationControl(RegistryModel model, string groupType, string resourceType) =>
+        groupType == "publications" ||
+        resourceType is "channels" or "snapshots" or "objects" &&
+        model.Groups.TryGetValue("publications", out var publications) &&
+        publications.Resources.TryGetValue(resourceType, out var control) &&
+        model.Groups.TryGetValue(groupType, out var group) &&
+        ReferenceEquals(group.Resources.GetValueOrDefault(resourceType), control);
+
+    internal static bool IsProtected(IRegistrySnapshot snapshot, RegistryPath path, RegistryModel model) =>
+        IsProtected(snapshot, path) || path.GroupType is { } group && path.ResourceType is { } resource &&
+        IsPublicationControl(model, group, resource);
 
     internal static bool IsProtected(IRegistrySnapshot snapshot, RegistryPath path) =>
-        IsPublicationControl(path) || path.Kind == RegistryPathKind.Version &&
+        path.GroupType == "publications" || path.Kind == RegistryPathKind.Version &&
         (snapshot.Find(Key(path)) is not null || IsRetainedWotView(snapshot, ServerJson.Key(path)));
 
     internal static bool IsRetainedWotView(IRegistrySnapshot snapshot, string versionKey) =>

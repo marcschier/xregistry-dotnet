@@ -404,8 +404,10 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
     private async ValueTask<T> StartAsync<T>(IRegistrySnapshot snapshot, string principal, Begin request,
         RegistryOperationContext context, EncodeReply<T> encode, CancellationToken cancellationToken) where T : class
     {
-        var grant = AuthorizeTarget(snapshot, principal, request.Target, request.Mode, cancellationToken);
-        if (RegistryDeploymentProtection.IsProtected(snapshot, request.Target))
+        var model = _engine.ReadDeploymentModel(snapshot, cancellationToken);
+        var grant = DeploymentGrants.Authorize(snapshot, model, _registry, _binding, principal, request.Target,
+            request.Mode, cancellationToken);
+        if (RegistryDeploymentProtection.IsProtected(snapshot, request.Target, model))
         {
             return encode(Error("policy_denied"));
         }
@@ -413,22 +415,21 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         {
             return encode(Error("limit_exceeded"));
         }
+        var definition = model.Groups[request.Target.GroupType!].Resources[request.Target.ResourceType!];
+        if (definition.HasDocument != (request.Descriptor is not null))
+        {
+            return encode(Error("validation_error"));
+        }
         if (_stages.Inspect(snapshot, grant.Owner, request.Target, id: null, cancellationToken) is null)
         {
             var observation = await _targets.InspectAsync(snapshot, _registry, _binding, principal, request.Target, context,
                 cancellationToken).ConfigureAwait(false);
-            if (observation.HasDocument != (request.Descriptor is not null))
-            {
-                return encode(Error("validation_error"));
-            }
             if ((observation.State == "version_present") != (request.Mode == DeploymentMode.Replace))
             {
                 return encode(Error("conflict"));
             }
             if (observation.Mode != request.Mode)
             {
-                var definition = _engine.ReadDeploymentModel(snapshot, cancellationToken)
-                    .Groups[request.Target.GroupType!].Resources[request.Target.ResourceType!];
                 if (request.Mode == DeploymentMode.Create && !definition.SetVersionId)
                 {
                     return encode(new HttpsDeploymentReply.Error("validation_error", null, "versionid_not_allowed", null));
@@ -474,7 +475,7 @@ public sealed partial class HttpsDeploymentReceiver : IDisposable
         var stage = RequireStage(snapshot, principal, request.Stage, cancellationToken);
         var grant = DeploymentGrants.RequireActive(snapshot, stage.Owner, stage.Target, stage.Mode, cancellationToken);
         if (snapshot.Find(ServerJson.Key(grant.Scope.Group)) is null) { return encode(Error("not_found")); }
-        if (RegistryDeploymentProtection.IsProtected(snapshot, stage.Target))
+        if (RegistryDeploymentProtection.IsProtected(snapshot, stage.Target, _engine.ReadDeploymentModel(snapshot, cancellationToken)))
         {
             return encode(Error("policy_denied"));
         }

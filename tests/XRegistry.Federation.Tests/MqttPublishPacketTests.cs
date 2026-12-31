@@ -149,6 +149,31 @@ public sealed class MqttPublishPacketTests
     }
 
     [Test]
+    public async Task LateDuplicateCommitErrorCannotReplaceSuccessOrAnswerTheNextExchange()
+    {
+        const string requestTopic = "deployment/request";
+        const string replyTopic = "deployment/reply";
+        var target = RegistryPath.Parse("/gs/g/rs/r/versions/v");
+        var stage = new HttpsDeploymentReply.Stage("stage", target, DeploymentMode.Create, null, 0, 4,
+            DateTimeOffset.UnixEpoch);
+        var success = new HttpsDeploymentReply.Committed(true, target, 1, null);
+        using var broker = new DeploymentRequesterBroker(requestTopic, replyTopic, success, false,
+            request => request is DeploymentRequest.Commit ? success : null, lateCommitError: true);
+        var session = await MqttShortReadSession.OpenDeploymentAsync(broker, "deploymentrequester", replyTopic, 30,
+            4096, 4096, 0, CancellationToken.None);
+        var limits = new DeploymentRequest.Limits();
+        var first = await session.RequestDeploymentAsync(requestTopic, limits, 10, new(), 4, null, null, CancellationToken.None);
+        var commit = new DeploymentRequest.Commit(stage.Id, "token", RegistryJson.Parse("{}").RootElement);
+        var result = await session.RequestDeploymentAsync(requestTopic, commit, 10, new(), 4, stage,
+            static _ => ValueTask.CompletedTask, CancellationToken.None);
+        await Assert.That(result).IsEqualTo(success);
+        var next = await session.RequestDeploymentAsync(requestTopic, limits, 10, new(), 4, null, null, CancellationToken.None);
+        await Assert.That(next).IsEqualTo(first);
+        await Assert.That(broker.Requests.OfType<DeploymentRequest.Commit>().Count()).IsEqualTo(1);
+        await Assert.That(broker.ReplyAcknowledgments).IsEqualTo(4);
+    }
+
+    [Test]
     [Arguments("stage_unavailable", false)]
     [Arguments("stage_unavailable", true)]
     [Arguments("conflict", false)]
@@ -780,7 +805,7 @@ public sealed class MqttPublishPacketTests
     private sealed class DeploymentRequesterBroker(string requestTopic, string replyTopic,
         HttpsDeploymentReply.Committed committed, bool successArrives,
         Func<DeploymentRequest, HttpsDeploymentReply?>? respond = null, int maxChunkBytes = 4,
-        int brokerPacketLimit = 4096, bool delayReply = false) : MemoryStream
+        int brokerPacketLimit = 4096, bool delayReply = false, bool lateCommitError = false) : MemoryStream
     {
         private readonly Queue<byte> _incoming = new();
         private ushort _nextReply = 20;
@@ -814,8 +839,16 @@ public sealed class MqttPublishPacketTests
                     var first = respond?.Invoke(request) ?? (request is DeploymentRequest.Limits
                         ? (HttpsDeploymentReply)new HttpsDeploymentReply.Limits(16, 4, 4096, 16, 1, 60, 10)
                         : new HttpsDeploymentReply.Error("stage_unavailable", null, null, null));
-                    Reply(packet, first);
+                    if (!lateCommitError) { Reply(packet, first); }
                     Enqueue(MqttPubAckPacket.EncodeSuccess(packet.PacketIdentifier!.Value));
+                    if (lateCommitError)
+                    {
+                        Reply(packet, first);
+                        if (request is DeploymentRequest.Commit)
+                        {
+                            Reply(packet, new HttpsDeploymentReply.Error("stage_unavailable", null, null, null));
+                        }
+                    }
                     if (request is DeploymentRequest.Commit && successArrives) { Reply(packet, committed); }
                     if (delayReply) { return new ValueTask(Task.Delay(TimeSpan.FromSeconds(1.1), cancellationToken)); }
                     break;

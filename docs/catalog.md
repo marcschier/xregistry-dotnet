@@ -543,6 +543,8 @@ different stage for the same target until the prior outcome is confirmed
 or an authorized abort and target inspection are recorded. An automatic
 first-create retry requires that the abort removed the stage and that
 recovery never observed the Version present.
+The sender does not carry an exceptional approval across token expiry.
+It requires a new review and a current inspection before another attempt.
 The journal records a validated commit
 reply separately from convergence, which still requires authorized
 inspection. If the journal cannot record the reply, the in-process caller
@@ -794,6 +796,15 @@ operations over one Registry and a private staging directory. Durable
 upload progress survives reopen; a restarted receiver requires a fresh
 precondition before commit.
 
+An empty Document has a zero-byte descriptor and the SHA-256 digest of
+the empty sequence. A metadata-only Version uses `descriptor: null`.
+Neither needs an append. Repeating `begin` checks the current
+`hasdocument` setting even when a stage still exists. After a model
+change, an old commit token fails with `stale_precondition` before the
+receiver checks the descriptor. The stage remains available to inspect
+or abort. A replacement preserves omitted metadata, while a new Version
+uses destination defaults and the Resource's normal default selection.
+
 To expose `https-deploy/1`, create an `HttpsDeploymentReceiver` with a
 private staging directory and provision grants through `ProvisionGrantAsync`.
 Map it separately from Core CRUD with `MapHttpsDeployment`, using an
@@ -805,8 +816,13 @@ encode a minimal error. A bound that fits the error but not the `/limits`
 result returns HTTP 413 with `limit_exceeded`. Choose a bound large enough
 for the complete limits, inspection and commit responses.
 `RevokeGrantAsync` is an administrative API, not an HTTP deployment route.
-Deployment grants exclude the built-in `publications` Group type. When a
-`PublicationChannelStore` publishes a linked snapshot, it also excludes exact
+Deployment grants exclude the `publications` Group type and its shared
+`channels`, `snapshots` and `objects` definitions imported into other Groups.
+An unrelated Resource with the same plural is not an import. The receiver
+checks the active model again when processing a staged write, so rebinding
+the target to a control type cannot reuse an earlier grant. The owner can
+still abort the stage. When a `PublicationChannelStore` publishes a linked
+snapshot, it also excludes exact
 linked Versions whose bytes were not supplied with the snapshot, that exist in
 its persistence, and whose Registry access matches the store's access. A link
 to an absent Version does not reserve that XID or prevent creation.

@@ -873,6 +873,15 @@ proposals, not selected requirements.
   the server, which accepts replay without trusting the submitted links.
   [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks
   for consistent request notation. W44 covers explicit extension collisions.
+- **Repeated deployment `begin` after a model change (W95).** The
+  [descriptor rule](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/federation/spec.md#L1562-L1570)
+  requires `validation_error` when the descriptor conflicts with `hasdocument`.
+  The [stage reuse rule](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/federation/spec.md#L1593-L1597)
+  returns the live stage for the same mode and descriptor. The receiver checks
+  the current model first without consuming or extending the stage. An old
+  commit token still fails with `stale_precondition` before revalidation.
+  [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) asks
+  which rule takes precedence on `begin`.
 
 The grouped header example needs no correction. Markdown code spans remove one
 leading and one trailing space, so the rendered grouped values match the

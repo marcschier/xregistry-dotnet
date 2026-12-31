@@ -162039,14 +162039,18 @@
           "client",
           "server"
         ],
-        "note": "Explicit publication mapping and local authorized Version mutation are exercised. A destination alias or compose-only Resource still needs an end-to-end denial without forwarding."
+        "note": "Mapping inputs are caller-authorized exact captures or Publication selections. The sender rechecks redistribution and actual bytes; no live lookup is inferred from an ID. The receiver uses the local store and grant only, refusing alias traversal even with an existing local target. A remote view is not consulted."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "ProducerPublicationCaptureTests.PreparedCandidateRetainsExactBytesOriginsAndCanBeReopenedOffline",
           "DeploymentStageIndexTests.CoreCommitPublishesVersionAndConsumesStageInOneGeneration",
-          "HttpsDeploymentEndpointTests.ConfiguredEndpointUsesExplicitAuthenticationAndCommitsOnlyTheExactUploadedBytes"
+          "HttpsDeploymentEndpointTests.ConfiguredEndpointUsesExplicitAuthenticationAndCommitsOnlyTheExactUploadedBytes",
+          "HttpsDeploymentReceiverTests.DeploymentCannotWriteThroughAliasesOrReplaceReadOnlyOrExternalVersions",
+          "HttpsDeploymentClientTests.BatchReportsDistinctOutcomesAndRejectsCollidingTargetsBeforeDispatch",
+          "HttpsDeploymentClientTests.ResumedUploadRechecksTheEntireSourceWithoutResendingTheAcceptedPrefix",
+          "HttpsDeploymentClientTests.NativeCommitRechecksSourceAtDispatchBeforeRetainingAttempt"
         ],
         "nativeEvidence": []
       }
@@ -162301,14 +162305,17 @@
         "roles": [
           "server"
         ],
-        "note": "Other principal sees no offset, unmanaged writes fail and protection interrupts commit. Explicit alias and read-only target refusal are not asserted by these fixtures."
+        "note": "The receiver denies unmanaged and re-created entities, local aliases, read-only targets and protected Versions. Other principals cannot see progress; concurrent protection prevents a prepared publication. Read-only and alias denials leave generation, prior bytes and event counts unchanged."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DeploymentStageIndexTests.CoreCommitPublishesVersionAndConsumesStageInOneGeneration",
           "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit",
-          "HttpsDeploymentReceiverTests.PublicationProtectionInvalidatesAnInFlightCommitAndSurvivesStoreReopen"
+          "HttpsDeploymentReceiverTests.PublicationProtectionInvalidatesAnInFlightCommitAndSurvivesStoreReopen",
+          "HttpsDeploymentReceiverTests.DeploymentCannotWriteThroughAliasesOrReplaceReadOnlyOrExternalVersions",
+          "HttpsDeploymentReceiverTests.ImportedPublicationControlsRejectNewGrantsAndPreviouslyStagedWrites",
+          "HttpsDeploymentReplyTests.ErrorsRequireTheBindingStatusAndDoNotDiscloseUnauthorizedProgress"
         ],
         "nativeEvidence": []
       }
@@ -162451,11 +162458,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Required descriptor, null versus zero, digest, media type, and model checks are present. Parser and hashing tests are not an end-to-end empty/metadata-only commit matrix. Open check: Assert no append for both shapes and begin versus commit rejection after a hasdocument change, including null media type."
+        "note": "Metadata-only stages have a null descriptor. Zero-byte Documents have size zero, the exact empty digest and optional null media type. Both paths commit without append, and the retained Document presence and descriptor are distinct."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.EmptyAndMetadataOnlyStagesCommitWithoutAnAppend",
+          "DeploymentRequestTests.BeginDistinguishesMetadataOnlyFromZeroByteDocument",
+          "HttpsDeploymentReceiverTests.BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -162486,11 +162497,17 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Required descriptor, null versus zero, digest, media type, and model checks are present. Parser and hashing tests are not an end-to-end empty/metadata-only commit matrix. Open check: Assert no append for both shapes and begin versus commit rejection after a hasdocument change, including null media type."
+        "note": "An absent descriptor is invalid_request. A mismatched descriptor is validation_error on begin and on commit under a current token. An old token fails first after a model change. The descriptor alone supplies contenttype, including absence. See W95 for the separate live-stage reuse ambiguity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.EmptyAndMetadataOnlyStagesCommitWithoutAnAppend",
+          "HttpsDeploymentReceiverTests.ModelChangeInvalidatesTheTokenBeforeRecheckingTheDescriptor",
+          "HttpsDeploymentReceiverTests.GrantedDocumentFieldsCannotOverrideAStagedReplacement",
+          "HttpsDeploymentReceiverTests.BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults",
+          "DeploymentRequestTests.BeginRejectsTargetRedirectionAndDoesNotInferMissingWireValues"
+        ],
         "nativeEvidence": []
       }
     },
@@ -162629,14 +162646,15 @@
         "roles": [
           "server"
         ],
-        "note": "Identical begin returns unchanged ID, offset and expiry; changed mode conflicts and inspection by target recovers durable progress."
+        "note": "Identical valid begin returns the same live ID, progress and expiry; changed descriptors conflict. W95: a repeated descriptor that has become invalid under a changed model is rejected without consuming or extending the original stage. Confirm validation versus replay precedence upstream."
       },
       "implementation": {
-        "status": "implemented",
+        "status": "pending",
         "testIds": [
           "DeploymentStageIndexTests.ReopenedIndexRetainsExclusiveOwnerProgressAndOriginalExpiry",
           "DeploymentStageIndexTests.ReservationsAreIdempotentBoundedAndReleasedAtExpiryOrGrantRotation",
-          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit"
+          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit",
+          "HttpsDeploymentReceiverTests.ModelChangeInvalidatesTheTokenBeforeRecheckingTheDescriptor"
         ],
         "nativeEvidence": []
       }
@@ -162666,14 +162684,16 @@
         "roles": [
           "server"
         ],
-        "note": "Offset mismatch and chunk overflow are checked but ordered precedence when multiple checks fail and simultaneous same-offset appends need a serialization oracle."
+        "note": "Same-offset appends serialize at a paused durable prepare. Only the first bytes become visible; the second receives the new offset even when no capacity remains. An offset mismatch precedes metadata-only and zero-capacity failures. Rejected requests preserve inspected stage progress."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DeploymentStageContentTests.ResumedAppendUsesOnlyTheDurablyAcceptedPrefix",
           "HttpsDeploymentReceiverTests.MqttCommitPreparesABoundedReplyBeforePublishingOrConsumingTheStage",
-          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit"
+          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit",
+          "HttpsDeploymentReceiverTests.AppendChecksOffsetBeforeDescriptorAndRemainingCapacity",
+          "HttpsDeploymentReceiverTests.ConcurrentSameOffsetAppendsPublishOnlyTheFirstChunk"
         ],
         "nativeEvidence": []
       }
@@ -163468,14 +163488,16 @@
         "roles": [
           "server"
         ],
-        "note": "Recreated Group, changed authorization and real backup invalidation are covered; isolate an effective model change with unchanged target to verify comparison invalidation."
+        "note": "An effective model change invalidates the comparison while the target remains absent. Group and target recreation, independent authorization scopes and invalidation after actual backup restore are separate checks. Stage progress alone does not change the target marker."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DeploymentStageIndexTests.TargetPreconditionsIgnoreStageProgressButDetectTargetAndGroupRecreation",
           "DeploymentPreconditionsTests.TokensDoNotCrossAnyScopeAndTamperingIsNotAStaleToken",
-          "HttpsDeploymentReceiverTests.ReopeningAnActualBackupDoesNotLetAnOldStagePublishAfterRestoreInvalidation"
+          "HttpsDeploymentReceiverTests.ReopeningAnActualBackupDoesNotLetAnOldStagePublishAfterRestoreInvalidation",
+          "HttpsDeploymentReceiverTests.ModelChangeInvalidatesTheTokenBeforeRecheckingTheDescriptor",
+          "DeploymentStageIndexTests.CoreCommitPublishesVersionAndConsumesStageInOneGeneration"
         ],
         "nativeEvidence": []
       }
@@ -163583,14 +163605,16 @@
         "roles": [
           "server"
         ],
-        "note": "Expired and recreated guards return stale_precondition without losing the stage and sender does not switch mode. Need changed-model stale precedence over invalid metadata or descriptor."
+        "note": "After either hasdocument transition, the original token fails stale_precondition before descriptor validation. Authorized inspection obtains a new token but the incompatible descriptor still fails. The stage remains inspectable and no generation changes. Expiry and target recreation have independent guards."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "DeploymentStageIndexTests.TargetPreconditionsIgnoreStageProgressButDetectTargetAndGroupRecreation",
           "DeploymentPreconditionsTests.ReissuedTokenKeepsTheStateMarkerButDetectsAChangedGuardAndExpiresAtTheDeadline",
-          "HttpsDeploymentClientTests.PostUploadInspectionNeverSwitchesAStageFromCreateToReplace"
+          "HttpsDeploymentClientTests.PostUploadInspectionNeverSwitchesAStageFromCreateToReplace",
+          "HttpsDeploymentReceiverTests.ModelChangeInvalidatesTheTokenBeforeRecheckingTheDescriptor",
+          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit"
         ],
         "nativeEvidence": []
       }
@@ -163622,11 +163646,19 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Explicit field checks and no-eviction guards accompany Core validation. Disabled client IDs have a specific begin diagnostic. External document detection checks the singular URL; proxy and metadata-only names need targeted coverage. Open check: Test setversionid false, proxy-backed replacement, allowed metadata-only URL and all forbidden fields with an unchanged retained Version."
+        "note": "Exact client IDs are required. A disabled setversionid returns validation_error with versionid_not_allowed before staging. Capacity, ownership, field grants and linked Publication retention are enforced before publication, including concurrent protection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.ServerAssignedIdsRejectExactDeploymentWithoutAllocatingAStage",
+          "HttpsDeploymentReceiverTests.BeginCannotAllocateAStageThatWouldEvictALiveVersion",
+          "DeploymentStageIndexTests.CoreCommitPublishesVersionAndConsumesStageInOneGeneration",
+          "HttpsDeploymentReceiverTests.PublicationProtectionInvalidatesAnInFlightCommitAndSurvivesStoreReopen",
+          "HttpsDeploymentReceiverTests.ImportedPublicationControlsRejectNewGrantsAndPreviouslyStagedWrites",
+          "HttpsDeploymentReceiverTests.GrantedDocumentFieldsCannotOverrideAStagedReplacement",
+          "HttpsDeploymentReceiverTests.BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -163657,11 +163689,16 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Explicit field checks and no-eviction guards accompany Core validation. Disabled client IDs have a specific begin diagnostic. External document detection checks the singular URL; proxy and metadata-only names need targeted coverage. Open check: Test setversionid false, proxy-backed replacement, allowed metadata-only URL and all forbidden fields with an unchanged retained Version."
+        "note": "Even explicitly granted document, locator, media type, generated state, identity, alias and publication fields cannot override a staged write. Existing external locators, including proxy destinations, are not replaceable. On metadata-only Resources a modeled singular URL is writable metadata."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.MetadataOnlyResourceUrlIsWritableButSystemAndPublicationFieldsAreNot",
+          "HttpsDeploymentReceiverTests.GrantedDocumentFieldsCannotOverrideAStagedReplacement",
+          "HttpsDeploymentReceiverTests.DeploymentCannotWriteThroughAliasesOrReplaceReadOnlyOrExternalVersions",
+          "DeploymentStageIndexTests.InspectionDescribesExactManagedBytesAndOnlyGrantedFields"
+        ],
         "nativeEvidence": []
       }
     },
@@ -163691,11 +163728,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Both metadata patch and raw document operations route through Core Version logic. Omitted metadata survives a tested metadata-only replacement. Open check: Assert binary replacement omission and destination defaults on create, and verify sticky versus advancing Resource defaults without channel movement."
+        "note": "Destination defaults apply on creation. Omitted name and tier survive binary replacement, while null descriptor media type removes the old contenttype. A metadata-only replacement also preserves omitted fields."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults",
+          "DeploymentStageIndexTests.CoreCommitPublishesVersionAndConsumesStageInOneGeneration",
+          "HttpsDeploymentReceiverTests.EmptyAndMetadataOnlyStagesCommitWithoutAnAppend"
+        ],
         "nativeEvidence": []
       }
     },
@@ -163725,11 +163766,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Both metadata patch and raw document operations route through Core Version logic. Omitted metadata survives a tested metadata-only replacement. Open check: Assert binary replacement omission and destination defaults on create, and verify sticky versus advancing Resource defaults without channel movement."
+        "note": "A new deployed Version advances an ordinary default but leaves a sticky selection in place. Exact bytes served by the Resource match that choice. The original Publication channel selection and manifest remain unchanged in the same persistence."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -163798,14 +163841,18 @@
           "client",
           "server"
         ],
-        "note": "Duplicate commit gets stage_unavailable and a lost broker reply is reconciled, but success followed by an error for the same exchange needs a success-preservation assertion."
+        "note": "The receiver consumes the stage atomically with the Version. A lost reply requires reconciliation and a stage cannot dispatch another commit. MQTT accepts success after provisional duplicate errors and preserves an earlier success when a later error arrives before the next exchange."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "HttpsDeploymentReceiverTests.MqttCommitPreparesABoundedReplyBeforePublishingOrConsumingTheStage",
           "MqttDeploymentBrokerTests.BrokerEnforcesPublisherRolesAndDeploymentConvergesAfterLostCommitReply",
-          "HttpsDeploymentReceiverTests.CommitAndAbortSerializeForTheSameStage"
+          "HttpsDeploymentReceiverTests.CommitAndAbortSerializeForTheSameStage",
+          "HttpsDeploymentReceiverTests.ReceiverResumesDurableUploadAndConsumesStageOnlyAfterAuthorizedCommit",
+          "MqttPublishPacketTests.DeploymentRequesterReconcilesProvisionalCommitErrors",
+          "MqttPublishPacketTests.LateDuplicateCommitErrorCannotReplaceSuccessOrAnswerTheNextExchange",
+          "HttpsDeploymentClientTests.FailedCommitCannotBeDispatchedAgainUsingTheSameCompletedUpload"
         ],
         "nativeEvidence": []
       }
@@ -164057,14 +164104,18 @@
         "roles": [
           "client"
         ],
-        "note": "Absent first create retries with fresh token only after confirmed removal and continuity. Exceptional approval reuse across expiry with changed marker or prepared content is not demonstrated."
+        "note": "The first-create retry requires a confirmed removal and independent new-mapping evidence. Missing, restored or mismatched history cannot authorize replacement. Exceptional approvals are not persisted across expiry: the sender requires new review and inspection and does not override receiver refusal."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "HttpsDeploymentClientTests.BatchRetriesAbsentFirstCreateOnlyAfterConfirmedRemovalAndContinuity",
           "HttpsDeploymentClientTests.JournaledReviewRequiresCurrentConvergenceAndDoesNotReuseAnUntrustedOrMismatchedBaseline",
-          "HttpsDeploymentClientTests.PostUploadInspectionNeverSwitchesAStageFromCreateToReplace"
+          "HttpsDeploymentClientTests.PostUploadInspectionNeverSwitchesAStageFromCreateToReplace",
+          "HttpsDeploymentClientTests.LostCommitResponseRequiresRetainedAbortBeforeExactInspection",
+          "HttpsDeploymentClientTests.UploadedCommitUsesFreshInspectionAndNeverDispatchesWithoutJournal",
+          "DeploymentSynchronizationPolicyTests.AbsencePermitsCreateOnlyWithTrustedFirstMappingEvidence",
+          "DeploymentSynchronizationPolicyTests.DriftReplacementRequiresAnExactComparableBaseline"
         ],
         "nativeEvidence": []
       }
@@ -164171,11 +164222,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Atomic checks cover retained Versions and the literal publications Group type. The control exclusion itself compares the Group type name, not imported Resource definitions. Open check: Prove imported channel, snapshot and object controls are excluded in another Group type or enforce exclusion by modeled identity at grant and commit."
+        "note": "The receiver excludes the publications Group and shared channel, snapshot and object Resource definitions imported into other Groups. Previously granted stages cannot write after a control rebind. Retention checks are atomic with commit, and ordinary deployments leave the selected channel unchanged."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.ImportedPublicationControlsRejectNewGrantsAndPreviouslyStagedWrites",
+          "HttpsDeploymentReceiverTests.PublicationProtectionInvalidatesAnInFlightCommitAndSurvivesStoreReopen",
+          "HttpsDeploymentReceiverTests.BinaryReplacementPreservesOmissionsAndNewVersionsRespectStickyDefaults"
+        ],
         "nativeEvidence": []
       }
     },

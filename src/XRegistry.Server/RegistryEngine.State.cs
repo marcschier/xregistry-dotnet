@@ -220,7 +220,7 @@ public sealed partial class RegistryEngine
                 {
                     foreach (var entity in _entities.Values.Where(static entity => entity.Dirty || entity.StorageDirty))
                     {
-                        if (RegistryDeploymentProtection.IsProtected(_snapshot, RegistryPath.Parse(entity.Key)))
+                        if (RegistryDeploymentProtection.IsProtected(_snapshot, RegistryPath.Parse(entity.Key), _model))
                         {
                             throw ServerErrors.Create("policy_denied", _operation.Path.EscapedPath,
                                 "The deployment would affect a protected Publication Version.");

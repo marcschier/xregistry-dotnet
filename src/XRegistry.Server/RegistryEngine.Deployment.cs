@@ -33,7 +33,7 @@ public sealed partial class RegistryEngine
         }
         var model = ReadDeploymentModel(snapshot, cancellationToken);
         _ = Allowed(path, model);
-        if (RegistryDeploymentProtection.IsProtected(snapshot, path))
+        if (RegistryDeploymentProtection.IsProtected(snapshot, path, model))
         {
             throw ServerErrors.Create("policy_denied", path.EscapedPath, "The target is protected from deployment.");
         }

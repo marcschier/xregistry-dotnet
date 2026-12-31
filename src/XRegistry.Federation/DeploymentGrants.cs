@@ -27,7 +27,8 @@ internal static class DeploymentGrants
         DeploymentGrantScope scope, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (scope.Group.Kind != RegistryPathKind.Group || RegistryDeploymentProtection.IsPublicationControl(scope.Group) ||
+        if (scope.Group.Kind != RegistryPathKind.Group ||
+            RegistryDeploymentProtection.IsPublicationControl(model, scope.Group.GroupType!, scope.ResourceType) ||
             !model.Groups.TryGetValue(scope.Group.GroupType!, out var group) ||
             !group.Resources.ContainsKey(scope.ResourceType) || snapshot.Find(ServerJson.Key(scope.Group)) is null ||
             !ValidIdentity(scope.Registry) || !ValidIdentity(scope.Binding) || !ValidIdentity(scope.Principal) ||

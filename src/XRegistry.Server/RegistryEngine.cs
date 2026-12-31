@@ -234,8 +234,7 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
             CheckAvailability(operation.Path, operation.Action, capabilities);
             if (operation.DeploymentCommit is { } stage)
             {
-                var definition = model.Groups[operation.Path.GroupType!].Resources[operation.Path.ResourceType!];
-                CheckDeploymentTarget(snapshot, operation.Path, stage, definition);
+                CheckDeploymentTarget(snapshot, operation.Path, stage, model);
             }
             if (operation.Action == RegistryAction.Options)
             {
@@ -292,12 +291,13 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
     }
 
     private static void CheckDeploymentTarget(IRegistrySnapshot snapshot, RegistryPath path, RegistryDeploymentCommit guard,
-        RegistryResourceDefinition definition)
+        RegistryModel model)
     {
-        if (RegistryDeploymentProtection.IsProtected(snapshot, path))
+        if (RegistryDeploymentProtection.IsProtected(snapshot, path, model))
         {
             throw ServerErrors.Create("policy_denied", path.EscapedPath, "The target is protected from deployment.");
         }
+        var definition = model.Groups[path.GroupType!].Resources[path.ResourceType!];
         if (definition.HasDocument != guard.HasDocument)
         {
             throw ServerErrors.Create("validation_error", path.EscapedPath, "The stage descriptor does not match the destination model.");

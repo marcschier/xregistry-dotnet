@@ -9,7 +9,7 @@ using XRegistry.Server;
 
 namespace XRegistry.Federation;
 
-internal sealed record DeploymentTargetObservation(DeploymentGrant Grant, string State, bool HasDocument,
+internal sealed record DeploymentTargetObservation(DeploymentGrant Grant, string State,
     DeploymentMode? Mode, DeploymentPrecondition? Precondition);
 
 internal sealed class DeploymentTargetPreconditions(RegistryEngine engine, DeploymentPreconditions tokens, TimeSpan tokenLifetime)
@@ -83,7 +83,7 @@ internal sealed class DeploymentTargetPreconditions(RegistryEngine engine, Deplo
             target.CanReplace && grant.Scope.Modes.Contains(DeploymentMode.Replace) ? DeploymentMode.Replace : null;
         var precondition = mode is { } selected ? tokens.Issue(Scope(grant.Owner, path, selected), target.Fingerprint, tokenLifetime) : null;
         var state = target.HasVersion ? "version_present" : target.HasResource ? "version_absent" : "resource_absent";
-        return (new(grant, state, target.HasDocument, mode, precondition), target);
+        return (new(grant, state, mode, precondition), target);
     }
 
     internal async ValueTask<DateTimeOffset> CheckAsync(IRegistrySnapshot snapshot, DeploymentStage stage, string token,
