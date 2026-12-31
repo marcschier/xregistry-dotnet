@@ -170,6 +170,64 @@ public class WotIncrementalPublicationTests
     }
 
     [Test]
+    [Arguments("""{"binding":"http://opcfoundation.org/UA/WoT-Binding/"}""", "binding:compatibilityLine")]
+    [Arguments("""{"line":"binding:compatibilityLine","binding":"http://opcfoundation.org/UA/WoT-Binding/"}""", "line")]
+    [Arguments("""{"line":{"@id":"binding:compatibilityLine","@type":"@id"},"binding":{"@id":"http://opcfoundation.org/UA/WoT-Binding/","@prefix":true}}""", "line")]
+    [Arguments("""{"@vocab":"http://opcfoundation.org/UA/WoT-Binding/"}""", "compatibilityLine")]
+    [Arguments("""{"uav":"http://opcfoundation.org/UA/WoT-Binding/"}""", "uav:compatibilityLine")]
+    public async Task StandardTdContextAndLocalBindingsSelectTheExpandedLine(string context, string name)
+    {
+        var engine = CreateEngine();
+        var document = $$"""
+            {"@context":["https://www.w3.org/2022/wot/td/v1.1",{{context}}],
+             "id":"urn:example:pump","{{name}}":"urn:example:line:\u0061"}
+            """;
+        var result = await Publish(engine, Resource, document, "{}", RegistryAction.Post);
+        await Assert.That(result.Notices).IsEmpty();
+        var details = await Send(engine, RegistryAction.Read, Resource + "/versions/1$details");
+        await Assert.That(details.Metadata!.RootElement.GetProperty("compatibilityline").GetString()).IsEqualTo("urn:example:line:a");
+        var stored = await Send(engine, RegistryAction.Read, Resource + "/versions/1");
+        using var reader = new StreamReader(stored.Document!.OpenRead());
+        await Assert.That(await reader.ReadToEndAsync()).IsEqualTo(document);
+    }
+
+    [Test]
+    [Arguments("""{"floor":"https://www.w3.org/2019/wot/tm#minVersion"}""", "floor", "invalid-floor")]
+    [Arguments("""{"td":"https://www.w3.org/2019/wot/td#"}""", "td:minVersion", "invalid-floor")]
+    [Arguments("""{"alt":"http://opcfoundation.org/UA/WoT-Binding/"}""", "alt:minVersion", "invalid-floor")]
+    [Arguments("""{"line":{"@id":"http://opcfoundation.org/UA/WoT-Binding/compatibilityLine"}}""", "line", "invalid-line")]
+    public async Task RootSelectorAliasesAreValidatedBeforeAllocation(string context, string name, string error)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CreateEngine(store);
+        var document = $$"""{"@context":{{context}},"id":"urn:example:pump","{{name}}":null}""";
+        await ExpectCode(async () => await Publish(engine, Resource, document, Line), error);
+        using var snapshot = await store.ReadSnapshotAsync();
+        await Assert.That(snapshot.Generation).IsZero();
+        await Assert.That(snapshot.Find("$wotalloc" + Resource)).IsNull();
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsZero();
+        var result = await Publish(engine, Resource, Document, Line, RegistryAction.Post);
+        await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
+    }
+
+    [Test]
+    public async Task ReboundPrefixesDoNotImposeSelectorsOrRetargetEarlierAliases()
+    {
+        const string document = """
+            {"@context":["https://www.w3.org/2022/wot/td/v1.1",
+              {"uav":"http://opcfoundation.org/UA/WoT-Binding/","line":"uav:compatibilityLine"},
+              {"uav":"urn:vendor:","tm":"https://www.w3.org/2022/wot/tm#"}],
+             "id":"urn:example:pump","uav:compatibilityLine":null,"tm:minVersion":null,
+             "line":"urn:example:line:a"}
+            """;
+        var engine = CreateEngine();
+        await ExpectCode(async () => await Publish(engine, Resource, document,
+            """{"compatibilityline":"urn:example:line:A"}"""), "inconsistent-publication");
+        var result = await Publish(engine, Resource, document, Line, RegistryAction.Post);
+        await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
+    }
+
+    [Test]
     public async Task NullJsonLdContextResetsEarlierUnresolvedContext()
     {
         const string prefix = "http://opcfoundation.org/UA/WoT-Binding/";

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using System.Buffers;
+using System.Globalization;
+using System.Numerics;
 
 namespace XRegistry.Wot;
 
@@ -185,13 +187,11 @@ public static class WotVersionResolver
             }
 
             var occupied = resource.Versions.Select(version => version.VersionId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var number = 1;
-            while (occupied.Contains($"0.0.0-{number}"))
+            for (var number = BigInteger.One; ; number++)
             {
-                number++;
+                assigned = GeneratedVersionId(number);
+                if (!occupied.Contains(assigned)) { break; }
             }
-
-            assigned = $"0.0.0-{number}";
             origin = "generated";
         }
 
@@ -204,6 +204,13 @@ public static class WotVersionResolver
             ? resource.DefaultVersionId
             : Highest([.. resource.Versions, new(assigned, origin, string.Empty)]).VersionId;
         return new(assigned, origin, defaultVersionId);
+    }
+
+    internal static string GeneratedVersionId(BigInteger number)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(number, BigInteger.One);
+        var id = "0.0.0-" + number.ToString(CultureInfo.InvariantCulture);
+        return id.Length <= 128 ? id : throw new WotVersionException("version-exhausted");
     }
 
     private static WotResourceSnapshot FindResource(IEnumerable<WotResourceSnapshot> resources, string target)

@@ -2283,7 +2283,9 @@ When the closure supplies a Document or Version media type, it must be
 `application/json` or an `application/*+json` subtype. The media type for the
 other WoT Resource kind is not accepted.
 
-For Thing Model lookup within one captured Group, use
+For Thing Model or Thing Description lookup, use
+`WotRegistryResolver.ResolveTrustedAsync` to exclude untrusted writers.
+Multiple trusted matches remain ambiguous. For Thing Model lookup within one captured Group, use
 `WotRegistryResolver.ResolvePreferredThingModelAsync` to rank candidates after
 checking writer trust. Supply a writer policy based on the captured source and
 Resource XID, not on authored provenance fields. Both an alias and its target

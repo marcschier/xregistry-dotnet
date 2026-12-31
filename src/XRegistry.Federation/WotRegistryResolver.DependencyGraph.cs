@@ -3286,10 +3286,6 @@ public static partial class WotRegistryResolver
         {
             throw FederationJson.Invalid("The source has no ordinary reference at the requested member.");
         }
-        if (matched.Operator == "tm:ref" && matched.Target.Fragment is null)
-        {
-            throw InvalidFragment("A Thing Model import requires an explicit JSON Pointer fragment.");
-        }
         foreach (var selector in source.Inventory.ProjectionSelectors)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -3302,7 +3298,7 @@ public static partial class WotRegistryResolver
 
         if (matched.Target.IsDocumentLocal)
         {
-            return (source, matched.Target.Fragment ?? "#");
+            return (source, CompositionFragment(matched));
         }
         WotCapturedDependencyNode? target = null;
         foreach (var edge in graph.Edges)
@@ -3317,7 +3313,7 @@ public static partial class WotRegistryResolver
         {
             throw new FederationException(FederationErrorCode.Unavailable, "The ordinary reference has no retained graph target.");
         }
-        return (target, matched.Target.Fragment ?? "#");
+        return (target, CompositionFragment(matched));
     }
 
     /// <summary>Applies the Thing Model JSON Merge Patch rule along a captured ordinary tm:ref chain.</summary>
@@ -3733,8 +3729,12 @@ public static partial class WotRegistryResolver
         {
             return;
         }
-        foreach (var reference in existing.Inventory.OrdinaryReferences.Concat(existing.Inventory.Links)
-            .Concat(existing.Inventory.ProjectionSources.Select(source => source.Reference)))
+        var references = existing.Inventory.Links.Concat(existing.Inventory.ProjectionSources.Select(source => source.Reference));
+        if (existing.Document.Document.Base is null)
+        {
+            references = references.Concat(existing.Inventory.OrdinaryReferences);
+        }
+        foreach (var reference in references)
         {
             token.ThrowIfCancellationRequested();
             budget.ChargeWork();

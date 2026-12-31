@@ -136,13 +136,24 @@ are separate commits; a rejected Descriptor does not retract the view.
 counters or manage publication channels and snapshots. The host invokes
 the resolver explicitly.
 
+## Group lookup
+
+Publish each `wotid` only once per Group. The Registry permits duplicates,
+including copies in different Groups. A filtered collection can therefore
+contain several matches. Check every page before selecting a Resource.
+Ordinary scoped resolution reports ambiguity instead of choosing the first
+match. Use `ResolveTrustedAsync` when the source includes multiple writers;
+authorize both the alias and its target independently of document metadata.
+
 ## Thing Description discovery
 
 `RegistryEngineOptions.ObserveWotDescription` lets a trusted host match
 the exact incoming TD bytes to a known observation. Return `null` without
 such evidence. Supply the final HTTP(S) URL, observation time and, if known,
 an observer ID and a stable source key. Exclude credentials, including
-signed URLs. The Registry never fetches the URL or accepts discovery fields
+signed URLs. The Registry rejects user information and recognized credential
+query names, but the host must identify deployment-specific credentials.
+The Registry never fetches the URL or accepts discovery fields
 from a client. Replacing the bytes drops the old observation.
 
 `WotDiscoveryAccess` defaults to `None`. `Observation` permits URL and
@@ -150,6 +161,8 @@ time together; `Observer` adds the observer ID; `Source` also allows its
 key. Ordinary read permissions still apply. Filters see only the permitted
 fields, and a change in disclosure level prevents cursor replay. Compare
 keys only within one deployment and observer, never as Thing identifiers.
+`WotDiscoveryObservation.HasSameSource` compares the observer and key exactly
+using the deployment identifiers you supply independently of the observations.
 
 ## Verify
 

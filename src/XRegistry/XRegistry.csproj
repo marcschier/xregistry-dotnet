@@ -12,6 +12,7 @@
     <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa" />
     <InternalsVisibleTo Include="XRegistry.Bindings.OpcUa.Server" />
     <InternalsVisibleTo Include="XRegistry.Client" />
+    <InternalsVisibleTo Include="XRegistry.Core.Tests" />
     <InternalsVisibleTo Include="XRegistry.Federation" />
     <InternalsVisibleTo Include="XRegistry.Models" />
     <InternalsVisibleTo Include="XRegistry.Publication" />

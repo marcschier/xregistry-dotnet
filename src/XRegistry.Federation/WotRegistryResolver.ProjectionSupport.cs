@@ -331,11 +331,23 @@ public static partial class WotRegistryResolver
             selectors.Add(selector.Reference);
         }
         var local = new Dictionary<(string, string), WotAuthoredReferenceOccurrence>();
+        // A different URI can be bound to this exact revision. Copy its support definitions
+        // only after graph selection has established that identity, never by URI inference.
+        var sameRevision = new HashSet<WotAuthoredReferenceOccurrence>(ReferenceEqualityComparer.Instance);
+        foreach (var edge in graph.Edges)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            readBudget.ChargeWork();
+            if (ReferenceEquals(edge.Source, owner) && ReferenceEquals(edge.Target, owner))
+            {
+                sameRevision.Add(edge.Reference);
+            }
+        }
         foreach (var reference in owner.Inventory.OrdinaryReferences)
         {
             cancellationToken.ThrowIfCancellationRequested();
             readBudget.ChargeWork(1L + reference.SourcePointer.Length + reference.PropertyName.Length);
-            if (reference.Target.IsDocumentLocal && !selectors.Contains(reference) &&
+            if ((reference.Target.IsDocumentLocal || sameRevision.Contains(reference)) && !selectors.Contains(reference) &&
                 !local.TryAdd((reference.SourcePointer, reference.PropertyName), reference))
             {
                 throw FederationJson.Invalid("A captured local reference occurrence is ambiguous.");
@@ -374,7 +386,7 @@ public static partial class WotRegistryResolver
                 cancellationToken.ThrowIfCancellationRequested();
                 readBudget.ChargeWork();
                 if (!reported.Add(reference)) { continue; }
-                var fragment = reference.Target.Fragment ?? "#";
+                var fragment = CompositionFragment(reference);
                 readBudget.ChargeWork(1L + fragment.Length);
                 var targetPointer = DecodeFragment(fragment, readBudget, cancellationToken);
                 if (!targets.TryGetValue(targetPointer, out var target))

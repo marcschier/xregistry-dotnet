@@ -1842,6 +1842,13 @@ fixed `wotversionprofile` value if the new model does not declare it. Once a
 WoT Version has been published, the profile cannot change, even after deleting
 all visible Versions and reopening the store.
 
+For an inline WoT document, the stored bytes are the original UTF-8 JSON
+object token, including whitespace and escape spellings inside its braces.
+Whitespace outside the token belongs to the metadata envelope. Assignment,
+size checks and Incremental replay use the same bytes as storage, including
+in nested batch writes. Use a raw body or Base64 when the document includes
+leading or trailing whitespace that must also be preserved.
+
 HTTP errors whose specification subject is `request_path` retain the incoming
 escaped path, including `PathBase` and the configured mount, but exclude the
 query. Core XID subjects and `view_required` remain Registry-relative.

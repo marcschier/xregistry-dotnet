@@ -8302,6 +8302,31 @@ public class CapturedRegistryReadSourceTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task BoundAndDirectImportsRequireAnAuthoredFragmentAfterTargetSelection(bool bound)
+    {
+        var (entry, identities) = await DependencyGraphFixture("""{"a":{"tm:ref":"urn:graph:2"}}""");
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var closure = WotPublicationClosure.Parse(Encoding.UTF8.GetBytes(GraphClosure(
+            ("1.0.0", "/properties/a", "tm:ref", "urn:graph:2", "2.0.0")).ToJsonString()));
+        var graph = bound
+            ? await closure.ValidateCapturedBindingsAsync([entry], contexts, identities)
+            : await WotRegistryResolver.CaptureDependencyGraphAsync([entry], contexts, identities);
+        await Assert.That(graph.Edges.Single().Target.Document.Version.VersionId).IsEqualTo("2.0.0");
+        var source = graph.Entries.Single();
+        var budget = new FederationReadBudget();
+        var read = await Assert.That(async () => await WotRegistryResolver.SelectGraphReferenceAsync(
+            graph, source, "/properties/a", "tm:ref", budget)).Throws<RegistryException>();
+        var overlay = await Assert.That(async () => await WotRegistryResolver.OverlayGraphThingModelReferenceAsync(
+            graph, source, "/properties/a", "tm:ref", budget)).Throws<RegistryException>();
+        await Assert.That(read!.Diagnostic.Code).IsEqualTo("invalid-fragment");
+        await Assert.That(overlay!.Diagnostic.Code).IsEqualTo("invalid-fragment");
+        await Assert.That(overlay.Diagnostic.Path).IsEqualTo("/properties/a");
+        await Assert.That(budget.Requests).IsZero();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task CapturedThingModelImportDoesNotInferARootPointerWhenTheFragmentIsMissing(bool nested)
     {
         var (entry, identities) = await DependencyGraphFixture(
@@ -8477,6 +8502,16 @@ public class CapturedRegistryReadSourceTests
                 : """{"value":{}}""",
             configureSecond: configureSecond);
         var aliases = GraphAliasIdentities(identities);
+        if (kind is "ordinary" or "scoped")
+        {
+            var graph = await WotRegistryResolver.CaptureDependencyGraphAsync([entry],
+                new Dictionary<Uri, FederationDocument>(), aliases);
+            await Assert.That(ReferenceEquals(graph.Edges[0].Target, graph.Edges[1].Target)).IsTrue();
+            var reference = graph.Edges[0].Target.Inventory.OrdinaryReferences.Single();
+            await Assert.That(reference.Target.IsDocumentLocal).IsEqualTo(kind == "ordinary");
+            await Assert.That(graph.Edges.Count).IsEqualTo(kind == "ordinary" ? 2 : 3);
+            return;
+        }
         var failure = await Assert.That(async () =>
         {
             _ = await WotRegistryResolver.CaptureDependencyGraphAsync([entry],
@@ -8487,7 +8522,7 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
-    public async Task CapturedVersionAliasesCanChangeOnlyReferenceLocality()
+    public async Task CapturedVersionAliasesCannotReplaceTheAssociationBase()
     {
         var (_, identities) = await DependencyGraphFixture(second:
             """{"self":{"tm:ref":"#/properties/value"},"value":{}}""");
@@ -8502,7 +8537,7 @@ public class CapturedRegistryReadSourceTests
             new Uri("urn:graph:2"), contexts)).Single();
         await Assert.That(canonical.Target.DocumentUri).IsEqualTo(alias.Target.DocumentUri);
         await Assert.That(canonical.Target.IsDocumentLocal).IsTrue();
-        await Assert.That(alias.Target.IsDocumentLocal).IsFalse();
+        await Assert.That(alias.Target.IsDocumentLocal).IsTrue();
     }
 
     [Test]
@@ -11752,6 +11787,55 @@ public class CapturedRegistryReadSourceTests
     private const string ClosureVersion = "/captures/team/objects/closure/versions/fixed";
 
     [Test]
+    [Arguments("https://www.w3.org/2019/wot/tm#", "1.2.0", "1.2.0", null)]
+    [Arguments("https://www.w3.org/2022/wot/tm#", "1.2.0", null, null)]
+    [Arguments("http://opcfoundation.org/UA/WoT-Binding/", "42", "42", "urn:test:line:a")]
+    public async Task TermScopedSelectorAliasesUseTheExpandedVocabulary(string vocabulary, string authored,
+        string? expectedFloor, string? expectedLine)
+    {
+        var root = await RequirementDocument("""{"a":{"tm:ref":"urn:inventory:tm#"}}""", "[]");
+        root["@context"]!["other"] = "urn:unrelated:";
+        root["@context"]!["properties"]!["@context"] = new JsonObject { ["other"] = vocabulary };
+        root["properties"]!["a"]!["other:minVersion"] = authored;
+        root["properties"]!["a"]!["other:compatibilityLine"] = "urn:test:line:a";
+        var document = new FederationDocument(Encoding.UTF8.GetBytes(root.ToJsonString()));
+        var uri = new Uri("https://example.test/entry.json");
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var index = InventoryIndex(expectedLine is null ? new Fixture().Open() : IncrementalFixture().Open());
+        var inventory = await WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync(document, uri,
+            WotReferenceTargetKind.ThingModel, contexts, index);
+        var request = await WotJsonLdBaseResolver.ReadReferenceRequirementsAsync(document, uri,
+            WotReferenceTargetKind.ThingModel, inventory.Dependencies.Single(), contexts, index);
+        await Assert.That(request.MinimumVersion).IsEqualTo(expectedFloor);
+        await Assert.That(request.CompatibilityLine).IsEqualTo(expectedLine);
+    }
+
+    [Test]
+    [Arguments("minVersion", "invalid-floor")]
+    [Arguments("compatibilityLine", "invalid-line")]
+    public async Task ScopedOrphanSelectorsAreRejectedOutsideOpaqueSchemaData(string term, string error)
+    {
+        var root = await RequirementDocument("""{"a":{}}""", "[]");
+        root["@context"]!["properties"]!["@context"] = new JsonObject
+        {
+            ["other"] = "http://opcfoundation.org/UA/WoT-Binding/",
+            ["sample"] = "https://www.w3.org/2019/wot/json-schema#const"
+        };
+        var name = "other:" + term;
+        root["properties"]!["a"]!["sample"] = new JsonObject { [name] = null };
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var index = new WotCapturedUriIdentityIndex([]);
+        ValueTask<WotCapturedReferenceInventory> Inspect() => WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync(
+            new FederationDocument(Encoding.UTF8.GetBytes(root.ToJsonString())), new("https://example.test/entry.json"),
+            WotReferenceTargetKind.ThingModel, contexts, index);
+        await Assert.That((await Inspect()).Dependencies).IsEmpty();
+        root["properties"]!["a"]![name] = null;
+        var failure = await Assert.That(async () => await Inspect()).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo(error);
+        await Assert.That(failure.Diagnostic.Path).IsEqualTo("/properties/a");
+    }
+
+    [Test]
     [Arguments("tm:minVersion", "invalid-floor")]
     [Arguments("uav:compatibilityLine", "invalid-line")]
     public async Task OrphanRequirementsFailBeforeExternalMatching(string term, string expected)
@@ -11769,6 +11853,41 @@ public class CapturedRegistryReadSourceTests
             [entry], new Dictionary<Uri, FederationDocument>(), new WotCapturedUriIdentityIndex([]))).Throws<RegistryException>();
         await Assert.That(error!.Diagnostic.Code).IsEqualTo(expected);
         await Assert.That(error.Diagnostic.Path).IsEqualTo("/properties/orphan");
+    }
+
+    [Test]
+    [Arguments(false, null, "https://graph.test/1.0.0.json")]
+    [Arguments(true, null, "https://graph.test/1.0.0.json")]
+    [Arguments(true, "https://td.example/plant/td.json", "https://td.example/plant/td.json")]
+    [Arguments(false, "https://tm.example/not-a-td", "https://graph.test/1.0.0.json")]
+    public async Task OrdinaryImportsUseTheSelectedBaseRatherThanTheLocalCopy(bool description, string? embedded, string selected)
+    {
+        var term = description ? "td:ref" : "tm:ref";
+        var (entry, _) = await DependencyGraphFixture(description: description, configureFirst: root =>
+        {
+            if (embedded is not null) { root["base"] = embedded; }
+            root["properties"] = new JsonObject
+            {
+                ["value"] = new JsonObject { ["type"] = "string" },
+                ["ref"] = new JsonObject { [term] = "#/properties/value" }
+            };
+        });
+        var localCopy = new Uri("https://copy.example/cached.json");
+        var contexts = new Dictionary<Uri, FederationDocument>();
+        var index = new WotCapturedUriIdentityIndex([]);
+        var budget = new FederationReadBudget();
+        var inventory = await WotJsonLdBaseResolver.DiscoverCapturedReferenceInventoryAsync(entry.Document.Document,
+            localCopy, entry.Document.Kind, contexts, index, budget);
+        var occurrence = inventory.OrdinaryReferences.Single();
+        await Assert.That(occurrence.Target.IsDocumentLocal).IsTrue();
+        await Assert.That(occurrence.Target.DocumentUri.OriginalString).IsEqualTo(selected);
+        await Assert.That(inventory.Dependencies).IsEmpty();
+        var result = await WotRegistryResolver.ResolveCapturedReferenceAsync(entry.Document, "/properties/ref", term,
+            occurrence.Href, localCopy, contexts, index, new(Fixture.WotId, entry.Document.Kind,
+                description ? WotReferenceOperator.ThingDescription : WotReferenceOperator.ThingModel), budget);
+        await Assert.That(ReferenceEquals(result.ContainingDocument, entry.Document)).IsTrue();
+        await Assert.That(result.Value.GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(budget.Requests).IsZero();
     }
 
     [Test]
@@ -12526,30 +12645,19 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
-    public async Task PreparedWoTClosureRejectsEntryUriThatChangesLocalityWhenReopened()
+    public async Task RetrievalUriCannotMakeAnExternalReferenceLocalToTheCapturedVersion()
     {
         const string alternate = "https://graph.test/alternate.json";
         var (entry, identities) = await DependencyGraphFixture(
             """{"local":{"tm:ref":"https://graph.test/alternate.json#/properties/value"},"value":{"type":"string"}}""",
             configureFirst: AddPublicationFormatMarkers);
-        var graph = await WotRegistryResolver.CaptureDependencyGraphAsync([entry with { DocumentUri = new(alternate) }],
-            PublicationFormatContexts(), identities);
-        await Assert.That(graph.Nodes.Single().Inventory.OrdinaryReferences.Single().Target.IsDocumentLocal).IsTrue();
-        await Assert.That(graph.Edges.Count).IsEqualTo(0);
-        var source = (CapturedRegistryReadSource)identities.Resolve(new Uri("urn:graph:1")).Source;
-        var origin = new FederationViewOrigin("source", entry.Document.Context);
-        var documents = new List<ProducerCapturedDocument>();
-        foreach (var xid in source.DocumentVersionXids(new FederationReadBudget(), CancellationToken.None))
-        {
-            var read = await source.ReadAsync(new(FederationOperation.Document, xid));
-            documents.Add(new(xid, new(origin, xid), new("urn:example:origin", xid, read.Document!.Base!), read.Document));
-        }
-        var capture = new ProducerPublicationCapture(source.GetExactRegistryBytes(), documents, [origin], []);
-        var access = new PublicationRegistryAccess("http", "https://publisher.example.test",
-            new Dictionary<string, string>(StringComparer.Ordinal));
-        var failure = await Assert.That(() => capture.PrepareWotClosureOffline("urn:example:closure", access,
-            "/publications/team/objects", graph)).Throws<FederationException>();
-        await Assert.That(failure!.Message).Contains("conflicting reference locality");
+        var reference = (await WotJsonLdBaseResolver.DiscoverOrdinaryReferencesAsync(entry.Document.Document,
+            new(alternate), PublicationFormatContexts())).Single();
+        await Assert.That(reference.Target.IsDocumentLocal).IsFalse();
+        await Assert.That(reference.Target.DocumentUri.OriginalString).IsEqualTo(alternate);
+        var failure = await Assert.That(async () => await WotRegistryResolver.CaptureDependencyGraphAsync(
+            [entry with { DocumentUri = new(alternate) }], PublicationFormatContexts(), identities)).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.NotFound);
     }
 
     [Test]

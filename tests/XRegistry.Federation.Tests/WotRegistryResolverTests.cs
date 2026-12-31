@@ -5036,6 +5036,70 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments(true, "1.0.0", "1.1.0-rc.1", null)]
+    [Arguments(true, "1.1.0", null, "unsatisfied")]
+    [Arguments(true, "0.9.0", null, "unsatisfied")]
+    [Arguments(false, "1.0.0", "1.0.0", null)]
+    [Arguments(false, "1.1.0-rc.1", "1.1.0-rc.1", null)]
+    public async Task LiveStickyPrereleaseBypassesOnlyThePrereleaseFilter(
+        bool sticky, string floor, string? selected, string? error)
+    {
+        const string prerelease = "1.1.0-rc.1";
+        var source = new Source(true);
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Resource + "/meta")
+            {
+                metadata["entity"]!["defaultversionid"] = prerelease;
+                metadata["entity"]!["defaultversionsticky"] = sticky;
+            }
+            if (request.Target == source.Resource + "/versions")
+            {
+                metadata["entities"]![prerelease] = new JsonObject
+                {
+                    ["xid"] = request.Target + "/" + prerelease,
+                    ["versionid"] = prerelease,
+                    ["wotid"] = Source.Identity
+                };
+            }
+        };
+        var request = source.Request with { MinimumVersion = floor, MinimumVersionKind = WotMinimumVersionKind.ThingDescription };
+        if (error is not null)
+        {
+            var failure = await Assert.That(async () => await WotRegistryResolver.ResolveAsync(source, source.Collection, request))
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo(error);
+            await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+            return;
+        }
+        var result = await WotRegistryResolver.ResolveAsync(source, source.Collection, request);
+        await Assert.That(result.Version.VersionId).IsEqualTo(selected);
+        await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/" + selected);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplayIntegrityFailureNeverChangesVersionOrFallsBackToLiveSelection(bool digest)
+    {
+        var tree = CreateDirectoryTree(Source.First, defaultVersionId: "1.0.0");
+        var corrupted = Source.First.ToArray();
+        corrupted[0] ^= 1;
+        tree.Files["second.bin"] = corrupted;
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var request = new WotVersionResolutionRequest(Source.Identity, WotReferenceTargetKind.ThingModel,
+            WotReferenceOperator.ThingModel, MinimumVersion: "not-a-floor",
+            VersionIdPin: digest ? null : "2.0.0", DigestPin: digest ? Digest(Source.First) : null);
+        var failure = await Assert.That(async () => await WotRegistryResolver.ResolveAsync(mapping, "/gs/tenant/models", request))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+        await Assert.That(tree.Reads.Count(file => file == "second.bin")).IsEqualTo(1);
+        await Assert.That(tree.Reads.Count(file => file == "first.bin")).IsEqualTo(digest ? 1 : 0);
+        await Assert.That(tree.Reads[^1]).IsEqualTo("second.bin");
+    }
+
+    [Test]
     public async Task StickyFloorFailureDoesNotAcquireOrDowngrade()
     {
         var source = new Source();
@@ -5134,6 +5198,15 @@ public class WotRegistryResolverTests
     [Arguments(false)]
     [Arguments(true)]
     public async Task PreferredThingModelDoesNotFollowTrustedAliasToUntrustedWriter(bool allowAlias)
+        => await CheckWriterScope(allowAlias, true);
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OrdinaryLookupChecksBothWritersBeforeReadingTheirMetadata(bool allowAlias)
+        => await CheckWriterScope(allowAlias, false);
+
+    private static async Task CheckWriterScope(bool allowAlias, bool preferred)
     {
         var source = new Source();
         var untrusted = source.Collection + "/other";
@@ -5149,13 +5222,42 @@ public class WotRegistryResolverTests
                 metadata["entity"]!["standardsbody"] = "Claimed authority";
             }
         };
-        var failure = await Assert.That(async () => await WotRegistryResolver.ResolvePreferredThingModelAsync(
-            source, source.Collection, source.Request, (_, xid) => allowAlias && xid == source.Resource))
+        bool Trusted(NativeRegistryContext context, string xid) => context == source.Context && allowAlias && xid == source.Resource;
+        var failure = await Assert.That(async () => await (preferred
+            ? WotRegistryResolver.ResolvePreferredThingModelAsync(source, source.Collection, source.Request, Trusted)
+            : WotRegistryResolver.ResolveTrustedAsync(source, source.Collection, source.Request, Trusted)))
             .Throws<RegistryException>();
         await Assert.That(failure!.Diagnostic.Code).IsEqualTo("not-found");
         string[] expectedReads = allowAlias ? [source.Collection, source.Resource + "/meta"] : [source.Collection];
         await Assert.That(source.Reads.Select(read => read.Target).Order(StringComparer.Ordinal)
             .SequenceEqual(expectedReads.Order(StringComparer.Ordinal))).IsTrue();
+    }
+
+    [Test]
+    public async Task TrustedLookupFiltersBeforeSelectionButNeverBreaksTiesByMaturity()
+    {
+        var source = new Source();
+        var competitor = source.Collection + "/competitor";
+        source.Change = (request, metadata) =>
+        {
+            if (request.Target == source.Collection)
+            {
+                metadata["entities"]!["competitor"] = new JsonObject { ["xid"] = competitor };
+            }
+            if (request.Target == competitor + "/versions/1.0.0")
+            {
+                metadata["entity"]!["maturity"] = "Vendor";
+            }
+        };
+        var failure = await Assert.That(async () => await WotRegistryResolver.ResolveTrustedAsync(
+            source, source.Collection, source.Request, (_, _) => true)).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Ambiguous);
+        await Assert.That(source.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+        var resolved = await WotRegistryResolver.ResolveTrustedAsync(source, source.Collection, source.Request,
+            (context, xid) => context == source.Context && xid == source.Resource);
+        await Assert.That(resolved.ResourceXid).IsEqualTo(source.Resource);
+        await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/2.0.0");
     }
 
     [Test]
@@ -5949,7 +6051,7 @@ public class WotRegistryResolverTests
         {
             var path = RegistryPath.Parse(request.Target);
             if (path.Kind == RegistryPathKind.Version &&
-                path.VersionId!.Value is "1.0.0" or "2.0.0")
+                path.VersionId!.Value is "1.0.0" or "2.0.0" or "1.1.0-rc.1")
             {
                 var versionId = path.VersionId.Value;
                 return new JsonObject

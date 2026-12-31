@@ -773,6 +773,10 @@ public sealed partial class RegistryEngine
                     entity.Document = [];
                     entity.DocumentAction = RegistryDocumentAction.Replace;
                 }
+                else if (_activeWotAssignment is { } assignment)
+                {
+                    entity.DocumentInput = _ => ValueTask.FromResult(assignment.Bytes);
+                }
                 else if (submitted[0] == name + "base64")
                 {
                     if (value is not JsonValue base64 || !base64.TryGetValue<string>(out var text))
@@ -895,7 +899,7 @@ public sealed partial class RegistryEngine
             return id;
         }
 
-        private static JsonObject VersionInput(JsonObject body, RegistryResourceDefinition definition, bool resourceEnvelope = false)
+        private JsonObject VersionInput(JsonObject body, RegistryResourceDefinition definition, bool resourceEnvelope = false)
         {
             var attributes = (JsonObject)body.DeepClone();
             foreach (var attribute in definition.ResourceAttributes.Values)
@@ -906,6 +910,11 @@ public sealed partial class RegistryEngine
                 }
             }
 
+            if (IsWotResource(definition) && attributes[definition.Singular] is JsonObject)
+            {
+                var original = OriginalWotInput(body);
+                _wotInputs![attributes] = original;
+            }
             return attributes;
         }
 

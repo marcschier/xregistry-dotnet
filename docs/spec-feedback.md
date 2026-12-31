@@ -858,6 +858,13 @@ proposals, not selected requirements.
   specifies `opc.https` for the UA endpoint. This implementation follows
   Part 6. [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
   asks whether the catalog also accepts the underlying `https` scheme.
+- **Authored WoT replay pins (W93).** [Floors and Pins](https://github.com/xregistry/spec/blob/351e3fb1d5860c2c8c10ec0ec178958f9130d7bb/workingdrafts/models/wot/spec.md#L1427-L1437)
+  prohibits replay pins in authored references without defining their
+  expanded member IRIs or a validation diagnostic. The resolver accepts
+  replay pins only as caller inputs. It does not reserve arbitrary vendor
+  fields named `versionid` or `digest`. A captured exact Version URI is
+  a separate identity mapping. [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
+  asks which authored representations require rejection.
 
 The grouped header example needs no correction. Markdown code spans remove one
 leading and one trailing space, so the rendered grouped values match the

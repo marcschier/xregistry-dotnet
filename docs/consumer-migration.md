@@ -3747,6 +3747,11 @@ rechecks retained access before reading and before returning the value.
 The URI-reference overloads establish locality before selecting a Registry
 Version. Their JSON-LD overloads use the captured source bytes and explicit
 captured contexts; they do not fetch contexts from a live endpoint.
+For ordinary `tm:ref` and `td:ref` occurrences, compare the fragment-free
+resolved URI with the selected source base, not a retrieval alias. A TD's
+embedded `base` takes precedence over the Version association. A TM uses
+the association. A reference to a different URI needs its own binding
+even when that binding ultimately identifies the same captured Version.
 `ResolveAsync` rejects local requests; `ResolveLocalAsync` rejects Registry
 pins. Acquisition stays within caller-authorized sources, and external document
 descriptors are not dereferenced. These URI-reference overloads do not admit
@@ -3786,8 +3791,13 @@ the sequence.
 An incremental revision's `compatibilityline`, including absence, is fixed at
 creation. Authorized metadata can supply an absolute URI; a document declaration
 using the expanded `http://opcfoundation.org/UA/WoT-Binding/compatibilityLine`
-IRI must agree exactly. Compact JSON-LD terms are rejected until context
-processing is implemented. A lineless revision can be stored and read directly,
+IRI must agree exactly. The publisher recognizes the TD 1.1 context, inline
+prefixes, explicit `@id` aliases and `@vocab` for root selectors. A later
+prefix binding does not change an earlier alias. The server does not retrieve
+remote contexts or imports. An unresolved context prevents using a compact
+binding declaration until a context reset. Supply expanded IRIs or reviewed
+metadata when the document needs other context processing.
+A lineless revision can be stored and read directly,
 but cannot satisfy automatic line selection; its publication diagnostic is
 available through `RegistryResult.Notices`. A successful Document publication or
 exact replay without a line returns `wot-line-ineligible` against the assigned

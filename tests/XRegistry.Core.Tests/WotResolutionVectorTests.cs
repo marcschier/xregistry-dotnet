@@ -1,6 +1,7 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using TUnit.Assertions;
@@ -11,6 +12,15 @@ namespace XRegistry.Core.Tests;
 
 public class WotResolutionVectorTests
 {
+    [Test]
+    public async Task GeneratedSemVerExhaustsAtTheFirstSuffixBeyondTheCoreIdLimit()
+    {
+        var exhausted = BigInteger.Pow(10, 122);
+        await Assert.That(WotVersionResolver.GeneratedVersionId(exhausted - 1)).IsEqualTo("0.0.0-" + new string('9', 122));
+        var error = await Assert.That(() => WotVersionResolver.GeneratedVersionId(exhausted)).Throws<WotVersionException>();
+        await Assert.That(error!.Code).IsEqualTo("version-exhausted");
+    }
+
     private const string Origin = "https://registry.example";
     private static string ResolutionDirectory => Path.Combine(AppContext.BaseDirectory, "Wot", "Resolution");
     private static string RegressionDirectory => Path.Combine(ResolutionDirectory, "regressions");

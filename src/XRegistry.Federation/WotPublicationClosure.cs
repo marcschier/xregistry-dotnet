@@ -260,11 +260,7 @@ public sealed class WotPublicationClosure
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 readBudget.ChargeWork();
-                if (occurrence.Operator == "tm:ref" && occurrence.Target.Fragment is null)
-                {
-                    throw new RegistryException(new("invalid-fragment", occurrence.SourcePointer,
-                        "A published Thing Model import requires an explicit JSON Pointer fragment."));
-                }
+                _ = WotRegistryResolver.CompositionFragment(occurrence);
             }
             if (!associations.TryGetValue(key, out var association))
             {

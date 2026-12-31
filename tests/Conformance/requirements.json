@@ -83782,13 +83782,19 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Exact retained wotid and authored id checks protect both profiles. There is no general Producer check that TM identity encodes only the major or that breaking changes receive a distinct successor Resource. Open check: Demonstrate the Producer's identity convention, compatible minor changes, TM major successor and TD major retention independently."
+        "note": "The publisher includes the TM major in its opaque identifier, not the minor or patch. The Registry retains each complete document and compares decoded identities exactly in both profiles, including case-only differences. A TD major update preserves the Thing identity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing",
+          "WotVersionAssignmentContractTests.NestedWotPublicationUsesEachOriginalObjectTokenForAssignmentAndStorage",
+          "WotVersionAssignmentContractTests.CaseOnlyWotIdChangeFailsBeforePublishingAnotherVersion",
+          "WotVersionAssignmentContractTests.ExecuteAsyncRejectsWotIdChangesAcrossResourceVersions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84000,11 +84006,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The server checks grammar, assignment mismatch and lowest free positive suffix. The version-exhausted branch is present but has no direct boundary proof for generated SemVer IDs. Open check: Exercise the exhaustion arithmetic independently of populating a huge sequence and check no publication."
+        "note": "The allocator takes the first free positive suffix. The shared arbitrary-precision formatter rejects the first suffix exceeding the complete Core ID boundary before insertion. The server tests supplied ID syntax before assignment equality. Exhaustion is exercised directly at the formatter, not by filling a Registry."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotResolutionVectorTests.GeneratedSemVerExhaustsAtTheFirstSuffixBeyondTheCoreIdLimit",
+          "WotVersionAssignmentContractTests.ExecuteAsyncGeneratesLowestUnusedIdentifier",
+          "WotVersionAssignmentContractTests.ExecuteAsyncRejectsInvalidSuppliedVersionIdBeforeAssignmentComparison",
+          "WotVersionAssignmentContractTests.ExecuteAsyncRejectsMismatchedThingDescriptionVersionIdAndBuildMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84424,13 +84435,16 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "client"
         ],
-        "note": "Baseline review (2d4289d): Core HTTP tests distinguish document and details URLs and short links. WoT tests retrieve exact document routes, but no combined WoT shortself and header round trip located. Open check: Follow both advertised Version document links for TD and TM and compare self and detailsurl, retaining the Document View omission."
+        "note": "HTTP clients follow both advertised Version document links for TD and TM, compare the bytes and media type, and distinguish metadata self from document self and detailsurl."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.WotVersionDocumentAndShortUrlsServeTheExactInlineToken"
+        ],
         "nativeEvidence": []
       }
     },
@@ -85219,11 +85233,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): TM origin and the contrasting profile controls are exercised. The resulting default backward policy on a newly created SemVer TM still needs direct verification. Open check: Assert TM Meta plus generated and authored origins in both profiles."
+        "note": "A new TM exposes backward compatibility only in SemVer. Both profiles compute authored and generated Version origins despite contrary input."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.ThingModelCompatibilityDefaultsOnlyForSemVer",
+          "WotVersionAssignmentContractTests.ExecuteAsyncIgnoresClientSuppliedVersionOrigin",
+          "WotIncrementalPublicationTests.ProfilePresetIsFixedAndDoesNotMutateThePackagedModel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -85869,14 +85887,15 @@
           "server",
           "client"
         ],
-        "note": "Reader visibility removes unauthorized observations and optional identifiers from direct and collection output and filters. A cursor cannot restore earlier visibility. Consumer comparison across distinct deployment and observer scopes still needs separate evidence."
+        "note": "Reader visibility governs discovery in direct reads, collections, filters and cursor replay. Invalid observations and recognized credential queries cannot be published. The observer must exclude provider-specific credentials. Source comparisons require independent deployment identity, observer and key."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "WotVersionAssignmentContractTests.TrustedDiscoveryUsesStoredBytesAndLimitsAllProjectionsAndCursorReplay",
           "WotVersionAssignmentContractTests.InvalidDiscoveryCannotBePublished",
-          "WotVersionAssignmentContractTests.ReplacingDescriptionBytesDropsOldObservationAndIgnoresSpoofedIndexes"
+          "WotVersionAssignmentContractTests.ReplacingDescriptionBytesDropsOldObservationAndIgnoresSpoofedIndexes",
+          "WotVersionAssignmentContractTests.DiscoveryKeysRequireBothDeploymentAndObserverScope"
         ],
         "nativeEvidence": []
       }
@@ -86014,13 +86033,16 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Exact retained wotid and authored id checks protect both profiles. There is no general Producer check that TM identity encodes only the major or that breaking changes receive a distinct successor Resource. Open check: Demonstrate the Producer's identity convention, compatible minor changes, TM major successor and TD major retention independently."
+        "note": "The producer example uses the same major-only TM identity through minor and patch revisions. No universal spelling is inferred from opaque identifiers."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86047,13 +86069,17 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Exact retained wotid and authored id checks protect both profiles. There is no general Producer check that TM identity encodes only the major or that breaking changes receive a distinct successor Resource. Open check: Demonstrate the Producer's identity convention, compatible minor changes, TM major successor and TD major retention independently."
+        "note": "Compatible TM revisions keep their Resource and wotid. A new model major uses another Resource, whereas a TD major retains the authored id and the same Resource. Exact reads verify predecessor bytes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing",
+          "WotVersionAssignmentContractTests.DeclaredWotIdMustMatchTheAuthoredIdVerbatim"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86157,13 +86183,17 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "server"
+          "server",
+          "producer"
         ],
-        "note": "Baseline review (2d4289d): Exact retained wotid and authored id checks protect both profiles. There is no general Producer check that TM identity encodes only the major or that breaking changes receive a distinct successor Resource. Open check: Demonstrate the Producer's identity convention, compatible minor changes, TM major successor and TD major retention independently."
+        "note": "The publisher creates a separate TM successor and cannot change the predecessor identity. Major TD updates retain both the Resource and the authored Thing identifier."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing",
+          "WotVersionAssignmentContractTests.ExecuteAsyncRejectsWotIdChangesAcrossResourceVersions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86192,13 +86222,18 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "client"
+          "client",
+          "producer",
+          "server"
         ],
-        "note": "Baseline review (2d4289d): A deprecated target stays eligible without following its alternative. No Producer workflow was located that also marks the predecessor, records the successor URL and retains prior Versions. Open check: Publish a breaking successor and assert both Meta changes, retained exact reads and absence of automatic redirection."
+        "note": "The publisher patches predecessor deprecation and its exact successor Resource URL together with successor creation. All predecessor Versions remain readable. The resolver does not retry a failed acquisition against the successor."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.BreakingModelUsesANewIdentityWhileDescriptionMajorKeepsTheSameThing",
+          "WotRegistryResolverTests.AcquisitionFailuresDoNotRetryOtherVersionsOrSuccessors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86227,11 +86262,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Raw and Base64 input have exact-byte evidence. Inline JSON goes through a JsonNode writer and can change whitespace and escapes; the inline test already uses compact JSON. Open check: Establish the inline transport byte contract and compare a formatted, escaped inline document with raw and Base64 input without requesting transformation."
+        "note": "Raw, Base64 and inline object inputs preserve supplied document bytes. Inline JSON retains the original object token, including whitespace and escape spelling, across nested writes. No document transformation is offered."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.NestedWotPublicationUsesEachOriginalObjectTokenForAssignmentAndStorage",
+          "HttpTests.WotVersionDocumentAndShortUrlsServeTheExactInlineToken",
+          "WotVersionAssignmentContractTests.InlineWotByteLimitCountsAuthoredWhitespaceBeforeStorage",
+          "WotVersionAssignmentContractTests.EmbeddedWotBase64ChecksDecodedBytesBeforeAssigningAVersion",
+          "WotVersionAssignmentContractTests.RawWotResultsUseTheProfileMediaTypeWithoutChangingStoredBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86471,13 +86512,18 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "client"
+          "client",
+          "server"
         ],
-        "note": "Baseline review (2d4289d): Group scope can still be ambiguous. Multiple Groups can legitimately match. No Producer-side Group uniqueness guidance or check was established. Open check: Exercise duplicate publication in one Group and document the recommended uniqueness policy without imposing global uniqueness."
+        "note": "Publishers should keep wotid unique within a Group. The server reports all same-Group and cross-Group matches; ordinary resolution refuses ambiguous results before document acquisition."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.GroupScopedLookupDoesNotHideDuplicatePublisherIdentities",
+          "WotVersionAssignmentContractTests.RegistryWideWotIdFilterReturnsEveryMatchingResource",
+          "WotRegistryResolverTests.CompetingResourceMatchesAreRejectedBeforeVersionSelection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -86938,11 +86984,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Explicitly retained views resist replacement, pruning and Resource deletion. These tests do not establish protection induced by a Descriptor or its transitive TM dependencies. Open check: Cover linked Versions, Group deletion and an atomic mixed delete while any retaining Descriptor remains."
+        "note": "Resolved views are protected from creation, including after Descriptor rollover. Direct Version, Resource, Group and mixed collection deletes fail atomically without generation or event changes. Document replacement and removal are separately rejected. This does not claim arbitrary transitive dependency retention."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.DescriptorRolloverKeepsEachExactPublishedViewAndRejectsOrdinarySources",
+          "WotVersionAssignmentContractTests.ResolvedDescriptionPublicationRetainsExactBytesAcrossSubsequentMutations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87164,11 +87213,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Expanded occurrence meanings recognize aliases and ignore rebound floor terms. The compact Core parser is not a JSON-LD processor. Term-scoped line and floor combinations need explicit evidence. Open check: Test an alternative prefix bound only in a term scope, contrasting the 2019 and 2022 namespaces, for both selectors."
+        "note": "Consumer expansion applies the term-scoped prefix rather than a same-named outer binding. Only the specified namespace supplies a floor or line. Scoped misplaced selectors fail outside opaque schema values."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.TermScopedSelectorAliasesUseTheExpandedVocabulary",
+          "CapturedRegistryReadSourceTests.ScopedOrphanSelectorsAreRejectedOutsideOpaqueSchemaData"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87605,16 +87657,18 @@
         "roles": [
           "client"
         ],
-        "note": "Missing sticky targets give not-found; wrong line, high floor and empty eligible sets give unsatisfied. Numeric and prerelease ranking are exercised. Still need a live sticky SemVer prerelease selected without opt-in while enforcing the floor; CloudEvents default reads are not this path."
+        "note": "Sticky selection bypasses prerelease exclusion but not floor, line or TD major constraints. Nonsticky selection ranks eligible Versions by profile. Missing and incompatible sticky targets fail without document fallback."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "WotIncrementalVersionResolverTests.StickyDefaultMustMeetTheLineAndFloorRatherThanFallingForward",
           "WotRegistryResolverTests.StickyFloorFailureDoesNotAcquireOrDowngrade",
           "WotVersionResolverTests.NoEligibleVersionDoesNotDowngradeBelowTheFloor",
           "WotIncrementalVersionResolverTests.NonStickyCoreDefaultDoesNotOverrideNumericConstrainedSelection",
-          "WotVersionResolverTests.PrereleaseSelectionRequiresOptInUnlessTheFloorIsPrerelease"
+          "WotVersionResolverTests.PrereleaseSelectionRequiresOptInUnlessTheFloorIsPrerelease",
+          "WotRegistryResolverTests.LiveStickyPrereleaseBypassesOnlyThePrereleaseFilter",
+          "WotIncrementalRegistryResolverTests.StickyConflictsDoNotAcquireAnotherRevision"
         ],
         "nativeEvidence": []
       }
@@ -87644,16 +87698,19 @@
         "roles": [
           "client"
         ],
-        "note": "HTTP pins bypass invalid line and floor, return actual bytes and rank duplicate digests across lines. Advisory digests give pin-mismatch, unknown-profile ties fail and denial stops acquisition. Still need a selected replay whose bytes violate retained integrity evidence and yield integrity_error without retry, distinct from an unmatched digest."
+        "note": "Named replay and digest replay use actual acquired bytes, ignore live selectors and retain exact provenance. Digest ties need a known profile. Missing, denied or corrupt acquisitions do not retry live or substitute a different Version."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "WotIncrementalHttpWorkflowTests.HttpStickyFailureCannotFallForwardAndRawPinsRetainTheirActualLines",
           "WotRegistryResolverTests.AdvisoryDigestsCannotSatisfyAPinWithoutMatchingBytes",
           "WotIncrementalRegistryResolverTests.OmittedProfileDoesNotBlockExactReplayButCannotRankEqualDigests",
           "WotIncrementalRegistryResolverTests.DigestCandidateDenialCannotFallBackToAnotherMatchingRevision",
-          "WotRegistryResolverTests.InvalidOrMissingPinsCannotCauseDocumentAcquisition"
+          "WotRegistryResolverTests.InvalidOrMissingPinsCannotCauseDocumentAcquisition",
+          "WotRegistryResolverTests.ReplayIntegrityFailureNeverChangesVersionOrFallsBackToLiveSelection",
+          "WotRegistryResolverTests.DigestPinsHashActualBytesAndChooseTheHighestDuplicate",
+          "WotIncrementalRegistryResolverTests.RawPinsBypassLineAndFloorChoiceAndDigestTiesChooseTheHighestNumber"
         ],
         "nativeEvidence": []
       }
@@ -87746,18 +87803,22 @@
       "text": "For `tm:ref` and `td:ref`, the resolver resolves the URI-reference against the containing document's base URI under [RFC 3986][RFC3986]. In snapshot composition, the resolver uses the captured source base as selected under [Section 5.4.4](#544-publication-closure), not the URI of a local copy. To identify a [same-document reference][RFC3986 same document], the resolver MUST compare the resolved URI and the selected base URI as exact strings, excluding fragments and without further normalization. If the strings match, the resolver selects the containing revision without a Resource lookup, pin, or substitution. For SemVer and a local floor, the resolver uses that revision's authored `version.model` for `tm:ref` or `version.instance` for `td:ref`. The resolver reports `unsatisfied` if the authored value is missing and `invalid-version` if the value is invalid. The TD major cap still applies. For the Incremental profile, the resolver uses the containing Version's trusted line and Version ID.",
       "review": {
         "status": "reviewed",
-        "note": "Embedded TD bases and exact URI spellings are preserved. Local floors use the containing revision without selecting another Version. Remaining alternate URI versus association base locality combinations need confirmation.",
+        "note": "Ordinary references compare exact fragment-free selected bases, not retrieval aliases. Local selection uses the containing revision and its own profile evidence. Missing or malformed authored versions and TD major caps are checked separately.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "CapturedRegistryReadSourceTests.DescriptionReferencesUseEmbeddedBaseBeforeTheAssociation",
           "CapturedRegistryReadSourceTests.DocumentIdentityMatchingRetainsExactResolvedSpelling",
           "CapturedRegistryReadSourceTests.CapturedLocalReferencesUseAuthoredVersionsAndNeverSelectAnotherRevision",
-          "CapturedRegistryReadSourceTests.CapturedLocalIncrementalReferencesRequireTheirOwnLineAndUseTheContainingRegistryRevision"
+          "CapturedRegistryReadSourceTests.CapturedLocalIncrementalReferencesRequireTheirOwnLineAndUseTheContainingRegistryRevision",
+          "CapturedRegistryReadSourceTests.OrdinaryImportsUseTheSelectedBaseRatherThanTheLocalCopy",
+          "CapturedRegistryReadSourceTests.RetrievalUriCannotMakeAnExternalReferenceLocalToTheCapturedVersion",
+          "WotRegistryResolverTests.LocalFloorsReadTheKindSpecificAuthoredVersionAndKeepTheTdMajorCap",
+          "WotRegistryResolverTests.LocalFloorsRejectMissingOrInvalidAuthoredVersions"
         ],
         "nativeEvidence": []
       }
@@ -87784,16 +87845,18 @@
       "text": "For composition, the resolver evaluates the original reference's fragment after selecting the Version. [WoT TD 1.1 \u00a79.3.2][WoT-TM import] requires a W3C `tm:ref` to contain a URI part (possibly empty), `#`, and a JSON Pointer. If that form is missing, the resolver MUST report `invalid-fragment` without trying another Version. This requirement does not apply to links or to the proposed `td:ref` operator.",
       "review": {
         "status": "reviewed",
-        "note": "Composition and publication require an explicit JSON Pointer fragment on a Thing Model import. Independent raw traversal can still inventory an unvalidated reference. Direct exact and bound traversal checks remain open.",
+        "note": "After target selection both direct and bound TM imports require an explicit JSON Pointer fragment. Raw reference inventory remains possible. TD references may omit the fragment and submodel links select whole models.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "CapturedRegistryReadSourceTests.CapturedThingModelImportDoesNotInferARootPointerWhenTheFragmentIsMissing",
-          "WotRegistryResolverTests.OnlyTdReferencesMayOmitTheFragment"
+          "WotRegistryResolverTests.OnlyTdReferencesMayOmitTheFragment",
+          "CapturedRegistryReadSourceTests.BoundAndDirectImportsRequireAnAuthoredFragmentAfterTargetSelection",
+          "CapturedRegistryReadSourceTests.SubmodelLinksKeepDistinctInstancesAndRequireWholeModels"
         ],
         "nativeEvidence": []
       }
@@ -88426,19 +88489,23 @@
       "text": "Before validating closure bindings, the Producer and Consumer MUST establish each candidate's identity, Resource kind, and any `wotid` from the captured Registry graph and model. When an occurrence needs a base for resolution, the Producer and Consumer use the captured TD's embedded `base` if present under [WoT TD 1.1 \u00a75.3.1.1][WoT-TD base] and [RFC 3986 \u00a75.1.1][RFC3986 embedded base]. If the TD omits `base`, or the source is a TM, they use `base` from the source Version's [document association](../../publication/spec.md#registry-json-and-document-associations) instead. They MUST reject a reference that needs an effective base if that base is absent or invalid; an invalid embedded base does not permit fallback to the association. The snapshot retrieval URI is not an effective base. A base does not establish a target document URI. The Producer and Consumer MUST NOT use the association's `originRegistry` to match a reference target. [Section 5.4.5](#545-payload-schema-capture) uses `originRegistry` separately to select an authorized source context.",
       "review": {
         "status": "reviewed",
-        "note": "An embedded TD base precedes the document association. Automatic captured indexes do not infer target identities from bases, locators or provenance. Further scoped-context and alias locality checks remain open.",
+        "note": "Captured source identity and kind precede reference resolution. TD embedded base takes precedence without fallback on invalid input. TM and remaining TD references use the association base, not a retrieval alias or origin identifier. Closure verification checks retained graph evidence.",
         "roles": [
           "client",
           "producer"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "CapturedRegistryReadSourceTests.DescriptionReferencesUseEmbeddedBaseBeforeTheAssociation",
           "CapturedRegistryReadSourceTests.AutomaticCapturedUriIndexDoesNotChooseBetweenVersionsSharingOneBase",
           "CapturedRegistryReadSourceTests.PublicationClosureDoesNotResolveProvenanceOrStorageAsDocumentIdentity",
-          "CapturedRegistryReadSourceTests.PreparedWoTClosureChecksGraphEvidenceAgainstRetainedRegistry"
+          "CapturedRegistryReadSourceTests.PreparedWoTClosureChecksGraphEvidenceAgainstRetainedRegistry",
+          "CapturedRegistryReadSourceTests.CapturedVersionAliasesCannotReplaceTheAssociationBase",
+          "CapturedRegistryReadSourceTests.OrdinaryImportsUseTheSelectedBaseRatherThanTheLocalCopy",
+          "CapturedRegistryReadSourceTests.RetrievalUriCannotMakeAnExternalReferenceLocalToTheCapturedVersion",
+          "CapturedRegistryReadSourceTests.AutomaticCapturedUriIndexDoesNotInventMissingBasesOrDocumentViewUris"
         ],
         "nativeEvidence": []
       }
@@ -89128,11 +89195,18 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Metadata and supported document line forms are checked for validity and exact agreement. Publication recognizes expanded spellings and a literal inline uav prefix, not general JSON-LD aliases; any preceding unresolved context disables the compact form. Open check: Test the standard TD context plus an inline binding, alternative and rebound prefixes, and aliased root floors against the effective expanded IRIs."
+        "note": "The authority checks the expanded inline root line and separate metadata before comparison, rejecting invalid lines, conflicts and misplaced floors without allocation. Standard TD context, aliases, rebinding and null reset are exercised. The server does not retrieve remote contexts."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotIncrementalPublicationTests.StandardTdContextAndLocalBindingsSelectTheExpandedLine",
+          "WotIncrementalPublicationTests.RootSelectorAliasesAreValidatedBeforeAllocation",
+          "WotIncrementalPublicationTests.ReboundPrefixesDoNotImposeSelectorsOrRetargetEarlierAliases",
+          "WotIncrementalPublicationTests.CompactDocumentAndMetadataCompatibilityLinesMustAgree",
+          "WotIncrementalPublicationTests.InvalidRootRequirementsDoNotAdvanceTheCounter",
+          "WotIncrementalPublicationTests.CompactCompatibilityLineDoesNotTrustUnresolvedJsonLdContexts"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89412,14 +89486,16 @@
         "roles": [
           "client"
         ],
-        "note": "Preferred TM selection checks the context/XID writer policy including alias targets. Ordinary scoped resolution relies on a pretrusted collection. Still need a deployment-level ordinary lookup excluding an untrusted writer in the same scope before acquisition."
+        "note": "Ordinary trusted lookup filters the Resource and alias target by caller policy before reading their metadata. Multiple trusted matches remain ambiguous. Only explicit preferred TM lookup ranks trusted matches by maturity."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "WotRegistryResolverTests.PreferredThingModelRanksTrustedWritersAndLeavesUnbrokenTiesAmbiguous",
           "WotRegistryResolverTests.PreferredThingModelDoesNotFollowTrustedAliasToUntrustedWriter",
-          "WotRegistryResolverTests.AcquiresTheSelectedScopedVersionAndHashesItsExactBytes"
+          "WotRegistryResolverTests.AcquiresTheSelectedScopedVersionAndHashesItsExactBytes",
+          "WotRegistryResolverTests.OrdinaryLookupChecksBothWritersBeforeReadingTheirMetadata",
+          "WotRegistryResolverTests.TrustedLookupFiltersBeforeSelectionButNeverBreaksTiesByMaturity"
         ],
         "nativeEvidence": []
       }

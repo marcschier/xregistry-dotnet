@@ -485,6 +485,16 @@ public static partial class WotRegistryResolver
 
     private static RegistryException InvalidFragment(string message) => new(new("invalid-fragment", "", message));
 
+    internal static string CompositionFragment(WotAuthoredReferenceOccurrence reference)
+    {
+        if (reference.Operator == "tm:ref" && !reference.Href.Contains('#', StringComparison.Ordinal))
+        {
+            throw new RegistryException(new("invalid-fragment", reference.SourcePointer,
+                "A Thing Model import requires an explicit JSON Pointer fragment."));
+        }
+        return reference.Target.Fragment ?? "#";
+    }
+
     /// <summary>Resolves a parsed, nonlocal reference within one explicitly selected Resource collection.</summary>
     /// <remarks>
     /// The caller owns source authorization and URI/base/context processing. The source must expose
@@ -496,7 +506,24 @@ public static partial class WotRegistryResolver
     /// </remarks>
     public static ValueTask<WotResolvedDocument> ResolveAsync(IFederationReadSource source,
         string resourceCollection, WotVersionResolutionRequest request,
+        FederationReadBudget? budget = null, CancellationToken cancellationToken = default) =>
+        ResolveInScopeAsync(source, resourceCollection, request, null, budget, cancellationToken);
+
+    /// <summary>Restricts ordinary Group lookup to independently trusted writers without ranking candidates.</summary>
+    /// <remarks>The decision applies separately to a Resource and any alias target. Supply a stable policy
+    /// for this read. Multiple trusted matches remain ambiguous even when their maturity differs.</remarks>
+    public static ValueTask<WotResolvedDocument> ResolveTrustedAsync(IFederationReadSource source,
+        string resourceCollection, WotVersionResolutionRequest request,
+        Func<NativeRegistryContext, string, bool> isTrustedWriter,
         FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(isTrustedWriter);
+        return ResolveInScopeAsync(source, resourceCollection, request, isTrustedWriter, budget, cancellationToken);
+    }
+
+    private static ValueTask<WotResolvedDocument> ResolveInScopeAsync(IFederationReadSource source,
+        string resourceCollection, WotVersionResolutionRequest request,
+        Func<NativeRegistryContext, string, bool>? isTrustedWriter, FederationReadBudget? budget, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(request);
@@ -506,7 +533,8 @@ public static partial class WotRegistryResolver
             throw new ArgumentException("An explicit Group Resource collection and a nonlocal reference are required.");
         }
 
-        return new Resolution(source, collection, request, budget ?? new(), cancellationToken).RunAsync();
+        return new Resolution(source, collection, request, budget ?? new(), cancellationToken,
+            isTrustedWriter: isTrustedWriter).RunAsync();
     }
 
     /// <summary>Selects a preferred Thing Model from an explicitly trusted Group Resource collection.</summary>
@@ -533,7 +561,7 @@ public static partial class WotRegistryResolver
         }
 
         return new Resolution(source, collection, request, budget ?? new(), cancellationToken,
-            isTrustedWriter: isTrustedWriter, isTrustedCanonicalUrl: isTrustedCanonicalUrl).RunAsync();
+            isTrustedWriter: isTrustedWriter, isTrustedCanonicalUrl: isTrustedCanonicalUrl, rankByMaturity: true).RunAsync();
     }
 
     /// <summary>Resolves a WoT URI-reference with its captured JSON-LD context, selects its Version, and applies its fragment.</summary>
@@ -552,9 +580,9 @@ public static partial class WotRegistryResolver
         ArgumentNullException.ThrowIfNull(containingRevision);
         ArgumentNullException.ThrowIfNull(capturedContexts);
         var readBudget = budget ?? new();
-        var target = await WotJsonLdBaseResolver.ResolveReferenceUriAsync(containingRevision.Document,
+        var target = WotJsonLdBaseResolver.ResolveCapturedExpandedReference(containingRevision.Document,
             sourcePointer, referencePropertyName, reference, containingDocumentUri, capturedContexts,
-            readBudget, cancellationToken).ConfigureAwait(false);
+            containingRevision.Kind, readBudget, cancellationToken);
         return await ResolveReferenceTargetAsync(source, resourceCollection, containingRevision, reference,
             target, request, readBudget, cancellationToken).ConfigureAwait(false);
     }
@@ -833,9 +861,9 @@ public static partial class WotRegistryResolver
         ArgumentNullException.ThrowIfNull(capturedIdentities);
         ArgumentNullException.ThrowIfNull(request);
         var readBudget = budget ?? new();
-        var target = await WotJsonLdBaseResolver.ResolveReferenceUriAsync(containingRevision.Document,
+        var target = WotJsonLdBaseResolver.ResolveCapturedExpandedReference(containingRevision.Document,
             sourcePointer, referencePropertyName, reference, containingDocumentUri, capturedContexts,
-            readBudget, cancellationToken).ConfigureAwait(false);
+            containingRevision.Kind, readBudget, cancellationToken);
         return await ResolveCapturedReferenceTargetAsync(containingRevision, reference, target,
             capturedIdentities, request, readBudget, cancellationToken).ConfigureAwait(false);
     }
@@ -1140,13 +1168,14 @@ public static partial class WotRegistryResolver
         private readonly string? _expectedDocumentResourceXid;
         private readonly Func<NativeRegistryContext, string, bool>? _isTrustedWriter;
         private readonly Func<string, bool>? _isTrustedCanonicalUrl;
+        private readonly bool _rankByMaturity;
 
         internal Resolution(IFederationReadSource source, FederationReadRequest collection,
             WotVersionResolutionRequest request, FederationReadBudget budget, CancellationToken token,
             bool useCoreDefaultSelection = false, string? resourceXidPin = null, string? exactVersionId = null,
             string? expectedDocumentResourceXid = null,
             Func<NativeRegistryContext, string, bool>? isTrustedWriter = null,
-            Func<string, bool>? isTrustedCanonicalUrl = null)
+            Func<string, bool>? isTrustedCanonicalUrl = null, bool rankByMaturity = false)
         {
             token.ThrowIfCancellationRequested();
             _collection = collection;
@@ -1159,6 +1188,7 @@ public static partial class WotRegistryResolver
             _expectedDocumentResourceXid = expectedDocumentResourceXid;
             _isTrustedWriter = isTrustedWriter;
             _isTrustedCanonicalUrl = isTrustedCanonicalUrl;
+            _rankByMaturity = rankByMaturity;
             _reads = new(source, budget, token);
             _retainedPolicySource = source is CapturedRegistryReadSource { HasRetainedPublicationPolicy: true } captured
                 ? captured : null;
@@ -1295,7 +1325,7 @@ public static partial class WotRegistryResolver
                     }
                 }
                 if (wotId != _request.TargetWotId) { continue; }
-                if (_isTrustedWriter is null)
+                if (!_rankByMaturity)
                 {
                     if (resourceXid is not null)
                     {

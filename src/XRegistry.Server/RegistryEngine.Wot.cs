@@ -6,6 +6,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Numerics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using XRegistry.Models;
@@ -19,7 +20,19 @@ public sealed record WotDescriptionPublicationResult(RegistryPath Version, bool 
 
 /// <summary>An observation of the exact stored TD bytes at a credential-free final HTTP(S) URL.</summary>
 /// <remarks>The observer assigns stable opaque source keys within its own deployment. They are not Thing identifiers.</remarks>
-public sealed record WotDiscoveryObservation(string Url, string ObservedAt, string? ObserverId = null, string? SourceKey = null);
+public sealed record WotDiscoveryObservation(string Url, string ObservedAt, string? ObserverId = null, string? SourceKey = null)
+{
+    /// <summary>Compares opaque keys within an independently established deployment and observer scope.
+    /// A match is not evidence that the Thing or its Version is the same.</summary>
+    public bool HasSameSource(string deployment, WotDiscoveryObservation other, string otherDeployment)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(deployment);
+        ArgumentNullException.ThrowIfNull(other);
+        ArgumentException.ThrowIfNullOrWhiteSpace(otherDeployment);
+        return deployment == otherDeployment && !string.IsNullOrEmpty(ObserverId) && ObserverId == other.ObserverId &&
+            !string.IsNullOrEmpty(SourceKey) && SourceKey == other.SourceKey;
+    }
+}
 
 /// <summary>Maximum discovery detail authorized for a reader of a Thing Description.</summary>
 public enum WotDiscoveryVisibility
@@ -251,7 +264,8 @@ public sealed partial class RegistryEngine
         private readonly HashSet<string> _wotPublishedVersions = new(StringComparer.Ordinal);
         private WotVersionAssignment? _activeWotAssignment;
         private Entity? _resolvedWotPublicationVersion;
-        private sealed record WotVersionAssignment(string VersionId, string Origin, string WotId);
+        private sealed record WotVersionAssignment(string VersionId, string Origin, string WotId, byte[] Bytes);
+        private Dictionary<JsonObject, JsonElement>? _wotInputs;
 
         private static bool IsWotResource(RegistryResourceDefinition definition) =>
             definition.Annotations.ModelCompatibleWith == RegistryDomainRules.WotModelUri &&
@@ -282,11 +296,22 @@ public sealed partial class RegistryEngine
             entity.Attributes["discovery"] = discovery;
         }
 
-        private static bool SafeObservationUrl(string url) =>
-            !string.IsNullOrEmpty(url) && UriSyntax.IsReference(url, out var absolute) && absolute &&
-            Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme is "http" or "https" &&
-            parsed.Host.Length != 0 && parsed.Fragment.Length == 0 && !DocumentUriReference.HasAuthoredUserInfo(url) &&
-            !DocumentUriReference.ReinterpretsIpv4Host(url, parsed);
+        private bool SafeObservationUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !UriSyntax.IsReference(url, out var absolute) || !absolute ||
+                !Uri.TryCreate(url, UriKind.Absolute, out var parsed) || parsed.Scheme is not ("http" or "https") ||
+                parsed.Host.Length == 0 || parsed.Fragment.Length != 0 || DocumentUriReference.HasAuthoredUserInfo(url) ||
+                DocumentUriReference.ReinterpretsIpv4Host(url, parsed)) { return false; }
+            try
+            {
+                EndpointDefinitionSemantics.CheckReferenceCredentials(url, "/discovery/url", _ct);
+                return true;
+            }
+            catch (RegistryException error) when (error.Diagnostic.Code is "endpoint_credentials" or "invalid_endpoint_address")
+            {
+                return false;
+            }
+        }
 
         private void ProjectWotDiscovery(JsonObject attributes, RegistryResourceDefinition definition)
         {
@@ -576,7 +601,7 @@ public sealed partial class RegistryEngine
                         ("singular", "version"), ("invalid_id", candidate), ("expected_id", versionId));
                 }
 
-                return new(versionId, origin, wotId);
+                return new(versionId, origin, wotId, bytes);
             }
         }
 
@@ -650,7 +675,7 @@ public sealed partial class RegistryEngine
                     throw ServerErrors.With("invalid_attribute", existing.Key,
                         "An existing incremental revision's Document cannot change.", ("name", definition.Singular));
                 }
-                return new(candidate, ServerJson.Text(existing.Attributes, "versionorigin")!, wotId);
+                return new(candidate, ServerJson.Text(existing.Attributes, "versionorigin")!, wotId, bytes);
             }
 
             var key = WotAllocationsKey + resource.Key;
@@ -706,7 +731,7 @@ public sealed partial class RegistryEngine
             }
             _wotAllocations[key] = assignment.HighWaterMark;
             _wotRevisionDocuments[resource.Key + "/versions/" + Uri.EscapeDataString(assignment.VersionId)] = bytes;
-            return new(assignment.VersionId, assignment.Origin, wotId);
+            return new(assignment.VersionId, assignment.Origin, wotId, bytes);
         }
 
         private void ApplyIncrementalLine(JsonObject input, JsonElement root, string path,
@@ -757,10 +782,15 @@ public sealed partial class RegistryEngine
             }
         }
 
-        private static JsonElement? WotCompatibilityLineDeclaration(JsonElement root, string path)
+        private JsonElement? WotCompatibilityLineDeclaration(JsonElement root, string path)
         {
-            const string lineIri = "http://opcfoundation.org/UA/WoT-Binding/compatibilityLine";
-            var hasBindingPrefix = false;
+            const string binding = "http://opcfoundation.org/UA/WoT-Binding/";
+            const string tm = "https://www.w3.org/2019/wot/tm#";
+            const string td = "https://www.w3.org/2019/wot/td#";
+            const string lineIri = binding + "compatibilityLine";
+            var prefixes = new Dictionary<string, string?>(StringComparer.Ordinal);
+            var terms = new Dictionary<string, string?>(StringComparer.Ordinal);
+            string? vocabulary = null;
             var hasUnresolvedContext = false;
             if (root.TryGetProperty("@context", out var context))
             {
@@ -769,44 +799,75 @@ public sealed partial class RegistryEngine
                     : [context];
                 foreach (var item in contexts)
                 {
+                    _ct.ThrowIfCancellationRequested();
                     if (item.ValueKind == JsonValueKind.Null)
                     {
-                        hasBindingPrefix = false;
+                        prefixes.Clear();
+                        terms.Clear();
+                        vocabulary = null;
                         hasUnresolvedContext = false;
                         continue;
                     }
-                    if (item.ValueKind != JsonValueKind.Object)
+                    if (item.ValueKind == JsonValueKind.String && item.ValueEquals("https://www.w3.org/2022/wot/td/v1.1"))
                     {
-                        hasBindingPrefix = false;
+                        prefixes["tm"] = tm;
+                        prefixes["td"] = td;
+                        continue;
+                    }
+                    if (item.ValueKind != JsonValueKind.Object || item.TryGetProperty("@import", out _))
+                    {
                         hasUnresolvedContext = true;
                         continue;
                     }
-                    if (item.TryGetProperty("@import", out _))
+                    if (item.TryGetProperty("@vocab", out var vocab))
                     {
-                        hasBindingPrefix = false;
-                        hasUnresolvedContext = true;
-                        continue;
+                        vocabulary = vocab.ValueKind == JsonValueKind.String ? vocab.GetString() : null;
                     }
-                    if (item.TryGetProperty("uav", out var prefix))
+                    // Prefixes apply regardless of declaration order. Freeze each alias in the
+                    // context where it was defined, before a later context can rebind its prefix.
+                    foreach (var term in item.EnumerateObject())
                     {
-                        hasBindingPrefix = prefix.ValueKind == JsonValueKind.String &&
-                            prefix.GetString() == "http://opcfoundation.org/UA/WoT-Binding/";
+                        _ct.ThrowIfCancellationRequested();
+                        if (term.Name.StartsWith('@')) { continue; }
+                        var definition = term.Value;
+                        var iri = TermId(definition);
+                        var prefix = definition.ValueKind == JsonValueKind.String ||
+                            definition.ValueKind == JsonValueKind.Object &&
+                            definition.TryGetProperty("@prefix", out var enabled) && enabled.ValueKind == JsonValueKind.True;
+                        prefixes[term.Name] = prefix && iri is binding or tm or td ? iri : null;
+                    }
+                    foreach (var term in item.EnumerateObject())
+                    {
+                        _ct.ThrowIfCancellationRequested();
+                        if (!term.Name.StartsWith('@'))
+                        {
+                            terms[term.Name] = TermId(term.Value) is { } id ? Expand(id) : null;
+                        }
                     }
                 }
             }
-            hasBindingPrefix &= !hasUnresolvedContext;
 
             JsonElement? declaration = null;
             foreach (var property in root.EnumerateObject())
             {
-                if (property.Name is "uav:minVersion" or "tm:minVersion" or "td:minVersion" or
-                    "http://opcfoundation.org/UA/WoT-Binding/minVersion" or "https://www.w3.org/2019/wot/tm#minVersion" or
-                    "https://www.w3.org/2019/wot/td#minVersion")
+                _ct.ThrowIfCancellationRequested();
+                var name = property.Name;
+                if (name.StartsWith('@')) { continue; }
+                var meaning = terms.TryGetValue(name, out var term) ? term : Expand(name);
+                if (meaning is binding + "minVersion" or tm + "minVersion" or td + "minVersion" ||
+                    name is "uav:minVersion" or "tm:minVersion" or "td:minVersion" &&
+                    !terms.ContainsKey(name) && !prefixes.ContainsKey(name[..name.IndexOf(':')]))
                 {
-                    throw ServerErrors.With("invalid-floor", path, "A WoT document root cannot declare a floor.", ("name", property.Name));
+                    throw ServerErrors.With("invalid-floor", path, "A WoT document root cannot declare a floor.", ("name", name));
                 }
-                if (property.NameEquals(lineIri) ||
-                    hasBindingPrefix && property.NameEquals("uav:compatibilityLine"))
+                if (name == "uav:compatibilityLine" && !prefixes.ContainsKey("uav") && !terms.ContainsKey(name) ||
+                    hasUnresolvedContext && name != lineIri && (name == "uav:compatibilityLine" || meaning == lineIri))
+                {
+                    throw ServerErrors.With("invalid-line", path,
+                        "A compact compatibility-line term requires a resolved WoT Binding namespace.",
+                        ("name", "compatibilityline"));
+                }
+                if (meaning == lineIri)
                 {
                     if (declaration is not null)
                     {
@@ -816,14 +877,43 @@ public sealed partial class RegistryEngine
                     }
                     declaration = property.Value;
                 }
-                else if (property.NameEquals("uav:compatibilityLine") && !hasBindingPrefix)
-                {
-                    throw ServerErrors.With("invalid-line", path,
-                        "A compact compatibility-line term requires the WoT Binding namespace in the inline JSON-LD context.",
-                        ("name", "compatibilityline"));
-                }
             }
             return declaration;
+
+            static string? TermId(JsonElement definition) => definition.ValueKind switch
+            {
+                JsonValueKind.String => definition.GetString(),
+                JsonValueKind.Object when definition.TryGetProperty("@id", out var id) &&
+                    id.ValueKind == JsonValueKind.String => id.GetString(),
+                _ => null
+            };
+
+            string? Expand(string name)
+            {
+                var colon = name.IndexOf(':');
+                if (colon < 0) { return vocabulary is binding or tm or td ? vocabulary + name : null; }
+                return prefixes.TryGetValue(name[..colon], out var prefix)
+                    ? prefix is null ? null : prefix + name[(colon + 1)..]
+                    : name;
+            }
+        }
+
+        private JsonElement OriginalWotInput(JsonObject body)
+        {
+            // Index each envelope once. Collection processing sorts IDs and clones Version
+            // attributes, so neither position nor a reserialized JsonNode identifies the bytes.
+            _wotInputs ??= new(ReferenceEqualityComparer.Instance);
+            if (body.Parent is not JsonObject parent) { return SubmittedMetadata!.RootElement; }
+            if (_wotInputs.TryGetValue(body, out var existing)) { return existing; }
+            foreach (var member in OriginalWotInput(parent).EnumerateObject())
+            {
+                _ct.ThrowIfCancellationRequested();
+                if (member.Value.ValueKind == JsonValueKind.Object && parent[member.Name] is JsonObject child)
+                {
+                    _wotInputs[child] = member.Value;
+                }
+            }
+            return _wotInputs[body];
         }
 
         private byte[]? WotDocumentBytes(RegistryResourceDefinition definition, JsonObject input)
@@ -863,6 +953,12 @@ public sealed partial class RegistryEngine
 
             if (input.TryGetPropertyValue(name, out var document) && document is not null)
             {
+                if (document is JsonObject)
+                {
+                    var raw = _wotInputs![input].GetProperty(name).GetRawText();
+                    CheckDocumentSize(Encoding.UTF8.GetByteCount(raw), _operation.Path.EscapedPath);
+                    return Encoding.UTF8.GetBytes(raw);
+                }
                 return ServerJson.Encode(document, _engine.Limits.MaxDocumentBytes);
             }
 
@@ -881,8 +977,9 @@ public sealed partial class RegistryEngine
             for (var number = BigInteger.One; ; number++)
             {
                 Work();
-                var candidate = "0.0.0-" + number.ToString(CultureInfo.InvariantCulture);
-                if (candidate.Length > 128)
+                string candidate;
+                try { candidate = Wot.WotVersionResolver.GeneratedVersionId(number); }
+                catch (Wot.WotVersionException exception) when (exception.Code == "version-exhausted")
                 {
                     throw ServerErrors.With("version-exhausted", resource.Key,
                         "No generated WoT Version ID fits the Core limit.", ("name", "versionid"));

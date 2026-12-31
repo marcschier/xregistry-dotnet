@@ -31,6 +31,51 @@ namespace XRegistry.AspNetCore.Tests;
 public class HttpTests
 {
     [Test]
+    [Arguments("thingmodel", "model", "application/tm+json")]
+    [Arguments("thingdescription", "instance", "application/td+json")]
+    public async Task WotVersionDocumentAndShortUrlsServeTheExactInlineToken(string kind, string field, string mediaType)
+    {
+        await using var host = await TestHost.StartAsync(model: BuiltInRegistryModels.Compile(RegistryModelKind.Wot),
+            useBoundPublicRoot: true, allowCapabilityUpdates: true);
+        using var enabled = await host.Client.PatchAsync("/capabilities",
+            new StringContent("""{"shortself":true}""", Encoding.UTF8, "application/json"));
+        await Assert.That(enabled.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var resource = "/" + kind + "groups/group/" + kind + "s/pump";
+        var path = resource + "/versions/1.0.0";
+        var document = $$$"""
+            {
+              "@context":"https://www.w3.org/2022/wot/td/v1.1",
+              "@type":"{{{(kind == "thingmodel" ? "tm:ThingModel" : "Thing")}}}",
+              "id" : "urn:test:pump:v1", "version": { "{{{field}}}" : "1.0.0" }, "title":"\u0050ump"
+            }
+            """;
+        var input = $$$"""{"wotid":"urn:test:pump:v1","{{{kind}}}":{{{document}}}}""";
+        using var created = await host.Client.PutAsync(path + "$details", new StringContent(input, Encoding.UTF8, "application/json"));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created).Because(await created.Content.ReadAsStringAsync());
+        using var details = await host.Client.GetAsync(path + "$details");
+        var metadata = RegistryJson.Parse(await details.Content.ReadAsByteArrayAsync()).RootElement;
+        var documentUrl = new Uri(host.Client.BaseAddress!, path).AbsoluteUri;
+        await Assert.That(metadata.GetProperty("self").GetString()).IsEqualTo(documentUrl + "$details");
+        await Assert.That(metadata.GetProperty("documenturl").GetString()).IsEqualTo(documentUrl);
+        foreach (var fieldName in new[] { "documenturl", "shortself" })
+        {
+            var url = new Uri(metadata.GetProperty(fieldName).GetString()!);
+            await Assert.That(url.Authority).IsEqualTo(host.Client.BaseAddress!.Authority);
+            using var response = await host.Client.GetAsync(url);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            await Assert.That(response.Content.Headers.ContentType?.MediaType).IsEqualTo(mediaType);
+            await Assert.That(await response.Content.ReadAsStringAsync()).IsEqualTo(document);
+            await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-self").Single())).IsEqualTo(documentUrl);
+            await Assert.That(RegistryHeaderEncoding.Decode(response.Headers.GetValues("xRegistry-detailsurl").Single()))
+                .IsEqualTo(documentUrl + "$details");
+        }
+        using var projected = await host.Client.GetAsync(path + "$doc");
+        var doc = RegistryJson.Parse(await projected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(doc.GetProperty("self").GetString()).IsEqualTo("#");
+        await Assert.That(doc.TryGetProperty("documenturl", out _) || doc.TryGetProperty("shortself", out _)).IsFalse();
+    }
+
+    [Test]
     public async Task PublisherRefusalDoesNotDiscloseOrCommitRejectedCatalogData()
     {
         var store = new InMemoryRegistryPersistence();
