@@ -2438,6 +2438,22 @@ pages and checks decoded identities exactly. A case-only hit is not a match.
 Pinned Resource lookups and identifiers with wildcard or separator syntax
 use ordinary unfiltered reads.
 
+**Proposed OPC 10100 Refresh mapping.** `OpcUaWotRefresh` operates on
+decoded `OpcUaJsonValue` ExtensionObjects. The host verifies the companion
+types and supplies the native encoders. `EncodeDependencySelectors` keeps
+`RequiredVersion` a string and omits an absent `RequiredCompatibilityLine`.
+`ResolveDependency` applies the trusted target's SemVer or Incremental rules.
+
+`RefreshAsync` uses live selection only when `PublicationContext` is absent.
+Otherwise the host authorizes and opens the channel once, or maps `Uri` and
+the canonical `sha256:` manifest digest to an exact snapshot. The adapter
+checks the digest, follows captured bindings using independently specified
+entry Versions and reports the selected digest in `WoTRefreshSummaryDataType`.
+Missing closure data, unavailable content or a mismatched pin produces
+`closure-incomplete`, without live fallback. Access denial remains separate.
+This implements the proposal's field semantics, not an adopted NodeSet,
+standard Method signature or universal URI mapping.
+
 **Optional event payload schema replay.** The publisher and consumer agree
 on the same immutable `WotEventSchemaProfile` outside the snapshot. Before
 advancing a channel, open the staged manifest by exact descriptor with

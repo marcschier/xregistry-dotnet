@@ -88024,11 +88024,17 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Bound selection checks a fixed Version against requirements and prerelease policy, with no live fallback. The surrounding snapshot admission still lacks the required independent identity artifact. Open check: Exercise one channel open with both verified extensions and failures that cannot reopen, retry or change the binding."
+        "note": "Snapshot Refresh opens the channel once or verifies the requested manifest pin. Closure and document identity artifacts are mandatory. The consumer checks requirements and caller acceptance without retrying against live selection or another Version."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaWotRefreshTests.RefreshUsesExactlyOneSelectionWithoutFallback",
+          "CapturedRegistryReadSourceTests.ClosureDoesNotReplaceAnUnsatisfiedOrMissingBoundResourceVersion",
+          "CapturedRegistryReadSourceTests.ClosureChecksPrereleaseAcceptanceWithoutReplacingTheExactVersion",
+          "CapturedRegistryReadSourceTests.ClosureChecksRequirementsBeforeSelectingTheBoundFragment",
+          "CapturedRegistryReadSourceTests.IncrementalOperatorsCheckTheContainingRevisionBeforeItsFragment"
+        ],
         "nativeEvidence": []
       }
     },
@@ -88348,15 +88354,18 @@
       "text": "The Producer MUST NOT claim domain-complete closure if coverage is incomplete or invalid. The Consumer MUST reject such a claim and report `closure-incomplete` unless a more specific failure applies. Coverage is incomplete or invalid in any of these cases:",
       "review": {
         "status": "reviewed",
-        "note": "Incomplete occurrence coverage is diagnosed as closure-incomplete. Specific byte integrity and host validation failures retain their original cause. Additional absent-target and unsupported-marker paths still need reconciliation.",
+        "note": "Producer preflight and captured admission check occurrence coverage, source and target identity, URI mappings, format markers and bound bytes. Refresh refuses absent content, incomplete or unsupported closures, missing markers and substituted targets. Specific integrity errors remain distinct.",
         "roles": [
           "client",
           "producer"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaWotRefreshTests.RefreshUsesExactlyOneSelectionWithoutFallback",
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch",
+          "CapturedRegistryReadSourceTests.WoTClosureRequiresAnEdgeForEveryInventoriedExternalOccurrence",
           "CapturedRegistryReadSourceTests.RequiredWoTClosureCannotOmitDiscoveredOccurrenceOrRewriteItsHref",
           "CapturedRegistryReadSourceTests.RequiredWoTIdentitiesAreCheckedBeforeGraphDiscovery",
           "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
@@ -88387,14 +88396,18 @@
       "text": "The Consumer MUST preserve specific domain failures and [Publication read failures](../../publication/spec.md#byte-descriptors). For example, a manifest digest mismatch prevents acceptance of closure; on a [federated read](../../federation/spec.md#errors) the Consumer reports `integrity_error`, not `closure-incomplete`.",
       "review": {
         "status": "reviewed",
-        "note": "Identity corruption retains the publication digest diagnostic, distinct from graph incompleteness. The advertised HTTP boundary maps size failures to integrity_error. Other native publication boundaries remain open.",
+        "note": "Federated pinned reads translate byte corruption to integrity_error while retaining the Publication cause. HTTP, UA and offline replay reject altered bytes. A mismatched explicit Refresh selection is closure-incomplete under the separate proposal; corrupt bound content keeps digest_mismatch and does not trigger another selection.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaWotRefreshTests.RefreshUsesExactlyOneSelectionWithoutFallback",
+          "OpcUaRegistryReaderTests.NativePublicationRejectsTamperedBytesWithoutReselectingTheChannel",
+          "PublicationPackageTests.OfflineCompletePackageRejectsMissingContentAndTamperedContent",
+          "CapturedRegistryReadSourceTests.NativePublicationOpeningMapsFailuresWithoutReadingAnotherChannel",
           "CapturedRegistryReadSourceTests.RequiredWoTIdentitiesAreCheckedBeforeGraphDiscovery",
           "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
           "HttpPublicationReadBindingTests.AdvertisedSnapshotReportsFederationErrorsAndKeepsThePublicationDiagnostic"
@@ -95216,11 +95229,13 @@
           "client",
           "server"
         ],
-        "note": "The selected design proposes RequiredCompatibilityLine alongside string RequiredVersion. Captured closure data is not evidence of this native WoTDependencyDataType mapping."
+        "note": "The proposed OPC 10100 decoded ExtensionObject mapping keeps RequiredVersion string-valued, omits absent RequiredCompatibilityLine and applies the trusted target profile. Tests cover long SemVer floors, exact Incremental integers, line disagreement and invalid native values. No adopted NodeSet is implied."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaWotRefreshTests.DecodedDependencyKeepsTheStringFloorAndAppliesTheTrustedProfile"
+        ],
         "nativeEvidence": []
       }
     },
@@ -95250,11 +95265,13 @@
           "client",
           "server"
         ],
-        "note": "The native Refresh input, one-open channel selection, pinned digest and returned summary still need a WoTRefreshOptionsDataType fixture. A channel reader alone does not implement Refresh."
+        "note": "The proposed WoTRefreshOptionsDataType decoded fields select one authorized channel or exact manifest. Summary reports the selected digest. Recognized TD dependencies use captured bindings only; missing artifacts, mismatched pins and unsupported bindings never fall back to live selection. The host supplies URI mapping and companion codecs."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaWotRefreshTests.RefreshUsesExactlyOneSelectionWithoutFallback"
+        ],
         "nativeEvidence": []
       }
     },

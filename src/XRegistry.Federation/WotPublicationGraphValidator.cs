@@ -203,6 +203,31 @@ public sealed class WotPublicationGraphValidator : IPublicationExtensionValidato
     public IReadOnlyList<IPublicationExtensionValidator> ProfileValidators =>
         [this, new WotPublicationDocumentIdentities(_limits)];
 
+    internal static async ValueTask<WotCapturedDependencyGraph> ReadBoundRefreshAsync(
+        PublicationOpenedSnapshot snapshot, IReadOnlyList<string> entryVersions,
+        IReadOnlyDictionary<Uri, FederationDocument> contexts, FederationReadBudget budget, CancellationToken token)
+    {
+        if (!WotPublicationDocumentIdentities.IsRequired(snapshot.Manifest))
+        {
+            throw FederationJson.Invalid("Refresh requires a mandatory captured WoT closure and document identities.");
+        }
+        var descriptor = snapshot.Manifest.Extensions[WotPublicationClosure.ExtensionUri];
+        if (descriptor.Size > budget.Limits.MaxObjectBytes)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded, "The Refresh closure exceeds the object limit.");
+        }
+        budget.CheckRemainingBytes((long)descriptor.Size);
+        budget.CheckRemainingObjects(1);
+        budget.ChargeRequest();
+        var bytes = await snapshot.ReadExtensionAsync(WotPublicationClosure.ExtensionUri, token).ConfigureAwait(false);
+        var validator = ForBoundSources((opened, shared, ct) =>
+            WotPublicationGraphInputs.FromSnapshotAsync(opened, entryVersions, contexts, budget: shared, cancellationToken: ct));
+        var (closure, evidence) = await validator.ValidateCoreAsync(snapshot, bytes, budget, token).ConfigureAwait(false);
+        WotPublicationClosure.RecheckGraphDocumentPolicies(evidence.Graph, budget, token);
+        closure.RecheckPublicationPolicies(snapshot, budget, token);
+        return evidence.Graph;
+    }
+
     /// <inheritdoc />
     public async ValueTask ValidateAsync(PublicationOpenedSnapshot snapshot, ReadOnlyMemory<byte> exactExtensionBytes,
         CancellationToken cancellationToken = default)
