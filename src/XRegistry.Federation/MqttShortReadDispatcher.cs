@@ -296,7 +296,7 @@ internal static class MqttShortReadDispatcher
             return (Error("limit_exceeded"), null);
         }
         catch (RegistryException exception) when (exception.Diagnostic.Code is "unsupported_specversion" or
-            "data_retrieval_error" or "unsupported_operation")
+            "data_retrieval_error" or "unsupported_operation" or "bad_request" or "unknown_group_type" or "unknown_resource_type")
         {
             return (Error(exception.Diagnostic.Code), null);
         }
@@ -333,6 +333,11 @@ internal static class MqttShortReadDispatcher
         IFederationReadSource source, RegistryJsonLimits limits, Func<NativeRegistryContext, string> originLabel,
         bool modelReads, bool documentViewCollections, Uri? broker, CancellationToken cancellationToken)
     {
+        if (request.DocumentView && request.Operation != "read" && source.Model is { } model)
+        {
+            // Even a read-only source must reject an inapplicable document address before reporting support.
+            _ = request.ResolveAddress(model);
+        }
         if (request.Surface is "model" or "modelsource" &&
             (request.Operation == "read" && MqttNativeResourceRoute.HasOnlyVersionNegotiation(request) ||
              modelReads && request.Operation == "options" && MqttNativeResourceRoute.HasNoFlags(request)))

@@ -803,4 +803,116 @@ public sealed class MqttNativeMutationReplyTests
         public ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Unexpected source access.");
     }
+
+    [Test]
+    [Arguments("/gs/g/rs/r", false, true)]
+    [Arguments("/gs/g/rs/r", false, false)]
+    [Arguments("/gs/g/rs/r", true, false)]
+    [Arguments("/gs/g/rs/r/versions/v", false, true)]
+    [Arguments("/gs/g/rs/r/versions/v", false, false)]
+    [Arguments("/gs/g/rs/r/versions/v", true, false)]
+    public async Task MqttDispatchDocumentApplicabilityBeforeSwitches(string xid, bool hasDocument, bool enabled)
+    {
+        var fixture = new MqttDispatchFixture(hasDocument);
+        var resource = RegistryPath.Parse(xid).Kind == RegistryPathKind.Resource;
+        var route = fixture.Route with
+        {
+            EnableResourceReads = !resource || enabled,
+            EnableResourceMutations = !resource || enabled,
+            EnableDocumentReads = resource || enabled,
+            EnableDocumentWrites = resource || enabled,
+            EnableMetadataReads = true
+        };
+        foreach (var operation in new[] { "options", "replace" })
+        {
+            var reply = await MqttDispatchFixture.Send("document/" + operation + xid,
+                operation == "options" ? "{}" : MqttDispatchFixture.Replacement, new NoReadSource(), route);
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString())
+                .IsEqualTo(hasDocument ? "unsupported_operation" : "bad_request");
+        }
+        await Assert.That(fixture.Resolutions).IsEqualTo(2);
+        await fixture.AssertUnchanged(xid);
+    }
+
+    [Test]
+    [Arguments(false, true, true, null, null)]
+    [Arguments(true, false, false, "options,read", "options,read")]
+    [Arguments(true, true, false, "options,read,replace", "options,read")]
+    [Arguments(true, false, true, "options,read", "delete,options,read,replace,update")]
+    public async Task MqttDispatchAuthorizedVersionOptions(bool reads, bool writes, bool metadataWrites,
+        string? document, string? metadata)
+    {
+        const string xid = "/gs/g/rs/r/versions/v";
+        var fixture = new MqttDispatchFixture(true);
+        var route = fixture.Route with
+        {
+            EnableMetadataReads = true,
+            EnableMetadataWrites = true,
+            EnableDocumentReads = reads,
+            EnableDocumentWrites = writes,
+            EnableDocumentMetadataWrites = metadataWrites
+        };
+        await Check("document/options", document);
+        await Check("options", metadata);
+        await fixture.AssertUnchanged(xid);
+
+        async Task Check(string topic, string? expected)
+        {
+            var before = fixture.Resolutions;
+            var reply = await MqttDispatchFixture.Send(topic + xid, "{}", new NoReadSource(), route);
+            await Assert.That(fixture.Resolutions).IsEqualTo(before + 1);
+            if (expected is null)
+            {
+                await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+                return;
+            }
+            var operations = reply.GetProperty("result").GetProperty("value").GetProperty("operations");
+            await Assert.That(operations.EnumerateArray().Select(item => item.GetString()).Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Split(','))).IsTrue();
+        }
+    }
+
+    internal sealed class MqttDispatchFixture
+    {
+        internal const string Replacement = """{"body":{"document":{"base64":"/wAK"}}}""";
+        private readonly InMemoryRegistryPersistence _store = new();
+        internal ClaimsPrincipal Alice { get; } = new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "alice")], "test"));
+        internal MqttVersionDeletion Route { get; }
+        internal int Resolutions { get; private set; }
+
+        internal MqttDispatchFixture(bool hasDocument)
+        {
+            var engine = new RegistryEngine(new RegistryEngineOptions
+            {
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(RegistryJson.Parse(hasDocument
+                    ? """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""
+                    : """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false}}}}}"""))
+            }, _store, new AllowPolicy());
+            Route = new(engine, (_, _) =>
+            {
+                Resolutions++;
+                return ValueTask.FromResult<ClaimsPrincipal?>(Alice);
+            });
+        }
+
+        internal static async Task<JsonElement> Send(string suffix, string arguments, IFederationReadSource source,
+            MqttVersionDeletion? route = null, bool modelReads = false)
+        {
+            var packet = new MqttPublishPacket(s_request with { Topic = s_request.Topic + "/" + suffix },
+                42, false, System.Text.Encoding.UTF8.GetBytes(arguments));
+            var exchange = await MqttShortReadDispatcher.DispatchPacketAsync(packet, s_request.Topic, 23, 5,
+                4096, new(), new(), static (_, _) => ValueTask.FromResult(true), source, static _ => "source",
+                CancellationToken.None, enableNativeModelReads: modelReads, versionDeletion: route, metadataBroker: s_broker);
+            return RegistryJson.Parse(MqttPublishPacket.Decode(exchange.Reply!, 4096, 2).Payload.Span).RootElement;
+        }
+
+        internal async Task AssertUnchanged(string xid)
+        {
+            using var snapshot = await _store.ReadSnapshotAsync();
+            await Assert.That(snapshot.Find(xid)).IsNull();
+            await Assert.That(snapshot.GetChildren("$events").Any()).IsFalse();
+        }
+    }
 }

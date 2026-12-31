@@ -249,6 +249,11 @@ public class RegistryDocumentlessExtensionHttpTests
         const string version = resource + "/versions/1";
         using var created = await host.Client.PutAsync(resource, Json("""{"name":"documentless resource"}"""));
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var attempted = await host.Client.PatchAsync(version + "$details",
+            Json("""{"documenturl":"https://example.org/forged","name":"uncommitted"}"""));
+        await Assert.That(attempted.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var problem = RegistryJson.Parse(await attempted.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.GetProperty("code").GetString()).IsEqualTo("unknown_attribute");
 
         var direct = (await GetMetadataAsync(host.Client, version + "$details?inline=*")).RootElement;
         var parent = (await GetMetadataAsync(host.Client, resource + "$details?inline=*")).RootElement;
@@ -256,7 +261,8 @@ public class RegistryDocumentlessExtensionHttpTests
         foreach (var metadata in new[] { direct, embedded })
         {
             await Assert.That(metadata.GetProperty("xid").GetString()).IsEqualTo("/gs/g/rs/x/versions/1");
-            foreach (var member in new[] { "r", "rurl", "rbase64" })
+            await Assert.That(metadata.GetProperty("name").GetString()).IsEqualTo("documentless resource");
+            foreach (var member in new[] { "r", "rurl", "rbase64", "documenturl" })
             {
                 await Assert.That(metadata.TryGetProperty(member, out _)).IsFalse();
             }

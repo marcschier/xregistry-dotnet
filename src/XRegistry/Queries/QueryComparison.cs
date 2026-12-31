@@ -10,6 +10,7 @@ namespace XRegistry.Queries;
 internal static class QueryComparison
 {
     private static readonly CompareInfo s_stringComparer = StringComparerInfo();
+    internal static IComparer<string> IdOrder { get; } = Comparer<string>.Create(CompareStrings);
     private static readonly IReadOnlyDictionary<string, RegistryAttributeDefinition> s_timestamp =
         new Dictionary<string, RegistryAttributeDefinition>(StringComparer.Ordinal)
         {

@@ -25,6 +25,13 @@ The example defines:
 Core supplies identity, navigation, epoch, Version, and collection fields. A
 Document-bearing Resource can store exact bytes for every Version.
 `"hasdocument": false` makes a Resource metadata-only.
+For a document-bearing type, its singular name and the `url` and `base64`
+forms identify system attributes. A matching type declaration overlays the
+system definition; it does not create an independent extension. A different
+type or a singular name that collides with a Core Version field such as
+`format` fails compilation. For a metadata-only type, the three document
+forms are not generated. A declared extension with one of those spellings
+remains ordinary metadata and cannot carry a Document or trigger retrieval.
 
 ## Compile a model in an application
 

@@ -266,7 +266,11 @@ document-view pointers rather than inventing API-view URLs.
 The internal native request decoder checks wire shape before target syntax
 and preserves the authored target and exact page limit. Native address mapping
 uses the effective model to distinguish metadata from document paths without
-looking up entities. Continuation comparison checks the original target
+looking up entities. A read-only source with an effective model rejects
+document writes and document `options` on metadata-only types with `bad_request`.
+It also rejects misplaced document fields before checking operation support.
+A valid but disabled operation returns `unsupported_operation`.
+Continuation comparison checks the original target
 spelling and structurally compares decoded flags, preserving filter order.
 It does not execute native requests or implement cursor storage and authorization.
 The native MQTT navigation codec keeps the broker authority, encoded topic,
@@ -848,6 +852,11 @@ mutation that the previous Session completed.
 `OpcUaSessionConnection` discovers endpoints and opens a Session only
 after caller policy selects one; it maps the advertised root through the
 Session's `NamespaceArray` and verifies the root and Core version.
+The selected root must be an Object with one local, nonabstract ObjectType
+that is the configured Registry type or a subtype. An absent node reports
+`not_found`; a present node with the wrong class or ancestry reports
+`invalid_package`. A security mode refusal reports `policy_denied`, and
+exhausted continuation capacity reports `limit_exceeded`.
 
 The reader's `maxBrowsePages` budget defaults to 10,000 pages per enumeration,
 including the initial page and empty pages. Completion on the final permitted
@@ -1212,6 +1221,12 @@ returning a target node. Application identity and namespace mapping are checked
 before browsing the selected Registry or opening its Model and Capabilities
 files. Captured external identities retain URI and identifier values, not table
 indexes; each target mapping uses that Session's current namespace table.
+`OpcUaExternalNodeId.ParsePortable` reads a Part 6 ExpandedNodeId without
+table indexes. Use `svu=` for an explicit Application URI, or supply the
+source Application URI separately. Encode semicolons in URI fields as `%3B`.
+Only the URI fields are decoded; a string identifier keeps its delimiters.
+Application and namespace comparisons preserve case and URI spelling. Neither
+the `svu=` value nor the caller's source identity grants access to an endpoint.
 `ResolveExternalTargetAsync` requires the caller to retain and supply the
 reference's logical Resource or explicitly exact-Version role. A target XID
 that contradicts that role is rejected before resolving its Group hierarchy;

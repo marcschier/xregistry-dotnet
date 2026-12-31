@@ -169,6 +169,19 @@ public class SharedQueryBoundaryTests
     }
 
     [Test]
+    public async Task GeneratedFilterDistinguishesAnIdNamedNullFromAnAbsentId()
+    {
+        var source = Groups();
+        source.Add("/fleets/null", """{"fleetid":"null","name":"selected"}""");
+        using var budget = new RegistryQueryBudget();
+        var selected = await Evaluate(source, budget, filters: ["name=selected"]);
+        var url = selected.CollectionUrl(RegistryPath.Parse("/fleets"), 1);
+        await Assert.That(url).IsEqualTo("https://public.example/catalog/fleets?filter=fleetid%3DNULL");
+        await Assert.That(Ids(await Evaluate(source, budget, filters: ["fleetid=NULL"]))).IsEqualTo("null");
+        await Assert.That(Ids(await Evaluate(source, budget, filters: ["fleetid=null"]))).IsEmpty();
+    }
+
+    [Test]
     public async Task FilterLinkLengthIsBoundedAndCannotSilentlyLoseASelectedSubtree()
     {
         var source = Groups();

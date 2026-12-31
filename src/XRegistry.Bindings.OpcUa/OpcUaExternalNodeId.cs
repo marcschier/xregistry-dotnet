@@ -50,6 +50,48 @@ public sealed class OpcUaExternalNodeId
     /// <summary>The identifier value; opaque byte strings are returned as copies.</summary>
     public object Identifier => CloneIdentifier(identifier);
 
+    /// <summary>Parses a Part 6 ExpandedNodeId without using Session-local indexes.</summary>
+    /// <remarks>Without an svu prefix the caller supplies the source Application URI.
+    /// Neither URI is a transport endpoint or proof of trust.</remarks>
+    public static OpcUaExternalNodeId ParsePortable(string text, string? sourceApplicationUri = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var application = sourceApplicationUri;
+        if (text.StartsWith("svu=", StringComparison.Ordinal))
+        {
+            var separator = text.IndexOf(';');
+            if (separator <= 4 || !UriSyntax.IsReference(text[4..separator], out _))
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage,
+                    "The portable ExpandedNodeId has an invalid encoded Application URI.");
+            }
+            application = Uri.UnescapeDataString(text[4..separator]);
+            text = text[(separator + 1)..];
+        }
+        if (string.IsNullOrEmpty(application) || !UriSyntax.IsReference(application, out var absolute) || !absolute)
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "An absolute Application URI is required.");
+        }
+        var node = OpcUaFederationTarget.ParsePortableNodeId(text);
+        return FromExpandedNodeId(node, application, node.NamespaceUri ?? Namespaces.OpcUa);
+    }
+
+    internal static OpcUaExternalNodeId FromExpandedNodeId(ExpandedNodeId nodeId, string serverApplicationUri,
+        string namespaceUri)
+    {
+        object value = nodeId.IdType switch
+        {
+            IdType.Numeric when nodeId.TryGetValue(out uint numeric) => numeric,
+            IdType.String when nodeId.TryGetValue(out string? text) && text is not null => text,
+            IdType.Guid when nodeId.TryGetValue(out Guid guid) => guid,
+            IdType.Opaque when nodeId.TryGetValue(out ByteString opaque) => opaque.ToArray(),
+            _ => throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The ExpandedNodeId identifier does not match its OPC UA identifier type.")
+        };
+        return new(serverApplicationUri, namespaceUri, nodeId.IdType, value);
+    }
+
     /// <summary>Maps the URI identity to a verified target Session without reusing source table indexes.</summary>
     public NodeId MapToLocalNodeId(string targetServerApplicationUri, NamespaceTable namespaceUris)
     {

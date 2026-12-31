@@ -650,7 +650,12 @@ before the Registry chooses an initial Version. A conflicting Meta ID
 therefore cannot create a second Version. An empty Versions PATCH still
 applies the flag and rejects a missing target with `unknown_id`.
 The same check applies to a Versions DELETE that matches no entries or
-would remove the last Version.
+would remove the last Version. When creating a Resource with several
+Versions and no Meta selection, specify `setdefaultversionid` explicitly
+to choose a retained Version, even if it is not the newest. The value
+`request` is only valid on a Resource POST, which accepts one Version.
+A POST to the Versions collection rejects `request` with `bad_flag`
+before processing its member map.
 
 Referring Group `enum` and `equals` constraints now apply to every retained
 Version of an xref target, including target updates and later creation behind a
@@ -660,6 +665,12 @@ read Document bytes. Group-instance and model changes recheck affected aliases.
 Forward checks require read authorization for the target Resource, Meta and
 all its Versions before evaluating values; reverse failures identify the target
 being changed rather than disclosing an unreadable alias's identity.
+
+When publishing Versions, use `NAME/VERSION` for `format`, for example
+`OpenAPI/3.1`, and keep the same format family across the Resource. Use
+the domain's defined spelling for unversioned formats such as `JsonStructure`.
+Core does not rewrite format names or reject custom names solely for lacking
+a slash. Domain constraints can be stricter.
 
 An `api` Resource in an `apigroup` also requires a valid, case-insensitively
 matching format on every Version. These checks apply to imported aliases and
@@ -1013,7 +1024,8 @@ comparisons, or sorting.
 Sort accepts one scalar model-known path and optional `=asc`/`=desc`. It cannot
 cross another Registry collection or select multiple values through a wildcard.
 Missing values sort lowest. The same-direction ID comparison breaks ties.
-Default paginated order is ID ascending. Both ID comparisons use the same
+The default order for paginated, unpaged and nested collections is ascending
+by decoded ID, not by escaped storage key. ID comparisons use the same
 collation as explicit ID sorting, with an ordinal case-insensitive tie-break
 if the collation treats distinct IDs as equivalent. Complex or unknown sort
 projections fail as `bad_sort`, and sorting a non-collection result fails as
@@ -1024,7 +1036,9 @@ but ignores unrelated fields, including nested collections.
 
 Filtered collection counts reflect the same authorized subset as their maps.
 Empty API collection links carry `filter=excludeall`; nonempty filtered links
-encode equivalent ID/subtree selections. A link that cannot fit the configured
+encode equivalent ID/subtree selections. Generated filters use `NULL` to
+match the string ID `null` case-insensitively. Lowercase `null` in a filter
+still tests for an absent value. A link that cannot fit the configured
 query budget fails explicitly rather than silently dropping the filter. In
 document view, inlined collections use their valid JSON Pointers instead.
 Default-Version URLs remain absolute when filtering excludes that Version
@@ -1414,6 +1428,9 @@ Meta attributes plus a `nextversion` counter; individual Version records own
 their Documents. `$modelsource` stores the original source and a frozen compiled
 source with reconstructed actual-identity imports. Restart compiles that frozen
 source without external resolution, rather than refetching mutable includes.
+The server treats an authored startup model as its initial `modelsource`,
+even before a client PUT. With no authored definitions, `GET /modelsource`
+returns the JSON object `{}` rather than an empty response.
 `$events/<correlationid>` records join the same batch as entity mutations.
 `$correlations/<lowercase-compact-guid>` records reserve generated interaction
 IDs for the Registry lifetime. These small records contain the correlation ID,
@@ -1632,6 +1649,21 @@ event IDs because delivery can succeed before an acknowledgement fails.
 Per-interaction events share time/correlation, merge changed fields, and enforce
 deleted/created/updated precedence. Deprecation and model events are produced
 without inventing a standardized watch transport.
+
+One engine publishes for one configured `PublicRoot`. Both CloudEvent
+`source` and payload `registry` use that authority, including its mount path.
+The outbox does not infer a subscription authority from an HTTP Host header.
+Hosts serving different public authorities must establish the appropriate
+event source for each subscription before publication.
+
+The engine opens an existing Registry. It does not provision or delete
+Registries, and reopening a store is not a creation event. A host that
+owns those operations can use `RegistryInteractionEvents` to record the
+root creation together with any model, modelsource and initial entity changes.
+On teardown, record the deleted Versions, Resources, Groups and Registry
+from the pre-deletion inventory. `Seal()` coalesces the observations; it does
+not discover descendants or persist the batch for the host.
+
 `RegistryChangeEvent.CreateBinaryHttpRequest` prepares an unsent CloudEvents
 HTTP POST. Its JSON body matches the structured event's `data`; the context
 is carried in percent-encoded `ce-` headers. `ce-xregtxid` identifies the
@@ -1667,6 +1699,9 @@ storage changes. Created and updated Version events carry the final
 visible Version epochs. Target changes also produce events at direct
 aliases, including when a target disappears or becomes visible again.
 Events do not follow a second cross-reference hop.
+A newly created dangling alias reports the Resource creation and Group
+update but no fictitious Version. The first visible Versions generate
+creation events at the source XIDs. See [W91](spec-feedback.md#remaining-core-and-http-conflicts).
 
 `RegistryEventBatch.DeprecationTransitions` records whether each Group or
 Resource deprecation object was set or changed, or removed, at commit time.
@@ -1760,6 +1795,10 @@ Nested object/map/array and Document-header mutations retain the same
 distinction and atomic rollback. Model replacement preserves existing
 Group/Resource singular names and classifies incompatible existing Version
 metadata as `model_compliance_error`.
+Prefer backward-compatible additions when replacing a model. The engine
+does not guarantee compatibility with every previous client: after all
+instances are deleted, an unused collection can be removed and replaced.
+Review those changes before authorizing a model update.
 Before the first WoT publication, replacing the composite model removes its
 fixed `wotversionprofile` value if the new model does not declare it. Once a
 WoT Version has been published, the profile cannot change, even after deleting

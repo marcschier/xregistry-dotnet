@@ -1171,4 +1171,104 @@ public class MqttShortReadSourceTests
         }
 
     }
+
+    [Test]
+    [Arguments("model/read/", "{}", "bad_request")]
+    [Arguments("model/read/x", "{}", "bad_request")]
+    [Arguments("model/delete", "{}", "bad_request")]
+    [Arguments("capabilities/update", """{"body":{}}""", "unsupported_operation")]
+    public Task MqttDispatchNativeTopicBeforeSupport(string suffix, string arguments, string expected) =>
+        CheckDispatchModes(suffix, arguments, expected);
+
+    [Test]
+    [Arguments("""{"body":1}""", "bad_request")]
+    [Arguments(MqttNativeMutationReplyTests.MqttDispatchFixture.Replacement, "malformed_xid")]
+    public Task MqttDispatchDocumentBodyBeforeXid(string arguments, string expected) =>
+        CheckDispatchModes("document/replace", arguments, expected);
+
+    private static async Task CheckDispatchModes(string suffix, string arguments, string expected)
+    {
+        var fixture = new MqttNativeMutationReplyTests.MqttDispatchFixture(false);
+        foreach (var route in new MqttVersionDeletion?[] { fixture.Route, null })
+        {
+            var source = new Source();
+            var reply = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send(suffix, arguments, source, route);
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(expected);
+            await Assert.That(source.ReadCalls).IsEqualTo(0);
+        }
+        await Assert.That(fixture.Resolutions).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MqttDispatchSourceOnlyModelOptions(bool enabled)
+    {
+        var source = new Source();
+        var reply = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("model/options", "{}", source, modelReads: enabled);
+        await Assert.That(source.ReadCalls).IsEqualTo(0);
+        if (!enabled)
+        {
+            await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("unsupported_operation");
+            return;
+        }
+        var operations = reply.GetProperty("result").GetProperty("value").GetProperty("operations");
+        await Assert.That(operations.EnumerateArray().Select(item => item.GetString()).Order(StringComparer.Ordinal)
+            .SequenceEqual(["options", "read"])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("/unknown/g/rs/r", "unknown_group_type")]
+    [Arguments("/gs/g/unknown/r", "unknown_resource_type")]
+    public async Task MqttDispatchRejectsUnknownDocumentTypesBeforeSourceOnlyFallback(string target, string expected)
+    {
+        var source = new Source();
+        var reply = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("document/options" + target, "{}", source);
+        await Assert.That(reply.GetProperty("error").GetProperty("code").GetString()).IsEqualTo(expected);
+        await Assert.That(source.ReadCalls).IsZero();
+    }
+
+    [Test]
+    [Arguments("options", "{}")]
+    [Arguments("replace", MqttNativeMutationReplyTests.MqttDispatchFixture.Replacement)]
+    [Arguments("upsert", MqttNativeMutationReplyTests.MqttDispatchFixture.Replacement)]
+    public async Task MqttDispatchSourceOnlyDocumentFallback(string operation, string arguments)
+    {
+        var source = new Source();
+        var topic = "document/" + operation + "/gs/g";
+        var group = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send(topic, arguments, source);
+        await Assert.That(group.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+        var metadataOnly = source.Model;
+        var documents = RegistryModel.Compile(RegistryJson.Parse(
+            """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":true}}}}}"""));
+        foreach (var suffix in new[] { "/rs/r", "/rs/r/versions/v" })
+        {
+            source.Model = metadataOnly;
+            var rejected = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send(topic + suffix, arguments, source);
+            await Assert.That(rejected.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+            source.Model = documents;
+            var unsupported = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send(topic + suffix, arguments, source);
+            await Assert.That(unsupported.GetProperty("error").GetProperty("code").GetString())
+                .IsEqualTo(operation == "upsert" && suffix != "/rs/r" ? "bad_request" : "unsupported_operation");
+        }
+        await Assert.That(source.ReadCalls).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("r")]
+    [Arguments("rurl")]
+    [Arguments("rbase64")]
+    [Arguments("contenttype")]
+    public async Task MqttDispatchRejectsMisplacedDocumentFieldsBeforeSourceOnlyFallback(string field)
+    {
+        var source = new Source
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse(
+                """{"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}"""))
+        };
+        var response = await MqttNativeMutationReplyTests.MqttDispatchFixture.Send("document/replace/gs/g/rs/r",
+            $$$$"""{"body":{"metadata":{"{{{{field}}}}":"a"},"document":{"base64":"YQ=="}}}""", source);
+        await Assert.That(response.GetProperty("error").GetProperty("code").GetString()).IsEqualTo("bad_request");
+        await Assert.That(source.ReadCalls).IsZero();
+    }
 }

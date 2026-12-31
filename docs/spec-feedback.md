@@ -604,6 +604,12 @@ Each bulleted conflict names the
 [xregistry/spec#721](https://github.com/xregistry/spec/issues/721) item that
 records its proposal.
 
+- **Creating a dangling cross-reference (W91).** [Resource creation](https://github.com/xregistry/spec/blob/996c62d130becee9efcf830dfe3f5149db715826/core/events.md#L431-L440)
+  requires a `version.created` event, but [Core](https://github.com/xregistry/spec/blob/cbce9e42d867398e27a6aaed924952883e7bb8d9/core/spec.md#L3194-L3213)
+  allows a missing target and does not follow a second hop. Neither case
+  exposes a Version to name in the event. Emit `resource.created` and
+  `group.updated` at creation, then `version.created` at each source XID
+  when its Version becomes visible.
 - **Required complex metadata in HTTP (W80).** The [required aspect](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/model.md#L389-L391)
   requires serialization, but [raw HTTP Document responses](https://github.com/xregistry/spec/blob/d290b1ec38d9e5436decb5ba0854f2321401a118/core/http.md#L1625-L1647)
   forbid complex metadata headers. Require those attributes in the metadata

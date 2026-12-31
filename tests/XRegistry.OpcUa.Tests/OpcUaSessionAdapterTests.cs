@@ -2418,8 +2418,10 @@ public class OpcUaSessionAdapterTests
             (StatusCodes.BadNotFound, FederationErrorCode.NotFound),
             (StatusCodes.BadUserAccessDenied, FederationErrorCode.PolicyDenied),
             (StatusCodes.BadSecurityChecksFailed, FederationErrorCode.PolicyDenied),
+            (StatusCodes.BadSecurityModeInsufficient, FederationErrorCode.PolicyDenied),
             (StatusCodes.BadInvalidArgument, FederationErrorCode.InvalidPackage),
             (StatusCodes.BadContinuationPointInvalid, FederationErrorCode.InconsistentSnapshot),
+            (StatusCodes.BadNoContinuationPoints, FederationErrorCode.LimitExceeded),
             (StatusCodes.BadTooManyOperations, FederationErrorCode.LimitExceeded),
             (StatusCodes.BadEncodingLimitsExceeded, FederationErrorCode.LimitExceeded),
             (StatusCodes.BadCommunicationError, FederationErrorCode.Unavailable),
@@ -2656,6 +2658,10 @@ public class OpcUaSessionAdapterTests
         var admitted = await adapter.IsRegistryNodeAsync(root, CancellationToken.None);
 
         await Assert.That(admitted).IsTrue();
+        await Assert.That(proxy.ReadRequests[^2].NodeId).IsEqualTo(root);
+        await Assert.That(proxy.ReadRequests[^2].AttributeId).IsEqualTo(Attributes.NodeClass);
+        await Assert.That(proxy.ReadRequests[^1].NodeId).IsEqualTo(depth == 0 ? registryType : new NodeId("Domain0", 1));
+        await Assert.That(proxy.ReadRequests[^1].AttributeId).IsEqualTo(Attributes.IsAbstract);
         await Assert.That(requests.Count).IsEqualTo(depth + 1);
         await Assert.That(requests[0].NodeId).IsEqualTo(root);
         await Assert.That(requests[0].ReferenceTypeId).IsEqualTo(ReferenceTypeIds.HasTypeDefinition);
@@ -2689,8 +2695,62 @@ public class OpcUaSessionAdapterTests
     }
 
     [Test]
+    public async Task RegistryTypeDiscoveryNeverContinuesOnAReplacementSession()
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        proxy.BrowseContinuation = [1];
+        proxy.AfterBrowse = () => proxy.SessionId = new NodeId("Replacement", 1);
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(new NodeId("selected", 1), CancellationToken.None));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(proxy.NextBrowseCount).IsZero();
+        await Assert.That(proxy.ReleasedContinuations).IsEmpty();
+    }
+
+    [Test]
+    public async Task RegistryBrowseCapacityFailurePreservesTheNativeStatus()
+    {
+        var (adapter, proxy) = CreateAdapter();
+        proxy.BrowseStatus = StatusCodes.BadNoContinuationPoints;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(new NodeId("selected", 1), CancellationToken.None));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(((ServiceResultException)failure.InnerException!).StatusCode).IsEqualTo(StatusCodes.BadNoContinuationPoints);
+        await Assert.That(proxy.NextBrowseCount).IsZero();
+    }
+
+    [Test]
+    [Arguments("variable", FederationErrorCode.InvalidPackage)]
+    [Arguments("bad-class", FederationErrorCode.InvalidPackage)]
+    [Arguments("abstract", FederationErrorCode.InvalidPackage)]
+    [Arguments("bad-abstract", FederationErrorCode.InvalidPackage)]
+    [Arguments("missing", FederationErrorCode.NotFound)]
+    [Arguments("denied", FederationErrorCode.PolicyDenied)]
+    public async Task AdvertisedRootMustBeAPresentObjectOfAConcreteType(string shape, FederationErrorCode expected)
+    {
+        var (adapter, proxy) = CreateAdapter();
+        await adapter.ReadNamespaceArrayAsync(CancellationToken.None);
+        proxy.BrowseResultFactory = _ => new BrowseResult { References = [TypeReference(new NodeId("RegistryType", 1))] };
+        switch (shape)
+        {
+            case "variable": proxy.RootNodeClass = new Variant((int)NodeClass.Variable); break;
+            case "bad-class": proxy.RootNodeClass = new Variant("Object"); break;
+            case "abstract": proxy.TypeIsAbstract = new Variant(true); break;
+            case "bad-abstract": proxy.TypeIsAbstract = new Variant(0); break;
+            case "missing": proxy.ReadStatus = StatusCodes.BadNodeIdUnknown; break;
+            case "denied": proxy.ReadStatus = StatusCodes.BadUserAccessDenied; break;
+        }
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await new OpcUaRegistryReader(adapter).VerifyRegistryRootAsync(new NodeId("selected", 1)));
+        await Assert.That(error!.Code).IsEqualTo(expected);
+        await Assert.That(proxy.BrowseRequests.Count).IsEqualTo(shape is "abstract" or "bad-abstract" ? 1 : 0);
+    }
+
+    [Test]
     [Arguments("absent")]
     [Arguments("unrelated")]
+    [Arguments("remote-type")]
     [Arguments("competing-parents")]
     [Arguments("cycle")]
     [Arguments("non-object-parent")]
@@ -2711,6 +2771,11 @@ public class OpcUaSessionAdapterTests
                     References = shape switch
                     {
                         "absent" => [],
+                        "remote-type" => [new ReferenceDescription
+                        {
+                            NodeId = new ExpandedNodeId(new NodeId("RegistryType", 1), null, 1),
+                            NodeClass = NodeClass.ObjectType
+                        }],
                         "unmapped" => [TypeReference(new NodeId("Domain", 9))],
                         _ => [TypeReference(new NodeId("Domain0", 1))]
                     }
@@ -2735,24 +2800,17 @@ public class OpcUaSessionAdapterTests
             };
         };
 
-        if (shape is "absent" or "unrelated")
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(root, CancellationToken.None));
+        await Assert.That(error!.Code).IsEqualTo(shape switch
         {
-            await Assert.That(await adapter.IsRegistryNodeAsync(root, CancellationToken.None)).IsFalse();
-        }
-        else
+            "unmapped" => FederationErrorCode.NotFound,
+            "depth" => FederationErrorCode.LimitExceeded,
+            _ => FederationErrorCode.InvalidPackage
+        });
+        if (shape == "depth")
         {
-            var error = await Assert.ThrowsAsync<FederationException>(async () =>
-                await adapter.IsRegistryNodeAsync(root, CancellationToken.None));
-            await Assert.That(error!.Code).IsEqualTo(shape switch
-            {
-                "unmapped" => FederationErrorCode.NotFound,
-                "depth" => FederationErrorCode.LimitExceeded,
-                _ => FederationErrorCode.InvalidPackage
-            });
-            if (shape == "depth")
-            {
-                await Assert.That(parentDepth).IsEqualTo(32);
-            }
+            await Assert.That(parentDepth).IsEqualTo(32);
         }
     }
 
@@ -3107,9 +3165,9 @@ public class OpcUaSessionAdapterTests
         proxy.NextBrowseContinuation = [1];
         proxy.ContinuedPagesRemaining = limit - 2;
 
-        var found = await adapter.IsRegistryNodeAsync(new NodeId("root", 1), CancellationToken.None);
-
-        await Assert.That(found).IsFalse();
+        var error = await Assert.ThrowsAsync<FederationException>(async () =>
+            await adapter.IsRegistryNodeAsync(new NodeId("root", 1), CancellationToken.None));
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
         await Assert.That(proxy.NextBrowseCount).IsEqualTo(limit - 1);
         await Assert.That(proxy.ReleasedContinuations.Count).IsEqualTo(0);
     }
@@ -3169,6 +3227,8 @@ public class OpcUaSessionAdapterTests
         public string[] ServerArray { get; set; } = [];
         public string[] NamespaceArray { get; set; } = [];
         public Variant? ReadValue { get; set; }
+        public Variant RootNodeClass { get; set; } = new((int)NodeClass.Object);
+        public Variant TypeIsAbstract { get; set; } = new(false);
         public Variant? DeclaredDataType { get; set; }
         public int ReadCount { get; private set; }
         public List<ReadValueId> ReadRequests { get; } = [];
@@ -3277,8 +3337,13 @@ public class OpcUaSessionAdapterTests
             {
                 ResponseHeader = Header,
                 DiagnosticInfos = Diagnostics,
-                Results = [new DataValue(nodesToRead[0].AttributeId == Attributes.DataType
-                    ? DeclaredDataType ?? new Variant(new NodeId(338u)) : ReadValue ?? value, ReadStatus)]
+                Results = [new DataValue(nodesToRead[0].AttributeId switch
+                {
+                    Attributes.DataType => DeclaredDataType ?? new Variant(new NodeId(338u)),
+                    Attributes.NodeClass => RootNodeClass,
+                    Attributes.IsAbstract => TypeIsAbstract,
+                    _ => ReadValue ?? value
+                }, ReadStatus)]
             };
             AfterRead?.Invoke();
             return new(response);

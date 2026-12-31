@@ -61,7 +61,7 @@ public sealed partial class RegistryEngine
                     Filters = _flags.Filters,
                     FilterGroups = _flags.FilterGroups,
                     Sort = _flags.Sort,
-                    DefaultSortById = paging
+                    DefaultSortById = true
                 };
                 if (validateOnly)
                 {
@@ -98,7 +98,8 @@ public sealed partial class RegistryEngine
             if (pointer.Length != 0 || _querySelection is null ||
                 _querySelection.Target.EscapedPath != ServerJson.Key(path))
             {
-                return children;
+                return children.Count < 2 ? children :
+                    children.OrderBy(static child => LeafId(child.Key), QueryComparison.IdOrder).ToList();
             }
 
             var byPath = children.ToDictionary(entity => ServerJson.Key(LogicalChild(path, entity)), StringComparer.Ordinal);

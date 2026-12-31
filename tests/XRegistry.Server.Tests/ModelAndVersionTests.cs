@@ -13,6 +13,42 @@ namespace XRegistry.Server.Tests;
 public class ModelAndVersionTests
 {
     [Test]
+    public async Task InitialBatchSelectsANonNewestDefaultAndRollsBackInvalidPrunedCandidates()
+    {
+        const string model = """
+            {"groups":{"teams":{"singular":"team","resources":{"notes":{"singular":"note",
+              "hasdocument":false,"versionmode":"semver","singleversionroot":true,"maxversions":2,
+              "attributes":{"rank":{"type":"integer","required":true}}}}}}}
+            """;
+        const string resource = "/teams/g/notes/n";
+        const string batch = """
+            {"versions":{"3.0.0":{"rank":3},"1.0.0":{"rank":1},"2.0.0":{"rank":2}}}
+            """;
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model, persistence: store);
+        var selection = new KeyValuePair<string, string?>("setdefaultversionid", "2.0.0");
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, resource,
+            batch.Replace("\"rank\":1", "\"rank\":\"wrong\"", StringComparison.Ordinal), selection), "invalid_attribute");
+        using var rejected = await store.ReadSnapshotAsync();
+        await Assert.That(rejected.Generation).IsEqualTo(before.Generation);
+        await Assert.That(await engine.ReadEventBatchesAsync(Writer())).IsEmpty();
+
+        await Send(engine, RegistryAction.Replace, resource, batch, selection);
+        var reopened = Create(model, persistence: store);
+        var selected = (await Send(reopened, RegistryAction.Read, resource)).Metadata!.RootElement;
+        await Assert.That(selected.GetProperty("rank").GetInt32()).IsEqualTo(2);
+        var meta = (await Send(reopened, RegistryAction.Read, resource + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("2.0.0");
+        await Assert.That(meta.GetProperty("defaultversionsticky").GetBoolean()).IsTrue();
+        var versions = (await Send(reopened, RegistryAction.Read, resource + "/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Count()).IsEqualTo(2);
+        await Assert.That(versions.GetProperty("2.0.0").GetProperty("ancestorid").GetString()).IsEqualTo("2.0.0");
+        await Assert.That(versions.GetProperty("3.0.0").GetProperty("ancestorid").GetString()).IsEqualTo("2.0.0");
+        await Assert.That(versions.GetProperty("3.0.0").GetProperty("isdefault").GetBoolean()).IsFalse();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task BackdatedSingleVersionWritesMayPruneTheirOwnResponse(bool post)
@@ -1267,6 +1303,10 @@ public class ModelAndVersionTests
             await ExpectCode(() => Send(engine, RegistryAction.Patch, path, "{}", new KeyValuePair<string, string?>("setdefaultversionid", "Root")), "bad_flag");
             await AssertUnchangedAsync(engine);
         }
+        await ExpectCode(() => Send(engine, RegistryAction.Post, "/teams/g/notes/n/versions",
+            """{"first":{"name":"one"},"second":{"name":"two"}}""",
+            new KeyValuePair<string, string?>("setdefaultversionid", "request")), "bad_flag");
+        await AssertUnchangedAsync(engine);
         await ExpectCode(() => Send(engine, RegistryAction.Post, "/teams/g/notes/n",
             """{"versionid":"Root","name":"changed"}""", new KeyValuePair<string, string?>("setdefaultversionid", "request")),
             "defaultversionid_request");

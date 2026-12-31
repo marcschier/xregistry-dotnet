@@ -978,8 +978,42 @@ public class RegistryModelTests
     }
 
     [Test]
+    [Arguments("file", "any", "string")]
+    [Arguments("fileurl", "uri", "string")]
+    [Arguments("filebase64", "string", "any")]
+    public async Task DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes(string name, string type, string otherType)
+    {
+        var source = new JsonObject
+        {
+            ["singular"] = "file",
+            ["attributes"] = new JsonObject { [name] = type }
+        };
+        var document = CompileResource(source.ToJsonString());
+        await Assert.That(document.Attributes[name].IsSystemDefined).IsTrue();
+        await Assert.That(document.Attributes[name].TypeName).IsEqualTo(type);
+        source["attributes"]![name] = otherType;
+        var error = TestErrors.Capture(() => CompileResource(source.ToJsonString()));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/groups/dirs/resources/files/attributes/" + name);
+
+        source["hasdocument"] = false;
+        foreach (var extensionType in new[] { type, otherType })
+        {
+            source["attributes"]![name] = extensionType;
+            var metadata = CompileResource(source.ToJsonString());
+            await Assert.That(metadata.Attributes[name].IsSystemDefined).IsFalse();
+            await Assert.That(metadata.Attributes[name].TypeName).IsEqualTo(extensionType);
+            await Assert.That(metadata.Attributes.ContainsKey("documenturl")).IsFalse();
+        }
+    }
+
+    [Test]
     public async Task DocumentAndCollectionAttributeNamesRespectSystemReservations()
     {
+        var coreConflict = TestErrors.Capture(() => CompileResource("""{"singular":"format"}"""));
+        await Assert.That(coreConflict.Code).IsEqualTo("model_error");
+        await Assert.That(CompileResource("""{"singular":"format","hasdocument":false}""")
+            .Attributes["format"].IsSystemDefined).IsTrue();
         var documentConflict = TestErrors.Capture(() => CompileResource(
             """{"singular":"file","attributes":{"fileurl":"string"}}"""));
         var withoutDocument = CompileResource(

@@ -253,6 +253,49 @@ public class RegistryInteractionEventsTests
     }
 
     [Test]
+    [Arguments("https://one.example/catalog")]
+    [Arguments("https://two.example/site/registry")]
+    public async Task ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority(string root)
+    {
+        const string group = "/dirs/d1";
+        const string resource = group + "/files/f1";
+        const string version = resource + "/versions/v1";
+        var create = new RegistryInteractionEvents(new Uri(root), "create", DateTimeOffset.UnixEpoch);
+        create.Record(RegistryEventEntity.Registry, RegistryEventAction.Created, "/", epoch: 1);
+        create.Record(RegistryEventEntity.ModelSource, RegistryEventAction.Updated, "/modelsource");
+        create.Record(RegistryEventEntity.Model, RegistryEventAction.Updated, "/model");
+        RecordGroup(create, RegistryEventAction.Created, group);
+        RecordResource(create, RegistryEventAction.Created, resource);
+        create.Record(RegistryEventEntity.Version, RegistryEventAction.Created, version, epoch: 1);
+        await Check(create, [
+            "registry.created:/", "modelsource.updated:/modelsource", "model.updated:/model",
+            "group.created:" + group, "resource.created:" + resource, "version.created:" + version
+        ]);
+
+        var delete = new RegistryInteractionEvents(new Uri(root), "delete", DateTimeOffset.UnixEpoch.AddSeconds(1));
+        delete.Record(RegistryEventEntity.Version, RegistryEventAction.Deleted, version);
+        RecordResource(delete, RegistryEventAction.Deleted, resource);
+        RecordGroup(delete, RegistryEventAction.Deleted, group);
+        delete.Record(RegistryEventEntity.Registry, RegistryEventAction.Deleted, "/");
+        await Check(delete, [
+            "version.deleted:" + version, "resource.deleted:" + resource, "group.deleted:" + group, "registry.deleted:/"
+        ]);
+
+        async Task Check(RegistryInteractionEvents interaction, string[] expected)
+        {
+            var batch = interaction.Seal();
+            await Assert.That(batch.Select(item => item.Type + ":" + item.Subject).Order(StringComparer.Ordinal)
+                .SequenceEqual(expected.Select(item => "io.xregistry." + item).Order(StringComparer.Ordinal))).IsTrue();
+            foreach (var item in batch)
+            {
+                await Assert.That(item.Source).IsEqualTo(root);
+                await Assert.That(item.GetPayload().GetProperty("registry").GetString()).IsEqualTo(root);
+                await Assert.That(item.GetPayload().GetProperty("txid").GetString()).IsEqualTo(interaction.CorrelationId);
+            }
+        }
+    }
+
+    [Test]
     public async Task RegistryLifecycleCarriesOnlyItsApplicableEpoch()
     {
         var creation = Create();

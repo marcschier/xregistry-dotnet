@@ -64,6 +64,7 @@ public sealed class MqttNativeRequestTests
     [Arguments("""{"operation":"read","target":"/gs/g","surface":"model"}""", "bad_request")]
     [Arguments("""{"operation":"delete","target":"/gs/g","view":"document"}""", "bad_request")]
     [Arguments("""{"operation":"delete","target":"/gs/g","body":{}}""", "bad_request")]
+    [Arguments("""{"operation":"delete","target":"/gs/g","body":null}""", "bad_request")]
     [Arguments("""{"operation":"delete","target":"/gs","page":{"cursor":"x"}}""", "bad_request")]
     [Arguments("""{"operation":"read","target":"/gs/g","page":{"cursor":"x"}}""", "pagination_noncollection")]
     [Arguments("""{"operation":"read","target":"/gs/g","flags":{"epoch":3}}""", "bad_flag")]

@@ -13,6 +13,51 @@ namespace XRegistry.OpcUa.Tests;
 public class OpcUaFederationTargetTests
 {
     [Test]
+    public async Task PortableExternalIdentityDecodesOnlyUriFieldsOnceBeforeExactComparison()
+    {
+        var identity = OpcUaExternalNodeId.ParsePortable(
+            "svu=urn%3APlant%3BA;nsu=urn:Line%3Bpart%252F;s=pump;ns=2;%3B", "urn:source");
+        await Assert.That(identity.ServerApplicationUri).IsEqualTo("urn:Plant;A");
+        await Assert.That(identity.NamespaceUri).IsEqualTo("urn:Line;part%2F");
+        var table = new NamespaceTable([Namespaces.OpcUa, "urn:Line;part/", "urn:Line;part%2F"]);
+        var local = identity.MapToLocalNodeId("urn:Plant;A", table);
+        await Assert.That(local).IsEqualTo(new NodeId("pump;ns=2;%3B", 2));
+        await Check.Error(() => identity.MapToLocalNodeId("urn:plant;A", table), FederationErrorCode.PolicyDenied);
+        await Check.Error(() => identity.MapToLocalNodeId("urn:Plant;A",
+            new NamespaceTable([Namespaces.OpcUa, "urn:Line;part%2f"])), FederationErrorCode.NotFound);
+    }
+
+    [Test]
+    public async Task PortableExternalIdentityRetainsIdentifierKindsAndSourceContext()
+    {
+        const string application = "urn:plant:reader";
+        var table = new NamespaceTable([Namespaces.OpcUa, "urn:line"]);
+        var numeric = OpcUaExternalNodeId.ParsePortable("i=85", application);
+        await Assert.That(numeric.MapToLocalNodeId(application, table)).IsEqualTo(new NodeId(85u));
+        var guid = OpcUaExternalNodeId.ParsePortable("svu=urn:plant:reader;nsu=urn:line;g=72962b91-fa75-4ae6-8d28-b404dc7daf63");
+        await Assert.That(guid.MapToLocalNodeId(application, table))
+            .IsEqualTo(new NodeId(Guid.Parse("72962b91-fa75-4ae6-8d28-b404dc7daf63"), 1));
+        var bytes = OpcUaExternalNodeId.ParsePortable("nsu=urn:line;b=AP8=", application);
+        await Assert.That(bytes.MapToLocalNodeId(application, table))
+            .IsEqualTo(new NodeId(ByteString.From(new byte[] { 0, 255 }), 1));
+    }
+
+    [Test]
+    [Arguments("nsu=urn:line;s=pump")]
+    [Arguments("svr=1;nsu=urn:line;s=pump")]
+    [Arguments("svu=urn:plant;ns=1;s=pump")]
+    [Arguments("svu=urn:plant;svu=urn:other;i=85")]
+    [Arguments("svu=;i=85")]
+    [Arguments("svu=relative;i=85")]
+    [Arguments("svu=urn:plant%ZZ;i=85")]
+    [Arguments("svu=urn:plant;nsu=urn:line%ZZ;i=85")]
+    [Arguments("svu=urn:plant;i=0")]
+    public async Task PortableExternalIdentityRejectsMissingContextAndStoredIndexes(string input)
+    {
+        await Check.Error(() => OpcUaExternalNodeId.ParsePortable(input), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
     public async Task PortableRegistryRootMapsItsNamespaceUriToTheConnectedServer()
     {
         var target = Target("""{"registryroot":"nsu=urn%3Axregistry;s=Registry"}""");

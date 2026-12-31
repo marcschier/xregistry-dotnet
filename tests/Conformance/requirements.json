@@ -79932,19 +79932,26 @@
       "text": "5. The Registry MUST apply [Section A.1](#a1-native-requests-and-targets) for a known action.",
       "review": {
         "status": "reviewed",
-        "note": "Known document operations use model applicability before route support. Remaining service and source-only dispatch combinations need independent coverage.",
+        "note": "Known actions apply native argument and target checks before route availability. Source-only and engine-backed dispatch reject inapplicable document operations even when the operation is disabled.",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
           "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
           "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
           "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
-          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttShortReadSourceTests.MqttDispatchNativeTopicBeforeSupport",
+          "MqttShortReadSourceTests.MqttDispatchDocumentBodyBeforeXid",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyModelOptions",
+          "MqttNativeMutationReplyTests.MqttDispatchDocumentApplicabilityBeforeSwitches",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyDocumentFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsMisplacedDocumentFieldsBeforeSourceOnlyFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsUnknownDocumentTypesBeforeSourceOnlyFallback"
         ],
         "nativeEvidence": []
       }
@@ -81009,13 +81016,15 @@
         "roles": [
           "server"
         ],
-        "note": "Dispatch checks live binding and envelope before control decoding. Existing malformed controls call the decoder directly; confirm that malformed JSON on an unbound or misrouted delivery yields no decode reply."
+        "note": "Unbound topics and foreign reply topics discard malformed payloads before caller resolution and reply publication. A bound malformed request at 128 bytes returns invalid_request and at 129 returns limit_exceeded. Append additionally checks canonical Base64."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "HttpsDeploymentReceiverTests.MqttTopicsKeepTheirExactGrantGenerationAcrossStoreReopenAndCannotBeReused",
-          "DeploymentRequestTests.MqttControlsRejectUnrecognizedProfilesAndNonExactRecords"
+          "DeploymentRequestTests.MqttControlsRejectUnrecognizedProfilesAndNonExactRecords",
+          "MqttDispatchAdmissionTests.MqttDispatchLiveGrantGatesMalformedJson",
+          "DeploymentRequestTests.MqttAppendChecksCanonicalBytesAndDecodedBudget"
         ],
         "nativeEvidence": []
       }
@@ -81299,19 +81308,26 @@
       "text": "The serving Registry MUST validate a request for a known operation in this order:",
       "review": {
         "status": "reviewed",
-        "note": "Wrapper shape, address applicability and support are separate stages. Remaining service and source-only dispatch combinations need independent coverage.",
+        "note": "Wire shape precedes target syntax, then model applicability precedes support. A valid disabled service returns unsupported_operation without a source read. Successful enabled native requests use the Core route.",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
           "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
           "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
           "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
-          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttShortReadSourceTests.MqttDispatchNativeTopicBeforeSupport",
+          "MqttShortReadSourceTests.MqttDispatchDocumentBodyBeforeXid",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyModelOptions",
+          "MqttNativeMutationReplyTests.MqttDispatchDocumentApplicabilityBeforeSwitches",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyDocumentFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsMisplacedDocumentFieldsBeforeSourceOnlyFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsUnknownDocumentTypesBeforeSourceOnlyFallback"
         ],
         "nativeEvidence": []
       }
@@ -81374,19 +81390,27 @@
       "text": "2. The Registry MUST check address syntax and kind, action applicability, and applicability under Core. The Registry MUST reject a missing target, malformed XID, or malformed typed collection path on an entity or document route with `malformed_xid`. On a service route, the Registry MUST reject any suffix after the action with `bad_request`, including a trailing `/`. The Registry MUST reject an invalid combination of action and address with `bad_request` unless a specific Core error applies. The Registry MUST check target-dependent `body` rules after determining the target kind, including model-dependent document field placement under [Section A.2](#a2-inputs-and-results). The Registry MUST reject a single-entity `delete` that includes `body` with `bad_request`, even for `{}` or `null`. The Registry MUST report `bad_flag` where Core defines it for an inapplicable flag. Section A.4 governs `page` applicability.",
       "review": {
         "status": "reviewed",
-        "note": "Metadata-only targets reject document writes and options. Model-dependent document fields are checked before disabled writes. Remaining service and source-only dispatch combinations need independent coverage.",
+        "note": "A service suffix, invalid action or target kind, and inapplicable document metadata fail before dispatch. The decoder distinguishes malformed XIDs, misplaced flags, invalid page targets and forbidden delete bodies including null and empty objects.",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
           "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
           "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
           "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
-          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttShortReadSourceTests.MqttDispatchNativeTopicBeforeSupport",
+          "MqttShortReadSourceTests.MqttDispatchDocumentBodyBeforeXid",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyModelOptions",
+          "MqttNativeMutationReplyTests.MqttDispatchDocumentApplicabilityBeforeSwitches",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyDocumentFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsMisplacedDocumentFieldsBeforeSourceOnlyFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsUnknownDocumentTypesBeforeSourceOnlyFallback",
+          "MqttNativeRequestTests.NativeTopicsRejectMisplacedServiceTargetsAndHttpSuffixes"
         ],
         "nativeEvidence": []
       }
@@ -81448,19 +81472,26 @@
       "text": "The serving Registry MAY report any applicable error when independent checks fail in the same validation stage. The Registry MUST NOT report a later-stage error in place of an earlier-stage error.",
       "review": {
         "status": "reviewed",
-        "note": "Malformed wrappers precede malformed XIDs, and invalid document inputs precede unsupported writes. Remaining service and source-only dispatch combinations need independent coverage.",
+        "note": "Malformed document wrappers win over missing XIDs. Both source and engine reject metadata-only document operations before checking enabled routes. A valid but disabled address returns unsupported_operation.",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeRequestTests.BindingShapeErrorsPrecedeTargetAndApplicabilityErrors",
           "MqttNativeRequestTests.UnsupportedAddressesAreDistinguishedFromUnknownModelTypes",
           "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
           "MqttNativeMutationReplyTests.BrokerMetadataWritesReturnRetrievableCreationLinksAndRejectUnsendableRepliesBeforeCommit",
-          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttShortReadSourceTests.MqttDispatchNativeTopicBeforeSupport",
+          "MqttShortReadSourceTests.MqttDispatchDocumentBodyBeforeXid",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyModelOptions",
+          "MqttNativeMutationReplyTests.MqttDispatchDocumentApplicabilityBeforeSwitches",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyDocumentFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsMisplacedDocumentFieldsBeforeSourceOnlyFallback",
+          "MqttShortReadSourceTests.MqttDispatchRejectsUnknownDocumentTypesBeforeSourceOnlyFallback"
         ],
         "nativeEvidence": []
       }
@@ -81595,13 +81626,16 @@
         "roles": [
           "server"
         ],
-        "note": "The options route checks enabled operations by view. The missing-Version fixture observes bad_request or forbidden, not the valid, authorized, empty-operation case; verify unsupported_operation there."
+        "note": "Authorized options report the exact operation set for the selected metadata or document address. A view with no supported action returns unsupported_operation and leaves persistence unchanged. Model service options require support for that address."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttNativeMutationReplyTests.BrokerOptionsDescribesTheEnabledDeleteAddressWithoutLookingUpTheVersion",
-          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply"
+          "MqttNativeMutationReplyTests.BrokerDocumentReplaceCommitsExactBytesOrAuthorizedUrlOnlyAfterPreparingReply",
+          "MqttNativeMutationReplyTests.MqttDispatchAuthorizedVersionOptions",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyModelOptions",
+          "MqttShortReadSourceTests.MqttDispatchSourceOnlyDocumentFallback"
         ],
         "nativeEvidence": []
       }
@@ -100779,11 +100813,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Core name collisions fail when adding derived document fields, and incompatible user definitions fail as overlays. Evidence does not establish collisions against every extension specification, especially an identically typed field treated as a system overlay. Open check: Test a Resource named format plus same-type extension collisions on the singular, URL and Base64 variants with hasdocument on and off."
+        "note": "A document-bearing Resource named format conflicts with Core. A same-type definition of a derived document name overlays the system field, not a separate extension. A changed type fails at its name. Without documents these names are available to ordinary extensions."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryModelTests.DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes",
+          "RegistryModelTests.DocumentAndCollectionAttributeNamesRespectSystemReservations"
+        ],
         "nativeEvidence": []
       }
     },
@@ -103923,16 +103960,23 @@
       "text": "- Servers MUST ensure that the representation of all entities within the Registry adheres to the new model prior to completing the model update request.",
       "review": {
         "status": "reviewed",
-        "note": "Replacement rejects a split imported type with model_compliance_error and preserves the model, events and generation. Coverage of every affected entity class remains open.",
+        "note": "The replacement checks the Registry, Group, Resource Meta, all retained Versions including a nondefault Version, and imported alias types. Incompatible data prevents commit; both model views, entity state, generation and outbox survive reopening unchanged.",
         "roles": [
           "server"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "RegistryCrossReferenceConstraintTests.ReplacementModelCannotSplitAnImportedAliasType",
-          "RegistryCrossReferenceConstraintTests.InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases"
+          "RegistryCrossReferenceConstraintTests.InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases",
+          "RegistryModelMutationSemanticsTests.ReplacementRejectsIncompatibleStoredPlanesBeforePublishingEitherModel",
+          "RegistryModelMutationSemanticsTests.IncompatibleRootModelResetPreservesEntitiesConfigurationAndEvents",
+          "RegistryModelMutationSemanticsTests.ExistingVersionFailuresDuringModelReplacementUseModelComplianceError",
+          "RegistryModelMutationSemanticsTests.IncompatibleResourceMetaRejectsModelReplacementWithoutChangingStoredState",
+          "ModelAndVersionTests.ModelReplacementValidatesExistingEntitiesAtomicallyAndSurvivesEngineRestart",
+          "ModelAndVersionTests.EnablingDocumentsCannotLeaveExistingVersionsWithoutDocuments",
+          "ModelAndVersionTests.ModelCannotDisableDocumentsForExistingVersions"
         ],
         "nativeEvidence": []
       }
@@ -103959,7 +104003,7 @@
       "text": "Any request to update the model that does not adhere to those requirements MUST generate an error ([model_compliance_error](./spec.md#model_compliance_error)).",
       "review": {
         "status": "reviewed",
-        "note": "Replacement rejects a split imported type with model_compliance_error and preserves the model, events and generation. Coverage of every affected entity class remains open.",
+        "note": "Incompatible stored metadata across all planes and split aliases return model_compliance_error before commit. W79 still requires a precedence decision for more specific model_error and hasdocument_violation cases.",
         "roles": [
           "server"
         ]
@@ -103968,7 +104012,12 @@
         "status": "pending",
         "testIds": [
           "RegistryCrossReferenceConstraintTests.ReplacementModelCannotSplitAnImportedAliasType",
-          "RegistryCrossReferenceConstraintTests.InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases"
+          "RegistryCrossReferenceConstraintTests.InstanceOnlyAndReplacementModelConstraintsAlsoValidateExistingAliases",
+          "RegistryModelMutationSemanticsTests.ReplacementRejectsIncompatibleStoredPlanesBeforePublishingEitherModel",
+          "RegistryModelMutationSemanticsTests.IncompatibleRootModelResetPreservesEntitiesConfigurationAndEvents",
+          "RegistryModelMutationSemanticsTests.ExistingVersionFailuresDuringModelReplacementUseModelComplianceError",
+          "RegistryModelMutationSemanticsTests.IncompatibleResourceMetaRejectsModelReplacementWithoutChangingStoredState",
+          "ModelAndVersionTests.ModelCannotDisableDocumentsForExistingVersions"
         ],
         "nativeEvidence": []
       }
@@ -104071,11 +104120,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The server protects existing data and singular names but permits removal or replacement of unused types. It does not require general backward compatibility for future clients. Open check: Document this recommendation-level limitation or add a policy rejecting incompatible schema changes even without stored instances."
+        "note": "Backward-compatible updates are recommended to operators. The engine prevents singular changes and removal of populated types but allows a new key after deleting the last instance. No general compatibility policy for clients of unused types is enforced."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "RegistryModelMutationSemanticsTests.ExistingTypeSingularNamesCannotChangeEvenWithoutInstances",
+          "RegistryModelMutationSemanticsTests.ChangingAPluralModelKeyCannotRenameExistingEntities",
+          "ModelAndVersionTests.ModelReplacementValidatesExistingEntitiesAtomicallyAndSurvivesEngineRestart"
+        ],
         "nativeEvidence": []
       }
     },
@@ -105382,11 +105435,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Source is fixed at commit to one engine PublicRoot, not selected from a subscription's view. Correct for the single-authority case only. Open check: Document single-authority scope or map both source and registry per subscription and check two authorities."
+        "note": "One engine uses one public authority, including its mount, for both CloudEvent source and data.registry. Hosts using different subscription authorities supply distinct roots to the interaction writer rather than deriving them from request headers."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryInteractionEventsTests.ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority",
+          "EventTests.CommittedEventContextMirrorsPayloadAndIdentifiesTheExactEntityUnderAMountedRegistry",
+          "RegistryInteractionEventsTests.EventSourceRetainsTheConfiguredRegistryAuthority"
+        ],
         "nativeEvidence": []
       }
     },
@@ -105971,11 +106028,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The core writer supports Registry creation and deletion. The engine starts with an existing root and does not expose root deletion. Nested writes exercise Registry updates, not provisioning or teardown. Open check: Record host lifecycle applicability. For hosts that provision or remove Registries, verify root, bootstrap changes and descendant events."
+        "note": "An external provisioning host records registry.created at the root with the final epoch. Starting the existing Registry engine is not a provisioning operation."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryInteractionEventsTests.ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority",
+          "RegistryInteractionEventsTests.RegistryLifecycleCarriesOnlyItsApplicableEpoch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -106004,11 +106064,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The core writer supports Registry creation and deletion. The engine starts with an existing root and does not expose root deletion. Nested writes exercise Registry updates, not provisioning or teardown. Open check: Record host lifecycle applicability. For hosts that provision or remove Registries, verify root, bootstrap changes and descendant events."
+        "note": "The provisioning writer retains distinct Model and ModelSource updates and all three created entity levels in the root creation interaction. Each event carries the same transaction and configured authority. The host supplies the initial changes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryInteractionEventsTests.ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority",
+          "RegistryInteractionEventsTests.AdministrativeEventsRetainDistinctSubjectsAndSuppressOnlyForbiddenChangedLists"
+        ],
         "nativeEvidence": []
       }
     },
@@ -106147,11 +106210,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The core writer supports Registry creation and deletion. The engine starts with an existing root and does not expose root deletion. Nested writes exercise Registry updates, not provisioning or teardown. Open check: Record host lifecycle applicability. For hosts that provision or remove Registries, verify root, bootstrap changes and descendant events."
+        "note": "The lifecycle writer emits registry.deleted without an epoch when the host records removal. Engine shutdown and store reopen do not delete a Registry."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryInteractionEventsTests.ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority",
+          "RegistryInteractionEventsTests.RegistryLifecycleCarriesOnlyItsApplicableEpoch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -106180,11 +106246,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): The core writer supports Registry creation and deletion. The engine starts with an existing root and does not expose root deletion. Nested writes exercise Registry updates, not provisioning or teardown. Open check: Record host lifecycle applicability. For hosts that provision or remove Registries, verify root, bootstrap changes and descendant events."
+        "note": "The host supplies the pre-deletion inventory to the writer. The resulting batch retains a deletion at every Version, Resource, Group and root XID rather than collapsing them into a single root event."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryInteractionEventsTests.ProvisioningHostRecordsBootstrapAndDescendantEventsAtItsOwnAuthority",
+          "EventTests.DeletionEventsCoverDescendantsAndOnlyTheImmediateParentCollection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -106793,11 +106862,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Ordinary and resolved Resource creation report visible Versions. A second-hop dangling alias emits resource.created without version.created because there is no visible Version. The older documented no-pairing choice for direct aliases contradicts current tests. Open check: Reconcile the stale proposal note and document how the dangling rule qualifies the unconditional minimum-one language."
+        "note": "Ordinary Resource creation and resolved aliases include Version creation. W91 in xregistry/spec#721 tracks an ambiguity: a newly dangling source has no Version XID for the unconditional minimum-one event. The engine emits the Group update and Resource creation, then reports Versions when visible."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "EventTests.CrossReferenceResourceEventsUseTheFinalVisibleEpochs",
+          "EventTests.OutboxEventsAreAtomicDeduplicatedAndCorrelated",
+          "EventTests.TargetVersionAndDeprecationChangesAlsoReachDirectAliases"
+        ],
         "nativeEvidence": []
       }
     },
@@ -123323,11 +123396,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Server supports explicit default selection and multi-Version creation. These cases separately cover flag precedence and initial nested data, not the recommendation to clients creating multiple Versions without a Meta selection. Open check: Add an initial batch using an explicit flag to select a non-newest Version and document the client choice."
+        "note": "A client creating three Versions without a Meta selection supplies setdefaultversionid=2.0.0. The non-newest retained Version becomes sticky and remains selected after reopening."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.InitialBatchSelectsANonNewestDefaultAndRollsBackInvalidPrunedCandidates"
+        ],
         "nativeEvidence": []
       }
     },
@@ -123356,11 +123431,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Staging combines nested and default values, resolves ancestry and selection, captures validation candidates before retention, then reconciles validation and reverse constraints. Individual checks are evidenced; complete equivalence is limited by the unlink path at 318. Open check: Add a combined batch with selection, ancestry, validation and retention plus a failing candidate and rollback. Include PATCH unlink before treating all paths as equivalent."
+        "note": "Initial staging rejects invalid metadata even on the oldest candidate with no generation or outbox change. The valid batch verifies the default, pruning and re-rooted ancestry after reopen. PATCH unlink creates a fresh local Version without copying the target."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.InitialBatchSelectsANonNewestDefaultAndRollsBackInvalidPrunedCandidates",
+          "RegistryCrossReferenceConstraintTests.UnreadableAliasStillConstrainsATargetVersionBeforePruning",
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget",
+          "LifecycleTests.ImplicitParentsDefaultVersionAndRetentionAreAtomic"
+        ],
         "nativeEvidence": []
       }
     },
@@ -123389,11 +123469,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Staging combines nested and default values, resolves ancestry and selection, captures validation candidates before retention, then reconciles validation and reverse constraints. Individual checks are evidenced; complete equivalence is limited by the unlink path at 318. Open check: Add a combined batch with selection, ancestry, validation and retention plus a failing candidate and rollback. Include PATCH unlink before treating all paths as equivalent."
+        "note": "The observable result is independent of input map order: the server orders the SemVer lineage, retains the two newest, and selects the requested older survivor. Reverse constraints apply before retention, even for an unreadable alias."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.InitialBatchSelectsANonNewestDefaultAndRollsBackInvalidPrunedCandidates",
+          "RegistryCrossReferenceConstraintTests.UnreadableAliasStillConstrainsATargetVersionBeforePruning",
+          "CrossReferenceTests.UnlinkPatchCreatesOneLocalDefaultWithoutCopyingTarget"
+        ],
         "nativeEvidence": []
       }
     },
@@ -127620,11 +127704,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Shipped formats include NAME/VERSION and unsuffixed names such as JsonStructure. Models can constrain consistency; Core accepts opaque custom format strings and imposes no general family policy. Open check: Document the producer recommendation and exceptions, and check representative multi-Version producer examples; do not universally reject extensions."
+        "note": "Producer guidance uses NAME/VERSION except for defined unsuffixed names. JsonSchema/draft-07 and VendorSchema/2026 retain their declared spelling; an unsupported format does not acquire a positive validation claim."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "SchemaRegistryDomainTests.SchemaGroupFormatAndInstanceDefaultConstrainEverySchemaWithoutPartialPublication",
+          "SchemaRegistryDomainTests.SchemaCustomFormatNamesRemainAuthoredAndUncheckedWithoutAnInventedPolicy"
+        ],
         "nativeEvidence": []
       }
     },
@@ -127653,11 +127740,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Shipped formats include NAME/VERSION and unsuffixed names such as JsonStructure. Models can constrain consistency; Core accepts opaque custom format strings and imposes no general family policy. Open check: Document the producer recommendation and exceptions, and check representative multi-Version producer examples; do not universally reject extensions."
+        "note": "Producer guidance retains one family per Resource. Three API Versions retain their authored OpenAPI spelling. Schema Group constraints reject an incompatible family without altering the current Version. This is not a universal Core restriction."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.ApiVersionFormatCaseOnlyAndExactValuesAreAcceptedByOrdinaryMutation",
+          "SchemaRegistryDomainTests.SchemaGroupFormatAndInstanceDefaultConstrainEverySchemaWithoutPartialPublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -129001,11 +129091,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Unmodeled forms and actual streams are forbidden without documents. Explicit or wildcard extension definitions can still expose identically named fields, including all three, as ordinary metadata. Open check: Resolve whether the prohibition reserves the wire names even for modeled extensions; align admission and direct Version output tests with that interpretation."
+        "note": "No external URL document field is generated for a metadata-only Version. The engine rejects unmodeled input and actual streams. Under the conditional model naming rule an explicitly admitted same-spelling extension is ordinary metadata, not a Document field."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryModelTests.DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes",
+          "RegistryDocumentlessExtensionHttpTests.HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined",
+          "RegistryDocumentlessExtensionTests.UnmodeledDocumentFormNamesStillRejectWithoutPublication",
+          "RegistryDocumentlessExtensionTests.ActualDocumentStreamsStayProhibitedWithoutConsumption",
+          "RegistryDocumentlessExtensionHttpTests.HttpCoreAdmittedAnyDocumentFormNamesRemainStructuredMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -129217,11 +129313,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Unmodeled forms and actual streams are forbidden without documents. Explicit or wildcard extension definitions can still expose identically named fields, including all three, as ordinary metadata. Open check: Resolve whether the prohibition reserves the wire names even for modeled extensions; align admission and direct Version output tests with that interpretation."
+        "note": "No inline value document field is generated for a metadata-only Version. The engine rejects unmodeled input and actual streams. Under the conditional model naming rule an explicitly admitted same-spelling extension is ordinary metadata, not a Document field."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryModelTests.DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes",
+          "RegistryDocumentlessExtensionHttpTests.HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined",
+          "RegistryDocumentlessExtensionTests.UnmodeledDocumentFormNamesStillRejectWithoutPublication",
+          "RegistryDocumentlessExtensionTests.ActualDocumentStreamsStayProhibitedWithoutConsumption",
+          "RegistryDocumentlessExtensionHttpTests.HttpCoreAdmittedAnyDocumentFormNamesRemainStructuredMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -129479,11 +129581,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Unmodeled forms and actual streams are forbidden without documents. Explicit or wildcard extension definitions can still expose identically named fields, including all three, as ordinary metadata. Open check: Resolve whether the prohibition reserves the wire names even for modeled extensions; align admission and direct Version output tests with that interpretation."
+        "note": "No Base64 value document field is generated for a metadata-only Version. The engine rejects unmodeled input and actual streams. Under the conditional model naming rule an explicitly admitted same-spelling extension is ordinary metadata, not a Document field."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryModelTests.DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes",
+          "RegistryDocumentlessExtensionHttpTests.HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined",
+          "RegistryDocumentlessExtensionTests.UnmodeledDocumentFormNamesStillRejectWithoutPublication",
+          "RegistryDocumentlessExtensionTests.ActualDocumentStreamsStayProhibitedWithoutConsumption",
+          "RegistryDocumentlessExtensionHttpTests.HttpCoreAdmittedAnyDocumentFormNamesRemainStructuredMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -129656,11 +129764,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): No generated documenturl on documentless types. Same-name wildcard or explicit metadata is not filtered by this projection. Open check: Check admission of documenturl specifically and assert its absence in documentless Version output."
+        "note": "Metadata-only Version definitions generate no documenturl. A closed model rejects an attempted write and leaves the previous name intact on direct and nested reads. Confirm treatment of an explicit or wildcard extension named documenturl separately from derived document names."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "RegistryModelTests.DocumentNamesAreSystemOverlaysOnlyForDocumentBearingTypes",
+          "RegistryDocumentlessExtensionHttpTests.HttpDocumentlessVersionsDoNotEmitDocumentFieldsEvenWhenInlined"
+        ],
         "nativeEvidence": []
       }
     },
@@ -130972,11 +131083,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Ordinary links reproduce the selected subtree and zero visible members get excludeall. Generated clauses concatenate IDs as literals: a valid Group or Resource ID spelled `null` becomes an absence predicate instead of selecting that ID. Open check: Follow links after filtering a Group or Resource named `null` by another field. Emit an equivalent unambiguous predicate for that ID, or omit the optional subfilter where exact replay cannot be represented."
+        "note": "A generated ID filter uses the case-equivalent string NULL, never the lowercase absence operator. Following the links returned for a name match recovers exactly the selected nested Group, Resource and Version."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryQueryHttpTests.FilteredLinksReplayNullNamedGroupsAndResourcesWithoutMatchingMissingValues",
+          "SharedQueryBoundaryTests.GeneratedFilterDistinguishesAnIdNamedNullFromAnAbsentId",
+          "RegistryQueryTests.GroupRelativeNestedFilterLinksReproduceTheSelectedCollection",
+          "RegistryQueryTests.FiltersDoNotInlineAndEmptyCollectionLinksUseExcludeAll"
+        ],
         "nativeEvidence": []
       }
     },
@@ -131684,11 +131800,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Ordinary links reproduce the selected subtree and zero visible members get excludeall. Generated clauses concatenate IDs as literals: a valid Group or Resource ID spelled `null` becomes an absence predicate instead of selecting that ID. Open check: Follow links after filtering a Group or Resource named `null` by another field. Emit an equivalent unambiguous predicate for that ID, or omit the optional subfilter where exact replay cannot be represented."
+        "note": "A nonempty nested URL replays the authorized selection, including IDs spelled null. Empty filtered collections use excludeall, without forcing inlining. Link-budget exhaustion fails rather than widening the selection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryQueryHttpTests.FilteredLinksReplayNullNamedGroupsAndResourcesWithoutMatchingMissingValues",
+          "SharedQueryBoundaryTests.GeneratedFilterDistinguishesAnIdNamedNullFromAnAbsentId",
+          "RegistryQueryTests.FiltersDoNotInlineAndEmptyCollectionLinksUseExcludeAll",
+          "SharedQueryBoundaryTests.FilterLinkLengthIsBoundedAndCannotSilentlyLoseASelectedSubtree"
+        ],
         "nativeEvidence": []
       }
     },
@@ -132993,11 +133114,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Request is limited to Resource POST. A too_many_versions branch exists, but this route applies one Version and multi-create routes are rejected as bad_flag before counting. Open check: Establish the expected error for actual multi-entry POST with request and assert it. Document if the count branch is unreachable by design."
+        "note": "Only Resource POST admits request and it processes one Version. A Versions collection POST, including an actual two-member map, is inapplicable and fails with bad_flag before mutation. An admitted POST creating no Version fails with defaultversionid_request. The count guard for more than one created Version cannot be reached through this single-Version route."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ModelAndVersionTests.DefaultSelectionFlagRejectsInvalidUsesWithoutPersistingMutations",
+          "ModelAndVersionTests.DefaultSelectionRequestFlagSelectsOnlyNewAssignedVersionAndPersists"
+        ],
         "nativeEvidence": []
       }
     },
@@ -133389,11 +133513,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Paged results use ascending ID comparison. Ordinary unpaged enumeration orders escaped storage keys ordinally, which can differ from explicit ID sort for case or punctuation. Open check: Test mixed-case and escaped IDs without pagination and align the recommended order or document the exception."
+        "note": "Unpaged, filtered and nested output orders decoded IDs with the same case-folded collation as explicit ID sort. Page boundaries preserve that order for punctuation and the default ascending direction."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryQueryTests.UnpagedCollectionsUseDecodedIdCollationForDirectFilteredAndNestedResults",
+          "RegistryPaginationQueryTests.PaginationWithoutSortReturnsEntityIdsAscendingAcrossPages",
+          "RegistryPaginationQueryTests.PaginationKeepsIdCollationWhenPunctuationChangesPageBoundaries",
+          "SharedQuerySemanticsTests.DefaultCollectionSortOrdersUnsortedSourceIdsAscending"
+        ],
         "nativeEvidence": []
       }
     },
@@ -139380,11 +139509,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): No authored source returns a literal empty JSON object, including after persisted Registry metadata. A configured startup model counts as authored without a client PUT. Open check: Clarify whether a startup-supplied model counts as modelsource for this clause, as raised in W77."
+        "note": "GET modelsource returns an application/json object containing exactly {} with no authored definitions, before and after storing Registry metadata. An authored startup model is treated as the initial source, not an empty one (W77)."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationHttpTests.EmptyInitialModelSourceReturnsAnObjectRatherThanAnEmptyBody",
+          "RegistryRepresentationHttpTests.ModelEndpointsAndInlineReturnDistinctFullAndAuthoredModels"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150475,11 +150607,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact root and ObjectType ancestry are checked, but no explicit root NodeClass or type IsAbstract check is visible. Wrong type is treated as not_found like absence. Open check: Check concrete Object identity and distinguish wrong type as invalid_package from confirmed missing root."
+        "note": "Remap the exact namespace and identifier in the target Session. Read NodeClass on that Object, check its one local ObjectType for IsAbstract and traverse only its verified ancestry. A missing node is not_found; a present Variable, abstract type or unrelated hierarchy is invalid_package."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaFederationTargetTests.PortableRegistryRootRemapsEachSessionAndRequiresExactNamespaceIdentity",
+          "OpcUaSessionAdapterTests.AdvertisedRootMustBeAPresentObjectOfAConcreteType",
+          "OpcUaSessionAdapterTests.RegistryAdmissionUsesOnlyTheSelectedRootAndPermittedObjectTypeChain",
+          "OpcUaSessionAdapterTests.RegistryAdmissionRejectsCompetingOrNonObjectTypeDefinitions",
+          "OpcUaSessionAdapterTests.RegistryAdmissionRejectsMissingUnrelatedOrMalformedTypeHierarchy",
+          "OpcUaSessionAdapterTests.RegistryTypeDiscoveryNeverContinuesOnAReplacementSession"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150736,14 +150875,17 @@
         "roles": [
           "client"
         ],
-        "note": "Native table remapping preserves exact URI spelling and a missing target namespace yields not_found. The stored pin is structured JSON; verify a Part 6 svu=/nsu= string input with escaped delimiters before claiming that parsing branch."
+        "note": "Part 6 svu and nsu fields decode exactly once. String identifiers retain semicolons and percent text. Explicit application identity takes precedence over source context; no index is accepted for portable storage. Numeric, GUID and opaque values survive Session remapping and missing namespaces do not become namespace zero."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "OpcUaSessionAdapterTests.CapturedExternalIdentitySurvivesSourceAndTargetTableReordering",
           "OpcUaSessionAdapterTests.MapExternalNodeIdPreservesExpandedNodeIdNamespaceUriExactly",
-          "OpcUaSessionAdapterTests.MapExternalNodeIdRejectsMissingTargetNamespaceInsteadOfUsingNamespaceZero"
+          "OpcUaSessionAdapterTests.MapExternalNodeIdRejectsMissingTargetNamespaceInsteadOfUsingNamespaceZero",
+          "OpcUaFederationTargetTests.PortableExternalIdentityDecodesOnlyUriFieldsOnceBeforeExactComparison",
+          "OpcUaFederationTargetTests.PortableExternalIdentityRetainsIdentifierKindsAndSourceContext",
+          "OpcUaFederationTargetTests.PortableExternalIdentityRejectsMissingContextAndStoredIndexes"
         ],
         "nativeEvidence": []
       }
@@ -151091,11 +151233,21 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Detected drift yields inconsistent_snapshot and many native errors remain distinct. Status mapper defaults unlisted statuses to unavailable, including Bad_SecurityModeInsufficient and Bad_NoContinuationPoints. Open check: Cover the draft's policy_denied and continuation-capacity limit_exceeded mappings while retaining underlying statuses."
+        "note": "Preserve specific native outcomes and diagnostics including insufficient security mode and exhausted continuation capacity. A changed default, membership, table order, metadata or file bytes contradicting Size fails as inconsistent_snapshot. Live observations cannot establish an immutable view."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaSessionAdapterTests.ReadFailureMapsNativeStatusAndRetainsDiagnosticContext",
+          "OpcUaSessionAdapterTests.RegistryBrowseCapacityFailurePreservesTheNativeStatus",
+          "OpcUaRegistryReaderTests.FederationProjectionRejectsVersionMembershipChanges",
+          "OpcUaRegistryReaderTests.FederationVersionRejectsDefaultChangeDuringProjection",
+          "OpcUaRegistryReaderTests.FederationExportRejectsOrderedIdentityTableChangesWithoutSessionReplacement",
+          "OpcUaRegistryReaderTests.FederationGroupDocumentRejectsMetadataChangesDuringResourceTraversal",
+          "OpcUaRegistryReaderTests.FileReadRejectsEofOrBytesThatContradictKnownSize",
+          "OpcUaRegistryReaderTests.FederationSourceRejectsUnprovenImmutableLiveContext",
+          "OpcUaRegistryReaderTests.FederationSourceRetainsMutableRevisionAsObservation"
+        ],
         "nativeEvidence": []
       }
     },

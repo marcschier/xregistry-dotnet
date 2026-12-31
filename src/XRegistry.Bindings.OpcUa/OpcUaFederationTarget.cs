@@ -67,10 +67,19 @@ public sealed class OpcUaFederationTarget
         }
 
         var rootText = rootValue.GetString()!;
+        var root = ParsePortableNodeId(rootText);
+        advertisement.ValidateBinding();
+        var applicationUri = parameters.TryGetProperty("applicationuri", out var application) ? application.GetString() : null;
+        var transportProfileUri = parameters.TryGetProperty("transportprofileuri", out var transport) ? transport.GetString() : null;
+        return new(advertisement.Endpoint, root, rootText, applicationUri, transportProfileUri);
+    }
+
+    internal static ExpandedNodeId ParsePortableNodeId(string rootText)
+    {
         if (!CatalogBindingSyntax.IsPortableNodeId(rootText))
         {
             throw Invalid(
-                "registryroot must use the portable NodeId form without a server prefix or namespace index.");
+                "A portable NodeId cannot include a server prefix or namespace index.");
         }
 
         ExpandedNodeId root;
@@ -81,20 +90,17 @@ public sealed class OpcUaFederationTarget
         catch (ServiceResultException exception)
         {
             throw new FederationException(FederationErrorCode.InvalidPackage,
-                "The OPC UA registryroot is not a valid portable NodeId.", innerException: exception);
+                "The OPC UA identifier is not a valid portable NodeId.", innerException: exception);
         }
 
         if (root.IsNull || root.ServerIndex != 0 ||
             (root.NamespaceUri is null && root.NamespaceIndex != 0))
         {
             throw Invalid(
-                "registryroot must identify a non-null node in namespace zero or by namespace URI.");
+                "A portable NodeId must identify a non-null node in namespace zero or by namespace URI.");
         }
 
-        advertisement.ValidateBinding();
-        var applicationUri = parameters.TryGetProperty("applicationuri", out var application) ? application.GetString() : null;
-        var transportProfileUri = parameters.TryGetProperty("transportprofileuri", out var transport) ? transport.GetString() : null;
-        return new(advertisement.Endpoint, root, rootText, applicationUri, transportProfileUri);
+        return root;
     }
 
     /// <summary>Maps the portable namespace URI to this connected Server's current NamespaceArray.</summary>
