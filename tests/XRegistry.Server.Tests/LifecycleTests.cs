@@ -581,14 +581,27 @@ public class LifecycleTests
     [Test]
     public async Task ResponsePreparationFailureDoesNotCommit()
     {
-        var engine = Create();
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(persistence: store);
+        using var before = await store.ReadSnapshotAsync();
+        string? candidateId = null;
         await ExpectCode(() => engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g"))
         {
-            Metadata = RegistryJson.Parse("{}")
+            Metadata = RegistryJson.Parse("""{"notes":{"n":{"name":"nested"}}}""")
         }, new RegistryOperationContext(Writer().Caller)
         {
-            PrepareResponseAsync = static (_, _) => throw new RegistryException(new("header_error", "", "Rejected pre-publication."))
+            PrepareResponseAsync = (response, _) =>
+            {
+                candidateId = response.CorrelationId;
+                throw new RegistryException(new("header_error", "", "Rejected pre-publication."));
+            }
         }), "header_error");
+        await Assert.That(candidateId).IsNotNull();
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That(after.Find("/teams/g/notes/n")).IsNull();
+        await Assert.That(after.Find("$events/" + candidateId)).IsNull();
+        await Assert.That(after.Find("$correlations/" + candidateId)).IsNull();
         await Assert.That((await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement.GetProperty("teamscount").GetInt32()).IsEqualTo(0);
     }
 

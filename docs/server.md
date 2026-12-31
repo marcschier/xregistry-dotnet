@@ -1846,10 +1846,14 @@ Nested object/map/array and Document-header mutations retain the same
 distinction and atomic rollback. Model replacement preserves existing
 Group/Resource singular names and classifies incompatible existing Version
 metadata as `model_compliance_error`.
-Prefer backward-compatible additions when replacing a model. The engine
-does not guarantee compatibility with every previous client: after all
-instances are deleted, an unused collection can be removed and replaced.
-Review those changes before authorizing a model update.
+Prefer backward-compatible additions when replacing a model. Set
+`RegistryEngineOptions.ApproveModelUpdate` to enforce the contracts of
+deployed clients. Compare the current and proposed effective definitions,
+including collections with no instances. For example, a host can require
+every existing collection key to remain available. Returning `false` rejects
+the whole request with `model_compliance_error`, including an update embedded
+in a Registry write. Approval does not waive validation of stored data.
+Without a policy, unused collections can be removed and replaced.
 
 An overlay can declare `immutable: true` for `specversion` or an attribute
 that Core already fixes, such as an entity ID or `xid`. Marking a field

@@ -70,6 +70,17 @@ public sealed partial class RegistryEngine
                 }
             }
 
+            if (_engine._options.ApproveModelUpdate is { } approve)
+            {
+                var approved = approve(previous, next, _ct);
+                _ct.ThrowIfCancellationRequested();
+                if (!approved)
+                {
+                    throw ServerErrors.Create("model_compliance_error", "/model",
+                        "The proposed model does not satisfy the Registry's client compatibility policy.");
+                }
+            }
+
             _model = next;
             _modelSource = source;
             _modelChanged = true;

@@ -104665,11 +104665,12 @@
         "roles": [
           "server"
         ],
-        "note": "Backward-compatible updates are recommended to operators. The engine prevents singular changes and removal of populated types but allows a new key after deleting the last instance. No general compatibility policy for clients of unused types is enforced."
+        "note": "ApproveModelUpdate lets hosts restrict effective model transitions to contracts supported by deployed clients, including unused collections after restart. A policy protecting existing keys permits additions and rejects removal through either update route. A policy approval cannot authorize invalid stored values. Without that policy the engine still enforces immutable singular names and existing entity compliance."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "RegistryModelMutationSemanticsTests.ClientCompatibilityPolicyProtectsUnusedCollectionsAcrossRestart",
           "RegistryModelMutationSemanticsTests.ExistingTypeSingularNamesCannotChangeEvenWithoutInstances",
           "RegistryModelMutationSemanticsTests.ChangingAPluralModelKeyCannotRenameExistingEntities",
           "ModelAndVersionTests.ModelReplacementValidatesExistingEntitiesAtomicallyAndSurvivesEngineRestart"
@@ -135050,11 +135051,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Normal rendering and response preparation precede commit and failures roll back. A post-commit cleanup failure can deliberately return 500 with committed state and events; no-content paths also bypass some validation. Open check: Reconcile the post-commit error boundary with the selected rollback rule, distinguish committed cleanup from rejected writes, and close the early-return cases in 236 and 260."
+        "note": "Rendering and response preparation precede atomic publication. A header failure leaves no nested entity, event batch or correlation reservation. Bodyless paths now validate inline and filter before commit. A confirmed publication followed by cleanup failure still returns a qualified HTTP 500 identifying the committed result, not a rollback. Review that post-publication response separately before accepting the entire error contract."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "LifecycleTests.ResponsePreparationFailureDoesNotCommit",
+          "LifecycleTests.InvalidProjectionFlagsCannotBypassValidationWithoutAResponseBody",
+          "RegistryMutationCleanupHttpTests.CommittedMutationCleanupFailureDoesNotReturnAFalseConflict",
+          "RegistryMutationCleanupHttpTests.HttpPreservesPersistenceCommitOutcomeWhenCleanupAlsoFails"
+        ],
         "nativeEvidence": []
       }
     },

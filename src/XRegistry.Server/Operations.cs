@@ -335,6 +335,10 @@ public sealed record RegistryEngineOptions
     public RegistryJson InitialMetadata { get; init; } = RegistryJson.Parse("{}");
     /// <summary>Gets the only external model resolver, with bounded include work. Null prohibits egress.</summary>
     public RegistryModelCompilationOptions ModelCompilation { get; init; } = new();
+    /// <summary>Checks a proposed model against the current model for compatibility with deployed clients.</summary>
+    /// <remarks>Compare effective definitions, not source syntax. Use a deterministic local decision.
+    /// False rejects the update even for unused types. Approval does not bypass built-in checks.</remarks>
+    public Func<RegistryModel, RegistryModel, CancellationToken, bool>? ApproveModelUpdate { get; init; }
     /// <summary>Gets whether unauthenticated reads may be considered by the authorization policy.</summary>
     public bool AllowAnonymousReads { get; init; }
     /// <summary>Gets whether authenticated, authorized clients may edit capabilities. Defaults to false and cannot be enabled by capability data.</summary>

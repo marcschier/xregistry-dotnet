@@ -570,6 +570,44 @@ public class RegistryModelMutationSemanticsTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task ClientCompatibilityPolicyProtectsUnusedCollectionsAcrossRestart(bool embedded)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "test",
+            PublicRoot = new("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("{}")),
+            AllowAnonymousReads = true,
+            ApproveModelUpdate = static (current, proposed, _) => current.Groups.All(group =>
+                proposed.Groups.TryGetValue(group.Key, out var next) &&
+                group.Value.Resources.Keys.All(next.Resources.ContainsKey))
+        };
+        var initial = new RegistryEngine(options, store, new PermitPolicy());
+        await Send(initial, RegistryAction.Replace, "/modelsource", ModelSource);
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        var source = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        const string removal = """{"groups":{"gs":{"singular":"g"}}}""";
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, embedded ? "/" : "/modelsource",
+            embedded ? """{"name":"rejected","modelsource":""" + removal + "}" : removal), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        await Assert.That((await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText())
+            .IsEqualTo(source);
+
+        await Send(engine, RegistryAction.Replace, "/gs/g/rs/r", """{"color":"red"}""");
+        var narrowed = ModelSource.Replace("""["red","blue"]""", """["blue"]""", StringComparison.Ordinal);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", narrowed), "model_compliance_error");
+        await Assert.That((await Send(engine, RegistryAction.Read, "/gs/g/rs/r")).Metadata!.RootElement
+            .GetProperty("color").GetString()).IsEqualTo("red");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task ChangingAPluralModelKeyCannotRenameExistingEntities(bool resource)
     {
         var persistence = new InMemoryRegistryPersistence();
