@@ -79494,14 +79494,16 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Prepared mutation carries transaction ID, duplicate, empty, forbidden and contradictory IDs are rejected. Ordinary JSON read and error replies omit the recommended property. Open check: Document omission or propagate the ID to reads and errors; assert agreement with emitted events."
+        "note": "The client omits xregtxid. The host returns one engine ID on prepared mutations and omits it for reads and abbreviated errors without an engine ID, rather than using Correlation Data. Envelope failures carry no transaction. See docs/catalog.md."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttEnvelopeTests.RoutedRequestsValidateInProtocolOrder",
           "MqttEnvelopeTests.EmptyPayloadOmitsContentButKeepsProtocolVersion",
-          "MqttEnvelopeTests.ReplyStatusControlsVersionContentAndTransaction"
+          "MqttEnvelopeTests.ReplyStatusControlsVersionContentAndTransaction",
+          "MqttShortReadSourceTests.PacketDispatchSeparatesAckFromAuthorizedSizeBoundedReply",
+          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged"
         ],
         "nativeEvidence": []
       }
@@ -79569,13 +79571,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Prepared mutation carries transaction ID, duplicate, empty, forbidden and contradictory IDs are rejected. Ordinary JSON read and error replies omit the recommended property. Open check: Document omission or propagate the ID to reads and errors; assert agreement with emitted events."
+        "note": "Duplicate and empty transaction properties and properties on non-200 replies fail. The error ID must match exactly, including case. Each event in the committed batch has data.txid and xregtxid equal to the sole mutation reply property."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MqttEnvelopeTests.ReplyTransactionMustMatchTheErrorTransaction",
-          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged"
+          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged",
+          "MqttEnvelopeTests.ReplyStatusControlsVersionContentAndTransaction"
         ],
         "nativeEvidence": []
       }
@@ -80084,11 +80087,22 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Top-level exclusivity, result allowlists, order, page and navigation checks are substantial. Error validation checks only code, message and txid; service values generally need only be objects. Open check: Test and enforce knowable service result and Core error-field constraints without narrowing admitted extensions."
+        "note": "Check supplied error fields, argument names and values, service map and list shapes, distinct offered and enabled capabilities, escaped duplicates, page order and mutation navigation. Still verify completeness of service objects and constraints across export, discovery and all applicable Annex A outcomes."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeReadReplyTests.ProjectedCoreErrorFieldsAreCheckedOnBothReadPaths",
+          "MqttNativeReadReplyTests.ProjectedErrorsRetainExtensionsAndAllowAbbreviatedDiagnostics",
+          "MqttNativeReadReplyTests.HttpStatusIsNotAnMqttErrorName",
+          "MqttNativeReadReplyTests.KnownServiceShapesAreCheckedWithoutInterpretingExtensions",
+          "MqttNativeReadReplyTests.EnabledAndOfferedCapabilitiesUseDifferentRepresentations",
+          "MqttShortReadReplyTests.ShortReadsValidateTheContentsOfServiceObjects",
+          "MqttShortReadReplyTests.EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers",
+          "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
+          "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
+          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80118,11 +80132,22 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Top-level exclusivity, result allowlists, order, page and navigation checks are substantial. Error validation checks only code, message and txid; service values generally need only be objects. Open check: Test and enforce knowable service result and Core error-field constraints without narrowing admitted extensions."
+        "note": "Check supplied error fields, argument names and values, service map and list shapes, distinct offered and enabled capabilities, escaped duplicates, page order and mutation navigation. Still verify completeness of service objects and constraints across export, discovery and all applicable Annex A outcomes."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeReadReplyTests.ProjectedCoreErrorFieldsAreCheckedOnBothReadPaths",
+          "MqttNativeReadReplyTests.ProjectedErrorsRetainExtensionsAndAllowAbbreviatedDiagnostics",
+          "MqttNativeReadReplyTests.HttpStatusIsNotAnMqttErrorName",
+          "MqttNativeReadReplyTests.KnownServiceShapesAreCheckedWithoutInterpretingExtensions",
+          "MqttNativeReadReplyTests.EnabledAndOfferedCapabilitiesUseDifferentRepresentations",
+          "MqttShortReadReplyTests.ShortReadsValidateTheContentsOfServiceObjects",
+          "MqttShortReadReplyTests.EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers",
+          "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
+          "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
+          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80152,11 +80177,26 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Top-level exclusivity, result allowlists, order, page and navigation checks are substantial. Error validation checks only code, message and txid; service values generally need only be objects. Open check: Test and enforce knowable service result and Core error-field constraints without narrowing admitted extensions."
+        "note": "Reject extra result, document, origin, catalog, options, page and link members without imposing those allowlists on application metadata or the open Core error projection. Retain an extension object on an abbreviated error and a scalar capability extension."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeReadReplyTests.ProjectedCoreErrorFieldsAreCheckedOnBothReadPaths",
+          "MqttNativeReadReplyTests.ProjectedErrorsRetainExtensionsAndAllowAbbreviatedDiagnostics",
+          "MqttNativeReadReplyTests.HttpStatusIsNotAnMqttErrorName",
+          "MqttNativeReadReplyTests.KnownServiceShapesAreCheckedWithoutInterpretingExtensions",
+          "MqttNativeReadReplyTests.EnabledAndOfferedCapabilitiesUseDifferentRepresentations",
+          "MqttShortReadReplyTests.ShortReadsValidateTheContentsOfServiceObjects",
+          "MqttShortReadReplyTests.EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers",
+          "MqttNativeReadReplyTests.InvalidNativeWrappersAndReadNavigationAreRejected",
+          "MqttNativeCollectionReplyTests.InvalidPageOrMemberOrderCannotEstablishApplicationSuccess",
+          "MqttNativeMutationReplyTests.ExactVersionMutationReplyRejectsIncompleteOrMismatchedCreationNavigation",
+          "MqttNativeReadReplyTests.NativeOptionsNamesDistinctOperationsWithoutHTTPHeaders",
+          "MqttShortReadReplyTests.KnownCatalogEvidenceChecksReportedOriginsWithoutTrustingLabels",
+          "MqttNativeCollectionReplyTests.NativePageOriginsDescribeExactlyTheReturnedSubset",
+          "MqttShortReadReplyTests.OnlyMetadataAcceptsExtraMembersAmongReadWrappers"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80714,11 +80754,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): RPC transaction property exists. No MQTT Registry CloudEvents publisher or subscriber path was located in the binding. Open check: Record optional feature exclusion or demonstrate separate topics, access policy and matching event data, extension and RPC IDs."
+        "note": "This RPC host does not implement the optional MQTT event transport. The mutation outbox is separate from the RPC packet and is not advertised as a subscription. No event topic routing or broker access policy is claimed."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged"
+        ],
         "nativeEvidence": []
       }
     },
@@ -80748,11 +80790,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): RPC transaction property exists. No MQTT Registry CloudEvents publisher or subscriber path was located in the binding. Open check: Record optional feature exclusion or demonstrate separate topics, access policy and matching event data, extension and RPC IDs."
+        "note": "The committed mutation outbox has both IDs on each CloudEvent and both match the sole RPC xregtxid rather than the MQTT Correlation Data. This is the event content rule, not a claim of an MQTT event transport."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged"
+        ],
         "nativeEvidence": []
       }
     },

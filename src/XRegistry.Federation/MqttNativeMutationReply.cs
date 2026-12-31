@@ -188,9 +188,10 @@ internal static class MqttNativeMutationReply
         return new("200", result, default);
     }
 
-    internal static MqttRegistryServiceMutationOutcome ParseServiceMutation(ReadOnlySpan<byte> payload, RegistryJsonLimits limits)
+    internal static MqttRegistryServiceMutationOutcome ParseServiceMutation(ReadOnlySpan<byte> payload, string surface,
+        RegistryJsonLimits limits)
     {
-        var (result, _, error) = ReadWriteReply(payload, limits);
+        var (result, value, error) = ReadWriteReply(payload, limits);
         if (error.ValueKind != JsonValueKind.Undefined) { return new("200", default, error); }
         if (result.TryGetProperty("location", out _) || result.TryGetProperty("contentlocation", out _) ||
             result.TryGetProperty("origin", out var origin) && MqttShortReadReply.Origin(origin).Kind != RegistryPathKind.Registry)
@@ -198,6 +199,7 @@ internal static class MqttNativeMutationReply
             throw new RegistryException(new("invalid_package", "/result",
                 "A native service mutation cannot report creation or a non-Registry origin."));
         }
+        MqttShortReadReply.ValidateServiceValue(surface, value);
         return new("200", result, default);
     }
 

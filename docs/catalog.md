@@ -252,6 +252,22 @@ with its `xid`.
 A non-200 MRPC status establishes no Core outcome. A missing or invalid
 reply after dispatch leaves the outcome unknown; the reader does not retry
 the write.
+
+For `200` replies the reader checks the requested service's representation.
+For example, `capabilities` carries enabled values while `capabilitiesoffered`
+carries definitions. An abbreviated `error` can contain just a named `code`.
+The reader checks any supplied Core diagnostic fields and preserves extension
+fields. A valid reply shape does not establish that the returned Model
+compiles or that the client supports each advertised capability.
+
+Prepared mutations return the engine's transaction ID in `xregtxid`. The
+same ID appears in the outbox events and their `data.txid`. The RPC host
+omits the recommended property on reads and abbreviated errors where no
+engine transaction ID is available. It never substitutes MQTT Correlation
+Data. The client rejects repeated, empty, conflicting or non-`200` transaction
+properties. This host does not publish Registry events on MQTT. Its request
+and response topics are for RPC only.
+
 `MqttRegistryReadHost` serves short reads from one caller-authorized Registry
 source. It checks the response-topic policy before accessing the source and
 reports broker acknowledgment separately from whether a reply was published.

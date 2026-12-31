@@ -278,10 +278,10 @@ internal sealed partial class MqttShortReadSession
             : new MqttContainerMutationOutcome(status, default, default), static outcome => outcome.Result, request.Target, cancellationToken);
 
     internal ValueTask<MqttRegistryServiceMutationOutcome> RequestNativeServiceMutationAsync(
-        string requestTopic, ReadOnlyMemory<byte> payload, RegistryPath target,
+        string requestTopic, ReadOnlyMemory<byte> payload, RegistryPath target, string surface,
         uint expiry, RegistryJsonLimits limits, CancellationToken cancellationToken) =>
         ExchangeMutationAsync(requestTopic, payload, expiry, (status, data) => status == "200"
-            ? MqttNativeMutationReply.ParseServiceMutation(data.Span, limits)
+            ? MqttNativeMutationReply.ParseServiceMutation(data.Span, surface, limits)
             : new MqttRegistryServiceMutationOutcome(status, default, default), static outcome => outcome.Result, target, cancellationToken);
 
     private ValueTask<T> ExchangeMutationAsync<T>(string requestTopic, ReadOnlyMemory<byte> payload, uint expiry,

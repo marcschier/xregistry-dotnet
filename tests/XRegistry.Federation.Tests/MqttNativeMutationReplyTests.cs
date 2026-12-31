@@ -615,7 +615,15 @@ public sealed class MqttNativeMutationReplyTests
         }
         var frame = await Execute(4096);
         var reply = MqttPublishPacket.Decode(frame, frame.Length, 3);
-        await Assert.That(reply.Properties.UserProperties.Single(static item => item.Key == "xregtxid").Value).IsNotEmpty();
+        var transaction = reply.Properties.UserProperties.Single(static item => item.Key == "xregtxid").Value;
+        await Assert.That(transaction).IsNotEmpty();
+        var events = (await engine.ReadEventBatchesAsync(new(caller))).Single().Events.RootElement.EnumerateArray().ToArray();
+        await Assert.That(events).IsNotEmpty();
+        foreach (var item in events)
+        {
+            await Assert.That(item.GetProperty("xregtxid").GetString()).IsEqualTo(transaction);
+            await Assert.That(item.GetProperty("data").GetProperty("txid").GetString()).IsEqualTo(transaction);
+        }
         var result = RegistryJson.Parse(reply.Payload.Span).RootElement.GetProperty("result");
         await Assert.That(MqttNavigationAddress.Parse(result.GetProperty("contentlocation").GetString()!).Read.AuthoredTarget)
             .IsEqualTo(native.AuthoredTarget);

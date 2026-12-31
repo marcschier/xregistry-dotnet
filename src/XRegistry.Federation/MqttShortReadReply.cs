@@ -75,15 +75,19 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
         }
         else if (request.Operation == "model")
         {
-            Object(Field(value, "model"));
+            ValidateServiceValue("model", Field(value, "model"));
             if (value.TryGetProperty("modelsource", out var source))
             {
-                Object(source);
+                ValidateServiceValue("modelsource", source);
             }
             if (value.EnumerateObject().Any(static member => member.Name is not ("model" or "modelsource")))
             {
                 throw Invalid("The MQTT model result has an unexpected member.");
             }
+        }
+        else if (request.Operation == "capabilities")
+        {
+            ValidateServiceValue("capabilities", value);
         }
         else if (request.Operation == "document")
         {
@@ -182,15 +186,104 @@ internal sealed record MqttShortReadReply(JsonElement Result, JsonElement Error,
         }
     }
 
+    internal static void ValidateServiceValue(string surface, JsonElement value)
+    {
+        Object(value);
+        if (surface is "model" or "modelsource")
+        {
+            foreach (var member in value.EnumerateObject())
+            {
+                if (member.Name is not ("groups" or "attributes") || member.Value.ValueKind == JsonValueKind.Null) { continue; }
+                Object(member.Value);
+                foreach (var definition in member.Value.EnumerateObject()) { Object(definition.Value); }
+            }
+        }
+        else if (surface == "capabilitiesoffered")
+        {
+            foreach (var definition in value.EnumerateObject()) { Object(definition.Value); }
+        }
+        else if (surface == "capabilities")
+        {
+            foreach (var member in value.EnumerateObject())
+            {
+                switch (member.Name)
+                {
+                    case "available":
+                        Object(member.Value);
+                        foreach (var entry in member.Value.EnumerateObject())
+                        {
+                            Object(entry.Value);
+                            if (Field(entry.Value, "mutable").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                            {
+                                throw Invalid("An available metadata type requires a Boolean mutable value.");
+                            }
+                        }
+                        break;
+                    case "pagination" or "shortself":
+                        if (member.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        {
+                            throw Invalid("The MQTT capability must be a Boolean.");
+                        }
+                        break;
+                    case "flags" or "formats" or "ignores" or "specversions" or "versionmodes":
+                        StringList(member.Value);
+                        break;
+                    case "compatibilities":
+                        Object(member.Value);
+                        foreach (var entry in member.Value.EnumerateObject()) { StringList(entry.Value); }
+                        break;
+                }
+            }
+        }
+
+        static void StringList(JsonElement list)
+        {
+            if (list.ValueKind != JsonValueKind.Array || list.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.String))
+            {
+                throw Invalid("The MQTT capability must be an array of strings.");
+            }
+        }
+    }
+
     internal static void ValidateError(JsonElement error)
     {
         Object(error);
         var code = Text(error, "code");
-        if (code.All(char.IsAsciiDigit) || error.TryGetProperty("txid", out var txid) &&
-            (txid.ValueKind != JsonValueKind.String || txid.GetString()!.Length == 0) ||
-            error.TryGetProperty("message", out var message) && message.ValueKind != JsonValueKind.String)
+        if (code.All(char.IsAsciiDigit) || code.Length > 3 && code[3] == ' ' &&
+            char.IsAsciiDigit(code[0]) && char.IsAsciiDigit(code[1]) && char.IsAsciiDigit(code[2]))
         {
-            throw Invalid("An MQTT error must have a named code and an optional string message.");
+            throw Invalid("An MQTT error requires a named code, not a status number.");
+        }
+        foreach (var field in error.EnumerateObject())
+        {
+            switch (field.Name)
+            {
+                case "type":
+                    if (!UriSyntax.IsReference(Text(error, "type"), out var absolute) || !absolute)
+                    {
+                        throw Invalid("An MQTT error type must be an absolute URI.");
+                    }
+                    break;
+                case "title" or "txid" or "source" or "subject":
+                    _ = Text(error, field.Name);
+                    break;
+                case "message" or "detail":
+                    if (field.Value.ValueKind != JsonValueKind.String) { throw Invalid("An MQTT error diagnostic must be a string."); }
+                    break;
+                case "args":
+                    Object(field.Value);
+                    foreach (var argument in field.Value.EnumerateObject())
+                    {
+                        var key = argument.Name;
+                        if (key is "subject" || key.Length is 0 or > 63 || !char.IsAsciiLetterLower(key[0]) ||
+                            key.Any(static c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '_') ||
+                            argument.Value.ValueKind != JsonValueKind.String)
+                        {
+                            throw Invalid("An MQTT error argument must name a Core substitution and supply a string.");
+                        }
+                    }
+                    break;
+            }
         }
     }
 

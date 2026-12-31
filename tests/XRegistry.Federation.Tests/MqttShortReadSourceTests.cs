@@ -847,6 +847,7 @@ public class MqttShortReadSourceTests
             reply.Payload.Length, out var status);
         await Assert.That(usable).IsTrue();
         await Assert.That(status).IsEqualTo(scenario == "empty-status" ? "503" : "200");
+        await Assert.That(reply.Properties.UserProperties.Any(static item => item.Key == "xregtxid")).IsFalse();
         if (scenario is "bounded-json" or "oversized-request")
         {
             await Assert.That(reply.Payload.Span.SequenceEqual(limitError)).IsTrue();

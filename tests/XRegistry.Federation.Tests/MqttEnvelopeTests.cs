@@ -114,6 +114,12 @@ public sealed class MqttEnvelopeTests
         };
         bool Accepted() => MqttEnvelope.TryValidateReply(reply, "client/reply", new byte[16], status == "200" ? 1 : 0, out _);
         await Assert.That(Accepted()).IsEqualTo(expected);
+        if (transaction is not null && expected)
+        {
+            users.Add(new("xregtxid", transaction));
+            await Assert.That(Accepted()).IsFalse();
+            users.RemoveAt(users.Count - 1);
+        }
         users.Add(new("__stat", status));
         await Assert.That(Accepted()).IsFalse();
     }
@@ -128,6 +134,8 @@ public sealed class MqttEnvelopeTests
             UserProperties = [new("__protVer", "1.0"), new("__stat", "200"), new("xregtxid", "request-A")]
         };
         var packet = new MqttPublishPacket(properties, 1, false, """{"error":{"code":"not_found","txid":"request-a"}}"""u8.ToArray());
+        var matching = new MqttPublishPacket(properties, 1, false, """{"error":{"code":"not_found","txid":"request-A"}}"""u8.ToArray());
+        await Assert.That(() => MqttEnvelope.ValidateTransaction(matching, new())).ThrowsNothing();
         var mismatch = await Assert.That(() => MqttEnvelope.ValidateTransaction(packet, new())).Throws<RegistryException>();
         await Assert.That(mismatch!.Diagnostic.Path).IsEqualTo("/error/txid");
     }

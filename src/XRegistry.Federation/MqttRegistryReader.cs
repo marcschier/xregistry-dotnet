@@ -363,7 +363,7 @@ public sealed class MqttRegistryReader
         {
             throw new ArgumentException("Expected a native model source or capabilities mutation.", nameof(request));
         }
-        return SendServiceMutationAsync(payload, native.Target, trustRoot, cancellationToken);
+        return SendServiceMutationAsync(payload, native.Target, native.Surface, trustRoot, cancellationToken);
     }
 
     private ValueTask<MqttRegistryServiceMutationOutcome> MutateServiceAsync(string operation, string surface,
@@ -386,13 +386,13 @@ public sealed class MqttRegistryReader
             body.RootElement.WriteTo(writer);
             writer.WriteEndObject();
         }, _jsonLimits);
-        return SendServiceMutationAsync(EncodeRequest(request), target, trustRoot, cancellationToken);
+        return SendServiceMutationAsync(EncodeRequest(request), target, surface, trustRoot, cancellationToken);
     }
 
-    private ValueTask<MqttRegistryServiceMutationOutcome> SendServiceMutationAsync(byte[] payload, RegistryPath target,
+    private ValueTask<MqttRegistryServiceMutationOutcome> SendServiceMutationAsync(byte[] payload, RegistryPath target, string surface,
         X509Certificate2? trustRoot, CancellationToken cancellationToken) =>
         ReadThroughSessionAsync((session, seconds, token) => session.RequestNativeServiceMutationAsync(
-            _requestTopic, payload, target, seconds, _jsonLimits, token), trustRoot, cancellationToken);
+            _requestTopic, payload, target, surface, seconds, _jsonLimits, token), trustRoot, cancellationToken);
 
     private (RegistryPath Target, byte[] Payload) ParseFlaggedDelete(RegistryJson request, RegistryPathKind kind)
     {

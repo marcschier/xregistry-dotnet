@@ -11,6 +11,90 @@ namespace XRegistry.Federation.Tests;
 public sealed class MqttNativeReadReplyTests
 {
     [Test]
+    [Arguments("404")]
+    [Arguments("404 Not Found")]
+    public async Task HttpStatusIsNotAnMqttErrorName(string status)
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/"}"""u8, new());
+        var failure = await Assert.That(() => Read(request, "{\"error\":{\"code\":\"" + status + "\"}}"))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("""{"type":"relative"}""")]
+    [Arguments("""{"type":"https://example.test/bad%"}""")]
+    [Arguments("""{"title":""}""")]
+    [Arguments("""{"source":""}""")]
+    [Arguments("""{"subject":42}""")]
+    [Arguments("""{"detail":false}""")]
+    [Arguments("""{"args":[]}""")]
+    [Arguments("""{"args":{"subject":"/"}}""")]
+    [Arguments("""{"args":{"bad-key":"value"}}""")]
+    [Arguments("""{"args":{"name":null}}""")]
+    [Arguments("""{"args":{"name":42}}""")]
+    public async Task ProjectedCoreErrorFieldsAreCheckedOnBothReadPaths(string fields)
+    {
+        var payload = Encoding.UTF8.GetBytes("""{"error":{"code":"not_found",""" + fields[1..] + "}");
+        var native = MqttNativeRequest.Parse("""{"operation":"read","target":"/"}"""u8, new());
+        var read = new MqttShortReadRequest("entity", RegistryPath.Parse("/"), null, null);
+        var first = await Assert.That(() => MqttNativeReadReply.Parse(payload, native, new())).Throws<RegistryException>();
+        var second = await Assert.That(() => MqttShortReadReply.Parse(payload, read, new())).Throws<RegistryException>();
+        await Assert.That(first!.Diagnostic.Code).IsEqualTo("invalid_package");
+        await Assert.That(second!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    public async Task ProjectedErrorsRetainExtensionsAndAllowAbbreviatedDiagnostics()
+    {
+        var request = MqttNativeRequest.Parse("""{"operation":"read","target":"/"}"""u8, new());
+        var error = Read(request, """
+            {"error":{"code":"vendor_missing","type":"urn:vendor:error#missing","title":"Missing pump",
+             "args":{"item_1":"pump"},"source":"catalog","subject":"/gs/g","detail":"","message":"",
+             "vendor":{"retry":false}}}
+            """).Error;
+        await Assert.That(error.GetProperty("args").GetProperty("item_1").GetString()).IsEqualTo("pump");
+        await Assert.That(error.GetProperty("vendor").GetProperty("retry").GetBoolean()).IsFalse();
+        await Assert.That(Read(request, """{"error":{"code":"not_found"}}""").Error.EnumerateObject().Single()
+            .Value.GetString()).IsEqualTo("not_found");
+    }
+
+    [Test]
+    [Arguments("model", """{"groups":[]}""")]
+    [Arguments("modelsource", """{"attributes":{"name":1}}""")]
+    [Arguments("capabilities", """{"pagination":"true"}""")]
+    [Arguments("capabilities", """{"available":{"model":{"mutable":1}}}""")]
+    [Arguments("capabilities", """{"flags":["filter",false]}""")]
+    [Arguments("capabilities", """{"compatibilities":{"JsonSchema":true}}""")]
+    [Arguments("capabilitiesoffered", """{"flags":["filter"]}""")]
+    public async Task KnownServiceShapesAreCheckedWithoutInterpretingExtensions(string surface, string value)
+    {
+        var request = MqttNativeRequest.Parse(Encoding.UTF8.GetBytes(
+            $$"""{"operation":"read","target":"/","surface":"{{surface}}"}"""), new());
+        var payload = "{\"result\":{\"value\":" + value + "}}";
+        var failure = await Assert.That(() => Read(request, payload)).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+        if (surface is "capabilities" or "modelsource")
+        {
+            var mutation = await Assert.That(() => MqttNativeMutationReply.ParseServiceMutation(
+                Encoding.UTF8.GetBytes(payload), surface, new())).Throws<RegistryException>();
+            await Assert.That(mutation!.Diagnostic.Code).IsEqualTo("invalid_package");
+        }
+    }
+
+    [Test]
+    public async Task EnabledAndOfferedCapabilitiesUseDifferentRepresentations()
+    {
+        var read = MqttNativeRequest.Parse("""{"operation":"read","target":"/","surface":"capabilities"}"""u8, new());
+        var offered = MqttNativeRequest.Parse("""{"operation":"read","target":"/","surface":"capabilitiesoffered"}"""u8, new());
+        var enabled = Read(read, """{"result":{"value":{"flags":["filter"],"vendor":17}}}""");
+        await Assert.That(enabled.Result.GetProperty("value").GetProperty("vendor").GetInt32()).IsEqualTo(17);
+        var definitions = Read(offered, """{"result":{"value":{"flags":{"type":"array","item":{"type":"string"}}}}}""");
+        await Assert.That(definitions.Result.GetProperty("value").GetProperty("flags").GetProperty("type").GetString())
+            .IsEqualTo("array");
+    }
+
+    [Test]
     [Arguments("urn:example:Registry", true)]
     [Arguments("urn:example:registry", false)]
     [Arguments(null, false)]

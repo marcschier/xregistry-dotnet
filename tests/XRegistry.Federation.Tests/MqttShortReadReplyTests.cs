@@ -14,6 +14,52 @@ public class MqttShortReadReplyTests
     private const string Origin = """{"source":"broker-local","selectedxid":"/gs/g/rs/r/versions/1","revision":null}""";
 
     [Test]
+    [Arguments("result")]
+    [Arguments("origin")]
+    [Arguments("catalog")]
+    [Arguments("value")]
+    public async Task OnlyMetadataAcceptsExtraMembersAmongReadWrappers(string location)
+    {
+        var payload = JsonNode.Parse("""
+            {"result":{"value":{"xid":"/gs/g/rs/r/versions/1"},
+             "origin":{"source":"broker","selectedxid":"/gs/g/rs/r/versions/1","revision":null,
+             "catalog":{"source":"public","selectedxid":"/categories/public/registries/schemas/versions/v1",
+             "advertisement":{"binding":"http","endpoint":"https://target.example/"}}}}}
+            """)!;
+        var result = payload["result"]!;
+        var target = location switch
+        {
+            "result" => result,
+            "catalog" => result["origin"]!["catalog"]!,
+            _ => result[location]!
+        };
+        target["vendor"] = 42;
+        var request = new MqttShortReadRequest("entity", RegistryPath.Parse(Version), null, null);
+        MqttShortReadReply Parse() => MqttShortReadReply.Parse(Encoding.UTF8.GetBytes(payload.ToJsonString()), request, new());
+        if (location == "value")
+        {
+            await Assert.That(Parse().Result.GetProperty("value").GetProperty("vendor").GetInt32()).IsEqualTo(42);
+            return;
+        }
+        var failure = await Assert.That(Parse).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
+    [Arguments("model", """{"model":{"groups":false}}""")]
+    [Arguments("model", """{"model":{},"modelsource":{"attributes":[]}}""")]
+    [Arguments("capabilities", """{"shortself":null}""")]
+    public async Task ShortReadsValidateTheContentsOfServiceObjects(string operation, string value)
+    {
+        var request = new MqttShortReadRequest(operation, RegistryPath.Parse("/"), null, null);
+        var payload = Encoding.UTF8.GetBytes("""
+            {"result":{"origin":{"source":"local","selectedxid":"/","revision":null},"value":
+            """ + value + "}}");
+        var failure = await Assert.That(() => MqttShortReadReply.Parse(payload, request, new())).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_package");
+    }
+
+    [Test]
     [Arguments("""{"flags":{"doc":true,"\u0064oc":false}}""")]
     [Arguments("""{"page":{"next":"one","\u006eext":"two"}}""")]
     [Arguments("""{"document":{"base64":"AA==","\u0062ase64":"AQ=="}}""")]
