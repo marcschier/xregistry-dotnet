@@ -170,6 +170,12 @@ contract; a descriptive `-` role-table cell is not turned into a prohibition.
 | KAFKA | Nonempty `bootstrap.servers`, one scheme-free `host:port` per value, required consumer group for `consumer`, forbidden group for `subscriber`, and consumer-only offset/autocommit settings. Listener-style schemes and the alternative `uri` field are rejected. |
 | NATS | NATS/TLS/WS URIs with an explicit port; concrete subjects, legal filter tokens, subject/filter exclusion, and queue-group dependency. |
 
+For AMQP, [Addressing 1.0 sections 3.4 and 4.3](https://docs.oasis-open.org/amqp/addressing/v1.0/csd01/addressing-v1.0-csd01.html)
+use the RFC 3986 path grammar. An omitted path, `/`, or `/(site.example)/`
+addresses an anonymous terminus. The parser recognizes a scope before
+decoding escapes: `/%28site.example%29/` is an ordinary node path. A
+container decides how a syntactically valid path maps to a terminus.
+
 URI-valued network addresses use strict lexical URI checks without rewriting
 authored URI spelling. The connection-oriented safety profile rejects userinfo,
 fragments, malformed escapes, non-UTF-8 escaped path/query text, decoded controls,
@@ -196,6 +202,15 @@ Authorization/Proxy-Authorization/cookie headers, and configured credential
 carriers. Diagnostics do not echo rejected values. This is not a general secret
 detector for arbitrary extensions: callers must not put secrets in metadata or
 bindings and must supply runtime credentials separately.
+
+At publication, `RegistryEngineOptions.ApproveEndpointAuthorization` lets
+the host require that every alternative matches an approved provider
+configuration. Validate the entire entry, including extension names, against
+local policy. Use independently obtained provider metadata and reject
+unrecognized configuration rather than following a submitted URL. The
+callback sees authored templates, not runtime values. A rejection rolls
+back the write, including any nested Messages. Without this hook the
+Registry checks syntax and recognized credential carriers only.
 
 Call `SelectAuthorization` with a host evaluator to check each alternative
 and select the first supported one in declaration order. Return `Invalid`

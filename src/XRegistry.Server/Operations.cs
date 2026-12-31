@@ -353,6 +353,10 @@ public sealed record RegistryEngineOptions
     /// targets and public values, including opaque extensions. Completion can run repeatedly in one transaction.
     /// False rejects the transaction before publication. Null performs only the built-in domain checks.</remarks>
     public Func<RegistryPath, JsonElement, CancellationToken, bool>? ApprovePublicMetadata { get; init; }
+    /// <summary>Checks each authored Endpoint authorization alternative against trusted provider configuration.</summary>
+    /// <remarks>Supply a deterministic local policy. Check provider-specific fields and template contracts,
+    /// not runtime credentials. False rejects the entire write; null leaves provider checks to consumers.</remarks>
+    public Func<RegistryPath, JsonElement, CancellationToken, bool>? ApproveEndpointAuthorization { get; init; }
     /// <summary>Treats committed Descriptor Versions as published for use and retains their identities and entries after deletion.</summary>
     /// <remarks>Enable before exposing a Descriptor Registry to catalog readers and keep enabled across restarts.</remarks>
     public bool ProtectPublishedDescriptors { get; init; }

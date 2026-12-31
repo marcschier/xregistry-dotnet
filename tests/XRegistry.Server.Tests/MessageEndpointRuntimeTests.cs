@@ -14,6 +14,206 @@ namespace XRegistry.Server.Tests;
 public class MessageEndpointRuntimeTests
 {
     [Test]
+    [Arguments(RegistryModelKind.Message, "/messagegroups/g")]
+    [Arguments(RegistryModelKind.Endpoint, "/endpoints/e")]
+    [Arguments(RegistryModelKind.CloudEvents, "/messagegroups/g")]
+    [Arguments(RegistryModelKind.CloudEvents, "/endpoints/e")]
+    public async Task PresetsRetainUnknownGroupExtensionsButRejectDisabledFeaturesAndClosedVersionNames(
+        RegistryModelKind kind, string path)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "extensions",
+            PublicRoot = new("https://registry.example/catalog"),
+            Model = BuiltInRegistryModels.Compile(kind),
+            IsExtensionDisabled = static (_, pointer) => pointer == "/disabledfeature"
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        var input = path == "/endpoints/e"
+            ? """{"usage":["producer"],"vendor":{"disabledfeature":"opaque"},"messages":{"m":{"name":"first"}}}"""
+            : """{"vendor":{"disabledfeature":"opaque"},"messages":{"m":{"name":"first"}}}""";
+        await Send(engine, RegistryAction.Replace, path, input);
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path,
+            """{"disabledfeature":true,"messages":{"m":{"name":"changed"}}}"""), "invalid_attribute");
+        await ExpectCode(() => Send(engine, RegistryAction.Patch, path + "/messages/m",
+            """{"vendor":"not admitted"}"""), "unknown_attribute");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = new RegistryEngine(options, store, new PermitPolicy());
+        var group = (await Send(reopened, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(group.GetProperty("vendor").GetProperty("disabledfeature").GetString()).IsEqualTo("opaque");
+        await Assert.That(group.TryGetProperty("disabledfeature", out _)).IsFalse();
+        var message = (await Send(reopened, RegistryAction.Read, path + "/messages/m")).Metadata!.RootElement;
+        await Assert.That(message.GetProperty("name").GetString()).IsEqualTo("first");
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+    }
+
+    [Test]
+    [Arguments("binary", false)]
+    [Arguments("binary", true)]
+    [Arguments("structured", false)]
+    [Arguments("structured", true)]
+    public async Task PublishingRequiresTheAuthorizedSchemaObjectAndItsDependencies(string mode, bool template)
+    {
+        const string document = "https://registry.example/schemas/count.json";
+        const string dependency = "https://registry.example/schemas/number.json";
+        const string selector = "#/$defs/Count";
+        var message = JsonNode.Parse("""
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{"source":{"value":"urn:device"},"type":{"value":"reading"}},
+             "dataschemaformat":"jSoNsChEmA/draft/2020-12","dataschemauri":"../schemas/count.json#/$defs/Count"}
+            """)!;
+        if (template)
+        {
+            message["envelopemetadata"]!["dataschema"] = new JsonObject { ["value"] = document + "#/$defs/{object}" };
+        }
+        var wireType = mode == "binary" ? "application/json" : "application/cloudevents+json";
+        message["datacontenttype"] = wireType;
+        var envelopeOptions = new JsonObject { ["mode"] = mode };
+        if (mode == "structured") { envelopeOptions["format"] = wireType; }
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse(new JsonObject
+        {
+            ["usage"] = new JsonArray("producer"), ["protocol"] = "HTTP", ["envelope"] = "CloudEvents/1.0",
+            ["envelopeoptions"] = envelopeOptions, ["messages"] = new JsonObject { ["reading"] = message }
+        }.ToJsonString()));
+        var selected = endpoint.SelectMessage("reading");
+        var materialized = await MessageDefinitionMaterializer.MaterializeAsync(new(selected.Metadata,
+            new Uri("https://registry.example/messages/reading")));
+        var supplied = RegistryJson.Parse("""{"/envelopemetadata/id":"event-1"}""");
+        if (template)
+        {
+            var unresolved = await Assert.That(() => MessagePropertyBinding.Create(materialized, supplied, cloudEventsMode: mode))
+                .Throws<RegistryException>();
+            await Assert.That(unresolved!.Diagnostic.Code).IsEqualTo("undefined_template_variable");
+            var wrong = await Assert.That(() => MessagePropertyBinding.Create(materialized, supplied,
+                RegistryJson.Parse("""{"object":"Other"}"""), cloudEventsMode: mode)).Throws<RegistryException>();
+            await Assert.That(wrong!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        }
+        var binding = MessagePropertyBinding.Create(materialized, supplied, RegistryJson.Parse("""{"object":"Count"}"""),
+            cloudEventsMode: mode);
+        await Assert.That(binding.Values.RootElement.GetProperty("/envelopemetadata/dataschema").GetString())
+            .IsEqualTo(document + selector);
+        await Assert.That(binding.Values.RootElement.TryGetProperty("/envelopemetadata/datacontenttype", out var dataType))
+            .IsEqualTo(mode == "binary");
+        if (mode == "binary") { await Assert.That(dataType.GetString()).IsEqualTo("application/json"); }
+        byte[] schema = """{"$defs":{"Other":{"type":"string"},"Count":{"$ref":"number.json#/$defs/Positive"}}}"""u8.ToArray();
+        byte[] numbers = """{"$defs":{"Positive":{"type":"integer","minimum":1}}}"""u8.ToArray();
+        var authorized = false;
+        var requested = new List<string>();
+        async ValueTask<bool> Validate(MessagePropertyBinding current, ReadOnlyMemory<byte> payload, CancellationToken token)
+        {
+            var uri = current.Values.RootElement.GetProperty("/envelopemetadata/dataschema").GetString()!;
+            if (uri != document + selector) { return false; }
+            var decision = await SchemaObjectSelector.SelectAsync(current.Constraints.DataSchemaFormat!, schema, uri, new()
+            {
+                DocumentReference = document,
+                Validation = new()
+                {
+                    DocumentUri = new Uri(document),
+                    ResolveReference = (name, ct) =>
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        requested.Add(name);
+                        return ValueTask.FromResult<ReadOnlyMemory<byte>?>(authorized && name == dependency ? numbers : null);
+                    }
+                }
+            }, token);
+            if (decision.Selection is not { JsonPointer: "/$defs/Count" } selectedObject ||
+                !selectedObject.Json!.Value.GetProperty("$ref").ValueEquals("number.json#/$defs/Positive") ||
+                !selectedObject.References.TryGetValue(dependency, out var imported)) { return false; }
+            var constraint = RegistryJson.Parse(imported.Span).RootElement.GetProperty("$defs").GetProperty("Positive");
+            var data = RegistryJson.Parse(payload.Span).RootElement;
+            return constraint.GetProperty("type").ValueEquals("integer") && data.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                data.TryGetInt32(out var number) && number >= constraint.GetProperty("minimum").GetInt32();
+        }
+        ValueTask Publish(string data, string? media) => endpoint.ValidatePublicationAsync("reading", binding,
+            System.Text.Encoding.UTF8.GetBytes(data), media, Validate);
+        await Assert.That(async () => await Publish("1", null)).Throws<RegistryException>();
+        await Assert.That(requested).IsEmpty();
+        var denied = await Assert.That(async () => await Publish("1", wireType)).Throws<RegistryException>();
+        await Assert.That(denied!.Diagnostic.Path).IsEqualTo("/dataschema");
+        authorized = true;
+        foreach (var invalid in new[] { "0", "\"1\"" })
+        {
+            var failure = await Assert.That(async () => await Publish(invalid, wireType)).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/dataschema");
+        }
+        await Publish("1", wireType);
+        await Assert.That(requested.SequenceEqual(Enumerable.Repeat(dependency, 4))).IsTrue();
+    }
+
+    [Test]
+    [Arguments("aVrO/1.11.0", "#events.Count", SchemaTypeKind.AvroRecord)]
+    [Arguments("JsonStructure/draft-04", "#/definitions/Count", SchemaTypeKind.JsonStructure)]
+    [Arguments("xSd/1.0", "#/xs:schema/xs:element", SchemaTypeKind.XmlSchemaElement)]
+    public async Task EventSchemaSelectionUsesTheExactFormatAndAuthorizedDocument(
+        string format, string fragment, SchemaTypeKind kind)
+    {
+        const string document = "https://registry.example/schemas/events";
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse($$$$"""
+            {"usage":["producer"],"protocol":"HTTP","messages":{"count":{
+              "envelope":"CloudEvents/1.0","envelopemetadata":{"source":{"value":"urn:source"},"type":{"value":"count"}},
+              "dataschemaformat":"{{{{format}}}}","dataschemauri":"../schemas/events{{{{fragment}}}}"}}}
+            """));
+        var entry = endpoint.SelectMessage("count");
+        var definition = await MessageDefinitionMaterializer.MaterializeAsync(new(entry.Metadata,
+            new Uri("https://registry.example/messages/count")));
+        var binding = MessagePropertyBinding.Create(definition, RegistryJson.Parse("""{"/envelopemetadata/id":"one"}"""),
+            cloudEventsMode: "binary");
+        var (schema, valid) = kind switch
+        {
+            SchemaTypeKind.AvroRecord => ("""{"name":"Count","namespace":"events","type":"record","fields":[]}""", ""),
+            SchemaTypeKind.JsonStructure => ("""
+                {"$schema":"https://json-structure.org/meta/core/v0/#","$id":"https://registry.example/schemas/events",
+                 "name":"Events","$root":"/definitions/Other","definitions":{"Other":{"type":"string"},"Count":{"type":"int64"}}}
+                """, "42"),
+            SchemaTypeKind.XmlSchemaElement => ("""
+                <xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="Count" type="xs:int"/></xs:schema>
+                """, "<Count>42</Count>"),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var bytes = System.Text.Encoding.UTF8.GetBytes(schema);
+        var authorized = false;
+        var selections = 0;
+        async ValueTask<bool> Check(MessagePropertyBinding current, ReadOnlyMemory<byte> data, CancellationToken token)
+        {
+            var uri = current.Values.RootElement.GetProperty("/envelopemetadata/dataschema").GetString()!;
+            if (!authorized || uri != document + fragment) { return false; }
+            var decision = await SchemaObjectSelector.SelectAsync(current.Constraints.DataSchemaFormat!, bytes, uri,
+                new() { DocumentReference = document }, token);
+            if (decision.Selection is not { } selection || selection.Kind != kind) { return false; }
+            selections++;
+            return kind switch
+            {
+                SchemaTypeKind.AvroRecord => selection.TypeName == "events.Count" &&
+                    selection.Json!.Value.GetProperty("fields").GetArrayLength() == 0 && data.IsEmpty,
+                SchemaTypeKind.JsonStructure => selection.JsonPointer == "/definitions/Count" &&
+                    selection.Json!.Value.GetProperty("type").ValueEquals("int64") &&
+                    RegistryJson.Parse(data.Span).RootElement.TryGetInt64(out _),
+                SchemaTypeKind.XmlSchemaElement => MatchesCount(selection.Xml!, data),
+                _ => false
+            };
+        }
+        static bool MatchesCount(System.Xml.Linq.XElement declaration, ReadOnlyMemory<byte> data)
+        {
+            var element = System.Xml.Linq.XElement.Parse(System.Text.Encoding.UTF8.GetString(data.Span));
+            return element.Name == declaration.Attribute("name")!.Value && declaration.Attribute("type")!.Value == "xs:int" &&
+                int.TryParse(element.Value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _);
+        }
+        ValueTask Publish(string value) => endpoint.ValidatePublicationAsync("count", binding,
+            System.Text.Encoding.UTF8.GetBytes(value), null, Check);
+        await Assert.That(async () => await Publish(valid)).Throws<RegistryException>();
+        await Assert.That(selections).IsZero();
+        authorized = true;
+        await Publish(valid);
+        var wrong = kind == SchemaTypeKind.XmlSchemaElement ? "<Count>1.5</Count>" : "1.5";
+        await Assert.That(async () => await Publish(wrong)).Throws<RegistryException>();
+        await Assert.That(selections).IsEqualTo(2);
+    }
+
+    [Test]
     [Arguments("Protobuf/3", "#Count", SchemaObjectSelectionStatus.Selected)]
     [Arguments("pRoToBuF/3", "#Count", SchemaObjectSelectionStatus.Selected)]
     [Arguments("Protobuf/3", "", SchemaObjectSelectionStatus.Invalid)]

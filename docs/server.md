@@ -1860,6 +1860,11 @@ an optional value is allowed. Named and wildcard extensions with unknown
 semantics remain ordinary metadata. An `any` value is opaque: keys inside
 it are not separate extension attributes. Core feature checks and rules
 for ignoring read-only input still apply independently.
+For example, Message and Endpoint Groups admit vendor metadata through
+their wildcard, including in the CloudEvents preset. That wildcard does
+not extend to Message Versions. To enforce provider-specific authorization
+rules within an Endpoint's protocol options, use
+[`ApproveEndpointAuthorization`](endpoint-templates.md) before publication.
 
 Before the first WoT publication, replacing the composite model removes its
 fixed `wotversionprofile` value if the new model does not declare it. Once a

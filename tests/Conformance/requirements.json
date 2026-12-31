@@ -63661,15 +63661,17 @@
         "roles": [
           "client"
         ],
-        "note": "Producer admission rejects unknown IDs, another definition, incompatible inherited constraints, missing evidence and an invalid integer payload. Schema validation remains host supplied. The Protobuf example selects Count but does not validate arbitrary payloads or authorize imports."
+        "note": "The producer binds the selected definition before validation. An approved JSON Schema dependency must supply the integer constraint; both a wrong type and an out-of-range value prevent publication. Independent host validators check selected XML, JSON Structure and Avro examples. Host code owns format-specific payload validation; missing validation does not imply success."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessagePropertyBindingTests.EndpointPublicationRequiresTheSelectedDefinitionAndPositiveSchemaEvidence",
           "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
           "MessagePropertyBindingTests.PublicationRechecksTheReferencedGroupAfterResolvingTheBase",
-          "MessagePropertyBindingTests.PublicationDoesNotAdmitAConsumerOrIgnoreCancellation"
+          "MessagePropertyBindingTests.PublicationDoesNotAdmitAConsumerOrIgnoreCancellation",
+          "MessageEndpointRuntimeTests.PublishingRequiresTheAuthorizedSchemaObjectAndItsDependencies",
+          "MessageEndpointRuntimeTests.EventSchemaSelectionUsesTheExactFormatAndAuthorizedDocument"
         ],
         "nativeEvidence": []
       }
@@ -63894,11 +63896,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Admitted wildcard and opaque data survive without a provider. Closed model locations reject undeclared names; the Message resource has no general wildcard. W41 distinguishes unknown semantics from inadmissible names. No general disabled-feature test follows from the shape checks. Open check: Establish the admitted-extension boundary for each preset and verify unknown extension round trips versus errors for known but disabled attributes, including restart."
+        "note": "Endpoint Groups preserve wildcard vendor objects after reopening. A configured disabled feature rejects the entire nested edit, leaving the Message, generation and outbox unchanged. The owning Group wildcard does not admit unknown names on closed Message Versions. W41 distinguishes admission from semantics."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.PresetsRetainUnknownGroupExtensionsButRejectDisabledFeaturesAndClosedVersionNames",
+          "HttpTests.DisabledExtensionsFailAtomicallyWhileUnknownValuesRoundTrip",
+          "RegistryModelMutationSemanticsTests.DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64955,13 +64961,15 @@
           "server",
           "client"
         ],
-        "note": "The host checks every alternative, including entries after a usable choice. A local approved issuer document supplies OAuth metadata. An unrelated vendor entry fails and an unsupported set is distinct. This does not establish general provider discovery or configuration sufficiency."
+        "note": "ApproveEndpointAuthorization allows the publisher to check every entry against a local approved provider inventory, even after a usable alternative. The consumer independently checks the issuer and endpoints and chooses the first supported entry. A malformed or unrelated alternative invalidates the whole set; a valid unsupported vendor profile is not selected. Hosts must configure their own provider contracts."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative",
-          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors"
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointAuthoredStorageTests.PublicationAndConsumerCheckEveryAuthorizationAlternativeAgainstApprovedProviders",
+          "EndpointDefinitionAuthorizationTests.AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration"
         ],
         "nativeEvidence": []
       }
@@ -65066,15 +65074,17 @@
           "client",
           "server"
         ],
-        "note": "The host checks every alternative, including entries after a usable choice. A local approved issuer document supplies OAuth metadata. An unrelated vendor entry fails and an unsupported set is distinct. This does not establish general provider discovery or configuration sufficiency."
+        "note": "The publisher admission policy rejects unrelated values, including a vendor-specific entry carrying non-authorization data. A failed patch cannot commit nested Messages or events. Recognized credential carriers fail independently. Consumers re-evaluate the approved provider metadata rather than trusting an earlier write."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
           "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
           "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents",
-          "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative"
+          "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative",
+          "EndpointAuthoredStorageTests.PublicationAndConsumerCheckEveryAuthorizationAlternativeAgainstApprovedProviders",
+          "EndpointDefinitionAuthorizationTests.SuppliedCredentialValuesDoNotLeakThroughFailuresOrMutateAuthoredInput"
         ],
         "nativeEvidence": []
       }
@@ -65179,13 +65189,15 @@
           "server",
           "client"
         ],
-        "note": "The host checks every alternative, including entries after a usable choice. A local approved issuer document supplies OAuth metadata. An unrelated vendor entry fails and an unsupported set is distinct. This does not establish general provider discovery or configuration sufficiency."
+        "note": "OAuth2 authorityuri points to approved RFC 8414 metadata. The host verifies issuer identity, authorization and token endpoints and supported response type before approving a code-flow profile. A substituted issuer fails both consumer selection and subsequent publication. Acquisition is intentionally host-controlled, not an automatic fetch of authored URIs."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative",
-          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors"
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
+          "EndpointAuthoredStorageTests.PublicationAndConsumerCheckEveryAuthorizationAlternativeAgainstApprovedProviders",
+          "EndpointDefinitionAuthorizationTests.AuthorizationTemplatesRemainMetadataAndRelativeReferencesAreNotAcquired"
         ],
         "nativeEvidence": []
       }
@@ -65921,11 +65933,17 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Validation correctly distinguishes passive storage from evaluation, but the evaluator does not catch every mandatory violation, including the Kafka delimiter case in 85. Open check: Close the per-protocol gaps and exercise the same stored metadata at the client boundary."
+        "note": "The client validates the exact stored options after reading HTTP, AMQP, MQTT 3.1.1 and 5, Kafka and NATS endpoints. Invalid protocol-specific values survive passive storage but fail materialization at the relevant field, including a comma-delimited bootstrap pair and an invalid AMQP address despite node override. Descriptive role applicability alone is not a prohibition."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EndpointAuthoredStorageTests.PassiveStorageLeavesConsumerOnlyViolationsToMaterialization",
+          "EndpointDefinitionConsumerTests.MalformedKafkaBootstrapAddressesAreNotSilentlyIgnored",
+          "EndpointDefinitionConsumerTests.KafkaExplicitRoleRulesApplyEvenToFalseValuesAndAbstractDefinitions",
+          "EndpointDefinitionProtocolTests.ConsumerEnvelopeChecksDoNotTreatDescriptiveRoleCellsAsProhibitions",
+          "EndpointDefinitionConsumerTests.MqttAndNatsAddressingConstraintsAreConsumerFailures"
+        ],
         "nativeEvidence": []
       }
     },
@@ -66248,15 +66266,17 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Scheme, URI syntax, UTF-8 and controls are checked even with a node override. The path uses the generic URI parser; the code defers terminus resolution and does not demonstrate the AMQP node-name grammar separately. Open check: Check AMQP Addressing 1.0 path vectors, including invalid node names that pass generic URI validation, independently of live resolution."
+        "note": "OASIS AMQP Addressing 1.0 CSD01 sections 3.4 and 4.3 use RFC 3986 path-abempty for network URLs and leave node resolution to the container. Empty, slash-only and scope-only paths address anonymous termini. Encoded delimiters are not scope markers. Both schemes and strict URI checks apply even when an explicit node overrides the path."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "EndpointDefinitionConsumerTests.PermittedEndpointAddressFormsRemainInAuthoredPreferenceOrder",
           "EndpointDefinitionConsumerTests.UnsafeOrWrongProtocolAddressesAreErrorsAfterRendering",
           "EndpointDefinitionConsumerTests.AmqpNodeOverrideIsOpaqueMetadataAndNeverBypassesUriChecks",
-          "EndpointDefinitionConsumerTests.MqttAndNatsAddressingConstraintsAreConsumerFailures"
+          "EndpointDefinitionConsumerTests.MqttAndNatsAddressingConstraintsAreConsumerFailures",
+          "EndpointDefinitionConsumerTests.AmqpPathDistinguishesScopedAnonymousTerminiFromNodeAddresses",
+          "EndpointDefinitionConsumerTests.AmqpNodeOverrideStillValidatesEncodedEndpointPaths"
         ],
         "nativeEvidence": []
       }
@@ -95186,11 +95206,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Admitted wildcard and opaque data survive without a provider. Closed model locations reject undeclared names; the Message resource has no general wildcard. W41 distinguishes unknown semantics from inadmissible names. No general disabled-feature test follows from the shape checks. Open check: Establish the admitted-extension boundary for each preset and verify unknown extension round trips versus errors for known but disabled attributes, including restart."
+        "note": "CloudEvents Message and Endpoint Groups preserve wildcard vendor objects after reopening. A configured disabled feature rejects the entire nested edit, leaving the Message, generation and outbox unchanged. The owning Group wildcard does not admit unknown names on closed Message Versions. W41 distinguishes admission from semantics."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.PresetsRetainUnknownGroupExtensionsButRejectDisabledFeaturesAndClosedVersionNames",
+          "HttpTests.DisabledExtensionsFailAtomicallyWhileUnknownValuesRoundTrip",
+          "RegistryModelMutationSemanticsTests.DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108996,11 +109020,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Admitted wildcard and opaque data survive without a provider. Closed model locations reject undeclared names; the Message resource has no general wildcard. W41 distinguishes unknown semantics from inadmissible names. No general disabled-feature test follows from the shape checks. Open check: Establish the admitted-extension boundary for each preset and verify unknown extension round trips versus errors for known but disabled attributes, including restart."
+        "note": "Message Groups preserve wildcard vendor objects after reopening. A configured disabled feature rejects the entire nested edit, leaving the Message, generation and outbox unchanged. The owning Group wildcard does not admit unknown names on closed Message Versions. W41 distinguishes admission from semantics."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.PresetsRetainUnknownGroupExtensionsButRejectDisabledFeaturesAndClosedVersionNames",
+          "HttpTests.DisabledExtensionsFailAtomicallyWhileUnknownValuesRoundTrip",
+          "RegistryModelMutationSemanticsTests.DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement"
+        ],
         "nativeEvidence": []
       }
     },
@@ -109988,12 +110016,15 @@
           "server",
           "client"
         ],
-        "note": "The host selects Protobuf Count from exact supplied bytes using the declaring base and fragment. Case variants agree; absent and missing selectors fail and unknown versions and families are unsupported. Check remaining formats, acquisition and import policy."
+        "note": "Selected format names compare case-insensitively and require a nonempty name and version. Mixed-case registered families, namespaced draft versions and vendor identifiers are exercised. Format-specific version spelling outside supported selections remains open."
       },
       "implementation": {
         "status": "pending",
         "testIds": [
-          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload"
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
+          "MessageEndpointRuntimeTests.PublishingRequiresTheAuthorizedSchemaObjectAndItsDependencies",
+          "MessageEndpointRuntimeTests.EventSchemaSelectionUsesTheExactFormatAndAuthorizedDocument",
+          "MessageEndpointRuntimeTests.DomainStringConstraintsRejectOnlyOwnedFields"
         ],
         "nativeEvidence": []
       }
@@ -110097,12 +110128,16 @@
           "server",
           "client"
         ],
-        "note": "The host selects Protobuf Count from exact supplied bytes using the declaring base and fragment. Case variants agree; absent and missing selectors fail and unknown versions and families are unsupported. Check remaining formats, acquisition and import policy."
+        "note": "The host uses the declaring base and full schema URI with the acquired document reference. Examples select JSON Schema and JSON Structure pointers, an Avro record, a Protobuf message and an XML Schema element. A missing or wrong selector, unavailable dependency or unauthorized acquisition cannot validate the payload."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload"
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
+          "MessageEndpointRuntimeTests.PublishingRequiresTheAuthorizedSchemaObjectAndItsDependencies",
+          "MessageEndpointRuntimeTests.EventSchemaSelectionUsesTheExactFormatAndAuthorizedDocument",
+          "SchemaObjectJsonSelectionTests.JsonPointerRejectsMetadataContainersAndNonObjectSchemas",
+          "SchemaObjectProtobufSelectionTests.ProtobufImportsProvideContextButAreNotContainedRootDeclarations"
         ],
         "nativeEvidence": []
       }
@@ -112107,10 +112142,10 @@
         "roles": [
           "producer"
         ],
-        "note": "Preserve declaring base and selector, reject mismatched rendered fragments and never invent an absolute URI. The supplied validator selects one Protobuf object. Other format-specific selection and authorization remain host obligations."
+        "note": "The producer binds rendered and inferred schema URIs to the same exact object. Supported selectors include JSON Schema, JSON Structure, Avro, XML Schema and Protobuf. A wrong fragment, unapproved dependency or invalid payload fails. Unknown bases, XIDs and inline schemas alone do not synthesize URIs."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageMaterializationConstraintsTests.UnknownRegistryBaseAndEmptyReferencesDoNotSupplySchemaUris",
           "MessageMaterializationConstraintsTests.SchemaAgreementIncludesTheObjectFragmentAfterResolution",
@@ -112118,7 +112153,9 @@
           "MessageMaterializationConstraintsTests.InlineSchemaInferenceNeverInventsAnAcquisitionUri",
           "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
           "MessagePropertyBindingTests.DeclaredEventTemplatesMustResolveAndAgreeWithThePayloadAndExactSchemaObject",
-          "MessagePropertyBindingTests.RuntimeBindingNeverInventsAnAbsoluteSchemaUri"
+          "MessagePropertyBindingTests.RuntimeBindingNeverInventsAnAbsoluteSchemaUri",
+          "MessageEndpointRuntimeTests.PublishingRequiresTheAuthorizedSchemaObjectAndItsDependencies",
+          "MessageEndpointRuntimeTests.EventSchemaSelectionUsesTheExactFormatAndAuthorizedDocument"
         ],
         "nativeEvidence": []
       }
@@ -112149,16 +112186,18 @@
         "roles": [
           "producer"
         ],
-        "note": "Unresolved declared templates and required absent properties fail. Optional values can be omitted. Binding-specific format defaults and required transport context still need independent publication evidence."
+        "note": "Publication rejects missing required event values, unresolved declared templates, wrong object fragments and missing required outer media. Binary mode infers the declared event content type; structured mode does not infer it from envelope media or schema format. The host supplies encoding and binding-specific defaults rather than changing the authored definition."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageMaterializationConstraintsTests.UnresolvedTemplatesDoNotFallBackToOtherDeclarations",
           "MessageMaterializationConstraintsTests.ARequiredEventDataTypeCannotBeSuppliedByTheSchemaFormat",
           "MessagePropertyBindingTests.DeclaredEventTemplatesMustResolveAndAgreeWithThePayloadAndExactSchemaObject",
           "MessagePropertyBindingTests.BindingSelectedModeControlsEventDataInference",
-          "MessagePropertyBindingTests.MissingRequiredEventContentCannotBePublishedFromSchemaFormatAlone"
+          "MessagePropertyBindingTests.MissingRequiredEventContentCannotBePublishedFromSchemaFormatAlone",
+          "MessageEndpointRuntimeTests.PublishingRequiresTheAuthorizedSchemaObjectAndItsDependencies",
+          "MessagePropertyBindingTests.StructuredEndpointChecksOuterMediaWithoutInferringEventDataType"
         ],
         "nativeEvidence": []
       }

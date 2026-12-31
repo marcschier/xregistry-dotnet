@@ -294,7 +294,11 @@ For a URI, authorize acquisition, select the concrete object with
 `SchemaObjectSelector.SelectAsync` from `XRegistry.Validation` using the
 full selector and the exact acquired document reference, then validate the
 payload against the selected object. For example, a Protobuf document URL
-alone is not a message selector. A missing validator, negative decision or
+alone is not a message selector. A JSON Schema pointer can select an object
+that refers to another document. Authorize that dependency separately in
+`Validation.ResolveReference`; never use a different schema when the host
+denies access. Selecting a schema is not evidence that the payload matches it.
+A missing validator, negative decision or
 exception prevents acceptance. Do not change the bytes between validation
 and delivery. The host still owns transport encoding, credentials, external
 trust and any format-specific obligations.

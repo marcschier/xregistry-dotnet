@@ -718,6 +718,7 @@ public sealed partial class RegistryEngine
                     }
                     if (explicitMedia) { RegistryDomainRules.ValidateMediaEndpointMetadata(result.Metadata.RootElement, _ct); }
                     else { RegistryDomainRules.ValidateEndpointMetadata(result.Metadata.RootElement, _ct); }
+                    CheckEndpointAuthorization(path, result.Metadata.RootElement);
                     if (media) { CheckPublicMetadata(path, result.Metadata.RootElement); }
                 }
                 else if (path.Kind == RegistryPathKind.Group &&
@@ -784,6 +785,30 @@ public sealed partial class RegistryEngine
                 }
             }
             return completedMetadata;
+        }
+
+        private void CheckEndpointAuthorization(RegistryPath path, JsonElement metadata)
+        {
+            if (_engine._options.ApproveEndpointAuthorization is not { } approve ||
+                !metadata.TryGetProperty("protocoloptions", out var options) || options.ValueKind != JsonValueKind.Object ||
+                !options.TryGetProperty("authorization", out var alternatives) || alternatives.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            var index = 0;
+            foreach (var alternative in alternatives.EnumerateArray())
+            {
+                Work();
+                var approved = approve(path, alternative, _ct);
+                _ct.ThrowIfCancellationRequested();
+                if (!approved)
+                {
+                    throw new RegistryException(new("invalid_attribute",
+                        "/protocoloptions/authorization/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "The Endpoint authorization alternative does not match an approved provider configuration."));
+                }
+                index++;
+            }
         }
 
         private void CheckPublicMetadata(RegistryPath path, JsonElement metadata)

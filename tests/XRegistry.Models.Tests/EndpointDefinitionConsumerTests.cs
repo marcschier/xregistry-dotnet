@@ -325,6 +325,35 @@ public class EndpointDefinitionConsumerTests
     }
 
     [Test]
+    [Arguments("amqp://example.test", false)]
+    [Arguments("amqp://example.test/?mode=delivery", false)]
+    [Arguments("amqps://example.test/(site.example)/", false)]
+    [Arguments("amqp://example.test/(a%2Fb)/", false)]
+    [Arguments("amqp://example.test/(site.example)/queue", true)]
+    [Arguments("amqp://example.test/(site.example)/area/mailbox", true)]
+    [Arguments("amqp://example.test/%28site.example%29/", true)]
+    [Arguments("amqp://example.test/(a:b)/", true)]
+    [Arguments("amqp://example.test/(a@b)/", true)]
+    [Arguments("amqp://example.test/queue%2Fpart", true)]
+    [Arguments("amqp://example.test/area//queue/", true)]
+    public async Task AmqpPathDistinguishesScopedAnonymousTerminiFromNodeAddresses(string uri, bool needsNode)
+    {
+        var result = EndpointDefinition.Materialize(Input("AMQP/1.0", $$$"""{"endpoints":[{"uri":"{{{uri}}}"}]}"""));
+        await Assert.That(result.GetProtocolOption("endpoints")[0].GetProperty("uri").GetString()).IsEqualTo(uri);
+        await Assert.That(result.DeferredChecks.Any(check => check.Code == "amqp_node_resolution" &&
+            check.Path == "/protocoloptions/endpoints/0/uri")).IsEqualTo(needsNode);
+    }
+
+    [Test]
+    [Arguments("%C0%80")]
+    [Arguments("%0D%0A")]
+    [Arguments("queue%")]
+    [Arguments("queue#fragment")]
+    public Task AmqpNodeOverrideStillValidatesEncodedEndpointPaths(string path) =>
+        Rejects(Input("AMQP/1.0", $$$"""{"node":"other","endpoints":[{"uri":"amqps://example.test/{{{path}}}"}]}"""),
+            "/protocoloptions/endpoints/0/uri", "invalid_endpoint_address");
+
+    [Test]
     public async Task AmqpNodeOverrideIsOpaqueMetadataAndNeverBypassesUriChecks()
     {
         var input = Input("AMQP/1.0", """{"node":"work {tenant}","endpoints":[{"uri":"amqp://broker.example/old/path"}]}""");

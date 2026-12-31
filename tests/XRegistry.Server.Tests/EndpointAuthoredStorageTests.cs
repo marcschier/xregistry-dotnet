@@ -275,6 +275,84 @@ public class EndpointAuthoredStorageTests
     }
 
     [Test]
+    [Arguments(RegistryModelKind.Endpoint)]
+    [Arguments(RegistryModelKind.CloudEvents)]
+    public async Task PublicationAndConsumerCheckEveryAuthorizationAlternativeAgainstApprovedProviders(RegistryModelKind kind)
+    {
+        const string authority = "https://issuer.example/.well-known/oauth-authorization-server";
+        const string path = "/endpoints/public";
+        var providers = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+        {
+            [authority] = RegistryJson.Parse("""
+                {"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/authorize",
+                 "token_endpoint":"https://issuer.example/token","response_types_supported":["code"]}
+                """).RootElement
+        };
+        EndpointAuthorizationDecision Evaluate(JsonElement entry)
+        {
+            if (!entry.TryGetProperty("type", out var type)) { return EndpointAuthorizationDecision.Invalid; }
+            if (type.ValueEquals("Vendor/1") && entry.EnumerateObject().Count() == 2 &&
+                entry.TryGetProperty("profile", out var profile) && profile.ValueKind == JsonValueKind.String &&
+                profile.ValueEquals("plant"))
+            {
+                return EndpointAuthorizationDecision.Unsupported;
+            }
+            if (!type.ValueEquals("OAuth2") || entry.EnumerateObject().Count() != 2 ||
+                !entry.TryGetProperty("authorityuri", out var location) ||
+                !providers.TryGetValue(location.GetString()!, out var provider) ||
+                !provider.GetProperty("issuer").ValueEquals("https://issuer.example") ||
+                !provider.GetProperty("token_endpoint").ValueEquals("https://issuer.example/token") ||
+                !provider.GetProperty("authorization_endpoint").ValueEquals("https://issuer.example/authorize") ||
+                !provider.GetProperty("response_types_supported").EnumerateArray().Any(item => item.ValueEquals("code")))
+            {
+                return EndpointAuthorizationDecision.Invalid;
+            }
+            return EndpointAuthorizationDecision.Supported;
+        }
+
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "endpoints", PublicRoot = new("https://registry.example/catalog"),
+            Model = BuiltInRegistryModels.Compile(kind),
+            ApproveEndpointAuthorization = (group, entry, _) =>
+                group.ToXid() == path && Evaluate(entry) != EndpointAuthorizationDecision.Invalid
+        };
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        const string oauth = """{"type":"OAuth2","authorityuri":"https://issuer.example/.well-known/oauth-authorization-server"}""";
+        var valid = Definition("HTTP", $$$"""{"authorization":[{"type":"Vendor/1","profile":"plant"},{{{oauth}}}]}""");
+        await Send(engine, RegistryAction.Replace, path, valid);
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        using var before = await store.ReadSnapshotAsync();
+        foreach (var invalid in new[]
+        {
+            """{"type":"OAuth2"}""",
+            """{"type":"OAuth2","authorityuri":"https://other.example/metadata"}""",
+            """{"type":"Vendor/1","profile":"plant","unrelated":"private-value"}""",
+            """{"unrelated":"private-value"}"""
+        })
+        {
+            var patch = $$$$"""
+                {"protocoloptions":{"authorization":[{{{{oauth}}}},{{{{invalid}}}}]},"messages":{"m":{"name":"must roll back"}}}
+                """;
+            await ExpectCode(() => Send(engine, RegistryAction.Patch, path, patch), "invalid_attribute");
+        }
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = new RegistryEngine(options, store, new PermitPolicy());
+        var stored = (await Send(reopened, RegistryAction.Read, path)).Metadata!;
+        await Assert.That(stored.RootElement.GetProperty("messagescount").GetInt32()).IsZero();
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var endpoint = EndpointDefinition.Materialize(stored);
+        var selected = endpoint.SelectAuthorization(Evaluate);
+        await Assert.That(selected.GetProperty("authorityuri").GetString()).IsEqualTo(authority);
+        providers[authority] = RegistryJson.Parse("""{"issuer":"https://other.example"}""").RootElement;
+        var rejected = await Assert.That(() => endpoint.SelectAuthorization(Evaluate)).Throws<RegistryException>();
+        await Assert.That(rejected!.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/1");
+        await ExpectCode(() => Send(reopened, RegistryAction.Patch, path, """{"name":"changed"}"""), "invalid_attribute");
+    }
+
+    [Test]
     [Arguments("""{"authorization":[{"type":"Plain","password":"private-value"}]}""")]
     [Arguments("""{"headers":[{"name":"Authorization","value":"Bearer private-value"}]}""")]
     [Arguments("""{"apikeyin":"query","apikeyname":"device-key","query":{"device-key":"private-value"}}""")]
@@ -425,9 +503,12 @@ public class EndpointAuthoredStorageTests
     [Test]
     [Arguments("HTTP", """{"endpoints":[{"uri":"not an absolute HTTP URI"}]}""", "endpoints/0/uri", "not an absolute HTTP URI")]
     [Arguments("AMQP/1.0", """{"distribution-mode":"invalid"}""", "distribution-mode", "invalid")]
+    [Arguments("AMQP/1.0", """{"node":"orders","endpoints":[{"uri":"amqp://broker/queue%00"}]}""", "endpoints/0/uri", "amqp://broker/queue%00")]
+    [Arguments("MQTT/3.1.1", """{"topic":"orders/+"}""", "topic", "orders/+")]
     [Arguments("MQTT/5.0", """{"topic":"orders/#"}""", "topic", "orders/#")]
     [Arguments("MQTT/5.0", """{"topic":"orders","topicfilter":"orders/+"}""", "topicfilter", "orders/+")]
     [Arguments("KAFKA", """{"autooffsetreset":"earliest","enableautocommit":false}""", "autooffsetreset", "earliest")]
+    [Arguments("KAFKA", """{"endpoints":[{"bootstrap.servers":["one:9092,two:9092"]}]}""", "endpoints/0/bootstrap.servers/0", "one:9092,two:9092")]
     [Arguments("NATS", """{"subject":"orders.*"}""", "subject", "orders.*")]
     public async Task PassiveStorageLeavesConsumerOnlyViolationsToMaterialization(string protocol, string options, string field, string expected)
     {

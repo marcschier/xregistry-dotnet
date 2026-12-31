@@ -110,12 +110,21 @@ internal static partial class EndpointDefinitionSemantics
                         "The decoded MQTT URI path must be a concrete topic name."), exception);
                 }
             }
-            if (protocol == "AMQP/1.0" && address.Path.Length != 0 && !options.TryGetProperty("node", out _))
+            if (protocol == "AMQP/1.0" && !options.TryGetProperty("node", out _) && HasAmqpNodePath(address.Path))
             {
                 evaluation.Defer("amqp_node_resolution", uriPath,
                     "The URI node path is syntactically valid; resolution to a terminus requires the AMQP container.");
             }
         }
+    }
+
+    private static bool HasAmqpNodePath(string path)
+    {
+        if (path is "" or "/") { return false; }
+        // AMQP Addressing 4.3: /(reg-name)/ is a scope with an anonymous terminus.
+        // The path is already URI-validated; only unescaped grammar delimiters count.
+        return !path.StartsWith("/(", StringComparison.Ordinal) || !path.EndsWith(")/", StringComparison.Ordinal) ||
+            path.AsSpan(2, path.Length - 4).ContainsAny('/', ':', '@');
     }
 
     private static void ValidateKafkaAddress(JsonElement endpoint, string path, EndpointDefinitionEvaluation evaluation, bool authored)
