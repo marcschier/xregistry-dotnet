@@ -118,9 +118,11 @@ persistence false
 user xregsender
 topic write qualification/deployment/request/#
 topic read qualification/deployment/reply
+topic read qualification/events
 user xregreceiver
 topic read qualification/deployment/request/#
 topic write qualification/deployment/reply
+topic write qualification/events
 '@ | Set-Content -LiteralPath (Join-Path $fixture 'acl') -Encoding ascii
 
     $env:XREGISTRY_TEST_MQTT_SENDER_PASSWORD = [Guid]::NewGuid().ToString('N')

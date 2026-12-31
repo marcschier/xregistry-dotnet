@@ -16,6 +16,33 @@ internal sealed record MqttPublishPacket(MqttPublishProperties Properties, ushor
     private const int JsonPropertiesSize = 5 + 19 + 2 + 3 + 16;
     internal long ReceivedTimestamp { get; init; }
 
+    internal const string EventContentType = "application/cloudevents+json";
+
+    internal static byte[] EncodeEvent(string topic, ushort identifier, ReadOnlySpan<byte> payload, int maxPacketBytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(identifier);
+        if (!CatalogBindingSyntax.IsMqttTopicName(topic) || payload.IsEmpty)
+        {
+            throw Invalid("An event requires a concrete topic and a structured CloudEvent.");
+        }
+        var properties = 2 + 3 + EventContentType.Length;
+        var remaining = PublishRemainingSize(s_utf8.GetByteCount(topic), properties, payload.Length);
+        var size = PacketSize(remaining);
+        if (size > maxPacketBytes)
+        {
+            throw new FederationException(FederationErrorCode.LimitExceeded, "The MQTT event exceeds its packet byte limit.");
+        }
+        var frame = new byte[(int)size];
+        var writer = new PacketWriter(frame);
+        WriteHeader(ref writer, topic, identifier, (int)remaining, properties);
+        writer.Byte(0x01);
+        writer.Byte(1);
+        writer.Byte(0x03);
+        writer.Text(EventContentType);
+        writer.Bytes(payload);
+        return frame;
+    }
+
     internal static (byte[] Frame, byte[] Correlation) EncodeRequest(string topic, string responseTopic,
         ushort packetIdentifier, uint expiry, ReadOnlySpan<byte> payload, int maxPacketBytes) =>
         EncodeRequestCore(topic, responseTopic, packetIdentifier, expiry, payload, maxPacketBytes, deployment: false);

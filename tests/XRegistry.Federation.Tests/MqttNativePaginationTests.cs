@@ -17,6 +17,114 @@ public sealed class MqttNativePaginationTests
 {
     [Test]
     [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
+    public async Task CommittedEventsUseDedicatedStructuredPublicationsAndNativeReadAddresses()
+    {
+        var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");
+        if (address is null) { throw new TUnit.Core.Exceptions.SkipTestException("Requires the MQTT broker fixture."); }
+        var broker = new Uri(address);
+        const string topic = "qualification/events";
+        const string requests = "qualification/deployment/request";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        using var root = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPem(
+            await File.ReadAllTextAsync(Setting("XREGISTRY_TEST_MQTT_CA"), token));
+        await using var subscriber = await MqttTlsConnection.ConnectAsync(broker, TimeSpan.FromSeconds(15), root, token);
+        _ = await MqttConnectHandshake.OpenAsync(subscriber, "eventSubscriber", 30, 65536, 65536,
+            new("xregsender", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_SENDER_PASSWORD"))), token);
+        await subscriber.WriteAsync(MqttSubscribePacket.Encode(topic, 1, 65536, retainAsPublished: true), token);
+        MqttSubscribePacket.RequireAcknowledgment((await MqttPacketStream.ReadAsync(subscriber, 65536, token))!, 1, 65536, 0);
+        var publisher = new MqttRegistryEventSink(broker, "eventPublisher", requests, topic,
+            ["qualification/deployment/reply"], (name, _, _) => ValueTask.FromResult(name == topic),
+            new("xregreceiver", Encoding.UTF8.GetBytes(Setting("XREGISTRY_TEST_MQTT_RECEIVER_PASSWORD"))), root);
+        var caller = Principal("event-writer");
+        var engine = await SeedAsync(caller, populate: false);
+        await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/gs/g%3A1"))
+        {
+            Metadata = RegistryJson.Parse("{}")
+        }, new(caller), token);
+        var batches = await engine.ReadEventBatchesAsync(new(caller), cancellationToken: token);
+        var subjects = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var batch in batches)
+        {
+            await publisher.PublishAsync(batch, token);
+            foreach (var original in batch.Events.RootElement.EnumerateArray())
+            {
+                var frame = await MqttPacketStream.ReadAsync(subscriber, 65536, token);
+                var packet = MqttPublishPacket.Decode(frame!, 65536, 0);
+                await Assert.That(packet.Properties.ResponseTopic).IsNull();
+                await Assert.That(packet.Properties.CorrelationData.IsEmpty).IsTrue();
+                await Assert.That(packet.Properties.Retain).IsFalse();
+                await Assert.That(packet.Properties.PayloadFormatIndicator).IsEqualTo((byte)1);
+                var received = MqttRegistryEvent.Parse(broker, requests, topic, packet.Properties.Topic,
+                    packet.Properties.ContentType!, packet.Payload.Span);
+                var value = received.CloudEvent.RootElement;
+                var subject = original.GetProperty("subject").GetString()!;
+                subjects.Add(subject);
+                await Assert.That(value.GetProperty("id").GetString()).IsEqualTo(original.GetProperty("id").GetString());
+                await Assert.That(value.GetProperty("subject").GetString()).IsEqualTo(subject);
+                await Assert.That(value.GetProperty("data").GetProperty("xid").GetString()).IsEqualTo(subject);
+                await Assert.That(value.GetProperty("data").GetProperty("txid").GetString()).IsEqualTo(batch.CorrelationId);
+                await Assert.That(value.GetProperty("xregtxid").GetString()).IsEqualTo(batch.CorrelationId);
+                var expectedRoot = address + "/" + requests + "/read/";
+                await Assert.That(value.GetProperty("source").GetString()).IsEqualTo(expectedRoot);
+                await Assert.That(value.GetProperty("data").GetProperty("registry").GetString()).IsEqualTo(expectedRoot);
+                if (subject == "/capabilities")
+                {
+                    await Assert.That(received.ReadAddress).IsEqualTo(address + "/" + requests + "/capabilities/read");
+                }
+                if (subject == "/gs/g%3A1") { await Assert.That(received.ReadAddress).IsEqualTo(expectedRoot + "gs/g%253A1"); }
+                await subscriber.WriteAsync(MqttPubAckPacket.EncodeSuccess(packet.PacketIdentifier!.Value), token);
+            }
+        }
+        await Assert.That(subjects.Contains("/capabilities")).IsTrue();
+        await Assert.That(subjects.Contains("/gs/g%3A1")).IsTrue();
+    }
+
+    [Test]
+    public async Task EventPolicyDeniesRpcTopicsAndPreflightsAllEventsBeforeConnecting()
+    {
+        var broker = new Uri("mqtts://never-contact.invalid");
+        var count = 0;
+        MqttRegistryEventSink Sink(string topic) => new(broker, "events", "tenant/rpc", topic,
+            ["tenant/replies"], (_, _, _) => ValueTask.FromResult(++count == 1));
+        foreach (var topic in new[] { "tenant/rpc", "tenant/rpc/read/", "tenant/replies", "events/#", "$share/group/event" })
+        {
+            await Assert.That(() => Sink(topic)).Throws<ArgumentException>();
+        }
+        var events = new RegistryInteractionEvents(new("https://registry.example"), "interaction", DateTimeOffset.UtcNow);
+        events.Record(RegistryEventEntity.Group, RegistryEventAction.Created, "/gs/a", epoch: 1);
+        events.Record(RegistryEventEntity.Group, RegistryEventAction.Created, "/gs/b", epoch: 1);
+        var batch = new RegistryEventBatch(events.CorrelationId, RegistryJson.Parse(
+            "[" + string.Join(',', events.Seal().Select(item => item.ToJson().RootElement.GetRawText())) + "]"));
+        await Check.Error(() => Sink("tenant/events").PublishAsync(batch).AsTask(), FederationErrorCode.PolicyDenied);
+        await Assert.That(count).IsEqualTo(2);
+        await Check.Error(() => MqttRegistryEvent.Parse(broker, "tenant/rpc", "tenant/events", "tenant/replies",
+            "application/cloudevents+json", "{}"u8), FederationErrorCode.PolicyDenied);
+    }
+
+    [Test]
+    [Arguments(RegistryEventEntity.Model, "model")]
+    [Arguments(RegistryEventEntity.ModelSource, "modelsource")]
+    [Arguments(RegistryEventEntity.Capabilities, "capabilities")]
+    public async Task StructuredMqttServiceEventsCheckSourceAndUseServiceTopics(RegistryEventEntity entity, string service)
+    {
+        var broker = new Uri("mqtts://broker.example");
+        const string source = "mqtts://broker.example/tenant/rpc/read/";
+        var events = new RegistryInteractionEvents(new(source), "tx", DateTimeOffset.UtcNow);
+        events.Record(entity, RegistryEventAction.Updated, "/" + service);
+        var item = JsonNode.Parse(events.Seal().Single().ToJson().RootElement.GetRawText())!;
+        item["source"] = source;
+        item["data"]!["registry"] = source;
+        MqttRegistryEvent Parse(string topicBase) => MqttRegistryEvent.Parse(broker, topicBase, "event", "event",
+            "application/cloudevents+json", Encoding.UTF8.GetBytes(item.ToJsonString()));
+        await Assert.That(Parse("tenant/rpc").ReadAddress).IsEqualTo("mqtts://broker.example/tenant/rpc/" + service + "/read");
+        await Check.Error(() => Parse("other/rpc"), FederationErrorCode.PolicyDenied);
+        item["data"]!["txid"] = "other";
+        await Assert.That(() => Parse("tenant/rpc")).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    [NotInParallel(MqttDeploymentBrokerTests.SharedBroker)]
     public async Task NativePagesTraverseAnAuthenticatedBroker()
     {
         var address = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_BROKER");

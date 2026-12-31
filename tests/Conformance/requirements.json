@@ -81165,11 +81165,14 @@
           "client",
           "server"
         ],
-        "note": "This RPC host does not implement the optional MQTT event transport. The mutation outbox is separate from the RPC packet and is not advertised as a subscription. No event topic routing or broker access policy is claimed."
+        "note": "A separate authorized MQTT 5 sink publishes structured CloudEvents on a concrete non-RPC topic, without an RPC envelope or catalog advertisement. The subscriber checks topic and Registry source and derives entity or service addresses. Live broker tests consume committed outbox events under separate ACLs."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "MqttNativePaginationTests.CommittedEventsUseDedicatedStructuredPublicationsAndNativeReadAddresses",
+          "MqttNativePaginationTests.EventPolicyDeniesRpcTopicsAndPreflightsAllEventsBeforeConnecting",
+          "MqttNativePaginationTests.StructuredMqttServiceEventsCheckSourceAndUseServiceTopics",
           "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged"
         ],
         "nativeEvidence": []
@@ -81201,12 +81204,14 @@
           "client",
           "server"
         ],
-        "note": "The committed mutation outbox has both IDs on each CloudEvent and both match the sole RPC xregtxid rather than the MQTT Correlation Data. This is the event content rule, not a claim of an MQTT event transport."
+        "note": "The committed mutation outbox has both IDs on each CloudEvent and both match the sole RPC xregtxid rather than the MQTT Correlation Data. Structured MQTT delivery preserves the two fields and rejects conflicting values."
       },
       "implementation": {
         "status": "implemented",
         "testIds": [
-          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged"
+          "MqttNativeMutationReplyTests.CorePrecommitPreparationFailureLeavesVersionAndOutboxUnchanged",
+          "MqttNativePaginationTests.CommittedEventsUseDedicatedStructuredPublicationsAndNativeReadAddresses",
+          "MqttNativePaginationTests.StructuredMqttServiceEventsCheckSourceAndUseServiceTopics"
         ],
         "nativeEvidence": []
       }

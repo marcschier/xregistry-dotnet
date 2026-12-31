@@ -77,6 +77,21 @@ Creating an accumulator does not generate those effects automatically.
 It also owns per-entity authorization and whether exposing changed names is
 appropriate for the event recipient.
 
+For MQTT 5, `MqttRegistryEventSink` sends one structured CloudEvent per
+non-retained QoS 1 publication (`application/cloudevents+json`). Configure
+the TLS broker, Registry topic base, all RPC response topics, a separate
+event topic and a delivery policy. The host checks the batch before sending
+and waits for each PUBACK. The sink accepts at most 65,535 events and
+64 MiB of prepared packets per batch. A broker acknowledgement does not
+confirm subscriber processing. Deduplicate retries by CloudEvents source
+and ID. No event topic is advertised by the Registry RPC binding.
+
+The subscriber authorizes its topic and broker separately. Pass the topic,
+Content Type and payload to `MqttRegistryEvent.Parse`. It verifies the MQTT
+root read URI and payload and returns a metadata address without reading
+it. Model, Model source and Capabilities use service read topics. The event
+keeps the interaction's `xregtxid` and `data.txid`, not RPC Correlation Data.
+
 For OPC UA events, the route resolver supplies the complete changed-name set
 only when every subscriber to the notifier may see every name. Otherwise, it
 returns `null` to omit `Changed`. The sink rejects a partial set.
