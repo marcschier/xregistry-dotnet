@@ -11,6 +11,21 @@ namespace XRegistry.AspNetCore.Tests;
 public class RegistrySharedQueryHttpTests
 {
     [Test]
+    public async Task VersionCollectionSortUsesRequestedAttributeRatherThanIdOrDefault()
+    {
+        await using var host = await HttpTests.TestHost.StartAsync();
+        const string versions = "/teams/g/notes/n/versions";
+        foreach (var (id, name) in new[] { ("a", "Middle"), ("b", "Zulu"), ("c", "Alpha") })
+        {
+            using var created = await host.Client.PutAsync(versions + "/" + id, Json($$"""{"name":"{{name}}"}"""));
+            await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        }
+        var body = RegistryJson.Parse(await host.Client.GetByteArrayAsync(versions + "?sort=name%3Ddesc")).RootElement;
+        await Assert.That(string.Join(",", body.EnumerateObject().Select(pair => pair.Name))).IsEqualTo("b,a,c");
+        await Assert.That(body.GetProperty("c").GetProperty("isdefault").GetBoolean()).IsTrue();
+    }
+
+    [Test]
     public async Task SharedLogicalFactsSurviveRawHttpDefaultMetaFilteringAndBinaryDocumentProjection()
     {
         var model = RegistryModel.Compile(RegistryJson.Parse("""

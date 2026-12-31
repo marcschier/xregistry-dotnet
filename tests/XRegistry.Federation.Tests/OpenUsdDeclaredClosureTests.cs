@@ -1492,6 +1492,18 @@ public sealed class OpenUsdDeclaredClosureTests
     }
 
     [Test]
+    public async Task DeclaredRootMustIdentifyTheSoleCapturedRootLayer()
+    {
+        var root = Version("root.usda", "root", "RootLayer");
+        var alternate = Version("alternate.usda", "alternate", "Texture");
+        await Assert.That(OpenUsdDeclaredClosure.Plan(null, [root, alternate]).Single().VersionXid).IsEqualTo(root.VersionXid);
+        var failure = await Assert.That(() => OpenUsdDeclaredClosure.Plan("alternate.usda", [root, alternate]))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(failure.Message).Contains("rootlayer");
+    }
+
+    [Test]
     public async Task ADeclaredRootCannotDisambiguateMultipleCapturedRootLayers()
     {
         var root = Version("root.usda", "root", "RootLayer");

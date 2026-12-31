@@ -2924,6 +2924,27 @@ public class ProducerPublicationCaptureTests
     }
 
     [Test]
+    [Arguments(null)]
+    [Arguments("urn:example:Registry%2fSite")]
+    public async Task PreparedRegistryGraphRetainsOnlyTheDisclosedViewIdentity(string? registryUri)
+    {
+        var source = Source("first", """
+            {"attributes":{"registryuri":{"type":"uriabsolute","readonly":true}},
+             "groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r"}}}}}
+            """);
+        source.Source.AddGroup("g");
+        await using var view = new ProducerRegistryView(source.Model, new Uri("https://view.test/registry"),
+            "view", [source.Registration()], registryUri: registryUri);
+        var capture = await view.CapturePublicationContentsAsync(ResolveOrigin);
+        var prepared = capture.PrepareOffline("urn:example:release", StorageAccess(), "/publications/team/objects");
+        var bytes = prepared.Objects.Single(item => item.Descriptor.Digest == prepared.Manifest.Registry.Digest).GetExactBytes();
+        await Assert.That(bytes.SequenceEqual(capture.GetExactRegistryBytes())).IsTrue();
+        var root = RegistryJson.Parse(bytes).RootElement;
+        await Assert.That(root.TryGetProperty("registryuri", out var identity)).IsEqualTo(registryUri is not null);
+        if (registryUri is not null) { await Assert.That(identity.GetString()).IsEqualTo(registryUri); }
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task PublicationCaptureUsesViewCapabilitiesAndRejectsAnExplicitWritableView(bool availableMutable)

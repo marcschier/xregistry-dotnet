@@ -84,7 +84,9 @@ public class RegistryReadonlyValidationEpochTests
     }
 
     [Test]
-    public async Task ValidationChangeUpdatesVersionEpochAndBothProjectedEventsOnce()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ValidationChangeUpdatesVersionEpochAndBothProjectedEventsOnce(bool withAliases)
     {
         var store = new InMemoryRegistryPersistence();
         var clock = new RegistryDeprecationLifecycleTests.RemovalClock();
@@ -101,6 +103,15 @@ public class RegistryReadonlyValidationEpochTests
         }, store, new PermitPolicy());
         await Send(engine, RegistryAction.Replace, "/teams/g/schemas/s$details",
             """{"format":"Avro/1.11.0","schema":"int"}""");
+        var subjects = new List<string> { "/teams/g/schemas/s" };
+        if (withAliases)
+        {
+            foreach (var alias in new[] { "/teams/a/schemas/a", "/teams/b/schemas/b" })
+            {
+                await Send(engine, RegistryAction.Replace, alias + "$details", """{"meta":{"xref":"/teams/g/schemas/s"}}""");
+                subjects.Add(alias);
+            }
+        }
         var before = (await Send(engine, RegistryAction.Read, "/teams/g/schemas/s/versions/1$details")).Metadata!.RootElement;
         await Assert.That(before.GetProperty("formatvalidated").GetBoolean()).IsTrue();
         await Assert.That(before.TryGetProperty("compatibilityvalidated", out _)).IsFalse();
@@ -115,12 +126,17 @@ public class RegistryReadonlyValidationEpochTests
         await Assert.That(result.Metadata!.RootElement.GetProperty("epoch").GetInt32()).IsEqualTo(metaBefore.GetProperty("epoch").GetInt32() + 1);
         var batch = (await engine.ReadEventBatchesAsync(Writer())).Single(item => item.CorrelationId == result.CorrelationId);
         var events = batch.Events.RootElement.EnumerateArray().ToArray();
-        await Assert.That(events.Length).IsEqualTo(2);
-        foreach (var kind in new[] { "version", "resource" })
+        await Assert.That(events.Length).IsEqualTo(subjects.Count * 2);
+        foreach (var subject in subjects)
         {
-            var update = events.Single(item => item.GetProperty("type").ValueEquals($"io.xregistry.{kind}.updated"));
-            await Assert.That(update.GetProperty("data").GetProperty("changed").EnumerateArray()
-                .Any(name => name.ValueEquals("compatibilityvalidated"))).IsTrue();
+            foreach (var kind in new[] { "version", "resource" })
+            {
+                var expected = kind == "version" ? subject + "/versions/1" : subject;
+                var update = events.Single(item => item.GetProperty("subject").ValueEquals(expected));
+                await Assert.That(update.GetProperty("type").GetString()).IsEqualTo($"io.xregistry.{kind}.updated");
+                await Assert.That(update.GetProperty("data").GetProperty("changed").EnumerateArray()
+                    .Any(name => name.ValueEquals("compatibilityvalidated"))).IsTrue();
+            }
         }
         using var persisted = await store.ReadSnapshotAsync();
         var stored = persisted.Find("/teams/g/schemas/s/versions/1")!.Metadata.RootElement.GetProperty("attributes");

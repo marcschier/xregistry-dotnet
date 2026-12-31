@@ -31,6 +31,85 @@ namespace XRegistry.AspNetCore.Tests;
 public class HttpTests
 {
     [Test]
+    public async Task BareRetainsClientFieldsAndNamedAndWildcardExtensionsAcrossNestedVersions()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("""
+            {"groups":{"teams":{"singular":"team","resources":{"files":{"singular":"file",
+              "attributes":{"color":{"type":"string"},"*":{"type":"any"}}}}}}}
+            """));
+        await using var host = await TestHost.StartAsync(model: model);
+        const string path = "/teams/g/files/f";
+        const string fields = """
+            {"color":"teal","vendor":{"nested":[1,false]},"format":"unknown/v1","name":"report",
+             "documentation":"https://docs.example/report","icon":"https://docs.example/icon.png",
+             "contenttype":"text/plain","description":"draft","labels":{"status":"new"}}
+            """;
+        var input = JsonNode.Parse(fields)!;
+        input["file"] = "body";
+        input["meta"] = new JsonObject { ["compatibility"] = "backward" };
+        using var write = await host.Client.PutAsync(path + "$details", Json(input.ToJsonString()));
+        await Assert.That(write.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var bare = JsonNode.Parse(await host.Client.GetStringAsync(path + "$bare?inline=meta,versions"))!;
+        var expected = JsonNode.Parse(fields)!;
+        expected["meta"] = new JsonObject { ["compatibility"] = "backward" };
+        expected["versions"] = new JsonObject { ["1"] = JsonNode.Parse(fields) };
+        await Assert.That(JsonNode.DeepEquals(bare, expected)).IsTrue().Because(bare.ToJsonString());
+    }
+
+    [Test]
+    public async Task EventDescriptorDocumentationRequiresOneAuthorizedDocumentCoveringVersionAndEvents()
+    {
+        var reads = 0;
+        var complete = false;
+        await using var publisher = await TestHost.StartAsync(configureEndpoints: app =>
+            app.MapGet("/about", () =>
+            {
+                reads++;
+                return Results.Text(complete ? "Pump v1: pressure.changed" : "Pump v1");
+            }));
+        var approved = new Uri(publisher.Client.BaseAddress!, "/about");
+        var model = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor);
+        var engine = new RegistryEngine(new()
+        {
+            PublicRoot = new("https://registry.example"),
+            RegistryId = "descriptors",
+            Model = model,
+            ProtectPublishedDescriptors = true,
+            DescriptorPublicationValidator = (check, token) => check.ValidateEventDocumentationAsync(
+                async (uri, ct) => uri.OriginalString == approved.AbsoluteUri &&
+                    await publisher.Client.GetStringAsync(uri, ct) == "Pump v1: pressure.changed", token)
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        var caller = new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "publisher")], "test")));
+        const string path = "/descriptorgroups/g/descriptors/pump/versions/v1";
+        ValueTask<RegistryResult> Publish(string url) => engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path))
+        {
+            Metadata = RegistryJson.Parse(new JsonObject { ["documentation"] = url }.ToJsonString())
+        }, caller);
+        foreach (var url in new[] { "/about", "ftp://example.test/about", "https://other.invalid/about", approved.AbsoluteUri })
+        {
+            var rejected = await Assert.That(async () => await Publish(url)).Throws<RegistryException>();
+            await Assert.That(rejected!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        }
+        await Assert.That(reads).IsEqualTo(1);
+        await Assert.That(await engine.ReadEventBatchesAsync(caller)).IsEmpty();
+        complete = true;
+        var published = await Publish(approved.AbsoluteUri);
+        await Assert.That(published.Kind).IsEqualTo(RegistryResultKind.Created);
+        await Assert.That(published.Metadata!.RootElement.GetProperty("documentation").GetString()).IsEqualTo(approved.AbsoluteUri);
+        await Assert.That(reads).IsEqualTo(2);
+        var absent = await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path + "b"))
+        {
+            Metadata = RegistryJson.Parse("{}")
+        }, caller);
+        await Assert.That(absent.Metadata!.RootElement.TryGetProperty("documentation", out _)).IsFalse();
+        await Assert.That(reads).IsEqualTo(2);
+        await using var catalog = await TestHost.StartAsync(model: model);
+        using var created = await catalog.Client.PutAsync(path, Json("""{"documentation":"/about"}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+    }
+
+    [Test]
     public async Task CoreEntityLookupKeepsExactCaseForGroupResourceAndVersion()
     {
         await using var host = await TestHost.StartAsync();
@@ -3448,9 +3527,10 @@ public class HttpTests
 
     private static StringContent Json(string value) => new(value, Encoding.UTF8, "application/json");
 
-    internal sealed class TestHost(WebApplication application, HttpClient client) : IAsyncDisposable
+    internal sealed class TestHost(WebApplication application, HttpClient client, RegistryEngine engine) : IAsyncDisposable
     {
         internal HttpClient Client { get; } = client;
+        internal RegistryEngine Engine { get; } = engine;
 
         internal static async Task<TestHost> StartAsync(bool authenticated = true, IRegistryAuthorizationPolicy? policy = null,
             RegistryLimits? limits = null, IRegistryPersistence? persistence = null, RegistryHttpOptions? httpOptions = null,
@@ -3538,7 +3618,7 @@ public class HttpTests
             }
             if (!useBoundPublicRoot) { await application.StartAsync(); }
             var addresses = application.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
-            return new(application, new HttpClient { BaseAddress = new Uri(addresses.Addresses.Single()) });
+            return new(application, new HttpClient { BaseAddress = new Uri(addresses.Addresses.Single()) }, engine);
         }
 
         public async ValueTask DisposeAsync()

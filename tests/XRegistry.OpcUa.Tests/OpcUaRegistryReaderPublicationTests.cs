@@ -71,6 +71,49 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
+    [Arguments("same", false)]
+    [Arguments("advanced", false)]
+    [Arguments("size", true)]
+    [Arguments("digest", true)]
+    [Arguments("endpoint", true)]
+    [Arguments("scope", true)]
+    [Arguments("regressed", true)]
+    public async Task PublicationBindingDetectsContradictoryChannelObservations(string change, bool conflict)
+    {
+        var fixture = await OpenPublicationSource();
+        var next = JsonNode.Parse(fixture.Session.Chunks[0])!;
+        var meta = next["meta"]!;
+        switch (change)
+        {
+            case "size": meta["head"]!["size"] = fixture.Manifest.Length + 1; break;
+            case "digest": meta["head"]!["digest"] = "sha256:" + new string('b', 64); break;
+            case "endpoint": meta["head"]!["reference"]!["registry"]!["endpoint"] = "opc.tcp://other.example:4840"; break;
+            case "scope": meta["scope"] = "urn:example:other"; meta["epoch"] = 18; break;
+            case "regressed": meta["epoch"] = 16; break;
+            case "advanced": meta["epoch"] = 18; break;
+        }
+        fixture.Session.AdvanceMetadataRevisionOnOpen = true;
+        fixture.Session.MetadataRevisionAfterOpen = Encoding.UTF8.GetBytes(next.ToJsonString());
+        await using var binding = new OpcUaPublicationReadBinding(fixture.Access, fixture.Source);
+        var initial = await binding.ReadChannelMetadataAsync(PublicationChannel);
+        await Assert.That(initial.Epoch).IsEqualTo(17);
+        const string equivalent = "/publications/team-a/channels/%73table";
+        if (conflict)
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () =>
+                await binding.ReadChannelMetadataAsync(equivalent));
+            await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        }
+        else
+        {
+            var observed = await binding.ReadChannelMetadataAsync(equivalent);
+            await Assert.That(observed.Epoch).IsEqualTo(change == "advanced" ? 18 : 17);
+            await Assert.That(observed.Head.Digest).IsEqualTo(initial.Head.Digest);
+        }
+        await Assert.That(NodeIdTrace(fixture.Session.ClosedFiles)).IsEqualTo("Model|Capabilities|Metadata|Metadata");
+    }
+
+    [Test]
     public async Task PublicationBindingKeepsMetadataRevisionPinnedDuringChannelMovement()
     {
         var fixture = await OpenPublicationSource();

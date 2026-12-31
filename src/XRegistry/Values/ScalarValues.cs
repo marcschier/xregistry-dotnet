@@ -243,8 +243,7 @@ internal static class ScalarValues
         }
 
         var utc = new DateTime(ticks, DateTimeKind.Utc);
-        if (second == 60 && !(utc.Hour == 23 && utc.Minute == 59 &&
-            (utc.Month == 6 && utc.Day == 30 || utc.Month == 12 && utc.Day == 31)))
+        if (second == 60 && !IsLeapSecondMinute(utc))
         {
             return false;
         }
@@ -253,6 +252,15 @@ internal static class ScalarValues
             (second == 60 ? "60" : utc.Second.ToString("00", CultureInfo.InvariantCulture)) + fraction + "Z";
         return true;
     }
+
+    // UTC insertions through IERS Bulletin C 72: https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat
+    private static bool IsLeapSecondMinute(DateTime utc) =>
+        utc.Hour == 23 && utc.Minute == 59 && (utc.Month, utc.Day) switch
+        {
+            (6, 30) => utc.Year is 1972 or 1981 or 1982 or 1983 or 1985 or 1992 or 1993 or 1994 or 1997 or 2012 or 2015,
+            (12, 31) => utc.Year is >= 1972 and <= 1979 or 1987 or 1989 or 1990 or 1995 or 1998 or 2005 or 2008 or 2016,
+            _ => false
+        };
 
     private static bool Digits(ReadOnlySpan<char> text, out int result)
     {

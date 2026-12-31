@@ -79,7 +79,21 @@ public class CatalogDeclarationValidationTests
     }
 
     [Test]
+    public async Task MqttTopicBaseReservesTheCapabilitiesSuffixInUtf8Bytes()
+    {
+        const string suffix = "/capabilities/read";
+        var topic = new string('\u00e9', (ushort.MaxValue - suffix.Length) / 2) + "x";
+        await Assert.That(Encoding.UTF8.GetByteCount(topic + suffix)).IsEqualTo((int)ushort.MaxValue);
+        CatalogDescription WithBase(string value) =>
+            Description("mqtt", "mqtts://broker.example", $$"""{"topicbase":"{{value}}"}""");
+        var selected = WithBase(topic).Select(new(["mqtt"]));
+        await Assert.That(selected.Parameters.GetProperty("topicbase").GetString()).IsEqualTo(topic);
+        await Check.Error(() => WithBase(topic + "x").Select(new(["mqtt", "http"])), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
     [Arguments("http", "https://registry.example/root?")]
+    [Arguments("http", "https://registry.example/root#fragment")]
     [Arguments("http", "urn:registry")]
     [Arguments("oci", "oci://host/team/../repo")]
     [Arguments("oci", "oci://host/team/%72epo")]

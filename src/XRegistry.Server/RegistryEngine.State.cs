@@ -52,6 +52,7 @@ public sealed partial class RegistryEngine
         private byte[]? _wotDocumentInput;
         private int _work;
         private long _workingBytes;
+        private readonly WotDiscoveryVisibility _discoveryVisibility;
 
         internal Request(RegistryEngine engine, RegistryOperation operation, RegistryOperationContext context,
             IRegistrySnapshot snapshot, RegistryModel model, RegistryJson modelSource, CapabilityProfile capabilities,
@@ -60,6 +61,7 @@ public sealed partial class RegistryEngine
             _engine = engine;
             _operation = operation;
             _context = context;
+            _discoveryVisibility = engine.DiscoveryVisibility(context);
             _snapshot = snapshot;
             _initialModel = _model = model;
             _initialModelSource = _modelSource = modelSource;
@@ -174,6 +176,7 @@ public sealed partial class RegistryEngine
                         entity.Document = await input(_ct).ConfigureAwait(false);
                         WorkingBytes(entity.Document.Length);
                         entity.DocumentAction = RegistryDocumentAction.Replace;
+                        if (!entity.Deleted) { await ObserveWotDescriptionAsync(entity).ConfigureAwait(false); }
                     }
 
                     if (!entity.Deleted)

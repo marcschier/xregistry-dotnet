@@ -63,18 +63,45 @@ public class RegistryDocumentRedirectIdentityHttpTests
     [Arguments("?view=compact")]
     [Arguments("#section")]
     [Arguments("//documents.example/item")]
-    public async Task RelativeRedirectWithoutTrustedRequestUriDoesNotUseAnUntrustedHost(string reference)
+    public async Task RelativeDocumentLocationsAreRejectedBeforePublication(string reference)
     {
         var policy = new AllowAllPolicy();
         await using var host = await HttpTests.TestHost.StartAsync(documentReferencePolicy: policy);
         using var handler = new HttpClientHandler { AllowAutoRedirect = false };
         using var client = new HttpClient(handler) { BaseAddress = host.Client.BaseAddress };
-        using var created = await client.PutAsync("/teams/g/files/f$details",
-            new StringContent(new JsonObject { ["fileurl"] = reference }.ToJsonString(), Encoding.UTF8, "application/json"));
-        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var request = new HttpRequestMessage(HttpMethod.Put, "/teams/g/files/f$details")
+        {
+            Content = new StringContent(new JsonObject { ["fileurl"] = reference }.ToJsonString(), Encoding.UTF8, "application/json")
+        };
+        request.Headers.Host = "untrusted.example";
+        using var response = await client.SendAsync(request);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var error = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(error.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        await Assert.That(policy.Calls).IsZero();
+        await Assert.That(response.Headers.Location).IsNull();
+        using var metadata = await client.GetAsync("/teams/g/files/f/versions/1$details");
+        await Assert.That(metadata.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+    }
+
+    [Test]
+    [Arguments("document.json")]
+    [Arguments("../document.json?revision=1")]
+    [Arguments("?view=compact")]
+    [Arguments("#section")]
+    [Arguments("//documents.example/item")]
+    public async Task RelativeRedirectWithoutTrustedRequestUriDoesNotUseAnUntrustedHost(string reference)
+    {
+        var policy = new AllowAllPolicy();
+        await using var host = await HttpTests.TestHost.StartAsync(documentReferencePolicy: policy);
+        await host.Engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse("/teams/g/files/f$details"))
+        {
+            Metadata = RegistryJson.Parse(new JsonObject { ["fileurl"] = reference }.ToJsonString())
+        }, new RegistryOperationContext(new ClaimsPrincipal(new ClaimsIdentity("test"))));
         var writesAuthorized = policy.Calls;
         await Assert.That(writesAuthorized).IsGreaterThan(0);
-
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var client = new HttpClient(handler) { BaseAddress = host.Client.BaseAddress };
         foreach (var path in new[] { "/teams/g/files/f", "/teams/g/files/f/versions/1" })
         {
             foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head })
@@ -82,13 +109,11 @@ public class RegistryDocumentRedirectIdentityHttpTests
                 using var request = new HttpRequestMessage(method, path);
                 request.Headers.Host = "untrusted.example";
                 using var response = await client.SendAsync(request);
-                await Assert.That((int)response.StatusCode).IsGreaterThanOrEqualTo(400);
-                await Assert.That((int)response.StatusCode).IsLessThan(500);
-                await Assert.That(response.Headers.NonValidated.TryGetValues("Location", out _)).IsFalse();
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(response.Headers.Location).IsNull();
                 await Assert.That(policy.Calls).IsEqualTo(writesAuthorized);
             }
         }
-
         using var metadata = await client.GetAsync("/teams/g/files/f/versions/1$details");
         await Assert.That(metadata.StatusCode).IsEqualTo(HttpStatusCode.OK);
         var stored = RegistryJson.Parse(await metadata.Content.ReadAsByteArrayAsync()).RootElement;

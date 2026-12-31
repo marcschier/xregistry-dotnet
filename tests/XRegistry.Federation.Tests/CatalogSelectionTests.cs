@@ -304,8 +304,9 @@ public class CatalogSelectionTests
     public async Task DescriptiveMetadataDoesNotChangeBindingPriorityOrAuthorizeAccess(string types, bool reverse)
     {
         const string first = """{"type":"mirrors","target":"https://second.test/registry"}""";
-        const string second = """{"type":"successor","target":"/categories/public/registries/other"}""";
-        var relationships = reverse ? second + "," + first : first + "," + second;
+        const string second = """{"type":"supersedes","target":"/categories/public/registries/other"}""";
+        const string third = """{"type":"depends-on","target":"https://third.test/registry"}""";
+        var relationships = reverse ? third + "," + second + "," + first : first + "," + second + "," + third;
         var description = Parse($$$"""
             {"registrytypes":{{{types}}},"relationships":[{{{relationships}}}],
              "authority":"https://first.test/claimed-administrator","weburl":"https://website.test/",
@@ -316,6 +317,8 @@ public class CatalogSelectionTests
 
         var selected = description.Select(new(["http"]));
         await Assert.That(selected.Endpoint).IsEqualTo("https://first.test/registry");
+        await Assert.That(description.Data.TryGetProperty("modelversion", out _)).IsFalse();
+        await Assert.That(description.Data.GetProperty("relationships").GetArrayLength()).IsEqualTo(3);
         var calls = new List<string>();
         await Check.Error(() => description.Select(new(["http"], accessPolicy: advertisement =>
         {

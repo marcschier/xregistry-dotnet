@@ -275,6 +275,26 @@ public class MessageMaterializationConstraintsTests
     }
 
     [Test]
+    public async Task BinaryEventExampleKeepsRequiredTimeAndInfersPayloadAttributes()
+    {
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""
+            {"envelope":"CloudEvents/1.0","envelopemetadata":{"time":{"required":true}},
+             "envelopeoptions":{"mode":"binary"},"datacontenttype":"application/json",
+             "dataschemaformat":"JsonSchema/draft-07","dataschemauri":"https://example.com/schemas/com.example.myevent.json"}
+            """), new Uri("https://registry.example/message")));
+        var attributes = result.Constraints.EnvelopeMetadata;
+        foreach (var name in new[] { "id", "type", "time" })
+        {
+            await Assert.That(attributes.GetProperty(name).GetProperty("required").GetBoolean()).IsTrue();
+        }
+        await Assert.That(attributes.GetProperty("id").TryGetProperty("value", out _)).IsFalse();
+        await Assert.That(attributes.GetProperty("type").GetProperty("type").GetString()).IsEqualTo("string");
+        await Assert.That(attributes.GetProperty("datacontenttype").GetProperty("value").GetString()).IsEqualTo("application/json");
+        await Assert.That(attributes.GetProperty("dataschema").GetProperty("value").GetString())
+            .IsEqualTo("https://example.com/schemas/com.example.myevent.json");
+    }
+
+    [Test]
     public async Task ImpliedCloudEventsRequirementsAndPayloadReferencesBecomeExplicitConstraints()
     {
         var result = await MessageDefinitionMaterializer.MaterializeAsync(new(RegistryJson.Parse("""

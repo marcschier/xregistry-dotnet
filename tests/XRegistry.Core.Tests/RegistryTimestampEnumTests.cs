@@ -8,6 +8,34 @@ namespace XRegistry.Core.Tests;
 
 public class RegistryTimestampEnumTests
 {
+    [Test]
+    [Arguments("1972-06-30T23:59:60Z", "1972-06-30T23:59:60Z")]
+    [Arguments("1980-01-01T00:59:60+01:00", "1979-12-31T23:59:60Z")]
+    [Arguments("2015-06-30T19:59:60.123456789-04:00", "2015-06-30T23:59:60.123456789Z")]
+    [Arguments("2016-12-31T23:59:60Z", "2016-12-31T23:59:60Z")]
+    [Arguments("1971-12-31T23:59:60Z", null)]
+    [Arguments("2016-06-30T23:59:60Z", null)]
+    [Arguments("2016-12-31T23:58:60Z", null)]
+    [Arguments("2023-06-30T23:59:60Z", null)]
+    [Arguments("2024-01-01T00:59:60+01:00", null)]
+    [Arguments("2026-12-31T23:59:60Z", null)]
+    public async Task OnlyAnnouncedUtcLeapSecondsAreValid(string input, string? expected)
+    {
+        var definitions = Shape("""{"t":{"type":"timestamp"}}""");
+        var value = RegistryJson.Parse($$"""{"t":"{{input}}"}""");
+        if (expected is null)
+        {
+            var error = await Assert.That(() => RegistryMetadataValidator.Validate(value, definitions)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+            await Assert.That(error.Diagnostic.Path).IsEqualTo("/t");
+        }
+        else
+        {
+            var result = RegistryMetadataValidator.Validate(value, definitions);
+            await Assert.That(result.Metadata.RootElement.GetProperty("t").GetString()).IsEqualTo(expected);
+        }
+    }
+
     private const string DefaultDefinition = """
         {"type":"timestamp","required":true,"default":"2026-09-11T14:00:00+02:00",
          "enum":["2026-09-11T14:00:00+02:00"]}

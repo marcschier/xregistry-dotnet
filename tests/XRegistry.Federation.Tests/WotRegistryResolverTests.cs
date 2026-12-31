@@ -2197,6 +2197,28 @@ public class WotRegistryResolverTests
     }
 
     [Test]
+    [Arguments("#/properties/status", "online")]
+    [Arguments("#/actions/reset", "reset device")]
+    [Arguments("#/events/pressure~1bar", "pressure")]
+    public async Task ThingDescriptionPointersSelectAffordancesFromTheExactPublishedVersion(string fragment, string title)
+    {
+        var bytes = Encoding.UTF8.GetBytes("""
+            {"id":"urn:test:device:v1","properties":{"status":{"title":"online"}},
+             "actions":{"reset":{"title":"reset device"}},"events":{"pressure/bar":{"title":"pressure"}}}
+            """);
+        var source = new Source(true) { SecondBytes = bytes };
+        var selected = await WotRegistryResolver.ResolveAsync(source, source.Collection,
+            source.Request with { VersionIdPin = "2.0.0" });
+        var result = await WotRegistryResolver.SelectFragmentAsync(selected, fragment);
+        await Assert.That(result.Value.GetProperty("title").GetString()).IsEqualTo(title);
+        await Assert.That(result.ContainingDocument.Kind).IsEqualTo(WotReferenceTargetKind.ThingDescription);
+        await Assert.That(result.ContainingDocument.Version.VersionId).IsEqualTo("2.0.0");
+        await Assert.That(result.ContainingDocument.Version.ContentDigest).IsEqualTo(Digest(bytes));
+        await Assert.That(source.Reads.Single(read => read.Operation == FederationOperation.Document).Target)
+            .IsEqualTo(source.Resource + "/versions/2.0.0");
+    }
+
+    [Test]
     public async Task CloudEventsSubjectCanSelectAnExplicitNullValue()
     {
         var view = Encoding.UTF8.GetBytes(

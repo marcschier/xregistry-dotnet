@@ -2810,16 +2810,15 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 : OpcUaRegistryReadSource.ResolveOriginTargetAsync(capturedOrigin, trustedOrigin, requested,
                     (_, node, token) => resolver(node, token), static version => version == "1.0", role,
                     cancellation.Token);
-        await using var resolved = await Resolve(identity, OpcUaExternalTargetRole.LogicalResource);
-
-        await Assert.That(resolved.Node).IsEqualTo(targetServer.MetadataResourceNode);
-        await Assert.That(resolved.Xid).IsEqualTo("/departments/team-a/metadata/metadata-a");
-        await Assert.That(resolved.SpecVersion).IsEqualTo("1.0");
-        await Assert.That(resolved.Origin?.Equals(trustedOrigin) ?? false).IsEqualTo(originForm != "target-only");
+        var rejected = await Assert.ThrowsAsync<FederationException>(async () =>
+            await Resolve(identity, OpcUaExternalTargetRole.LogicalResource));
+        await Assert.That(rejected!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
 
         await using var resolvedVersion = await Resolve(versionIdentity, OpcUaExternalTargetRole.ExactVersion);
 
         await Assert.That(resolvedVersion.Node).IsEqualTo(targetServer.VersionNode);
+        await Assert.That(resolvedVersion.SpecVersion).IsEqualTo("1.0");
+        await Assert.That(resolvedVersion.Origin?.Equals(trustedOrigin) ?? false).IsEqualTo(originForm != "target-only");
         await Assert.That(resolvedVersion.Xid)
             .IsEqualTo("/departments/team-a/artifacts/versioned-a/versions/v1");
         var targetVersionDocument = await resolvedVersion.ReadSource.ReadAsync(
@@ -2867,7 +2866,6 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         }
         else
         {
-            await Assert.That(resolved.SourcePin).IsNull();
             await Assert.That(resolvedVersion.SourcePin).IsNull();
         }
         await Assert.That(receivedIdentities).Count().IsEqualTo(originForm == "target-only" ? 2 : 3);

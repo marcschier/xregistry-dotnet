@@ -19,6 +19,7 @@ public class CatalogServerPresetTests
         await Send(engine, RegistryAction.Replace, "/categories/mqtt", "{}");
         await Send(engine, RegistryAction.Replace, "/schemagroups/other", "{}");
         var empty = (await Send(engine, RegistryAction.Read, "/categories/mqtt")).Metadata!.RootElement;
+        await Assert.That(empty.GetProperty("categoryid").GetString()).IsEqualTo("mqtt");
         await Assert.That(empty.GetProperty("registriescount").GetInt32()).IsZero();
         var entries = (await Send(engine, RegistryAction.Read, "/categories/mqtt/registries")).Metadata!.RootElement;
         await Assert.That(entries.EnumerateObject()).IsEmpty();
@@ -26,6 +27,12 @@ public class CatalogServerPresetTests
             """{"xregurl":"https://example.test/registry"}""");
         await Assert.That(entry.Metadata!.RootElement.GetProperty("xregurl").GetString()).IsEqualTo("https://example.test/registry");
         await Assert.That(entry.Metadata.RootElement.TryGetProperty("federationprofiles", out _)).IsFalse();
+        await Assert.That(entry.Metadata.RootElement.GetProperty("registryid").GetString()).IsEqualTo("http");
+        await Assert.That(entry.Metadata.RootElement.GetProperty("xid").GetString()).IsEqualTo("/categories/mqtt/registries/http");
+        await Send(engine, RegistryAction.Delete, "/categories/mqtt/registries/http/versions/1");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/categories/mqtt/registries/http"), "not_found");
+        var retained = (await Send(engine, RegistryAction.Read, "/categories/mqtt")).Metadata!.RootElement;
+        await Assert.That(retained.GetProperty("registriescount").GetInt32()).IsZero();
     }
 
     private const string Entry = "/categories/public/registries/entry";

@@ -15,6 +15,15 @@ public class DirectoryMappingTests
     private const string Version = Item + "/versions/v1";
 
     [Test]
+    public async Task PortablePathLimitCountsUnicodeScalarsNotUtf16Units()
+    {
+        var path = new string('a', 4094) + "/\U0001F30D";
+        await Assert.That(() => DocumentTreePath.Validate(path)).ThrowsNothing();
+        await Check.Error(() => DocumentTreePath.Validate(path + "b"), FederationErrorCode.LimitExceeded);
+        await Check.Error(() => DocumentTreePath.Validate(path[..^1]), FederationErrorCode.InvalidPackage);
+    }
+
+    [Test]
     [Arguments("urn:example:device", null)]
     [Arguments("urn:example:Device", FederationErrorCode.IntegrityError)]
     [Arguments(null, FederationErrorCode.IntegrityError)]

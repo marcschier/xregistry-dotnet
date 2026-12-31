@@ -9,6 +9,54 @@ namespace XRegistry.Server;
 
 public sealed partial class RegistryEngine
 {
+    /// <summary>Publishes a new protected Descriptor Version naming an exact retained Thing Description view.</summary>
+    /// <remarks>The view and Descriptor can belong to separate Registries. The caller supplies independent
+    /// authorization for each. Use the returned Descriptor Version's self URL as the event's describedby URL.
+    /// A failed Descriptor write does not remove the already published view.</remarks>
+    public async ValueTask<RegistryResult> PublishResolvedWotDescriptorAsync(RegistryPath descriptor,
+        RegistryOperationContext publisher, RegistryEngine views, RegistryPath viewVersion,
+        RegistryOperationContext reader, string entryName, RegistryJson? metadata = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        ArgumentNullException.ThrowIfNull(publisher);
+        ArgumentNullException.ThrowIfNull(views);
+        ArgumentNullException.ThrowIfNull(viewVersion);
+        ArgumentNullException.ThrowIfNull(reader);
+        ArgumentException.ThrowIfNullOrEmpty(entryName);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (descriptor.Kind != RegistryPathKind.Resource || descriptor.HasView || !_options.ProtectPublishedDescriptors)
+        {
+            throw new ArgumentException("A protected Descriptor Resource is required.", nameof(descriptor));
+        }
+        var destination = await DescribeAsync(RegistryAction.Post, descriptor, publisher, cancellationToken).ConfigureAwait(false);
+        if (destination.ResourceDefinition?.Annotations.ModelCompatibleWith != RegistryDomainRules.DescriptorModelUri ||
+            !destination.AllowedActions.Contains(RegistryAction.Post))
+        {
+            throw ServerErrors.Create("invalid_request", descriptor.EscapedPath, "The destination must accept Descriptor Versions.");
+        }
+        var input = metadata is null ? new JsonObject() : ServerJson.Object(RegistryJson.FromElement(metadata.RootElement, Limits.Json));
+        if (input.ContainsKey("versionid") || input.ContainsKey("thingdescription"))
+        {
+            throw new ArgumentException("The publication assigns versionid and the thingdescription entry.", nameof(metadata));
+        }
+        await views.AuthorizeResolvedViewReadAsync(viewVersion, reader, cancellationToken).ConfigureAwait(false);
+        var key = ServerJson.Key(viewVersion);
+        using (var snapshot = await views._persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (!RegistryDeploymentProtection.IsRetainedWotView(snapshot, key) || snapshot.Find(key) is not { HasDocument: true })
+            {
+                throw ServerErrors.Create("not_found", key, "The exact resolved Thing Description is not retained.");
+            }
+        }
+        input["thingdescription"] = new JsonObject { [entryName] = new JsonObject { ["url"] = views.Url(key) } };
+        return await ExecuteAsync(new(RegistryAction.Post, descriptor)
+        {
+            Metadata = ServerJson.Own(input, Limits.Json),
+            ExpectedModelRevision = destination.ModelRevision
+        }, publisher, cancellationToken).ConfigureAwait(false);
+    }
+
     private sealed partial class Request
     {
         private const string DescriptorHistoryKey = "$descriptor";

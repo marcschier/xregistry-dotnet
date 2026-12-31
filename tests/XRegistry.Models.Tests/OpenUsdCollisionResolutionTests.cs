@@ -193,6 +193,7 @@ public class OpenUsdCollisionResolutionTests
     [Arguments("""{"usdassetid":"a.b","assetidentifier":"./a.b"}""",
         DisplayName = "MalformedOrMisaddressedMetadataIsAnErrorNotAFallbackMiss(relative path with dot segment)")]
     [Arguments("""{"usdassetid":"A.B","assetidentifier":"a.b"}""")]
+    [Arguments("""{"usdassetid":"target","assetidentifier":"a.b","meta":{"xref":"/usdassetgroups/source/usdassets/target"}}""")]
     [Arguments("""{"usdassetid":"a.b.2e7336dc","assetidentifier":"a.b"}""")]
     [Arguments("""{"usdassetid":"A.b","assetidentifier":"a.b"}""")]
     [Arguments("""{"usdassetid":"a.b","assetidentifier":"./a.b"}""")]

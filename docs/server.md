@@ -498,8 +498,10 @@ An entity PUT or PATCH that creates the entity returns 201 with its location.
 A POST to a Resource's Document URL that creates a Version also returns 201
 with the Version's URL. An external Document write returns an empty body with
 both `xRegistry-<RESOURCE>url` and `xRegistry-documenturl`. Only a read redirects
-to the authorized external URI. The HTTP binding rejects relative redirects
-when it has no trusted request URI. `Content-Location` identifies the new
+to the authorized external URI. HTTP writes reject relative Document locations
+with `invalid_attribute` before storing them. Reads also refuse to redirect
+relative locations stored through other bindings. The request's `Host` header
+does not supply a trusted base. `Content-Location` identifies the new
 Version for a single-Version operation, not for a collection or a Resource
 metadata PUT or PATCH, even when the request supplies just one Version.
 When a metadata write embeds a Thing Description or Thing Model without a
@@ -597,6 +599,10 @@ server preserves the supplied spelling. `equals` treats wildcards and
 escapes in a Group value literally.
 
 System `name`, `format`, `documentation` and `icon` values cannot be empty.
+For RFC 3339 timestamps, `:60` is valid only at an announced UTC leap
+second after applying the supplied offset. The built-in list follows the
+[IERS insertion dates](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat)
+through Bulletin C 72. Future insertions require an update to that list.
 Ordinary empty descriptions and model-admitted extension strings remain
 allowed. Scalar metadata counts the attribute name plus its decoded UTF-8 value
 against the inclusive 4096-byte limit; JSON escaping and HTTP percent encoding

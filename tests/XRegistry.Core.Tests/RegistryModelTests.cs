@@ -3,6 +3,7 @@
 
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 
@@ -48,6 +49,7 @@ public class RegistryModelTests
         await Assert.That(effectiveResource.TryGetProperty("attributes", out _)).IsTrue();
         await Assert.That(effectiveGroup.GetProperty("plural").GetString()).IsEqualTo("dirs");
         await Assert.That(resource.Attributes["versionid"].Required).IsTrue();
+        await Assert.That(resource.Attributes["isdefault"].DefaultValue.GetBoolean()).IsFalse();
         await Assert.That(resource.MetaAttributes["defaultversionsticky"].DefaultValue.GetBoolean()).IsFalse();
     }
 
@@ -527,6 +529,40 @@ public class RegistryModelTests
         await Assert.That(roundTrippedScores.EnumValues[0].GetInt32()).IsEqualTo(1);
         await Assert.That(roundTrippedScores.EnumValues[1].GetInt32()).IsEqualTo(2);
         await Assert.That(roundTrippedScores.Strict).IsFalse();
+    }
+
+    [Test]
+    [Arguments("array", true)]
+    [Arguments("array", false)]
+    [Arguments("map", true)]
+    [Arguments("map", false)]
+    public async Task CollectionItemStrictnessDoesNotRestrictMissingOrEmptyEnums(string kind, bool strict)
+    {
+        var options = new RegistryMetadataValidationOptions { Mode = RegistryMetadataMode.ClientInput };
+        var metadata = RegistryJson.Parse(kind == "array" ? """{"choices":["green"]}""" : """{"choices":{"a":"green"}}""");
+        var item = new JsonObject { ["type"] = "string", ["strict"] = strict };
+        var source = new JsonObject
+        {
+            ["attributes"] = new JsonObject { ["choices"] = new JsonObject { ["type"] = kind, ["item"] = item } }
+        };
+        foreach (var empty in new[] { false, true })
+        {
+            if (empty) { item["enum"] = new JsonArray(); }
+            var model = RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()));
+            var accepted = RegistryMetadataValidator.Validate(metadata, model.Attributes, options);
+            await Assert.That(accepted.Metadata.RootElement.GetProperty("choices").GetRawText())
+                .IsEqualTo(metadata.RootElement.GetProperty("choices").GetRawText());
+        }
+    }
+
+    [Test]
+    public async Task CollectionObjectItemsCannotDeclareAnEnum()
+    {
+        var error = TestErrors.Capture(() => RegistryModel.Compile(RegistryJson.Parse("""
+            {"attributes":{"choices":{"type":"array","item":{"type":"object","attributes":{"color":{"type":"string"}},"enum":[]}}}}
+            """)));
+        await Assert.That(error.Code).IsEqualTo("model_error");
+        await Assert.That(error.Path).IsEqualTo("/attributes/choices/item/enum");
     }
 
     [Test]

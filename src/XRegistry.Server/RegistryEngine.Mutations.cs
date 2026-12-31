@@ -738,6 +738,12 @@ public sealed partial class RegistryEngine
                 var validated = ValidateMetadata(ServerJson.Own(new JsonObject { [name + "url"] = value.DeepClone() }, _engine.Limits.Json),
                     definition.Attributes, new() { Mode = RegistryMetadataMode.ClientInput, Model = _model, Limits = _engine.Limits.Json }, entity.Key);
                 var reference = validated.Metadata.RootElement.GetProperty(name + "url").GetString()!;
+                if (_context.RequireAbsoluteDocumentRedirect &&
+                    (!UriSyntax.IsReference(reference, out var absoluteReference) || !absoluteReference))
+                {
+                    throw ServerErrors.With("invalid_attribute", entity.Key, "An absolute Document location is required.",
+                        ("name", name + "url"));
+                }
                 _documentReferences.Add(DocumentReference(entity.Key, reference));
                 entity.Attributes[name + "url"] = reference;
                 entity.DocumentAction = RegistryDocumentAction.Remove;

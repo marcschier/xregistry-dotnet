@@ -154,6 +154,8 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
     internal bool UsesMetadataResource(string groupCollection, string resourceCollection) =>
         ResourceType(groupCollection, resourceCollection).IsMetadataOnly;
 
+    internal int MaxMetadataBytes => _reader.MaxBytes;
+
     /// <summary>Validates the selected root, compiles its Model, checks type mappings and captures enabled Capabilities.</summary>
     public static async ValueTask<OpcUaRegistryReadSource> OpenAsync(OpcUaRegistryReader reader,
         NodeId registryRoot, NativeRegistryContext context, OpcUaRegistryTypeMap types,
@@ -475,15 +477,15 @@ public sealed class OpcUaRegistryReadSource : IFederationReadSource
             var (groupNode, binding) = await targetSource.ResolveResourceParentAsync(parts, cancellationToken)
                 .ConfigureAwait(false);
             var versionId = parts.Length == 6 ? parts[5] : null;
-            var resolvedNode = binding.IsMetadataOnly
-                ? versionId is null
-                    ? await reader.ResolveMetadataResourceNodeAsync(groupNode, XidOf(parts[..2]), parts[2],
-                        parts[3], binding.ResourceType, cancellationToken).ConfigureAwait(false)
-                    : throw new FederationException(FederationErrorCode.InvalidPackage,
-                        "A metadata-only Resource cannot contain a Version.")
-                : await reader.ResolveResourceNodeAsync(groupNode, XidOf(parts[..2]), parts[2], parts[3],
-                    binding.ResourceType, versionId, binding.ResourceVersionsType, cancellationToken)
-                    .ConfigureAwait(false);
+            if (binding.IsMetadataOnly)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage, versionId is null
+                    ? "An ExternalReference cannot identify a metadata-only Resource."
+                    : "A metadata-only Resource cannot contain a Version.");
+            }
+            var resolvedNode = await reader.ResolveResourceNodeAsync(groupNode, XidOf(parts[..2]), parts[2], parts[3],
+                binding.ResourceType, versionId, binding.ResourceVersionsType, requireFileType: true, cancellationToken)
+                .ConfigureAwait(false);
 
             if (resolvedNode != targetNode)
             {

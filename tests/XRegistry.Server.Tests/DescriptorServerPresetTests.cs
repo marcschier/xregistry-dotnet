@@ -579,6 +579,8 @@ public class DescriptorServerPresetTests
     [Arguments("""{"usdasset":{"record":{"url":"https://fixture-user@assets.example/schema"}}}""")]
     [Arguments("""{"usdasset":{"record":{"url":null}}}""")]
     [Arguments("""{"thingmodel":{"record":{"url":"https://assets.example/tm","document":{"content":null}}}}""")]
+    [Arguments("""{"endpoint":"mqtts://broker.example/topic"}""")]
+    [Arguments("""{"endpoint":"https://registry.example/endpointgroups/g#part"}""")]
     public async Task InvalidPortableMetadataDoesNotCommit(string payload)
     {
         var store = new InMemoryRegistryPersistence();
@@ -589,6 +591,16 @@ public class DescriptorServerPresetTests
 
         using var after = await store.ReadSnapshotAsync();
         await Assert.That(after.Generation).IsEqualTo(before.Generation);
+    }
+
+    [Test]
+    public async Task DescriptorEndpointRetainsTheEndpointGroupMetadataAddress()
+    {
+        var engine = CreateDescriptorEngine(new InMemoryRegistryPersistence());
+        await Send(engine, RegistryAction.Replace, Descriptor, """{"endpoint":"https://registry.example/endpointgroups/g"}""");
+        var stored = await Send(engine, RegistryAction.Read, Descriptor);
+        await Assert.That(stored.Metadata!.RootElement.GetProperty("endpoint").GetString())
+            .IsEqualTo("https://registry.example/endpointgroups/g");
     }
 
     [Test]

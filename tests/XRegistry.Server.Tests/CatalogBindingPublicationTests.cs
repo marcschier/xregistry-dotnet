@@ -65,6 +65,8 @@ public class CatalogBindingPublicationTests
 
     [Test]
     [Arguments("git", null, """{"revision":"refs/heads/main"}""", "revision")]
+    [Arguments("mqtt", null, """{"topicbase":"plant/registry"}""", "topicbase")]
+    [Arguments("mqtt", "{}", """{"topicbase":"plant/registry"}""", "topicbase")]
     [Arguments("git", "{}", """{"revision":"refs/heads/main"}""", "revision")]
     [Arguments("git", """{"revision":""}""", """{"revision":"refs/heads/main"}""", "revision")]
     [Arguments("git", """{"revision":17}""", """{"revision":"refs/heads/main"}""", "revision")]
@@ -150,6 +152,7 @@ public class CatalogBindingPublicationTests
     private static string Endpoint(string name) => name switch
     {
         "http" => "https://registry.example/root",
+        "mqtt" => "mqtts://broker.example",
         "git" => "https://git.example/repo",
         "oci" => "oci://artifacts.example:5000/team/repo",
         "file" => "file:///catalog",

@@ -133,7 +133,7 @@ public sealed class RegistryOperationContext
     public ClaimsPrincipal Caller { get; }
     /// <summary>Gets the optional host-owned scope retained through the complete request operation.</summary>
     public IRegistryRequestScope? RequestScope { get; init; }
-    /// <summary>Rejects relative external Document references when preparing a redirect.</summary>
+    /// <summary>Rejects relative external Document references on submission and when preparing a redirect.</summary>
     public bool RequireAbsoluteDocumentRedirect { get; init; }
     /// <summary>Keeps the separate Document in a Document-address response even when doc metadata is requested.</summary>
     /// <remarks>The returned Document is not also inlined into the accompanying metadata.</remarks>
@@ -298,7 +298,28 @@ public sealed record RegistryRouteDescription(
 /// <param name="Version">The exact Version path.</param>
 /// <param name="Metadata">Owned prospective Version metadata.</param>
 /// <param name="Caller">The trusted writer.</param>
-public sealed record RegistryDescriptorPublicationCheck(RegistryPath Version, RegistryJson Metadata, ClaimsPrincipal Caller);
+public sealed record RegistryDescriptorPublicationCheck(RegistryPath Version, RegistryJson Metadata, ClaimsPrincipal Caller)
+{
+    /// <summary>Checks an event Descriptor's optional documentation link before publication.</summary>
+    /// <remarks>Use from the publication validator for event Descriptors only. The host must authorize
+    /// retrieval and confirm that the document covers this Version and its events. No URL is opened implicitly.</remarks>
+    public ValueTask<bool> ValidateEventDocumentationAsync(Func<Uri, CancellationToken, ValueTask<bool>> verify,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(verify);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Metadata.RootElement.TryGetProperty("documentation", out var value)) { return ValueTask.FromResult(true); }
+        if (value.ValueKind != System.Text.Json.JsonValueKind.String || value.GetString() is not { } text ||
+            !UriSyntax.IsReference(text, out var absolute) || !absolute ||
+            !Uri.TryCreate(text, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https") ||
+            url.Host.Length == 0 || DocumentUriReference.HasAuthoredUserInfo(text) ||
+            DocumentUriReference.ReinterpretsIpv4Host(text, url))
+        {
+            return ValueTask.FromResult(false);
+        }
+        return verify(url, cancellationToken);
+    }
+}
 
 /// <summary>Trusted configuration, independent of request Host or forwarding headers.</summary>
 public sealed record RegistryEngineOptions
@@ -324,6 +345,12 @@ public sealed record RegistryEngineOptions
     /// <remarks>Requires <see cref="ProtectPublishedDescriptors"/>. The host owns dependency selection,
     /// retrieval authorization, and validation; a false result prevents publication. No network access is implicit.</remarks>
     public Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? DescriptorPublicationValidator { get; init; }
+    /// <summary>Identifies a trusted observation of the exact incoming Thing Description bytes, or returns null.</summary>
+    /// <remarks>The host must establish the final URL, exclude credentials including signed query parameters,
+    /// and match the bytes to the observation. No URL is fetched by the engine.</remarks>
+    public Func<RegistryPath, RegistryDocument, CancellationToken, ValueTask<WotDiscoveryObservation?>>? ObserveWotDescription { get; init; }
+    /// <summary>Controls visibility of trusted TD observations after ordinary read authorization. Defaults to no disclosure.</summary>
+    public Func<ClaimsPrincipal, WotDiscoveryVisibility>? WotDiscoveryAccess { get; init; }
     /// <summary>Gets the operation budgets.</summary>
     public RegistryLimits Limits { get; init; } = new();
     /// <summary>Gets bounded query evaluation and retained-pagination limits.</summary>

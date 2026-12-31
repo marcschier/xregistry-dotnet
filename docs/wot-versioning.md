@@ -126,7 +126,30 @@ resolved view. Identical inputs to conditional publication reuse the previous
 Version. Publish a new Descriptor Version pointing at the exact returned
 Version URL, not the Resource default.
 
-Incremental-profile allocation, durable revision counters, publication channels, retained snapshots and publication storage are outside this API's implemented scope. No production registry adapter calls this resolver automatically.
+`PublishResolvedWotDescriptorAsync` on a protected Descriptor Registry
+checks read access to the exact retained view and creates a Descriptor
+Version with that link. Supply the Descriptor writer and the view reader
+separately. Use the returned `self` for `describedby`. The two publications
+are separate commits; a rejected Descriptor does not retract the view.
+
+`AssignPublishedVersion` does not allocate Incremental revisions, persist
+counters or manage publication channels and snapshots. The host invokes
+the resolver explicitly.
+
+## Thing Description discovery
+
+`RegistryEngineOptions.ObserveWotDescription` lets a trusted host match
+the exact incoming TD bytes to a known observation. Return `null` without
+such evidence. Supply the final HTTP(S) URL, observation time and, if known,
+an observer ID and a stable source key. Exclude credentials, including
+signed URLs. The Registry never fetches the URL or accepts discovery fields
+from a client. Replacing the bytes drops the old observation.
+
+`WotDiscoveryAccess` defaults to `None`. `Observation` permits URL and
+time together; `Observer` adds the observer ID; `Source` also allows its
+key. Ordinary read permissions still apply. Filters see only the permitted
+fields, and a change in disclosure level prevents cursor replay. Compare
+keys only within one deployment and observer, never as Thing identifiers.
 
 ## Verify
 

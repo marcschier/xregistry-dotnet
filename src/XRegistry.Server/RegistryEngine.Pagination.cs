@@ -10,12 +10,18 @@ public sealed partial class RegistryEngine
 {
     private readonly QueryCursorStore _queryCursors;
 
+    private WotDiscoveryVisibility DiscoveryVisibility(RegistryOperationContext context)
+    {
+        var visibility = _options.WotDiscoveryAccess?.Invoke(context.Caller) ?? WotDiscoveryVisibility.None;
+        return Enum.IsDefined(visibility) ? visibility : throw new InvalidOperationException("Unknown WoT discovery visibility.");
+    }
+
     private async ValueTask<RegistryResult> ContinueQueryAsync(RegistryOperation operation, RegistryOperationContext context,
         RequestFlags flags, CancellationToken cancellationToken)
     {
         using var budget = new QueryBudget(_options.QueryLimits, _options.TimeProvider, cancellationToken);
         var found = _queryCursors.Find(flags.Cursor!, ServerJson.Key(operation.Path) + operation.Path.ViewSuffix, PublicRoot.AbsoluteUri.TrimEnd('/'),
-            QueryBinding.Caller(context.Caller, budget));
+            QueryBinding.Caller(context.Caller, budget, DiscoveryVisibility(context)));
         if (found.Cursor.CheckCapabilities)
         {
             using var configuration = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
@@ -61,7 +67,7 @@ public sealed partial class RegistryEngine
             var flags = RequestFlags.Parse(new(action, path) { Parameters = parameters }, Limits);
             using var budget = new QueryBudget(_options.QueryLimits, _options.TimeProvider, cancellationToken);
             var page = _queryCursors.Find(flags.Cursor!, ServerJson.Key(path) + path.ViewSuffix, PublicRoot.AbsoluteUri.TrimEnd('/'),
-                QueryBinding.Caller(context.Caller, budget));
+                QueryBinding.Caller(context.Caller, budget, DiscoveryVisibility(context)));
             return new(path, page.Cursor.ModelRevision, null, [RegistryAction.Read, RegistryAction.Head]);
         }
 
@@ -163,7 +169,7 @@ public sealed partial class RegistryEngine
             }
 
             var candidate = new PreparedQueryCursor(ServerJson.Key(path) + path.ViewSuffix, _engine.PublicRoot.AbsoluteUri.TrimEnd('/'),
-                ModelRevision(_snapshot), QueryBinding.Caller(_context.Caller, QueryWork),
+                ModelRevision(_snapshot), QueryBinding.Caller(_context.Caller, QueryWork, _discoveryVisibility),
                 QueryBinding.Query(_operation.Parameters, _flags.FilterGroups,
                     _operation.InlinePaths.Count == 0 ? [] : _flags.Inline, QueryWork),
                 pages.ToArray(), _readDependencies.Order(StringComparer.Ordinal).ToArray(), total,

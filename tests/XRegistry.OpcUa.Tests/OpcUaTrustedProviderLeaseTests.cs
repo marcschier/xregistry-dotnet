@@ -519,7 +519,8 @@ public class OpcUaTrustedProviderLeaseTests
         public ValueTask<bool> IsRegistryNodeAsync(NodeId node, CancellationToken cancellationToken) =>
             new(node == Root);
         public ValueTask<bool> IsTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
-            CancellationToken cancellationToken) => new(actualType == declaredType);
+            CancellationToken cancellationToken) => new(actualType == declaredType ||
+                actualType == ResourceType && declaredType == ObjectTypeIds.FileType);
         public ValueTask<bool> IsReferenceTypeOrSubtypeAsync(NodeId actualType, NodeId declaredType,
             CancellationToken cancellationToken) => new(actualType == declaredType);
         public ValueTask<OpcUaBrowsePage> BrowseAsync(NodeId node, CancellationToken cancellationToken) =>

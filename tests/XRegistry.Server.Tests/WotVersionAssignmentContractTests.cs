@@ -49,7 +49,7 @@ public class WotVersionAssignmentContractTests
             await staged.CommitAsync();
         }
         var before = (await Send(fixture.Engine, RegistryAction.Read, key + "$details")).Metadata!.RootElement;
-        await Assert.That(before.GetProperty("discovery").GetProperty("url").GetString()).IsEqualTo("https://observer.invalid/old");
+        await Assert.That(before.TryGetProperty("discovery", out _)).IsFalse();
         const string replacement = """{"@context":"https://context.invalid/unknown","id":"urn:example:seen","version":{"instance":"1.0.0"},"title":"New"}""";
         await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Replace, version, replacement, spoof);
         var after = (await Send(fixture.Engine, RegistryAction.Read, key + "$details")).Metadata!.RootElement;
@@ -58,6 +58,89 @@ public class WotVersionAssignmentContractTests
             await Assert.That(after.TryGetProperty(field, out _)).IsFalse();
         }
         await AssertStoredAssignmentAsync(fixture.Engine, path, "1.0.0", "authored", "urn:example:seen", replacement);
+        using var final = await store.ReadSnapshotAsync();
+        await Assert.That(final.Find(key)!.Metadata.RootElement.GetProperty("attributes").TryGetProperty("discovery", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task TrustedDiscoveryUsesStoredBytesAndLimitsAllProjectionsAndCursorReplay()
+    {
+        var access = WotDiscoveryVisibility.Source;
+        var observed = new List<string>();
+        const string resource = "/thingdescriptiongroups/g/thingdescriptions/pump";
+        const string versions = resource + "/versions";
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "observations",
+            PublicRoot = new("https://registry.example/catalog"),
+            Model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer),
+            AllowCapabilityUpdates = true,
+            WotDiscoveryAccess = _ => access,
+            ObserveWotDescription = async (path, document, token) =>
+            {
+                using var input = document.OpenRead();
+                using var reader = new StreamReader(input);
+                observed.Add(path.ToXid() + ":" + await reader.ReadToEndAsync(token));
+                return new("https://observer.example/final", "2026-04-05T12:00:00+02:00", "service", "stable");
+            }
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        foreach (var id in new[] { "1.0.0", "2.0.0" })
+        {
+            var document = $$$"""{"id":"urn:example:pump", "version":{"instance":"{{{id}}}"}}""";
+            var published = await ExecuteDocumentAsync(engine, RegistryAction.Post, RegistryPath.Parse(resource), document, "{}");
+            await Assert.That(observed[^1]).IsEqualTo(versions + "/" + id + ":" + document);
+            var observation = published.Metadata!.RootElement.GetProperty("discovery");
+            await Assert.That(observation.GetProperty("sourcekey").GetString()).IsEqualTo("stable");
+            await Assert.That(observation.GetProperty("observerid").GetString()).IsEqualTo("service");
+            await Assert.That(observation.GetProperty("observedat").GetString()).IsEqualTo("2026-04-05T10:00:00Z");
+        }
+        await Send(engine, RegistryAction.Patch, "/capabilities", """{"pagination":true}""");
+        var page = await Send(engine, RegistryAction.Read, versions, null, new KeyValuePair<string, string?>("limit", "1"));
+        var cursor = page.Page!.Links.Single(link => link.Relation == "next").Target;
+        access = WotDiscoveryVisibility.Observer;
+        await ExpectCode(() => RegistryPaginationQueryTests.Follow(engine, cursor), "forbidden");
+        var direct = (await Send(engine, RegistryAction.Read, versions + "/1.0.0$details")).Metadata!.RootElement;
+        await Assert.That(direct.GetProperty("discovery").GetProperty("observerid").GetString()).IsEqualTo("service");
+        await Assert.That(direct.GetProperty("discovery").TryGetProperty("sourcekey", out _)).IsFalse();
+        var filtered = await Send(engine, RegistryAction.Read, versions, null,
+            new KeyValuePair<string, string?>("filter", "discovery.sourcekey=stable"));
+        await Assert.That(filtered.Metadata!.RootElement.EnumerateObject()).IsEmpty();
+        access = WotDiscoveryVisibility.Observation;
+        var visible = (await Send(engine, RegistryAction.Read, resource + "$details")).Metadata!.RootElement.GetProperty("discovery");
+        await Assert.That(visible.GetProperty("url").GetString()).IsEqualTo("https://observer.example/final");
+        await Assert.That(visible.EnumerateObject().Count()).IsEqualTo(2);
+        access = WotDiscoveryVisibility.None;
+        var hidden = (await Send(engine, RegistryAction.Read, versions + "$doc")).Metadata!.RootElement;
+        await Assert.That(hidden.EnumerateObject().Count()).IsEqualTo(2);
+        foreach (var version in hidden.EnumerateObject())
+        {
+            await Assert.That(version.Value.TryGetProperty("discovery", out _)).IsFalse();
+        }
+        await Assert.That(observed.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments("https://user@observer.example/td", "2026-03-01T00:00:00Z", "observer", null)]
+    [Arguments("https://observer.example/td#", "2026-03-01T00:00:00Z", "observer", null)]
+    [Arguments("file:///td", "2026-03-01T00:00:00Z", "observer", null)]
+    [Arguments("/td", "2026-03-01T00:00:00Z", "observer", null)]
+    [Arguments("https://observer.example/td", "2026-02-30T00:00:00Z", null, null)]
+    [Arguments("https://observer.example/td", "2026-03-01T00:00:00Z", "", null)]
+    [Arguments("https://observer.example/td", "2026-03-01T00:00:00Z", null, "unscoped")]
+    [Arguments("https://observer.example/td", "2026-03-01T00:00:00Z", "observer", "")]
+    public async Task InvalidDiscoveryCannotBePublished(string url, string timestamp, string? observer, string? key)
+    {
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "observations",
+            PublicRoot = new("https://registry.example/catalog"),
+            Model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer),
+            ObserveWotDescription = (_, _, _) => ValueTask.FromResult<WotDiscoveryObservation?>(new(url, timestamp, observer, key))
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        var path = RegistryPath.Parse("/thingdescriptiongroups/g/thingdescriptions/pump");
+        await ExpectCode(async () => await ExecuteDocumentAsync(engine, RegistryAction.Replace, path,
+            """{"id":"urn:example:pump"}""", "{}"), "invalid_attribute");
+        await Assert.That(await engine.ReadEventBatchesAsync(Writer())).IsEmpty();
     }
 
     [Test]
@@ -287,6 +370,8 @@ public class WotVersionAssignmentContractTests
     [Arguments("thingdescription", """{ "id" : "urn:example:td-authored", "version" : { "model" : "9.8.7", "instance" : "4.5.6" }, "title" : "preserve this formatting" }""", "4.5.6", "authored", "urn:example:td-authored")]
     [Arguments("thingmodel", """{ "id" : "urn:example:tm-wrong-term", "version" : { "instance" : "9.8.7" }, "title" : "wrong term is not the model version" }""", "0.0.0-1", "generated", "urn:example:tm-wrong-term")]
     [Arguments("thingdescription", """{ "id" : "urn:example:td-wrong-term", "version" : { "model" : "1.2.3" }, "title" : "wrong term is not the instance version" }""", "0.0.0-1", "generated", "urn:example:td-wrong-term")]
+    [Arguments("thingmodel", """{ "id":"urn:example:legacy", "version":{"model":"vendor-r7"} }""", "0.0.0-1", "generated", "urn:example:legacy")]
+    [Arguments("thingdescription", """{ "id":"urn:example:legacy", "version":{"instance":"vendor-r7"} }""", "0.0.0-1", "generated", "urn:example:legacy")]
     public async Task ExecuteAsyncAssignsAuthoredTermByResourceKindAndPreservesDocument(
         string resourceSingular, string sourceDocument, string expectedVersionId, string expectedOrigin, string expectedWotId)
     {
@@ -682,6 +767,26 @@ public class WotVersionAssignmentContractTests
     }
 
     [Test]
+    [Arguments(WotVersionProfile.SemVer, "thingmodel", "1.0.0")]
+    [Arguments(WotVersionProfile.SemVer, "thingdescription", "1.0.0")]
+    [Arguments(WotVersionProfile.Incremental, "thingmodel", "1")]
+    [Arguments(WotVersionProfile.Incremental, "thingdescription", "1")]
+    public async Task NewWotVersionsRequireInspectableBytesBeforePublication(
+        WotVersionProfile profile, string kind, string version)
+    {
+        var fixture = CreateWotFixture(profile);
+        var resource = fixture.ResourcePath(kind, "missing-document");
+        var path = VersionPath(resource, version).EscapedPath + "$details";
+        var metadata = new JsonObject { ["wotid"] = "urn:example:missing" };
+        if (profile == WotVersionProfile.Incremental) { metadata["compatibilityline"] = "urn:example:line"; }
+        await ExpectCode(() => Send(fixture.Engine, RegistryAction.Replace, path, metadata.ToJsonString()), "invalid_attribute");
+        metadata[kind + "url"] = "https://example.org/external";
+        await ExpectCode(() => Send(fixture.Engine, RegistryAction.Replace, path, metadata.ToJsonString()), "invalid_attribute");
+        await ExpectCode(() => Send(fixture.Engine, RegistryAction.Read, path), "not_found");
+        await Assert.That(await fixture.Engine.ReadEventBatchesAsync(Writer())).IsEmpty();
+    }
+
+    [Test]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(false, true)]
@@ -712,6 +817,11 @@ public class WotVersionAssignmentContractTests
         await Assert.That(metadata.Metadata.RootElement.GetProperty("defaultversionsticky").GetBoolean()).IsEqualTo(sticky);
         await AssertDocumentBytes(resourcePath, expected);
         await AssertDocumentBytes(VersionPath(resourcePath, "1.0.1"), "1.0.1");
+        var history = (await Send(reopened, RegistryAction.Read, resourcePath.EscapedPath + "/versions")).Metadata!.RootElement;
+        await Assert.That(history.EnumerateObject().Count()).IsEqualTo(3);
+        await Assert.That(history.GetProperty("1.0.0").GetProperty("ancestorid").GetString()).IsEqualTo("1.0.0");
+        await Assert.That(history.GetProperty("1.0.1").GetProperty("ancestorid").GetString()).IsEqualTo("1.0.0");
+        await Assert.That(history.GetProperty("1.1.0").GetProperty("ancestorid").GetString()).IsEqualTo("1.0.1");
 
         async Task AssertDocumentBytes(RegistryPath path, string version)
         {
@@ -1005,6 +1115,50 @@ public class WotVersionAssignmentContractTests
             using var stream = new MemoryStream(Encoding.UTF8.GetBytes(bytes), writable: false);
             return await fixture.Engine.PublishResolvedWotDescriptionAsync(resource, stream, Writer(),
                 RegistryJson.Parse("""{"wotid":"urn:example:lamp"}"""), closureFingerprint: fingerprint);
+        }
+    }
+
+    [Test]
+    [Arguments(WotVersionProfile.SemVer, "1.0.0", "1.0.1")]
+    [Arguments(WotVersionProfile.Incremental, "1", "2")]
+    public async Task DescriptorRolloverKeepsEachExactPublishedViewAndRejectsOrdinarySources(
+        WotVersionProfile profile, string firstId, string nextId)
+    {
+        var fixture = CreateWotFixture(profile);
+        var descriptors = new RegistryEngine(new()
+        {
+            RegistryId = "descriptors",
+            PublicRoot = new("https://descriptors.example/registry"),
+            Model = BuiltInRegistryModels.CompileForServer(RegistryModelKind.Descriptor),
+            ProtectPublishedDescriptors = true
+        }, new InMemoryRegistryPersistence(), new PermitPolicy());
+        var descriptor = RegistryPath.Parse("/descriptorgroups/g/descriptors/pump");
+        var view = fixture.ResourcePath("thingdescription", "view");
+        var source = fixture.ResourcePath("thingdescription", "source");
+        string Document(string id) => $$$"""{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:pump","version":{"instance":"{{{id}}}"}}""";
+        ValueTask<RegistryResult> Publish(RegistryPath version) =>
+            descriptors.PublishResolvedWotDescriptorAsync(descriptor, Writer(), fixture.Engine, version, Writer(), "pump");
+        await ExecuteDocumentAsync(fixture.Engine, RegistryAction.Post, source, Document(firstId), "{}");
+        await ExpectCode(() => Publish(VersionPath(source, firstId)), "not_found");
+        await Assert.That(async () => await Publish(view)).Throws<ArgumentException>();
+        await Assert.That(await descriptors.ReadEventBatchesAsync(Writer())).IsEmpty();
+
+        foreach (var (instance, digest, sequence) in new[] { (firstId, 'a', "1"), (nextId, 'b', "2") })
+        {
+            using var input = new MemoryStream(Encoding.UTF8.GetBytes(Document(instance)));
+            var current = await fixture.Engine.PublishResolvedWotDescriptionIfChangedAsync(view, input,
+                "sha256:" + new string(digest, 64), Writer());
+            var publication = await Publish(current.Version);
+            await Assert.That(publication.Path.VersionId!.Value).IsEqualTo(sequence);
+            await Assert.That(publication.Metadata!.RootElement.GetProperty("self").GetString())
+                .IsEqualTo("https://descriptors.example/registry" + descriptor.ToXid() + "/versions/" + sequence);
+        }
+        foreach (var (instance, sequence) in new[] { (firstId, "1"), (nextId, "2") })
+        {
+            var retained = await Send(descriptors, RegistryAction.Read, descriptor.ToXid() + "/versions/" + sequence);
+            await Assert.That(retained.Metadata!.RootElement.GetProperty("thingdescription").GetProperty("pump").GetProperty("url").GetString())
+                .IsEqualTo("https://registry.example/catalog" + view.ToXid() + "/versions/" + instance);
+            await AssertStoredAssignmentAsync(fixture.Engine, view, instance, "authored", "urn:example:pump", Document(instance), "application/td+json");
         }
     }
 

@@ -209,6 +209,71 @@ public sealed class HttpsDeploymentReplyTests
     }
 
     [Test]
+    [Arguments("resource_absent")]
+    [Arguments("version_absent")]
+    public async Task AbsentUnwritableTargetsOmitStateAndPreconditions(string state)
+    {
+        var request = new DeploymentRequest.InspectTarget(s_target, []);
+        var response = HttpsDeploymentResponse.Encode(new HttpsDeploymentReply.Inspection(
+            s_target, state, null, [], [], null, null, false, null, null, null), new());
+        var wire = RegistryJson.Parse(response.Body).RootElement;
+        await Assert.That(wire.GetProperty("mode").ValueKind).IsEqualTo(JsonValueKind.Null);
+        await Assert.That(((HttpsDeploymentReply.Inspection)DecodeResponse(request, response)).State).IsEqualTo(state);
+        foreach (var name in new[] { "fields", "descriptor", "comparisonUnavailable", "token", "expires", "stateMarker" })
+        {
+            await Assert.That(wire.TryGetProperty(name, out _)).IsFalse();
+            var invalid = wire.GetRawText()[..^1] + ",\"" + name + "\":null}";
+            var failure = await Assert.That(() => Decode(request, 200, invalid)).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Code).IsEqualTo("invalid_deployment_reply");
+        }
+    }
+
+    [Test]
+    public async Task ControlLimitsRequirePositiveUInt32SettingsAndBoundChunksByDocumentSize()
+    {
+        var request = new DeploymentRequest.Limits();
+        var limits = new HttpsDeploymentReply.Limits(32, 32, 1024, 128, uint.MaxValue, 1, uint.MaxValue);
+        var response = HttpsDeploymentResponse.Encode(limits, new());
+        await Assert.That(DecodeResponse(request, response)).IsEqualTo(limits);
+        foreach (var name in new[] { "maxStages", "stageLifetimeSeconds", "maxPreconditionAgeSeconds", "maxChunkBytes" })
+        {
+            foreach (var number in new[] { 0L, 4294967296L })
+            {
+                var changed = System.Text.Json.Nodes.JsonNode.Parse(response.Body)!;
+                if (name == "maxChunkBytes") { changed[name] = number == 0 ? "0" : "33"; }
+                else { changed[name] = number; }
+                var error = await Assert.That(() => Decode(request, 200, changed.ToJsonString())).Throws<RegistryException>();
+                await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_deployment_reply");
+            }
+        }
+    }
+
+    [Test]
+    [Arguments("https")]
+    [Arguments("mqtt")]
+    [Arguments("opcua")]
+    public async Task ControlReplySizeBoundsIncludeLimitsAndEncodedErrors(string transport)
+    {
+        foreach (var reply in new HttpsDeploymentReply[]
+        {
+            new HttpsDeploymentReply.Limits(32, 32, 1024, 128, 1, 2, 3),
+            new HttpsDeploymentReply.Error("validation_error", "invalid \u00e9", null, null)
+        })
+        {
+            byte[] Encode(int max) => transport switch
+            {
+                "https" => HttpsDeploymentResponse.Encode(reply, new() { MaxBytes = max }).Body,
+                "mqtt" => HttpsDeploymentResponse.EncodeMqtt(reply, new() { MaxBytes = max }),
+                _ => Encoding.UTF8.GetBytes(HttpsDeploymentResponse.EncodeOpcUa(reply, new() { MaxBytes = max }))
+            };
+            var complete = Encode(1024);
+            await Assert.That(Encode(complete.Length).SequenceEqual(complete)).IsTrue();
+            var error = await Assert.That(() => Encode(complete.Length - 1)).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Code).IsEqualTo("byte_limit");
+        }
+    }
+
+    [Test]
     public async Task InspectSeparatesUnreadableAbsentAndExplicitNullFields()
     {
         var request = new DeploymentRequest.InspectTarget(s_target, ["hidden", "empty", "unknown"]);

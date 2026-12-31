@@ -292,6 +292,7 @@ public class RegistryErrorContractHttpTests
         request.Headers.Host = "attacker.invalid";
         using var response = await host.Client.SendAsync(request);
         await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        await Assert.That(response.ReasonPhrase).IsEqualTo("Not Found");
         var body = RegistryJson.Parse(await response.Content.ReadAsByteArrayAsync()).RootElement;
         await Assert.That(body.GetProperty("type").GetString()).IsEqualTo("https://github.com/xregistry/spec/blob/main/core/spec.md#not_found");
         await Assert.That(body.GetProperty("title").GetString()).IsEqualTo("The targeted entity (/teams/missing) cannot be found.");

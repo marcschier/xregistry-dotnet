@@ -35,31 +35,31 @@ it does not transfer historical qualification to a successor.
 
 | Family | Blocks | Reviewed | Qualified |
 | --- | ---: | ---: | ---: |
-| api | 53 | 7 | 0 |
+| api | 53 | 53 | 0 |
 | catalog | 141 | 141 | 0 |
-| cloudevents | 8 | 7 | 0 |
-| core | 1247 | 788 | 0 |
-| descriptor | 38 | 24 | 0 |
-| endpoint | 187 | 120 | 0 |
-| events | 139 | 99 | 0 |
-| federation | 204 | 74 | 0 |
-| file | 49 | 25 | 0 |
-| git | 44 | 21 | 0 |
-| http | 536 | 307 | 0 |
-| http-federation | 101 | 50 | 0 |
-| mapping | 96 | 49 | 0 |
-| media-endpoints | 45 | 27 | 0 |
-| message | 193 | 129 | 0 |
-| model | 500 | 264 | 0 |
-| mqtt | 113 | 36 | 0 |
-| oci | 153 | 66 | 0 |
-| opcua | 219 | 31 | 0 |
-| openusd | 120 | 66 | 0 |
-| pagination | 91 | 41 | 0 |
-| publication | 90 | 14 | 0 |
-| registry | 154 | 67 | 0 |
-| schema | 48 | 32 | 0 |
-| wot | 163 | 48 | 0 |
+| cloudevents | 8 | 8 | 0 |
+| core | 1247 | 1247 | 0 |
+| descriptor | 38 | 38 | 0 |
+| endpoint | 187 | 187 | 0 |
+| events | 139 | 139 | 0 |
+| federation | 204 | 204 | 0 |
+| file | 49 | 49 | 0 |
+| git | 44 | 44 | 0 |
+| http | 536 | 536 | 0 |
+| http-federation | 101 | 101 | 0 |
+| mapping | 96 | 96 | 0 |
+| media-endpoints | 45 | 45 | 0 |
+| message | 193 | 193 | 0 |
+| model | 500 | 500 | 0 |
+| mqtt | 113 | 113 | 0 |
+| oci | 153 | 153 | 0 |
+| opcua | 219 | 219 | 0 |
+| openusd | 120 | 120 | 0 |
+| pagination | 91 | 91 | 0 |
+| publication | 90 | 90 | 0 |
+| registry | 154 | 154 | 0 |
+| schema | 48 | 48 | 0 |
+| wot | 163 | 163 | 0 |
 
 ## Artifacts and procedural coverage
 

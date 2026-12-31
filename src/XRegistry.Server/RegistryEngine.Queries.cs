@@ -189,6 +189,7 @@ public sealed partial class RegistryEngine
                     }
 
                     attributes = (JsonObject)entity.Attributes.DeepClone();
+                    if (path.Kind == RegistryPathKind.Version) { request.ProjectWotDiscovery(attributes, request.ResourceDefinition(path)); }
                     if (path.Kind is RegistryPathKind.Resource or RegistryPathKind.Meta && source.Attributes["xref"] is { } xref)
                     {
                         attributes["xref"] = xref.DeepClone();

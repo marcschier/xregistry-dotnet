@@ -33,6 +33,8 @@ resolved tree as the same object. Case and short-name aliases cannot silently
 select another spelling. Dedicated root/intermediate/file case regressions
 supplement reparse and boundary tests.
 
+The portable mapping limit counts 4,096 Unicode scalar values, not UTF-16
+code units. Native file systems can impose shorter component or byte limits.
 Linux also checks each opened entry's exact spelling through `/proc/self/fd`
 before reading it. The reader rejects a different Unicode spelling as
 `invalid_package`. It compares names rather than inode numbers, so distinct

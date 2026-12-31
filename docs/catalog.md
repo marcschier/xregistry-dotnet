@@ -1216,7 +1216,10 @@ indexes; each target mapping uses that Session's current namespace table.
 reference's logical Resource or explicitly exact-Version role. A target XID
 that contradicts that role is rejected before resolving its Group hierarchy;
 the successful result retains the checked role. An unknown role rejects before
-provider acquisition.
+provider acquisition. A native `ExternalReference` must select a document
+Resource whose actual type derives from `FileType` or is `FileType` itself.
+Metadata-only Resources remain readable locally but cannot serve as native
+document targets. Exact Versions must belong to the verified `Versions` hierarchy.
 `OpcUaRegistryReader.ReadOriginRegistryAsync` separately reads the logical
 Resource's `OriginRegistry` Variable, without selecting its default Version.
 The adapter checks the Variable's declared DataType and the ExtensionObject's
@@ -1731,6 +1734,10 @@ and discards an in-flight result rather than reusing a Session-local root.
 
 For a channel mapped to `MetadataResourceType`, the binding reads `scope`, the
 complete `head` and the Meta epoch from the same pinned `Metadata` file.
+Within a binding, a changed scope, a regressing epoch or different heads
+at the same epoch report `inconsistent_snapshot`. A newer epoch can refer
+to an earlier head during rollback. The last observation for each channel
+counts toward the reader's metadata byte budget until disposal.
 Missing scope, head or authoritative epoch, or another metadata-only representation, report
 `unsupported_operation`. Invalid metadata is reported as an error. Exact
 Version reads return local FileType bytes only when the selected Version XID

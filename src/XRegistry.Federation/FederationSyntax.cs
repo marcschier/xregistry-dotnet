@@ -91,7 +91,8 @@ internal static class FederationSyntax
         {
             return;
         }
-        if (value.Length > 4096)
+        const int maxCharacters = 4096;
+        if (value.Length > 2 * maxCharacters)
         {
             throw new FederationException(FederationErrorCode.LimitExceeded, "Storage path is too long.");
         }
@@ -101,6 +102,7 @@ internal static class FederationSyntax
         {
             throw new FederationException(FederationErrorCode.PolicyDenied, "Unsafe root-relative storage path.");
         }
+        var characters = 0;
         for (var index = 0; index < value.Length; index++)
         {
             if (char.IsSurrogate(value[index]))
@@ -110,6 +112,10 @@ internal static class FederationSyntax
                 {
                     throw FederationJson.Invalid("Unpaired surrogate in storage path.");
                 }
+            }
+            if (++characters > maxCharacters)
+            {
+                throw new FederationException(FederationErrorCode.LimitExceeded, "Storage path is too long.");
             }
         }
         foreach (var part in value.Split('/'))

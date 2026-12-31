@@ -17,6 +17,23 @@ namespace XRegistry.Server;
 /// <param name="Published">Whether this operation created a new Version.</param>
 public sealed record WotDescriptionPublicationResult(RegistryPath Version, bool Published);
 
+/// <summary>An observation of the exact stored TD bytes at a credential-free final HTTP(S) URL.</summary>
+/// <remarks>The observer assigns stable opaque source keys within its own deployment. They are not Thing identifiers.</remarks>
+public sealed record WotDiscoveryObservation(string Url, string ObservedAt, string? ObserverId = null, string? SourceKey = null);
+
+/// <summary>Maximum discovery detail authorized for a reader of a Thing Description.</summary>
+public enum WotDiscoveryVisibility
+{
+    /// <summary>Omit the entire observation.</summary>
+    None,
+    /// <summary>Expose the observed URL and time only.</summary>
+    Observation,
+    /// <summary>Also expose the deployment's observer identifier, when known.</summary>
+    Observer,
+    /// <summary>Also expose the observer-scoped source key, when both identifiers are known.</summary>
+    Source
+}
+
 internal sealed record WotPublicationPrecondition(string? VersionId);
 
 public sealed partial class RegistryEngine
@@ -201,6 +218,15 @@ public sealed partial class RegistryEngine
     public async ValueTask<string?> ReadResolvedWotDescriptionFingerprintAsync(RegistryPath version,
         RegistryOperationContext context, CancellationToken cancellationToken = default)
     {
+        await AuthorizeResolvedViewReadAsync(version, context, cancellationToken).ConfigureAwait(false);
+        using var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return RegistryDeploymentProtection.ReadRetainedWotClosureFingerprint(snapshot, ServerJson.Key(version));
+    }
+
+    private async ValueTask AuthorizeResolvedViewReadAsync(RegistryPath version, RegistryOperationContext context,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(version);
         ArgumentNullException.ThrowIfNull(context);
         cancellationToken.ThrowIfCancellationRequested();
@@ -213,9 +239,6 @@ public sealed partial class RegistryEngine
         await AuthorizeRequestAsync(RegistryAction.Read, group, context, cancellationToken).ConfigureAwait(false);
         await AuthorizeRequestAsync(RegistryAction.Read, resource, context, cancellationToken).ConfigureAwait(false);
         await AuthorizeRequestAsync(RegistryAction.Read, version, context, cancellationToken).ConfigureAwait(false);
-        using var snapshot = await _persistence.ReadSnapshotAsync(cancellationToken).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        return RegistryDeploymentProtection.ReadRetainedWotClosureFingerprint(snapshot, ServerJson.Key(version));
     }
 
     private sealed partial class Request
@@ -236,6 +259,55 @@ public sealed partial class RegistryEngine
 
         private static string WotMediaType(RegistryResourceDefinition definition) =>
             definition.Singular == "thingdescription" ? "application/td+json" : "application/tm+json";
+
+        private async ValueTask ObserveWotDescriptionAsync(Entity entity)
+        {
+            if (_engine._options.ObserveWotDescription is not { } observe || entity.Document is not { } bytes) { return; }
+            var path = RegistryPath.Parse(entity.Key);
+            if (path.Kind != RegistryPathKind.Version || ResourceDefinition(path) is not { Singular: "thingdescription" } definition ||
+                !IsWotResource(definition)) { return; }
+
+            var observation = await _engine.ExternalCallAsync(ct => observe(path, new RegistryDocument(bytes), ct),
+                entity.Key, _ct).ConfigureAwait(false);
+            if (observation is null) { return; }
+            if (!SafeObservationUrl(observation.Url) || !ScalarValues.TryTimestamp(observation.ObservedAt, out var timestamp) ||
+                observation.ObserverId is "" || observation.SourceKey is "" ||
+                observation.SourceKey is not null && observation.ObserverId is null)
+            {
+                throw ServerErrors.With("invalid_attribute", entity.Key, "Invalid Thing Description observation.", ("name", "discovery"));
+            }
+            var discovery = new JsonObject { ["url"] = observation.Url, ["observedat"] = timestamp };
+            if (observation.ObserverId is not null) { discovery["observerid"] = observation.ObserverId; }
+            if (observation.SourceKey is not null) { discovery["sourcekey"] = observation.SourceKey; }
+            entity.Attributes["discovery"] = discovery;
+        }
+
+        private static bool SafeObservationUrl(string url) =>
+            !string.IsNullOrEmpty(url) && UriSyntax.IsReference(url, out var absolute) && absolute &&
+            Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme is "http" or "https" &&
+            parsed.Host.Length != 0 && parsed.Fragment.Length == 0 && !DocumentUriReference.HasAuthoredUserInfo(url) &&
+            !DocumentUriReference.ReinterpretsIpv4Host(url, parsed);
+
+        private void ProjectWotDiscovery(JsonObject attributes, RegistryResourceDefinition definition)
+        {
+            if (definition.Singular != "thingdescription" || !IsWotResource(definition) || !attributes.ContainsKey("discovery")) { return; }
+            if (_discoveryVisibility == WotDiscoveryVisibility.None || attributes["discovery"] is not JsonObject discovery ||
+                ServerJson.Text(discovery, "url") is not { } url || !SafeObservationUrl(url) ||
+                ServerJson.Text(discovery, "observedat") is not { } observed || !ScalarValues.TryTimestamp(observed, out _))
+            {
+                attributes.Remove("discovery");
+                return;
+            }
+            if (_discoveryVisibility < WotDiscoveryVisibility.Observer || string.IsNullOrEmpty(ServerJson.Text(discovery, "observerid")))
+            {
+                discovery.Remove("observerid");
+            }
+            if (_discoveryVisibility < WotDiscoveryVisibility.Source || !discovery.ContainsKey("observerid") ||
+                string.IsNullOrEmpty(ServerJson.Text(discovery, "sourcekey")))
+            {
+                discovery.Remove("sourcekey");
+            }
+        }
 
         private Entity ApplyAssignedVersion(Entity resource, string? requestedVersionId, JsonObject input,
             bool patch, bool documentMode, bool generated, bool? defaultMembership = null)

@@ -76,6 +76,11 @@ Use `DescriptorPublicationValidator` with that protection to check required
 dependencies before committing a new or restored local Version. The host
 selects the applicable profile and authorizes and validates its dependencies.
 A failed check commits neither the Version nor its publication history.
+For an event Descriptor, call `check.ValidateEventDocumentationAsync`
+from the validator. An absent link needs no check. For an absolute HTTP(S)
+link, the supplied callback must authorize retrieval and verify that one
+document describes both the Descriptor Version and its events. Do not apply
+this additional rule to catalog-only publications.
 This hook is not a cross-Registry transaction or a retention guarantee.
 A Descriptor cross-reference written under this policy retains its target
 Resource path. Deleting the alias does not permit retargeting it or replacing

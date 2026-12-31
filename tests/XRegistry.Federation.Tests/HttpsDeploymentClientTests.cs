@@ -79,6 +79,42 @@ public sealed class HttpsDeploymentClientTests
         new("stage", s_target, DeploymentMode.Create, null, 0, 64, DateTimeOffset.UnixEpoch);
 
     [Test]
+    [Arguments("http://example.test/deployment")]
+    [Arguments("https://user@example.test/deployment")]
+    [Arguments("https://@example.test/deployment")]
+    [Arguments("https://example.test/deployment?")]
+    [Arguments("https://example.test/deployment#")]
+    public async Task ConfiguredDeploymentBaseRejectsInvalidComponentsBeforeDispatch(string endpoint)
+    {
+        var handler = new ScriptedHandler();
+        using var http = new HttpClient(handler);
+        await Assert.That(() => new HttpsDeploymentClient(new Uri(endpoint), null, new(), 128, TimeSpan.FromSeconds(10), http))
+            .Throws<ArgumentException>();
+        await Assert.That(handler.Requests).IsEmpty();
+    }
+
+    [Test]
+    public async Task TransientInspectionIsRetryableWithoutBeginningAnUpload()
+    {
+        var directory = Directory.CreateTempSubdirectory("deployment-retryable-");
+        try
+        {
+            var handler = new ScriptedHandler(_ => Reply(HttpStatusCode.OK, LimitsJson),
+                _ => Reply(HttpStatusCode.ServiceUnavailable, """{"error":{"code":"unavailable"}}"""));
+            using var runner = new HttpsDeploymentSender(() => Client(handler), directory.FullName, "grant",
+                static (_, _, _) => false);
+            var mapping = HttpsDeploymentMapping.FromCapturedVersion("one", s_target, s_target,
+                new Dictionary<string, System.Text.Json.JsonElement>(), null, null, _ => ValueTask.FromResult(true), true, true);
+            var item = (await runner.RunAsync([mapping])).Items.Single();
+            await Assert.That(item.Status).IsEqualTo(HttpsDeploymentSyncStatus.Retryable);
+            await Assert.That(item.RejectionCode).IsEqualTo("unavailable");
+            await Assert.That(item.Write).IsNull();
+            await Assert.That(handler.Requests.Count).IsEqualTo(2);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Test]
     public async Task NativeCommitRechecksSourceAtDispatchBeforeRetainingAttempt()
     {
         var allowed = true;

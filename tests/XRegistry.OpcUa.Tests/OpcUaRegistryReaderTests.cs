@@ -14700,23 +14700,15 @@ public partial class OpcUaRegistryReaderTests
     }
 
     [Test]
-    public async Task ResolveExternalTargetAsyncResolvesMetadataOnlyResourceWithoutVersions()
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ExternalReferencesRequireDocumentResourcesWithFileTypeAncestry(bool metadataOnly)
     {
-        var fixture = CreateResolverFixture(metadataOnly: true);
-
-        var result = await OpcUaRegistryReadSource.ResolveExternalTargetAsync(
-            fixture.Identity, ReturnLease(fixture.Lease), _ => true, OpcUaExternalTargetRole.LogicalResource);
-
-        await Assert.That(result.Node).IsEqualTo(MetadataResourceNode);
-        await Assert.That(result.Xid).IsEqualTo("/teams/team-a/schemas/metadata-a");
-        await Assert.That(result.ReadSource.Model.Groups["teams"].Resources["schemas"].HasDocument)
-            .IsFalse();
-        await Assert.That(result.ReadSource.Model.Groups["teams"].Resources["schemas"]
-                .MaxVersions.ToString(System.Globalization.CultureInfo.InvariantCulture))
-            .IsEqualTo("1");
-        await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(0);
-        await result.DisposeAsync();
-        await Assert.That(fixture.Lease.DisposeCount).IsEqualTo(1);
+        var fixture = CreateResolverFixture(metadataOnly: metadataOnly);
+        fixture.Session.Subtypes.Remove((ResourceType, ObjectTypeIds.FileType));
+        var error = await ResolveFailureAsync(fixture);
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles)).IsEqualTo("Model|Capabilities");
     }
 
     [Test]
@@ -14859,6 +14851,7 @@ public partial class OpcUaRegistryReaderTests
         var resourceType = useWrongResourceType
             ? new NodeId("WrongTargetResourceType", 1)
             : ResourceType;
+        session.Subtypes.Add((ResourceType, ObjectTypeIds.FileType));
         var typeBinding = metadataOnly
             ? OpcUaResourceTypeBinding.ForMetadataOnly(MetadataResourceType)
             : new OpcUaResourceTypeBinding(resourceType, ResourceVersionsType);

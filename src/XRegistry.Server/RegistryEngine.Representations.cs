@@ -523,6 +523,7 @@ public sealed partial class RegistryEngine
             var version = path.Kind == RegistryPathKind.Version ? entity : await VersionForReadAsync(path).ConfigureAwait(false) ??
                 throw ServerErrors.Create("forbidden", resourceKey, "The default Version is not accessible.");
             var output = DocumentView && path.Kind == RegistryPathKind.Resource ? new JsonObject() : (JsonObject)version.Attributes.DeepClone();
+            ProjectWotDiscovery(output, definition);
             var key = ServerJson.Key(path);
             output[definition.Singular + "id"] = path.ResourceId!.Value;
             output["self"] = NavigationAttribute("self", DocumentView ? Relative(pointer) : EntityUrl(key, definition.HasDocument));

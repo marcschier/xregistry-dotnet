@@ -658,6 +658,7 @@ public class MessagePropertyDeclarationTests
     [Arguments("""{"id":{"required":false}}""")]
     [Arguments("""{"type":{"required":false}}""")]
     [Arguments("""{"source":{"required":false}}""")]
+    [Arguments("""{"specversion":{"required":false}}""")]
     [Arguments("""{"specversion":{"value":"2.0"}}""")]
     [Arguments("""{"specversion":{"type":"uritemplate","value":"1.0"}}""")]
     [Arguments("""{"time":{"type":"string","value":"text"}}""")]

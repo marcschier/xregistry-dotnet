@@ -166,18 +166,14 @@ internal sealed class HttpsDeploymentClient : IDisposable
         {
             throw new ArgumentOutOfRangeException(nameof(timeout));
         }
-        if (!entryPoint.IsAbsoluteUri || entryPoint.Scheme != Uri.UriSchemeHttps || entryPoint.UserInfo.Length != 0 ||
-            entryPoint.Query.Length != 0 || entryPoint.Fragment.Length != 0)
-        {
-            throw new ArgumentException("A credential-free HTTPS entry point without a query or fragment is required.", nameof(entryPoint));
-        }
+        var policy = new RegistryHttpConnectionPolicy(entryPoint, allowPrivateOrigin: allowPrivateOrigin);
         var path = entryPoint.GetLeftPart(UriPartial.Path);
         _entryPoint = path.EndsWith('/') ? path[..^1] : path;
         _authorization = authorization;
         _controlLimits = controlLimits;
         _maxChunkBytes = maxChunkBytes;
         _timeout = timeout;
-        _client = client ?? new RegistryHttpConnectionPolicy(entryPoint, allowPrivateOrigin: allowPrivateOrigin).CreateClient(timeout);
+        _client = client ?? policy.CreateClient(timeout);
     }
 
     internal ValueTask<HttpsDeploymentReply> SendAsync(DeploymentRequest operation,

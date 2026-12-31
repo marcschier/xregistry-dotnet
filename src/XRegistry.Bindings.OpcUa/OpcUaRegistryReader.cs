@@ -976,15 +976,27 @@ public sealed class OpcUaRegistryReader
     }
 
     /// <summary>Resolves and validates the logical Resource or exact Version selected by the request.</summary>
-    public async ValueTask<NodeId> ResolveResourceNodeAsync(NodeId groupNode, string groupXid,
+    public ValueTask<NodeId> ResolveResourceNodeAsync(NodeId groupNode, string groupXid,
         string resourceCollection, string resourceId, NodeId resourceType, string? versionId = null,
-        NodeId? resourceVersionsType = null, CancellationToken cancellationToken = default)
+        NodeId? resourceVersionsType = null, CancellationToken cancellationToken = default) =>
+        ResolveResourceNodeAsync(groupNode, groupXid, resourceCollection, resourceId, resourceType,
+            versionId, resourceVersionsType, requireFileType: false, cancellationToken);
+
+    internal async ValueTask<NodeId> ResolveResourceNodeAsync(NodeId groupNode, string groupXid,
+        string resourceCollection, string resourceId, NodeId resourceType, string? versionId,
+        NodeId? resourceVersionsType, bool requireFileType, CancellationToken cancellationToken)
     {
         EnsureSpecVersionValidated();
         _ = RequireResourceDefinition(groupXid, resourceCollection);
         _ = new FederationReadRequest(FederationOperation.Entity, groupXid);
         var resource = await FindSelectedResourceAsync(groupNode, resourceId, resourceType,
             resourceVersionsType, versionId, cancellationToken).ConfigureAwait(false);
+        if (requireFileType && (resource.Logical.TypeDefinition is not { } actualType ||
+            !await session.IsTypeOrSubtypeAsync(actualType, s_fileType, cancellationToken).ConfigureAwait(false)))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The external Resource must be a FileType Object or a subtype.");
+        }
         _ = await ReadResourceEntityAsync(resource.Selected, resource.Logical.Target, groupXid, resourceCollection,
             resourceId, versionId, cancellationToken).ConfigureAwait(false);
         return resource.Selected.Target;

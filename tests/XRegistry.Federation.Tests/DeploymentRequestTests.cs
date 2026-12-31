@@ -320,6 +320,14 @@ public sealed class DeploymentRequestTests
     {
         var result = (DeploymentRequest.InspectTarget)Decode("inspectTarget", $$"""{"target":"{{Target}}"}""");
         await Assert.That(result.Fields.Count).IsEqualTo(0);
+        var empty = (DeploymentRequest.InspectTarget)Decode("inspectTarget", $$"""{"target":"{{Target}}","fields":[]}""");
+        await Assert.That(empty.Fields).IsEmpty();
+        foreach (var invalid in new[] { "\"\"", "42", "null" })
+        {
+            var failure = await Assert.That(() => Decode("inspectTarget", $$"""{"target":"{{Target}}","fields":[{{invalid}}]}"""))
+                .Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/fields/0");
+        }
         var error = await Assert.That(() => Decode("inspectTarget",
                 $$"""{"target":"{{Target}}","fields":["name","name"]}"""))
             .Throws<RegistryException>();
@@ -362,6 +370,29 @@ public sealed class DeploymentRequestTests
     {
         var error = await Assert.That(() => Decode("commit", body, stage)).Throws<RegistryException>();
         await Assert.That(error!.Diagnostic.Code).IsEqualTo("invalid_request");
+    }
+
+    [Test]
+    [Arguments(128, 512, null)]
+    [Arguments(129, 512, "/stage")]
+    [Arguments(128, 513, "/token")]
+    [Arguments(0, 1, "/stage")]
+    [Arguments(1, 0, "/token")]
+    public async Task CommitPreservesOpaqueCaseAtIndependentStageAndTokenBounds(int stageLength, int tokenLength, string? error)
+    {
+        var stage = new string('A', stageLength);
+        var token = new string('b', tokenLength);
+        DeploymentRequest.Commit Read() => (DeploymentRequest.Commit)Decode("commit",
+            $$$"""{"token":"{{{token}}}","metadata":{}}""", stage);
+        if (error is not null)
+        {
+            var failure = await Assert.That(Read).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo(error);
+            return;
+        }
+        var result = Read();
+        await Assert.That(result.Stage).IsEqualTo(stage);
+        await Assert.That(result.Token).IsEqualTo(token);
     }
 
     [Test]

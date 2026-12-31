@@ -314,6 +314,8 @@ public class RegistryScalarMetadataContractHttpTests
     [Test]
     [Arguments("createdat", "2030-04-31T12:00:00Z")]
     [Arguments("modifiedat", "2030-04-30T12:00:00")]
+    [Arguments("createdat", "2023-06-30T23:59:60Z")]
+    [Arguments("modifiedat", "2024-01-01T00:59:60+01:00")]
     public async Task CoreTimestampsNormalizeOffsetsAndRejectInvalidInputWithoutUpdating(string field, string invalid)
     {
         await using var host = await HttpTests.TestHost.StartAsync();

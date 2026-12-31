@@ -371,8 +371,11 @@ public class OpenUsdHostIntegrationTests
 
         var current = (await Send(engine, RegistryAction.Read, layer + "$details")).Metadata!.RootElement;
         await Assert.That(current.GetProperty("versionid").GetString()).IsEqualTo("2");
+        await Assert.That(current.GetProperty("ancestorid").GetString()).IsEqualTo("1");
         await Assert.That(current.TryGetProperty("dependson", out _)).IsFalse();
         var historical = (await Send(engine, RegistryAction.Read, layer + "/versions/1$details")).Metadata!.RootElement;
+        await Assert.That(historical.GetProperty("ancestorid").GetString()).IsEqualTo("1");
+        await Assert.That(historical.GetProperty("isdefault").GetBoolean()).IsFalse();
         await Assert.That(historical.GetProperty("dependson").EnumerateArray().Select(static item => item.GetString())
             .SequenceEqual(["texture.png", "another.png", "texture.png"])).IsTrue();
         var before = (await engine.ReadEventBatchesAsync(Writer())).Count;
@@ -754,6 +757,44 @@ public class OpenUsdHostIntegrationTests
         await Assert.That(storedGroup.GetProperty("values")[1].GetString()).IsEqualTo("vendor");
         await Assert.That(storedVersion.GetProperty("object").GetProperty("value").ValueKind).IsEqualTo(JsonValueKind.Null);
         await Assert.That(storedVersion.GetProperty("text").GetString()).IsEqualTo("Preserve Case");
+    }
+
+    [Test]
+    [Arguments("plugInfo.json")]
+    [Arguments("generatedSchema.usda")]
+    public async Task PluginRulesApplyToNondefaultVersionsWithoutChangingTheCurrentArtifact(string file)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CreateOpenUsd(store);
+        const string group = "/usdschemaplugingroups/Vendor";
+        var plugin = Plugin();
+        await Send(engine, RegistryAction.Replace, group, plugin.ToJsonString());
+        var path = group + "/usdassets/" + file;
+        var artifact = plugin["usdassets"]![file]!;
+        await Send(engine, RegistryAction.Post, path + "$details", artifact.ToJsonString());
+        var original = (await Send(engine, RegistryAction.Read, path + "/versions/1$details")).Metadata!;
+        await Assert.That(original.RootElement.GetProperty("isdefault").GetBoolean()).IsFalse();
+        if (file == "plugInfo.json")
+        {
+            artifact["usdassetbase64"] = Convert.ToBase64String("""{"Plugins":[{"Name":"Other","Type":"resource"}]}"""u8);
+        }
+        else
+        {
+            artifact["assetkind"] = "RootLayer";
+        }
+        using var before = await store.ReadSnapshotAsync();
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, path + "/versions/1$details", artifact.ToJsonString()),
+            "invalid_attribute");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var current = (await Send(engine, RegistryAction.Read, path + "$details")).Metadata!.RootElement;
+        await Assert.That(current.GetProperty("versionid").GetString()).IsEqualTo("2");
+        if (file == "plugInfo.json")
+        {
+            plugin["name"] = "Other";
+            var renamed = await Send(engine, RegistryAction.Replace, "/usdschemaplugingroups/Other", plugin.ToJsonString());
+            await Assert.That(renamed.Metadata!.RootElement.GetProperty("name").GetString()).IsEqualTo("Other");
+        }
     }
 
     [Test]

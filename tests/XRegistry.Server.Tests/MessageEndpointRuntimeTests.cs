@@ -13,6 +13,31 @@ namespace XRegistry.Server.Tests;
 public class MessageEndpointRuntimeTests
 {
     [Test]
+    [Arguments(RegistryModelKind.Message)]
+    [Arguments(RegistryModelKind.Endpoint)]
+    [Arguments(RegistryModelKind.CloudEvents)]
+    public async Task MessageDefinitionsCannotBePublishedWithoutAnOwningGroup(RegistryModelKind kind)
+    {
+        var engine = CreateDomain(kind);
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/messages/m", """{"name":"orphan"}"""), "unknown_group_type");
+        await Assert.That(await engine.ReadEventBatchesAsync(Writer())).IsEmpty();
+    }
+
+    [Test]
+    public async Task MqttUserPropertyPlaceholdersSurviveMessagePublication()
+    {
+        var engine = CreateDomain(RegistryModelKind.Message);
+        const string path = "/messagegroups/g/messages/m";
+        await Send(engine, RegistryAction.Replace, path, """
+            {"protocol":"MQTT/5.0","protocoloptions":{"user_properties":[{"name":"site","value":"line-{id}"}]}}
+            """);
+        var retained = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        var property = retained.GetProperty("protocoloptions").GetProperty("user_properties").EnumerateArray().Single();
+        await Assert.That(property.GetProperty("name").GetString()).IsEqualTo("site");
+        await Assert.That(property.GetProperty("value").GetString()).IsEqualTo("line-{id}");
+    }
+
+    [Test]
     [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m")]
     [Arguments(RegistryModelKind.Endpoint, "/endpoints/e/messages/m")]
     [Arguments(RegistryModelKind.CloudEvents, "/messagegroups/g/messages/m")]
