@@ -2949,8 +2949,9 @@ Structurally similar independent types do not become interchangeable.
 
 Use `WotCapturedUriIdentityIndex.CaptureRegistryAsync` to build URI associations
 from this retained source. Applicable `wotid` values identify Resources;
-retained document bases identify their exact associated Versions. Two Versions
-with the same base remain ambiguous for URI lookup. Publication graph inputs
+retained document bases do not identify targets. Supply explicit
+`DocumentView` associations for original Resource and exact Version URLs.
+Publication graph inputs
 selected by exact Version XID can still use both Documents and retain their
 shared base for relative resolution. Missing
 bases remain absent, and storage locators, document origins and Publication
@@ -3224,7 +3225,8 @@ The helper rechecks retained Publication access for the plan and its
 reachable dependencies before calling the validator and before returning.
 Pass `selectHostForms` when validation needs host-selected captured forms.
 To require this check when opening a Publication snapshot,
-register `WotPublicationGraphValidator.ForBoundSourcesWithProjectionValidation`.
+register the `ProfileValidators` returned by
+`WotPublicationGraphValidator.ForBoundSourcesWithProjectionValidation`.
 It verifies the closure before preparing and validating the captured plans.
 Use `ForBoundSources` for closure checks on snapshots without projection plans.
 Producers can apply the same check before receiving an offline candidate:
@@ -3680,10 +3682,12 @@ Version reselection. Raw exact replay does not apply those checks.
 
 These graph checks do not establish complete syntactic-subtree discovery or
 general pinned offline composition. To admit a required WoT closure extension,
-register `WotPublicationGraphValidator.ForBoundSources` and provide retained
-inputs. For snapshots containing projection plans, register
-`ForBoundSourcesWithProjectionValidation` and supply an ordinary TD/TM
-validator. Neither mode is enabled by default.
+create `WotPublicationGraphValidator.ForBoundSources` with retained inputs.
+For projection plans, use `ForBoundSourcesWithProjectionValidation` with
+an ordinary TD/TM validator. Pass `validator.ProfileValidators` as
+`extensionValidators` and both `WotPublicationClosure.ExtensionUri` and
+`WotPublicationClosure.DocumentIdentitiesUri` as `requiredProfileExtensions`.
+Neither mode is enabled by default.
 
 `ResolveCapturedLocalReferenceAsync` revalidates an ordinary authored reference,
 derives its floor and compatibility line under captured contexts, and applies

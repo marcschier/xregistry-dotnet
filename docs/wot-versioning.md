@@ -52,6 +52,14 @@ The floor is a sibling of `td:ref` or `tm:ref`, or a member of the link containi
 
 When a definition reference resolves to the same document as the supplied base URI, excluding the fragment, the parser sets `IsDocumentLocal`. Supply the containing document's base even for absolute references so the parser can distinguish local references from external lookup. Direct callers can set the same property on a normalized request.
 
+The captured graph checks a TD's `type` link count before matching targets.
+It uses the TD's embedded `base` when present, otherwise the document
+association base. A malformed embedded base cannot select a fallback.
+Document URI matching retains host case, explicit ports and percent escapes.
+A missing JSON Pointer target in a selected revision reports
+`invalid-fragment`, not a request to try another revision. A `tm:ref`
+import needs an explicit fragment, including `#` for the root.
+
 Parsing validates the authored floor's syntax and target kind. A malformed floor produces `invalid-version`; a wrong-kind term or coexistence of `uav:minVersion` with either legacy term produces `invalid-floor`. Any `uav:compatibilityLine` on this SemVer reference interface produces `invalid-line`, including an explicit null value. A decimal revision string does not select the Incremental profile.
 
 The parser's authored-reference checks are distinct from raw exact replay. Callers constructing normalized `WotReferenceRequest` values directly can supply `FloorTerm`; omitting it means the normalized floor belongs to the indicated reference kind. `Resolve` honors a raw exact pin before deriving floors, including TD type-link floors. Retrieving pinned bytes does not validate the authored references in those bytes.

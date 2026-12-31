@@ -190,7 +190,8 @@ internal static class MqttShortReadSource
                 if (operation == FederationOperation.Entity) { WriteMetadata(metadata); }
                 else { metadata.WriteTo(writer); }
             }
-            WriteOrigin(writer, "origin", collection ? target : read.OriginXid, context, label);
+            // The authorized label describes the selected view, not its upstream suppliers.
+            WriteOrigin(writer, "origin", collection ? target : read.SelectedXid, context, label);
             if (collection)
             {
                 writer.WriteStartObject("memberorigins");

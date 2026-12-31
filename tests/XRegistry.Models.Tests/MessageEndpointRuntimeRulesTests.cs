@@ -891,7 +891,7 @@ public class MessageEndpointRuntimeRulesTests
     }
 
     [Test]
-    public async Task MessageSchemaReferenceAllowsAFormatSelectorOnlyAfterExactDocumentIdentityMatches()
+    public async Task MessageSchemaXidRequiresExactSelfIncludingTheAbsenceOfAFragment()
     {
         var model = BuiltInRegistryModels.Compile(RegistryModelKind.CloudEvents);
         const string self = "https://registry.example/catalog/schemagroups/g/schemas/s$details";
@@ -900,8 +900,12 @@ public class MessageEndpointRuntimeRulesTests
              "dataschemauri":"https://registry.example/catalog/schemagroups/g/schemas/s$details#Metrics"}
             """);
 
+        var mismatch = await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReference(
+            selectedObject.RootElement, model, (_, _) => self)).Throws<RegistryException>();
+        await Assert.That(mismatch!.Diagnostic.Path).IsEqualTo("/dataschemauri");
+        var uriOnly = RegistryJson.Parse("""{"dataschemauri":"https://registry.example/catalog/schemagroups/g/schemas/s$details#Metrics"}""");
         await Assert.That(() => RegistryDomainRules.ValidateMessageSchemaReference(
-            selectedObject.RootElement, model, (_, _) => self)).ThrowsNothing();
+            uriOnly.RootElement, model, (_, _) => throw new InvalidOperationException("A URI alone needs no XID lookup."))).ThrowsNothing();
 
         var wrongDocument = RegistryJson.Parse("""
             {"dataschemaxid":"/schemagroups/g/schemas/s",

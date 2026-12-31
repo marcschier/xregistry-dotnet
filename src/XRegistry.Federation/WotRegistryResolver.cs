@@ -134,7 +134,7 @@ public static partial class WotRegistryResolver
         ArgumentNullException.ThrowIfNull(document);
         budget ??= new();
         var tokens = ParseFragmentTokens(fragment, budget, cancellationToken);
-        return await SelectFragmentTokensAsync(document, tokens, budget, cancellationToken).ConfigureAwait(false);
+        return await SelectFragmentTokensAsync(document, tokens, budget, eventSubject: false, cancellationToken).ConfigureAwait(false);
     }
 
     private static string[] ParseFragmentTokens(string fragment, FederationReadBudget budget, CancellationToken cancellationToken)
@@ -157,7 +157,7 @@ public static partial class WotRegistryResolver
     }
 
     private static async ValueTask<WotResolvedFragment> SelectFragmentTokensAsync(WotResolvedDocument document,
-        string[] tokens, FederationReadBudget budget, CancellationToken cancellationToken)
+        string[] tokens, FederationReadBudget budget, bool eventSubject, CancellationToken cancellationToken)
     {
         var retainedVersionXid = RetainedPublicationVersionXid(document);
         if (retainedVersionXid is not null)
@@ -195,7 +195,8 @@ public static partial class WotRegistryResolver
             }
             if (next.ValueKind == JsonValueKind.Undefined)
             {
-                throw new RegistryException(new("not-found", "", "The fragment does not identify a stored JSON value."));
+                throw new RegistryException(new(eventSubject ? "not-found" : "invalid-fragment", "",
+                    "The fragment does not identify a stored JSON value."));
             }
             value = next;
         }
@@ -877,7 +878,7 @@ public static partial class WotRegistryResolver
 
         var resolvedRequest = request with
         {
-            TargetWotId = DocumentUriReference.SerializeDocument(target.DocumentUri),
+            TargetWotId = target.DocumentUri.OriginalString,
             IsDocumentLocal = false,
             ContainingRevision = null
         };
@@ -976,7 +977,8 @@ public static partial class WotRegistryResolver
         var readBudget = budget ?? new();
         var document = await AcquireCloudEventSourceAsync(source, resourceCollection, query,
             readBudget, cancellationToken).ConfigureAwait(false);
-        return await SelectFragmentAsync(document, subject, readBudget, cancellationToken).ConfigureAwait(false);
+        var tokens = ParseFragmentTokens(subject, readBudget, cancellationToken);
+        return await SelectFragmentTokensAsync(document, tokens, readBudget, eventSubject: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Reads the resolved TD and optional affordance selected by a CloudEvent's describedby Descriptor.</summary>
@@ -1516,7 +1518,7 @@ public static partial class WotRegistryResolver
             CheckContext();
             _token.ThrowIfCancellationRequested();
             return new(resourceXid, documentResourceXid, _request.TargetKind,
-                new(_request.TargetWotId, selected.VersionId, digest, _context.Source)
+                new(_request.TargetWotId, selected.VersionId, digest, document.PublicationOrigin?.Registry ?? _context.Source)
                 {
                     Profile = _profile,
                     CompatibilityLine = selected.CompatibilityLine

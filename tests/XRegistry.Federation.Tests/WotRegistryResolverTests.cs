@@ -3314,7 +3314,7 @@ public class WotRegistryResolverTests
         var failure = await Assert.That(async () =>
             await WotRegistryResolver.SelectFragmentAsync(selected, fragment)).Throws<RegistryException>()
             ?? throw new InvalidOperationException("Expected an unresolved fragment.");
-        await Assert.That(failure.Diagnostic.Code).IsEqualTo("not-found");
+        await Assert.That(failure.Diagnostic.Code).IsEqualTo("invalid-fragment");
         await Assert.That(source.Reads.Count).IsEqualTo(reads);
         await Assert.That(selected.Version.VersionId).IsEqualTo("2.0.0");
     }
@@ -3671,8 +3671,9 @@ public class WotRegistryResolverTests
     public async Task CapturedExactVersionUriPinsTheMappedResourceAndAppliesFragment()
     {
         var bytes = """
-            {"@context":{"ref":"https://www.w3.org/2019/wot/tm#ref","floor":"https://www.w3.org/2019/wot/tm#minVersion"},
-             "ref":"https://example.test/models/model-2.json#/properties/status","floor":"99.0.0",
+            {"@context":{"ref":"https://www.w3.org/2019/wot/tm#ref","floor":"https://www.w3.org/2019/wot/tm#minVersion",
+                         "import":"urn:example:import"},
+             "import":{"ref":"https://example.test/models/model-2.json#/properties/status","floor":"99.0.0"},
              "properties":{"status":{"type":"string"}}}
             """u8.ToArray();
         var source = new Source { FirstBytes = bytes, SecondBytes = bytes };

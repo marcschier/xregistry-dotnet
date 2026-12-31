@@ -1129,6 +1129,47 @@ public class OpcUaRegistryEventSubscriptionTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task DiscoveryVisitsASharedResourceNotifierOnce(bool directFirst)
+    {
+        using var proxy = new SessionProxy();
+        var resource = new NodeId(102u, 2);
+        proxy.TypeDefinition = s_registryType;
+        proxy.NotifierChildren[s_notifier] = directFirst ? [resource, s_groupNotifier] : [s_groupNotifier, resource];
+        proxy.NotifierChildren[s_groupNotifier] = [resource];
+        proxy.NotifierTypes[s_groupNotifier] = s_groupType;
+        proxy.NotifierTypes[resource] = s_otherBaseType;
+        proxy.GeneratedEvents[s_otherBaseType] = [new(s_resourceDeprecated, "ResourceDeprecatedEventType")];
+
+        var events = await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(
+            proxy, s_namespaceUris, s_notifier, maxNotifiers: 3);
+        await Assert.That(events[s_resourceDeprecated]).IsEqualTo("io.xregistry.resource.deprecated");
+        await Assert.That(proxy.ReadCount).IsEqualTo(3);
+        await Assert.That(proxy.BrowseRequests.Count(request => request.NodeId == resource &&
+            request.ReferenceTypeId == ReferenceTypeIds.HasNotifier)).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task DiscoveryChecksTheLongestPathThroughAnAlreadyVisitedNotifier()
+    {
+        using var proxy = new SessionProxy();
+        proxy.TypeDefinition = s_registryType;
+        proxy.GeneratedEvents[s_registryType] = [new(s_registryCreated, "RegistryCreatedEventType")];
+        var chain = Enumerable.Range(0, 64).Select(i => new NodeId((uint)(500 + i), 2)).ToArray();
+        proxy.NotifierChildren[s_notifier] = [chain[62], chain[0]];
+        for (var i = 0; i < chain.Length; i++)
+        {
+            proxy.NotifierTypes[chain[i]] = s_groupType;
+            if (i + 1 < chain.Length) { proxy.NotifierChildren[chain[i]] = [chain[i + 1]]; }
+        }
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await OpcUaRegistryEventSubscription.DiscoverEventTypesAsync(proxy, s_namespaceUris, s_notifier));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
+        await Assert.That(proxy.ReadCount).IsEqualTo(65);
+    }
+
+    [Test]
     public async Task DiscoveryRejectsCyclesInNotifierHierarchy()
     {
         using var proxy = new SessionProxy();

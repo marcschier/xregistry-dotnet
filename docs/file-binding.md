@@ -22,6 +22,8 @@ Windows traversal holds ancestor handles without delete sharing and opens each
 component with reparse-point checks. Linux traversal uses directory-relative
 `openat` with no-follow flags and `statx` regular-file/type checks. It does not
 normalize or URI-decode a mapping href into another path.
+Access denials and link violations report `policy_denied`. Native I/O failures,
+including a sharing violation while opening an OCI index, report `unavailable`.
 
 Every opened Windows root component, internal directory and file is checked
 against its canonical handle-reported name. Internal comparison is anchored to
@@ -87,7 +89,10 @@ ordered ancestry chain. A non-sticky default identifies the newest leaf by
 limited to one Version cannot have a sticky default.
 
 Exact Version reads verify the selected ancestor chain and the complete index's
-retention bound. A model with cross-Version constraints requires sibling Version
+retention bound. Every inline sibling in the opened index must agree with
+Meta's default and have valid ancestry within the index. Checking an unrelated
+inline chain stops at an external entry without opening its file.
+A model with cross-Version constraints requires sibling Version
 metadata too, never unrelated domain bytes. A manual read without those
 constraints does not establish default selection across unvisited siblings.
 Ancestry depth and work are bounded; matching numbers remain exact and timestamps

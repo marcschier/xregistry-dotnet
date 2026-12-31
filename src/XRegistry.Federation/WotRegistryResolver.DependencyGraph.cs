@@ -82,6 +82,7 @@ public sealed class WotCapturedDependencyGraph
     public IReadOnlyList<WotCapturedDependencyEdge> Edges { get; }
 
     internal IReadOnlyDictionary<Uri, FederationDocument> Contexts { get; }
+    internal WotCapturedUriIdentityIndex? CapturedIdentities { get; init; }
 }
 
 public static partial class WotRegistryResolver
@@ -3285,7 +3286,7 @@ public static partial class WotRegistryResolver
         {
             throw FederationJson.Invalid("The source has no ordinary reference at the requested member.");
         }
-        if (requiredOperator == "tm:ref" && matched.Target.Fragment is null)
+        if (matched.Operator == "tm:ref" && matched.Target.Fragment is null)
         {
             throw InvalidFragment("A Thing Model import requires an explicit JSON Pointer fragment.");
         }
@@ -3711,9 +3712,9 @@ public static partial class WotRegistryResolver
                 edges.Add(new(node, reference, target));
             }
         }
-        CheckCapturedProjectionCycles(nodes, edges, readBudget, cancellationToken);
+        CheckCapturedCompositionCycles(nodes, edges, readBudget, projectionsOnly: true, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        var graph = new WotCapturedDependencyGraph(roots, nodes, edges, contexts);
+        var graph = new WotCapturedDependencyGraph(roots, nodes, edges, contexts) { CapturedIdentities = capturedIdentities };
         WotPublicationClosure.RecheckGraphDocumentPolicies(graph, readBudget, cancellationToken);
         return graph;
     }
@@ -3727,6 +3728,11 @@ public static partial class WotRegistryResolver
         CancellationToken token)
     {
         if (WotReferenceUriResolver.ResolveTarget(existing.DocumentUri, documentUri).IsDocumentLocal) { return; }
+        if (existing.Document.Kind == WotReferenceTargetKind.ThingDescription &&
+            FederationJson.ParseSpan(existing.Document.Document.ExactBytes, budget, token).TryGetProperty("base", out _))
+        {
+            return;
+        }
         foreach (var reference in existing.Inventory.OrdinaryReferences.Concat(existing.Inventory.Links)
             .Concat(existing.Inventory.ProjectionSources.Select(source => source.Reference)))
         {
@@ -3740,8 +3746,8 @@ public static partial class WotRegistryResolver
         }
     }
 
-    private static void CheckCapturedProjectionCycles(List<WotCapturedDependencyNode> nodes,
-        List<WotCapturedDependencyEdge> edges, FederationReadBudget budget, CancellationToken token)
+    internal static void CheckCapturedCompositionCycles(IReadOnlyList<WotCapturedDependencyNode> nodes,
+        IReadOnlyList<WotCapturedDependencyEdge> edges, FederationReadBudget budget, bool projectionsOnly, CancellationToken token)
     {
         var incoming = new Dictionary<WotCapturedDependencyNode, int>();
         var outgoing = new Dictionary<WotCapturedDependencyNode, List<WotCapturedDependencyNode>>();
@@ -3755,7 +3761,11 @@ public static partial class WotRegistryResolver
         {
             token.ThrowIfCancellationRequested();
             budget.ChargeWork();
-            if (edge.Reference.Operator != WotJsonLdBaseResolver.ProjectionVocabulary + "projects") { continue; }
+            if (edge.Reference.Operator != WotJsonLdBaseResolver.ProjectionVocabulary + "projects" &&
+                (projectionsOnly || edge.Reference.Operator is not ("tm:extends" or "td:extends" or "tm:submodel" or "td:subthing")))
+            {
+                continue;
+            }
             incoming[edge.Target]++;
             if (!outgoing.TryGetValue(edge.Source, out var targets))
             {
@@ -3787,7 +3797,9 @@ public static partial class WotRegistryResolver
         }
         if (visited != nodes.Count)
         {
-            throw FederationJson.Invalid("The captured projection-source graph contains a cycle.");
+            throw new FederationException(FederationErrorCode.InvalidPackage, projectionsOnly
+                ? "The captured projection-source graph contains a cycle."
+                : "The captured WoT composition contains a cycle.", "composition-cycle");
         }
     }
 }

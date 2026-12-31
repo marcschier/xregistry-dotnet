@@ -31,6 +31,7 @@ public sealed class FederationDocument
         ContentType = source.ContentType;
         Base = documentBase;
         Origin = source.Origin;
+        PublicationOrigin = source.PublicationOrigin;
     }
 
     /// <summary>The exact byte count, including zero for present empty content.</summary>
@@ -41,14 +42,16 @@ public sealed class FederationDocument
     public string? Base { get; }
     /// <summary>The explicitly declared original document location, if captured.</summary>
     public string? Origin { get; }
+    /// <summary>Original Registry, exact Version and base from a checked Publication association, not a retrieval locator.</summary>
+    public ProducerDocumentOrigin? PublicationOrigin { get; private init; }
     /// <summary>Opens a new caller-owned non-writable stream that does not expose the backing array.</summary>
     public Stream OpenRead() => new MemoryStream(bytes, 0, bytes.Length, false, false);
 
     internal FederationDocument WithBase(string documentBase) => Base is null ? new(this, documentBase) : this;
     // The caller must not retain writable access to the transferred buffer.
     internal static FederationDocument TakeOwnership(byte[] bytes, string? contentType, string? documentOrigin = null,
-        string? documentBase = null) =>
-        new(bytes, contentType, documentBase, documentOrigin);
+        string? documentBase = null, ProducerDocumentOrigin? publicationOrigin = null) =>
+        new(bytes, contentType, documentBase, documentOrigin) { PublicationOrigin = publicationOrigin };
     internal ReadOnlySpan<byte> ExactBytes => bytes;
     internal byte[] CopyBytes() => (byte[])bytes.Clone();
 }
@@ -69,8 +72,8 @@ public sealed class FederationReadResult
 
     /// <summary>The exact selected entity, collection, or Version (including the selected default Version).</summary>
     public string SelectedXid { get; }
-    /// <summary>The exact supplying XID in the selected source context, independent of any consumer-facing projection.</summary>
-    public string OriginXid => SelectedXid;
+    /// <summary>The original supplying Version XID for a Publication document, otherwise the selected XID.</summary>
+    public string OriginXid => Document?.PublicationOrigin?.VersionXid ?? SelectedXid;
     /// <summary>The retained source, revision, and root-byte evidence.</summary>
     public NativeRegistryContext Context { get; }
     /// <summary>A detached metadata envelope, or Undefined for a document result.</summary>

@@ -42,7 +42,7 @@ public static partial class WotJsonLdBaseResolver
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeWork(1L + documentUri.OriginalString.Length);
         RequireSupportedJsonLdUri(documentUri);
-        var documentUriText = documentUri.AbsoluteUri;
+        var documentUriText = documentUri.OriginalString;
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeWork(documentUriText.Length);
         _ = FederationJson.AbsoluteUri(documentUriText);

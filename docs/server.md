@@ -610,6 +610,11 @@ counts the serialized JSON, not whitespace in the stored Document. A
 POST to a Registry or Group budgets only the processed collection entries it
 returns, not the owner's metadata.
 
+HTTP and federated producer views use the Base64 attribute for the exact
+four bytes `null`, even for `text/plain` without `binary`. The value is
+`bnVsbA==`, distinct from the empty string used for a zero-byte Document.
+Raw reads return the original bytes.
+
 Deprecation `removal` cannot precede `effective`. A future removal promise
 blocks direct deletion, parent cascades and deletion of a Resource's last
 Version until the promised instant, with atomic rollback. The promise remains

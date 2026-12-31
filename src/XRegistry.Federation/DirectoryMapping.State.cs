@@ -41,6 +41,24 @@ public sealed partial class DirectoryMapping
             throw FederationJson.Invalid("The complete Version index exceeds the captured model's retention limit.");
         }
         var state = new VersionState(versions, meta, group, definition, entries, sticky);
+        var inline = versions.Children.OfType<TreeInlineReference>().Select(entry => _inlineObjects[entry]).ToList();
+        if (inline.Count == entries.Count)
+        {
+            await ValidateVersionSetAsync(state, inline, cancellationToken).ConfigureAwait(false);
+        }
+        else if (inline.Count != 0)
+        {
+            var ancestors = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var version in inline)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _budget.ChargeWork();
+                CheckDefault(meta, version);
+                ancestors.Add(FederationJson.String(version.Entity, "versionid"), FederationJson.String(version.Entity, "ancestorid"));
+            }
+            VersionAncestry.Validate(ancestors, false, _budget, cancellationToken,
+                id => entries.TryGetValue(id, out var entry) && entry is TreeFileReference);
+        }
         _versionStates.Add(key, state);
         return state;
     }

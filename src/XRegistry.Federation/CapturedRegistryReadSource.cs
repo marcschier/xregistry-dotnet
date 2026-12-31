@@ -229,7 +229,8 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             cancellationToken.ThrowIfCancellationRequested();
             source.CheckEncodedDocument(key, bytes, cancellationToken);
             source.CheckInlineDocument(key, bytes, cancellationToken);
-            source._documents.Add(key, FederationDocument.TakeOwnership(bytes, contentType, documentBase: association.Base));
+            source._documents.Add(key, FederationDocument.TakeOwnership(bytes, contentType, documentBase: association.Base,
+                publicationOrigin: new(association.OriginRegistry, association.OriginVersion, association.Base)));
         }
         CheckAssociationPolicies();
         source.CheckRetainedContextPolicy(cancellationToken);
@@ -540,6 +541,15 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
             {
                 yield return member.Xid;
             }
+        }
+    }
+
+    internal void RequireDocumentIdentityTarget(string xid, bool version)
+    {
+        if (!_entities.TryGetValue(xid, out var entity) || entity.Parts.Length != (version ? 6 : 4) ||
+            !DocumentTreeFormat.Resource(Model, entity.Parts).HasDocument)
+        {
+            throw FederationJson.Invalid("The document identity target is absent or has the wrong scope in the captured Registry.");
         }
     }
 

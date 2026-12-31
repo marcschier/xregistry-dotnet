@@ -65,11 +65,9 @@ public static partial class RegistryDomainRules
             {
                 throw new InvalidOperationException("The host must supply the schema Resource's self URL.");
             }
-            var fragmentSeparator = uri.IndexOf('#');
-            var schemaDocumentUri = fragmentSeparator < 0 ? uri : uri[..fragmentSeparator];
-            if (!string.Equals(schemaDocumentUri, self, StringComparison.Ordinal))
+            if (!string.Equals(uri, self, StringComparison.Ordinal))
             {
-                throw Invalid("dataschemauri must identify the local schema Resource's document.", "/dataschemauri");
+                throw Invalid("dataschemauri must match the local Schema Resource's self URL exactly.", "/dataschemauri");
             }
         }
     }

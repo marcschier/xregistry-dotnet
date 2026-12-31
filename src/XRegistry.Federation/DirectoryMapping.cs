@@ -633,22 +633,7 @@ public sealed partial class DirectoryMapping : IAsyncDisposable, IFederationRead
             var child = await LoadAsync(reference, token).ConfigureAwait(false);
             if (item.Kind == "resource" && item.Meta is TreeInlineReference)
             {
-                var state = await VersionStateAsync(item, child, token).ConfigureAwait(false);
-                var versions = new List<TreeObject>();
-                foreach (var entry in child.Children.OfType<TreeInlineReference>())
-                {
-                    var version = _inlineObjects[entry];
-                    CheckDefault(state.Meta, version);
-                    if (!state.Entries.ContainsKey(FederationJson.String(version.Entity, "ancestorid")))
-                    {
-                        throw FederationJson.Invalid("Captured Version ancestry names an absent Version.");
-                    }
-                    versions.Add(version);
-                }
-                if (versions.Count == child.Children.Count)
-                {
-                    await ValidateVersionSetAsync(state, versions, token).ConfigureAwait(false);
-                }
+                await VersionStateAsync(item, child, token).ConfigureAwait(false);
             }
         }
     }

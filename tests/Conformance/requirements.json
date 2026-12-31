@@ -68808,13 +68808,23 @@
       ],
       "text": "A zero-byte document is present content. Under [Core document attribute processing][core-document-input], an explicit `\"<RESOURCE>\": null` in a metadata write requests an empty document. This binding adds an exception to the pinned Core [inline representation][core-resource]: when inlining the four document bytes `null`, the resolver MUST use `<RESOURCE>base64` even without `binary`. The resolver MUST distinguish an empty document, missing content and a metadata-only type.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "HTTP and producer views encode the four literal null bytes as Base64 even for text without binary. Empty content remains present, distinct from unavailable alias targets and unsupported metadata-only types.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.HttpInlineDistinguishesLiteralNullBytesFromEmptyAndOrdinaryText",
+          "ProducerDocumentSelectionTests.ProducerInlinesJsonNullAsBase64WithOrWithoutBinary",
+          "HttpFederationReadSourceTests.EmptyVersionDocumentIsPresentAndIndependentOfTheSourceLifetime",
+          "HttpFederationReadSourceTests.MetadataOnlyDocumentsFailBeforeEntityRequests",
+          "HttpFederationReadSourceTests.MissingAliasTargetIsNotReportedAsAbsentIfTheAliasRetargeted"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70605,13 +70615,19 @@
       ],
       "text": "Version indexes MUST include all locally owned Versions. An ordinary Resource MUST have at least one Version. Exactly one Version MUST have `isdefault: true`. The consumer MUST check that the owning Resource's [Meta `defaultversionid`](../../core/spec.md#defaultversionid-attribute) identifies that Version in the index. It MUST check each consumed Version's `ancestorid` against the same index under [Core's lineage rules][core-ancestorid]. An alias MUST NOT own a Version index, including a fabricated empty index.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Check complete Version index membership and Meta default, each opened inline sibling and the selected ancestry chain. Validate all default flags on complete reads. Producer completeness and alias-index exclusion still need separate trace review.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DirectoryMappingVersionStateTests.SelectiveReadChecksInlineSiblingInExternalVersionIndex",
+          "DirectoryMappingVersionStateTests.CompleteVersionCollectionsRejectMissingAndDuplicateDefaultFlags",
+          "DirectoryMappingVersionStateTests.SelectedAncestryCannotBeMissingOrCyclic"
+        ],
         "nativeEvidence": []
       }
     },
@@ -71672,13 +71688,20 @@
       ],
       "text": "A full-graph validator is OPTIONAL and checks every referenced object. For each opened metadata file, the consumer MUST validate the entire file, including all inline records and indexes, even those outside the requested path. The consumer MUST report `invalid_package` for malformed records or indexes unless a more specific outcome applies. A selective read does not require opening unrelated referenced files. The consumer MUST NOT report that read as an independent audit of unvisited graph closure.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Validate inline siblings even when their containing Version index is external. Stop unrelated chains at unopened file references. Full validation visits the referenced closure; selective success does not attest to unopened files.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingVersionStateTests.SelectiveReadChecksInlineSiblingInExternalVersionIndex",
+          "DirectoryMappingInlineTests.OpeningAMetadataFileValidatesEvenUnrequestedInlineTargets",
+          "DirectoryMappingClosureTests.AValidSelectiveReadDoesNotProveAnUnvisitedDocumentsIntegrity",
+          "DirectoryMappingClosureTests.FullValidationChecksTheFrozenClosureWithoutReadingUnreferencedFilesOrBuildingAResponse"
+        ],
         "nativeEvidence": []
       }
     },
@@ -76403,13 +76426,19 @@
       ],
       "text": "The resolver MUST report the following [Federation outcomes](../federation/spec.md#errors):",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Native File access distinguishes a locked OCI index from a forbidden link. Distribution deadlines retain their cancellation distinction. The remaining error table needs a condition-by-condition crosswalk.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "FileDocumentTreeReaderTests.LockedOciIndexIsUnavailableAndCanBeOpenedAfterRelease",
+          "FileDocumentTreeReaderTests.DirectoryLinksAreRejectedAtTheRootAndAtEveryTraversalComponent",
+          "OciTransportBoundaryTests.ResponseBodyDeadlinesAndCallerCancellationDisposeTheOwnedStream"
+        ],
         "nativeEvidence": []
       }
     },
@@ -83705,13 +83734,20 @@
       ],
       "text": "A floor MUST be a string and a line MUST be an absolute URI string. `null` is not omission. For live selection and snapshot composition, the resolver reports `invalid-floor` for a misplaced floor (including one at the root), a term for the wrong target kind or profile, or multiple explicit floor terms on one occurrence, even when their values agree. It reports `invalid-version` for an invalid floor value and `invalid-line` for an invalid or misplaced line. The resolver reports `compatibility-required` if an Incremental reference omits its line.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Reject root and orphan floors and orphan lines before target matching. Check type, profile and occurrence constraints, including local Incremental references. Additional opaque and nested scope combinations remain under review.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.RootFloorsAreRejectedWithoutAnyReferenceOccurrences",
+          "CapturedRegistryReadSourceTests.OrphanRequirementsFailBeforeExternalMatching",
+          "CapturedRegistryReadSourceTests.CapturedLocalIncrementalReferencesRequireTheirOwnLineAndUseTheContainingRegistryRevision",
+          "CapturedRegistryReadSourceTests.CapturedLocalReferencesRejectMalformedOrWrongKindRequirements"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84175,13 +84211,20 @@
       ],
       "text": "For `tm:ref` and `td:ref`, the resolver resolves the URI-reference against the containing document's base URI under [RFC 3986][RFC3986]. In snapshot composition, the resolver uses the captured source base as selected under [Section 5.4.4](#544-publication-closure), not the URI of a local copy. To identify a [same-document reference][RFC3986 same document], the resolver MUST compare the resolved URI and the selected base URI as exact strings, excluding fragments and without further normalization. If the strings match, the resolver selects the containing revision without a Resource lookup, pin, or substitution. For SemVer and a local floor, the resolver uses that revision's authored `version.model` for `tm:ref` or `version.instance` for `td:ref`. The resolver reports `unsatisfied` if the authored value is missing and `invalid-version` if the value is invalid. The TD major cap still applies. For the Incremental profile, the resolver uses the containing Version's trusted line and Version ID.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Embedded TD bases and exact URI spellings are preserved. Local floors use the containing revision without selecting another Version. Remaining alternate URI versus association base locality combinations need confirmation.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.DescriptionReferencesUseEmbeddedBaseBeforeTheAssociation",
+          "CapturedRegistryReadSourceTests.DocumentIdentityMatchingRetainsExactResolvedSpelling",
+          "CapturedRegistryReadSourceTests.CapturedLocalReferencesUseAuthoredVersionsAndNeverSelectAnotherRevision",
+          "CapturedRegistryReadSourceTests.CapturedLocalIncrementalReferencesRequireTheirOwnLineAndUseTheContainingRegistryRevision"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84206,13 +84249,18 @@
       ],
       "text": "For composition, the resolver evaluates the original reference's fragment after selecting the Version. [WoT TD 1.1 \u00a79.3.2][WoT-TM import] requires a W3C `tm:ref` to contain a URI part (possibly empty), `#`, and a JSON Pointer. If that form is missing, the resolver MUST report `invalid-fragment` without trying another Version. This requirement does not apply to links or to the proposed `td:ref` operator.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Composition and publication require an explicit JSON Pointer fragment on a Thing Model import. Independent raw traversal can still inventory an unvalidated reference. Direct exact and bound traversal checks remain open.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedThingModelImportDoesNotInferARootPointerWhenTheFragmentIsMissing",
+          "WotRegistryResolverTests.OnlyTdReferencesMayOmitTheFragment"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84237,13 +84285,20 @@
       ],
       "text": "For a JSON Pointer fragment on `tm:ref` or `td:ref`, the resolver applies [RFC 6901's fragment representation][JSON Pointer fragment] and [evaluation rules][JSON Pointer evaluation]. If a supplied fragment is invalid or does not identify a target in the selected Version's document, the resolver MUST report `invalid-fragment` without trying another Version.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Pointer syntax and a missing selected-document target both report invalid-fragment. Pointers do not trigger another Version selection.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotRegistryResolverTests.InvalidFragmentSyntaxFailsBeforeParsingTheAcquiredDocument",
+          "WotRegistryResolverTests.MissingFragmentTargetsCannotFallbackOrChangeTheSelectedVersion",
+          "CapturedRegistryReadSourceTests.ClosureChecksRequirementsBeforeSelectingTheBoundFragment",
+          "CapturedRegistryReadSourceTests.CapturedDependencyGraphsRejectUnresolvableTargetsWithoutPartialResults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84268,13 +84323,18 @@
       ],
       "text": "On success the resolver MUST return `(wotid, versionid, contentdigest, origin)`. The tuple identifies a Version and its stored bytes within the selected authoritative Resource sequence, not an affordance selected by a fragment. Two Groups in the same Registry can supply identical tuples. `contentdigest` is the SHA-256 digest of the exact stored bytes in the replay digest format in [Section 5.4.1](#541-floors-and-pins). It is not a manifest or closure digest. `origin` identifies the supplying Registry in the resolver's verified source context. For a federated document read, [Federation origin information](../../federation/spec.md#read-operations) identifies the selected source context and the exact supplying Version XID. It includes `registryuri` only when the source reports it and policy permits disclosure. For a captured Version, the checked [document association](../../publication/spec.md#registry-json-and-document-associations) maps `viewVersion` to `originRegistry` and `originVersion`. The `origin` result reports provenance without authorizing endpoint access or identifying a document location. It is distinct from the Version's `versionorigin` attribute. This result definition does not prescribe a wire encoding for `origin`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Live reads report the source context. A captured document retains the checked supplying Registry and original Version XID separately from the selected view and document location. Hash the exact Version bytes, not the closure or a fragment.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PublicationResolvesEachWoTVersionToItsOriginalSupplierWithoutChangingTheView",
+          "WotRegistryResolverTests.CloudEventsUsesTheCoreDefaultIncludingLowerAndPrereleaseStickyDefaults"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84330,13 +84390,17 @@
       ],
       "text": "For a domain-complete WoT publication, the Producer prepares the manifest as the [Publication publisher](../../publication/spec.md#overview). The Producer MUST include the closure document as a Version document. The Producer MUST put the closure document's [byte descriptor](../../publication/spec.md#byte-descriptors) in the manifest's `extensions` object under `http://opcfoundation.org/UA/WoT-Binding/publication-closure/1` and list that URI in the manifest's `requiredExtensions` array. The closure document's `format` is `wot-publication-closure/1`, as defined by the [closure schema](schemas/publication-closure.schema.json). The extension does not change the authored WoT documents or their reference semantics.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Standalone and materialized composition producers retain the exact encoded closure as a separately described required Version document.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84361,13 +84425,20 @@
       ],
       "text": "The Consumer MUST reject a domain-complete claim if either the closure extension or the [document identity extension](#wot-document-identities) lacks a byte descriptor in the manifest's `extensions` or is not listed in the manifest's `requiredExtensions`. Before matching references, the Consumer MUST verify the document identity artifact against its descriptor, validate its shape and check that each target exists at its recorded scope in the captured graph. Before accepting closure, the Consumer MUST also verify the closure document against its descriptor and validate its shape.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Registered profile validators require the pair, verify descriptor bytes, reject malformed or absent identity targets before graph discovery and check the closure against the independently selected graph.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.RequiredWoTIdentitiesAreCheckedBeforeGraphDiscovery",
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch",
+          "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
+          "CapturedRegistryReadSourceTests.WoTPublicationValidationRequiresTheManifestBoundExtensionBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84393,13 +84464,21 @@
       ],
       "text": "The Producer MUST NOT claim domain-complete closure if coverage is incomplete or invalid. The Consumer MUST reject such a claim and report `closure-incomplete` unless a more specific failure applies. Coverage is incomplete or invalid in any of these cases:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Incomplete occurrence coverage is diagnosed as closure-incomplete. Specific byte integrity and host validation failures retain their original cause. Additional absent-target and unsupported-marker paths still need reconciliation.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.RequiredWoTClosureCannotOmitDiscoveredOccurrenceOrRewriteItsHref",
+          "CapturedRegistryReadSourceTests.RequiredWoTIdentitiesAreCheckedBeforeGraphDiscovery",
+          "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
+          "CapturedRegistryReadSourceTests.WoTClosureRejectsVersionsUnreachableFromItsEntries"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84424,13 +84503,19 @@
       ],
       "text": "The Consumer MUST preserve specific domain failures and [Publication read failures](../../publication/spec.md#byte-descriptors). For example, a manifest digest mismatch prevents acceptance of closure; on a [federated read](../../federation/spec.md#errors) the Consumer reports `integrity_error`, not `closure-incomplete`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Identity corruption retains the publication digest diagnostic, distinct from graph incompleteness. The advertised HTTP boundary maps size failures to integrity_error. Other native publication boundaries remain open.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.RequiredWoTIdentitiesAreCheckedBeforeGraphDiscovery",
+          "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
+          "HttpPublicationReadBindingTests.AdvertisedSnapshotReportsFederationErrorsAndKeepsThePublicationDiagnostic"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84455,13 +84540,21 @@
       ],
       "text": "The closure's `entries` array identifies the starting Version documents. The Producer follows the domain closure rules above to check reference occurrences reachable from those entries. Each `entries` item, binding `source`, and binding `target` MUST be an exact Version XID in the captured Registry view. A target MUST identify one associated Version document, not a Resource XID, default-Version alias, WoT identifier or URL. The closure document does not add a target-kind field or authorize a substitute for the bound Version.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Entries and both binding endpoints are exact Version XIDs backed by one document association. Missing associations fail before host discovery.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotPublicationClosureTests.ClosureRepresentationRequiresExactVersionXidsEverywhere",
+          "WotPublicationClosureTests.ClosureAssociationValidationUsesExactDecodedVersionIdentity",
+          "CapturedRegistryReadSourceTests.RequiredWoTClosureRejectsUnassociatedVersionsBeforeRequestingGraphEvidence",
+          "CapturedRegistryReadSourceTests.WoTClosureEntriesAndEdgesMustUseTheIndexedVersionNodes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84487,13 +84580,21 @@
       ],
       "text": "A Producer MUST derive the closure from the captured source document bytes, not from the binding list. Each in-scope external reference occurrence in the closure MUST have exactly one binding to its exact target Version. The binding's `source`, `pointer`, `operator`, and `href` MUST identify that occurrence and preserve its authored reference. A Consumer MUST verify those values against the captured source bytes and MUST NOT resolve a missing binding against a live Registry, select a default Version, or replace the target with a newer Version.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Closure encoding uses discovered authored occurrences, not the binding list. An omitted occurrence or substituted href cannot authorize a different target.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch",
+          "CapturedRegistryReadSourceTests.RequiredWoTClosureCannotOmitDiscoveredOccurrenceOrRewriteItsHref",
+          "CapturedRegistryReadSourceTests.ClosureBindingsCannotReplaceIndependentOccurrenceOrTargetEvidence",
+          "CapturedRegistryReadSourceTests.WoTClosureRequiresAnEdgeForEveryInventoriedExternalOccurrence"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84518,13 +84619,21 @@
       ],
       "text": "The binding key MUST be `(source, pointer)`. Source identity follows [Core's XID rules][Core XID]; pointer comparison MUST be case-sensitive. `pointer` MUST be an RFC 6901 JSON Pointer into the original captured JSON document, not a URI-fragment pointer or a pointer into expanded or resolved JSON-LD. For a `links` occurrence it MUST identify the link object. For an ordinary `tm:ref` or `td:ref` it MUST identify the object containing that member. [RFC 6901 syntax][JSON Pointer syntax] and [evaluation][JSON Pointer evaluation] apply to the authored JSON, including member names with an alternative JSON-LD prefix.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Compare decoded source XIDs with case-sensitive authored pointer strings, including escaped property names.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotPublicationClosureTests.ClosureBindingPointerComparisonIsCaseSensitive",
+          "WotPublicationClosureTests.ClosureRepresentationRejectsDuplicateKeysUnderCoreSourceIdentity",
+          "WotPublicationClosureTests.ClosureRepresentationRejectsMalformedOrFragmentPointers",
+          "CapturedRegistryReadSourceTests.WoTClosureEncodePreservesEscapedPointersAtTheExactByteLimits"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84549,13 +84658,21 @@
       ],
       "text": "A Consumer MUST reject duplicate binding keys, including duplicates with the same target, and MUST reject bindings to local, unreachable, or nonexistent occurrences. Two different occurrences referring to the same target remain distinct bindings. If one pointed-to object contains several in-scope reference members, including aliases for the same expanded member, a Consumer MUST reject it as an ambiguous occurrence.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Reject duplicate keys, local or unreachable substitutions and competing external members. Preserve distinct occurrences with one target.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotPublicationClosureTests.ClosureRepresentationRejectsDuplicateKeysUnderCoreSourceIdentity",
+          "CapturedRegistryReadSourceTests.WoTClosureRejectsVersionsUnreachableFromItsEntries",
+          "CapturedRegistryReadSourceTests.CombinedInventoryRejectsCompetingOrdinaryOrCrossKindOccurrences",
+          "CapturedRegistryReadSourceTests.CombinedInventoryExcludesLocalAndSchemaReferencesBeforePointerAmbiguityChecks",
+          "CapturedRegistryReadSourceTests.CapturedDependencyGraphsTraverseExactRevisionsAndKeepEveryOccurrenceAcrossCycles"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84580,13 +84697,20 @@
       ],
       "text": "For a link, the source reference is the link's `href`. For an ordinary reference member, it is the value of `tm:ref` or `td:ref`, including a member with an equivalent expanded IRI. The binding's `href` MUST equal that decoded JSON string, including its fragment, without URI resolution or percent decoding.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Keep the authored href including fragment and escape spelling. Replacing a relative reference with its resolved URL does not preserve occurrence identity.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.RequiredWoTClosureCannotOmitDiscoveredOccurrenceOrRewriteItsHref",
+          "WotPublicationClosureTests.ClosureRepresentationRetainsExactAuthoredStringsAndReadOnlyOrder",
+          "WotReferenceUriResolverTests.DiscoversLiteralReferenceLinksWithUnchangedHrefAndLinkObjectPointer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84611,13 +84735,20 @@
       ],
       "text": "`operator` MUST use the canonical string in the following table. These strings are closure labels, not terms expanded through a context on the closure document:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The baseline codec accepts seven exact labels. Experimental projection operators require an explicit opt-in on both sides.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotPublicationClosureTests.ClosureRepresentationAcceptsExactlyTheSelectedCanonicalOperators",
+          "WotPublicationClosureTests.ClosureRepresentationRejectsOperatorAliasesAndUnknownStrings",
+          "CapturedRegistryReadSourceTests.CapturedProjectionGraphsBindManifestSourcesRatherThanAffordanceSelectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84643,13 +84774,20 @@
       ],
       "text": "A Consumer MUST compare canonical operators as exact strings and MUST reject unknown or mismatched operators. Member names MUST be interpreted under their captured effective JSON-LD contexts; the literal prefix alone does not establish a member's meaning. Link relations in the table are literal `rel` values. A prefix declaration MUST NOT turn another relation string into one of these values. In particular, `type` is a link relation, not `@type` or an IRI formed by appending `type` to the TD namespace. These representation rules do not change the composition semantics of the named operators.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Compare baseline operators exactly, resolve member names under retained contexts and interpret link relations literally. A projection label is not admitted by the baseline.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotPublicationClosureTests.ClosureRepresentationRejectsOperatorAliasesAndUnknownStrings",
+          "WotReferenceUriResolverTests.LinkRelationsAreLiteralRatherThanVocabularyExpandedOrCaseFolded",
+          "CapturedRegistryReadSourceTests.ClosureBindingsCannotReplaceIndependentOccurrenceOrTargetEvidence",
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84675,13 +84813,18 @@
       ],
       "text": "Consumers MUST use captured contexts or a supported immutable context set. They MUST NOT fetch live contexts when opening a publication.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Captured context sets are independent of the binding list. Missing contexts cannot trigger a live fetch.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch",
+          "CapturedRegistryReadSourceTests.CombinedInventoryRejectsUncapturedContextsWithoutLiveAcquisition"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84707,13 +84850,20 @@
       ],
       "text": "The Producer and Consumer visit each reachable exact Version once while processing every reference occurrence in that Version. A cycle can be represented by finite bindings when evaluating it does not require nonterminating expansion. This does not allow recursive TM extension forbidden by [WoT TD 1.1 \u00a79.3.2][WoT-TM import]. If composition would recurse without termination, the Producer MUST NOT claim complete closure, and the Consumer MUST report `composition-cycle`. The Consumer MUST NOT use live content to break a cycle.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Closure admission rejects recursive composition with composition-cycle. Ordinary cycles retain edges without repeated node acquisition. Further mixed reference and overlay expansion cases remain open.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedDependencyGraphsTraverseExactRevisionsAndKeepEveryOccurrenceAcrossCycles",
+          "CapturedRegistryReadSourceTests.PartialDescriptionTreeRejectsCapturedSubmodelCycles",
+          "CapturedRegistryReadSourceTests.CapturedProjectionSourceGraphsRejectLocalAndTransitiveCycles"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84739,13 +84889,21 @@
       ],
       "text": "Before validating closure bindings, the Producer and Consumer MUST establish each candidate's identity, Resource kind, and any `wotid` from the captured Registry graph and model. When an occurrence needs a base for resolution, the Producer and Consumer use the captured TD's embedded `base` if present under [WoT TD 1.1 \u00a75.3.1.1][WoT-TD base] and [RFC 3986 \u00a75.1.1][RFC3986 embedded base]. If the TD omits `base`, or the source is a TM, they use `base` from the source Version's [document association](../../publication/spec.md#registry-json-and-document-associations) instead. They MUST reject a reference that needs an effective base if that base is absent or invalid; an invalid embedded base does not permit fallback to the association. The snapshot retrieval URI is not an effective base. A base does not establish a target document URI. The Producer and Consumer MUST NOT use the association's `originRegistry` to match a reference target. [Section 5.4.5](#545-payload-schema-capture) uses `originRegistry` separately to select an authorized source context.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An embedded TD base precedes the document association. Automatic captured indexes do not infer target identities from bases, locators or provenance. Further scoped-context and alias locality checks remain open.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.DescriptionReferencesUseEmbeddedBaseBeforeTheAssociation",
+          "CapturedRegistryReadSourceTests.AutomaticCapturedUriIndexDoesNotChooseBetweenVersionsSharingOneBase",
+          "CapturedRegistryReadSourceTests.PublicationClosureDoesNotResolveProvenanceOrStorageAsDocumentIdentity",
+          "CapturedRegistryReadSourceTests.PreparedWoTClosureChecksGraphEvidenceAgainstRetainedRegistry"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84770,13 +84928,17 @@
       ],
       "text": "Core document-view metadata omits [`documenturl`][xRegistry documenturl]. For every domain-complete WoT closure claim, the Producer MUST store the document identity artifact as a separate exact Version document. The Producer MUST put the artifact's byte descriptor in the manifest's `extensions` object under the key `http://opcfoundation.org/UA/WoT-Binding/publication-document-identities/1`. The Producer MUST also list the extension URI in the manifest's `requiredExtensions` array.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The producer retains a separate required document identity Version for standalone and composed publications, including an empty identities array when no mappings apply.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84802,13 +84964,21 @@
       ],
       "text": "The Producer MUST obtain each original document URI and its scope from the source's document access mapping, then record the corresponding XID in the captured Registry view. For every resolved URI used to classify a reachable occurrence, the Producer MUST capture all applicable document URI mappings in that view, including mappings needed to recognize out-of-profile targets. The Producer and Consumer MUST NOT establish candidate identities from closure binding targets, unrecorded retrieval locations, or live lookups during closure validation.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Capture explicit DocumentView mappings from the independent identity index. Verify candidate membership and reject missing or additional candidates for a referenced URI. Multi-source remapping and excluded target coverage still require further evidence.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
+          "CapturedRegistryReadSourceTests.PreparedWotCandidateRetainsRequiredClosureAndRejectsCaptureMismatch",
+          "CapturedRegistryReadSourceTests.PublicationClosureDoesNotResolveProvenanceOrStorageAsDocumentIdentity",
+          "CapturedRegistryReadSourceTests.CombinedInventoryExcludesLocalAndSchemaReferencesBeforePointerAmbiguityChecks"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84833,13 +85003,22 @@
       ],
       "text": "Before matching references from a TD, the Producer and Consumer MUST check the TD's `type` link cardinality under [Section 5.4.1](#541-floors-and-pins). They apply the same-document check in [Section 5.4.2](#542-resolver-algorithm) to `tm:ref` and `td:ref` before external matching. For each external occurrence, they MUST resolve the source reference (the link's `href` or the reference member's value) against the selected effective base when needed. They remove the fragment before comparing URI strings exactly, without further normalization.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Check TD type link cardinality before matching even an absent target. Compare the resolved fragment-free URI spelling exactly and exclude local references before external classification.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.AuthoredTypeLinkRequirementsReportGlobalAmbiguityBeforeMalformedSelectedFloor",
+          "CapturedRegistryReadSourceTests.ClosureChecksTypeLinkAmbiguityForExactTargets",
+          "CapturedRegistryReadSourceTests.DocumentIdentityMatchingRetainsExactResolvedSpelling",
+          "CapturedRegistryReadSourceTests.DescriptionReferencesUseEmbeddedBaseBeforeTheAssociation",
+          "CapturedRegistryReadSourceTests.CombinedInventoryExcludesLocalAndSchemaReferencesBeforePointerAmbiguityChecks"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84864,13 +85043,21 @@
       ],
       "text": "The matched identity establishes whether the target is a Resource or an exact Version. For an exact Version, the Producer and Consumer use its owning Resource's type to classify the reference without changing its Version scope. The Producer MUST bind only targets whose scope and Resource type are allowed by [Section 5.4.1](#541-floors-and-pins). The Consumer MUST reject a binding with a scope or type the operator does not permit. For a Resource-level match, the bound Version MUST belong to that Resource. For an exact-Version match, the binding MUST name that Version. The Consumer MUST reject the binding if this profile does not define a mapping for the reference kind. Having established the bound Version, the Consumer MUST check it under the snapshot composition row of [Section 5.4.2](#542-resolver-algorithm). Neither a Resource-level match nor an exact-Version URI waives this check.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Resource associations permit only their own Versions. An exact URI retains its pin and must satisfy the occurrence requirements before fragment selection.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
+          "CapturedRegistryReadSourceTests.ClosureChecksRequirementsBeforeSelectingTheBoundFragment",
+          "CapturedRegistryReadSourceTests.WoTClosureEdgesRespectTheInventoriedSourceAndExactVersion",
+          "CapturedRegistryReadSourceTests.WoTClosureEdgesRespectTheCapturedAliasOwner"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84895,13 +85082,20 @@
       ],
       "text": "For an ordinary `tm:ref`, one unique identity match to a Thing Model Resource or an exact Version of that type identifies an in-scope dependency. One unique match to a Schema Resource or an exact Version of that type identifies an out-of-profile Schema reference. That occurrence MUST NOT have a WoT closure binding. A match to another Resource type is invalid. This classification uses captured model and URI identities, not the binding target. It does not validate the Schema document or enable the [Schema import extension](#64-thing-description-to-schema-registry).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Captured model identity determines whether an ordinary reference names a Thing Model or an excluded Schema. Binding targets cannot override classification.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CombinedInventoryExcludesLocalAndSchemaReferencesBeforePointerAmbiguityChecks",
+          "CapturedRegistryReadSourceTests.WoTClosureBindingCannotOverrideCapturedTargetClassification",
+          "CapturedRegistryReadSourceTests.CombinedInventoryPropagatesMissingOrWrongKindTargets"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84927,13 +85121,19 @@
       ],
       "text": "A `links` occurrence with `rel: \"describedby\"` that identifies a Schema Resource or exact Schema Version is also outside this profile. The Producer MUST NOT bind that occurrence. The Consumer MUST reject a binding for an out-of-profile occurrence.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Schema describedby links preserve target scope but never produce a WoT closure binding.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.SchemaDescriptionExclusionRetainsResourceOrExactVersionScopeWithoutReads",
+          "CapturedRegistryReadSourceTests.CapturedClosureOmitsSchemaDescribedByAndRejectsADisguisedBinding"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84959,13 +85159,21 @@
       ],
       "text": "If a reference does not match a captured identity or the match is ambiguous, the Producer MUST NOT claim domain-complete closure. The Consumer MUST reject such a claim. The binding list cannot resolve the ambiguity. This profile does not include Schema Resource documents or OPC UA `uav:dataTypeDefinitions` materialization references; another closure profile is needed to cover those dependencies.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Missing, competing or wrong-kind identities cannot be disambiguated by binding targets. Schema and UA data type definitions are not WoT closure bindings.",
+        "roles": [
+          "client",
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.WoTClosureBindingCannotOverrideCapturedTargetClassification",
+          "CapturedRegistryReadSourceTests.PublicationClosureGraphCannotSubstituteBytesOrBaseAtAnAssociatedVersion",
+          "CapturedRegistryReadSourceTests.CombinedInventoryExcludesLocalAndSchemaReferencesBeforePointerAmbiguityChecks",
+          "CapturedRegistryReadSourceTests.WoTClosureDoesNotAcquireOrBindOpcUaDataTypeDefinitions"
+        ],
         "nativeEvidence": []
       }
     },
@@ -103897,13 +104105,19 @@
       ],
       "text": "- If `dataschemauri` is also present then its value MUST be the `self` URL of the entity referenced by this attribute.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Compare the complete URI with the binding-projected self URL when a local Schema XID is supplied. A fragment selector can stand alone, but adding it to self invalidates the pair without mutating stored state.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeRulesTests.MessageSchemaXidRequiresExactSelfIncludingTheAbsenceOfAFragment",
+          "MessageEndpointRuntimeTests.MessageSchemaReferencesPreserveLocalResourceIdentity",
+          "MessageEndpointRuntimeTests.LocalSchemaSelfRejectsAddedFragmentsAtomicallyAcrossRestart"
+        ],
         "nativeEvidence": []
       }
     },
@@ -140434,13 +140648,22 @@
       ],
       "text": "OPC 30460-1 declares the concrete events available from `RegistryType`, `GroupType` and `ResourceType` through `GeneratesEvent` References. For each supported mutation, Servers MUST preserve those declarations on domain subtypes. Clients discover event capability by browsing the notifier hierarchy, reading `EventNotifier`, following `GeneratesEvent` and resolving concrete EventType NodeIds from the companion model.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The client discovers generated types through supertypes and visits shared notifiers once. Active cycles and over-deep alternate paths fail. Exact companion subtype declarations still need the pinned authoritative material.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionTests.DiscoveryReadsGeneratedTypesFromNotifierTypeAndItsSupertypes",
+          "OpcUaRegistryEventSubscriptionTests.DiscoveryReadsGeneratedTypesFromDescendantNotifiers",
+          "OpcUaRegistryEventSubscriptionTests.DiscoveryVisitsASharedResourceNotifierOnce",
+          "OpcUaRegistryEventSubscriptionTests.DiscoveryChecksTheLongestPathThroughAnAlreadyVisitedNotifier",
+          "OpcUaRegistryEventSubscriptionTests.DiscoveryRejectsCyclesInNotifierHierarchy"
+        ],
         "nativeEvidence": []
       }
     },

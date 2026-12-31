@@ -366,6 +366,26 @@ public class HttpTests
     }
 
     [Test]
+    [Arguments("text/plain", "null", "filebase64", "bnVsbA==")]
+    [Arguments("application/json", "null", "filebase64", "bnVsbA==")]
+    [Arguments("text/plain", "", "filebase64", "")]
+    [Arguments("text/plain", "null ", "file", "null ")]
+    public async Task HttpInlineDistinguishesLiteralNullBytesFromEmptyAndOrdinaryText(
+        string mediaType, string document, string field, string expected)
+    {
+        await using var host = await TestHost.StartAsync();
+        const string path = "/teams/g/files/f/versions/v1";
+        using var created = await host.Client.PutAsync(path, new StringContent(document, Encoding.UTF8, mediaType));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var details = await host.Client.GetAsync(path + "$details?inline=file");
+        await Assert.That(details.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var metadata = RegistryJson.Parse(await details.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(metadata.GetProperty(field).GetString()).IsEqualTo(expected);
+        await Assert.That(metadata.TryGetProperty(field == "file" ? "filebase64" : "file", out _)).IsFalse();
+        await Assert.That(await host.Client.GetStringAsync(path)).IsEqualTo(document);
+    }
+
+    [Test]
     public async Task HttpClientReadsChangingDocumentFormsForTheSameVersion()
     {
         var externalReads = 0;

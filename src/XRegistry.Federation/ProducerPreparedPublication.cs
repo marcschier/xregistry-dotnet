@@ -309,11 +309,15 @@ public sealed partial class ProducerPublicationCapture
             }
             if (closureGraph is not null)
             {
-                var closure = WotPublicationClosure.Encode(closureGraph, budget, cancellationToken);
+                // The unvalidated entry points have already rejected projection plans.
+                var closure = WotPublicationClosure.Encode(closureGraph, budget, allowProjectionOperator: true, cancellationToken);
                 extensions ??= new(StringComparer.Ordinal);
                 extensions.Add(WotPublicationClosure.ExtensionUri,
                     Describe(FederationDocument.TakeOwnership(closure, "application/json")));
-                requiredExtensions = [WotPublicationClosure.ExtensionUri];
+                var identities = WotPublicationDocumentIdentities.Encode(closureGraph, graph, budget, cancellationToken);
+                extensions.Add(WotPublicationClosure.DocumentIdentitiesUri,
+                    Describe(FederationDocument.TakeOwnership(identities, "application/json")));
+                requiredExtensions = [WotPublicationClosure.ExtensionUri, WotPublicationClosure.DocumentIdentitiesUri];
             }
             if (sourceSnapshot is { } provenance)
             {

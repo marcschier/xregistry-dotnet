@@ -46,20 +46,20 @@ it does not transfer historical qualification to a successor.
 | file | 49 | 23 | 0 |
 | git | 44 | 19 | 0 |
 | http | 536 | 303 | 0 |
-| http-federation | 101 | 39 | 0 |
-| mapping | 96 | 43 | 0 |
+| http-federation | 101 | 40 | 0 |
+| mapping | 96 | 45 | 0 |
 | media-endpoints | 45 | 27 | 0 |
-| message | 193 | 122 | 0 |
+| message | 193 | 123 | 0 |
 | model | 500 | 263 | 0 |
 | mqtt | 113 | 33 | 0 |
-| oci | 153 | 63 | 0 |
-| opcua | 219 | 24 | 0 |
+| oci | 153 | 64 | 0 |
+| opcua | 219 | 25 | 0 |
 | openusd | 120 | 60 | 0 |
 | pagination | 91 | 40 | 0 |
 | publication | 90 | 13 | 0 |
 | registry | 154 | 62 | 0 |
 | schema | 48 | 29 | 0 |
-| wot | 163 | 11 | 0 |
+| wot | 163 | 37 | 0 |
 
 ## Artifacts and procedural coverage
 

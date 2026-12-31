@@ -1085,6 +1085,9 @@ declarations are reported rather than filtered out. Returned identities and
 the selected notifier must map within the supplied Session namespace table;
 discovery does not extend that table. The traversal budgets permit 31 type
 edges and 63 notifier edges, with the next edge rejected.
+When a Registry and a Group both notify for the same Resource, discovery
+reads that Resource once. It checks the depth of each path through the
+shared subtree and rejects a reference back to an active ancestor.
 Recognized EventTypes must use the xRegistry companion namespace for both their
 BrowseNames and NodeIds. Each must directly inherit `XRegistryEventType`, whose
 supertype must be `BaseEventType`. Discovery ignores same-named vendor events
@@ -1793,7 +1796,8 @@ cause an optional extension to be interpreted.
 
 When a caller requests a specific profile, pass its extension URI in
 `requiredProfileExtensions` and register its validator. For example, use
-`WotPublicationClosure.ExtensionUri` with a trusted `WotPublicationGraphValidator`.
+both `WotPublicationClosure.ExtensionUri` and `WotPublicationClosure.DocumentIdentitiesUri`
+with a trusted `WotPublicationGraphValidator`'s `ProfileValidators`.
 Online and offline opens reject a selected snapshot that omits the extension
 or declares it only as optional, before opening its Registry Document.
 This request applies to the selected snapshot, not to constituent manifests
@@ -2040,6 +2044,13 @@ verify authored reference occurrences or establish domain completeness.
 `WotPublicationGraphValidator` checks the supplied closure bytes against
 the manifest's size and digest before building the graph. Those bytes count
 against the same byte budget the graph builder uses.
+Incomplete coverage reports `closure-incomplete` unless a more specific
+failure applies. Cyclic composition reports `composition-cycle`. Ordinary
+finite reference cycles can retain all occurrences without reloading nodes.
+The baseline codec accepts only `tm:extends`, `tm:submodel`, `tm:ref`,
+`td:extends`, `td:subthing`, `td:ref` and `type`. The experimental projection
+operator requires explicit agreement: set `allowProjectionOperator` only
+for that profile. Baseline readers reject the extended representation.
 `ValidatePublicationGraph` checks an independently established graph
 against the closure bindings and verifies each graph node's bytes and
 document base against its exact manifest association. The resolved Version's
@@ -2070,6 +2081,17 @@ independently discovered occurrences and their exact selected Versions.
 Encoding checks retained Publication access before returning the record.
 `ProducerPublicationCapture.PrepareWotClosureOffline` retains that record as
 a required extension and checks graph nodes against the captured manifest.
+The second required extension holds `wot-publication-document-identities/1`
+in a separate exact Version. Each mapping comes from the original document
+access mapping, not the closure targets. Its fragment-free `uri` identifies
+either a `resource` or a `version` XID. When no mappings apply the array is
+empty. Document bases, storage locations and origin Registries do not grant
+target identities or permission to fetch a URI.
+`FederationDocument.PublicationOrigin` retains the checked original Registry,
+Version XID and base separately from the document locator. `SelectedXid`
+remains the captured view's XID; `OriginXid` names the supplying Version.
+WoT resolution reports that supplier in `Version.Origin` while `Context`
+identifies the snapshot.
 Each graph node's WoT Resource kind and `wotid` must also agree with the
 retained Registry model and exact Version metadata. When both supply a media
 type, their types and parameters must agree. The WoT Version profile must
@@ -2088,13 +2110,13 @@ A SemVer Version marked `generated` must use `0.0.0-N` with a canonical
 positive integer `N`. The validator does not reconstruct which `N` was
 available when the Version was created.
 For a materialized composition, `PrepareComposedWotClosureOffline` includes
-both records and leaves the composition extension optional.
+both required WoT records and leaves the composition extension optional.
 When the graph contains projection plans, use
 `PrepareValidatedWotClosureOfflineAsync` or
 `PrepareValidatedComposedWotClosureOfflineAsync` instead.
 The host must still enforce domain admission before advancing a channel.
-Hosts can opt in to `WotPublicationGraphValidator` for required closure
-extension admission. The host supplies an independently captured graph for
+Register `validator.ProfileValidators` with the channel store and each reader.
+The host supplies an independently captured graph for
 the selected snapshot and must enforce its domain and projection rules.
 For consumers, `WotPublicationGraphValidator.ForBoundSources` verifies
 authored occurrences from retained inputs before following the exact Version
@@ -2104,8 +2126,10 @@ To admit snapshots containing projection
 plans, use `ForBoundSourcesWithProjectionValidation` and supply an ordinary WoT
 validator. Neither mode is registered by default.
 `WotPublicationGraphInputs.FromSnapshotAsync` builds those retained inputs
-from the selected Publication and caller-selected entry Versions. Extra URI
-associations and JSON-LD contexts must come from independently retained input;
+from the selected Publication and caller-selected entry Versions. The reader
+verifies the identity artifact's digest, shape and targets before matching.
+Extra URI associations cannot add unrecorded targets to a required closure.
+JSON-LD contexts must come from independently retained input;
 the helper snapshots the supplied context map before reading the Publication
 and does not fetch another Registry or a remote context.
 JSON-LD input keeps timestamp-shaped strings as strings, without normalizing

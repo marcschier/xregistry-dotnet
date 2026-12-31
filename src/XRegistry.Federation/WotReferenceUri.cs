@@ -75,9 +75,11 @@ public static class WotReferenceUriResolver
         }
 
         var target = ResolveTarget(resolved, containingUri);
-        var exact = Wot.WotReferenceParser.ResolveSpelling(effectiveBaseUri, reference, resolved);
+        var exact = explicitTarget is not null && !reference.StartsWith("//", StringComparison.Ordinal)
+            ? reference : Wot.WotReferenceParser.ResolveSpelling(effectiveBaseUri, reference, resolved);
         return target with
         {
+            DocumentUri = new Uri(Wot.WotReferenceParser.WithoutFragment(exact), UriKind.Absolute),
             IsDocumentLocal = Wot.WotReferenceParser.WithoutFragment(exact) ==
                 Wot.WotReferenceParser.WithoutFragment(containingDocumentUri.OriginalString)
         };
@@ -101,7 +103,7 @@ public static class WotReferenceUriResolver
         RequireUnambiguousIpv4Host(resolvedTarget);
         RequireUnambiguousIpv4Host(containingDocumentUri);
         var fragment = absolute.Fragment.Length == 0 ? null : absolute.Fragment;
-        var documentUri = FederationJson.WithoutFragment(absolute);
+        var documentUri = new Uri(Wot.WotReferenceParser.WithoutFragment(resolvedTarget.OriginalString), UriKind.Absolute);
         return new(documentUri, fragment,
             Wot.WotReferenceParser.WithoutFragment(resolvedTarget.OriginalString) ==
             Wot.WotReferenceParser.WithoutFragment(containingDocumentUri.OriginalString));

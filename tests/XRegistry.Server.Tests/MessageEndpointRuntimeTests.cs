@@ -368,7 +368,7 @@ public class MessageEndpointRuntimeTests
     }
 
     [Test]
-    public async Task LocalSchemaFragmentIdentitySurvivesAtomicPatchesAndRestartWithoutTargetAcquisition()
+    public async Task LocalSchemaSelfRejectsAddedFragmentsAtomicallyAcrossRestart()
     {
         var store = new InMemoryRegistryPersistence();
         var engine = CreateDomain(RegistryModelKind.CloudEvents, store);
@@ -383,11 +383,11 @@ public class MessageEndpointRuntimeTests
             ["dataschemauri"] = reference
         }.ToJsonString();
         var selected = self + "#/definitions/Event";
-        var created = await Send(engine, RegistryAction.Replace, path, Metadata(selected));
-        await Assert.That(created.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(selected);
+        var created = await Send(engine, RegistryAction.Replace, path, Metadata(self));
+        await Assert.That(created.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(self);
         var before = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText();
         var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
-        foreach (var reference in new[] { self + "?other=1#/definitions/Event", "https://other.example/s#/definitions/Event" })
+        foreach (var reference in new[] { selected, self + "#", self + "?other=1#/definitions/Event", "https://other.example/s#/definitions/Event" })
         {
             await ExpectCode(() => Send(engine, RegistryAction.Patch, path, Metadata(reference)), "invalid_attribute");
             await Assert.That((await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
@@ -395,10 +395,9 @@ public class MessageEndpointRuntimeTests
         }
         var restarted = CreateDomain(RegistryModelKind.CloudEvents, store);
         await Assert.That((await Send(restarted, RegistryAction.Read, path)).Metadata!.RootElement.GetRawText()).IsEqualTo(before);
-        var unselected = await Send(engine, RegistryAction.Patch, path, Metadata(self));
-        await Assert.That(unselected.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(self);
-        var restored = await Send(engine, RegistryAction.Patch, path, Metadata(selected));
-        await Assert.That(restored.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(selected);
+        var uriOnly = await Send(restarted, RegistryAction.Patch, path,
+            $$"""{"dataschemaxid":null,"dataschemauri":"{{selected}}"}""");
+        await Assert.That(uriOnly.Metadata!.RootElement.GetProperty("dataschemauri").GetString()).IsEqualTo(selected);
     }
 
     [Test]

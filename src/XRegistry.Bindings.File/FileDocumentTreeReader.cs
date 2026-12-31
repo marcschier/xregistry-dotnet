@@ -211,8 +211,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
                 throw new FileNotFoundException("The root-relative object is absent.");
             }
 
-            throw new FederationException(FederationErrorCode.PolicyDenied, "The File object cannot be opened safely.",
-                innerException: new Win32Exception(error));
+            throw NativeError("The File object cannot be opened safely.", error);
         }
 
         try
@@ -251,7 +250,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
         var descriptor = OpenNative("/", LinuxOpenFlags(directory: true));
         if (descriptor < 0)
         {
-            throw Denied("The filesystem root cannot be opened safely.");
+            throw NativeError("The filesystem root cannot be opened safely.", Marshal.GetLastPInvokeError());
         }
 
         var handle = new SafeFileHandle(descriptor, true);
@@ -289,15 +288,17 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
                 throw new FileNotFoundException("The root-relative object is absent.");
             }
 
-            throw new FederationException(FederationErrorCode.PolicyDenied, "The relative File object cannot be opened without following links.",
-                innerException: new Win32Exception(error));
+            throw NativeError("The relative File object cannot be opened without following links.", error);
         }
 
         var handle = new SafeFileHandle(descriptor, true);
         try
         {
-            if (Statx(handle, "", 0x1000, 0x7ff, out var info) != 0 ||
-                (info.Mode & 0xf000) != (directory ? 0x4000 : 0x8000))
+            if (Statx(handle, "", 0x1000, 0x7ff, out var info) != 0)
+            {
+                throw NativeError("The opened File object's type cannot be read.", Marshal.GetLastPInvokeError());
+            }
+            if ((info.Mode & 0xf000) != (directory ? 0x4000 : 0x8000))
             {
                 throw Denied("The root-relative object is not the required regular file or directory.");
             }
@@ -312,6 +313,13 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
     }
 
     private static FederationException Denied(string message) => new(FederationErrorCode.PolicyDenied, message);
+
+    internal static FederationException NativeError(string message, int error)
+    {
+        var denied = OperatingSystem.IsWindows() ? error is 5 or 4390 or 4392 : error is 1 or 13 or 20 or 40;
+        return new(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.Unavailable,
+            message, innerException: new Win32Exception(error));
+    }
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]
     private struct StatxInfo

@@ -244,6 +244,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                 {
                     RequestScope = requestScope,
                     RequireAbsoluteDocumentRedirect = true,
+                    Base64InlineNullBytes = true,
                     CaptureInlineDocumentDigests = options.CheckPublicationRead is not null &&
                         action is (RegistryAction.Read or RegistryAction.Head),
                     CaptureNestedDescriptorMetadata = options.AuthorizeDescriptorResponse is not null &&

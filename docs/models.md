@@ -903,9 +903,8 @@ Concrete Message `dataschemauri` selection is available through
 [`SchemaObjectSelector`](schema-selection.md): JSON Pointer, Avro record,
 Protobuf message and bounded XSD structural selectors retain the complete
 authorized document context. When `dataschemaxid` identifies a local Schema
-Resource, any `dataschemauri` must have the exact same document URI as that
-Resource's self URL; its fragment remains available to select a format-specific
-object. Message inheritance and Endpoint authoring/consumer
+Resource, any `dataschemauri` must equal that Resource's complete self URL.
+Use a URI alone for a fragment-selected object. Message inheritance and Endpoint authoring/consumer
 materialization have separate [Message](message-materialization.md) and
 [Endpoint](endpoint-templates.md) APIs. Neither definition materialization nor
 schema selection sends runtime application messages or implicitly acquires a URI.

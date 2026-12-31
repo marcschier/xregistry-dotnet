@@ -447,15 +447,16 @@ public class ProducerDocumentSelectionTests
     }
 
     [Test]
-    [Arguments("null", "bnVsbA==")]
-    [Arguments(" null\n", "IG51bGwK")]
-    public async Task ProducerInlinesJsonNullAsBase64WithOrWithoutBinary(string document, string expectedBase64)
+    [Arguments("application/json", "null", "bnVsbA==")]
+    [Arguments("application/json", " null\n", "IG51bGwK")]
+    [Arguments("text/plain", "null", "bnVsbA==")]
+    public async Task ProducerInlinesJsonNullAsBase64WithOrWithoutBinary(string contentType, string document, string expectedBase64)
     {
         var model = Model();
         var source = new ProducerModelDataSource("selected", model);
         source.AddGroup("g");
         source.AddResource("g", "item", new Dictionary<string, string>(StringComparer.Ordinal) { ["v1"] = "{}" });
-        source.Entities["/gs/g/rs/item/versions/v1"]["contenttype"] = "application/json";
+        source.Entities["/gs/g/rs/item/versions/v1"]["contenttype"] = contentType;
         var variant = new DocumentVariantSource(source, invalid: false,
             new FederationDocument(Encoding.UTF8.GetBytes(document)));
         await using var view = new ProducerRegistryView(model, new("https://view.test/registry"), "view",

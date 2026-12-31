@@ -132,29 +132,38 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
         }
 
         var discovered = new EventTypeCatalog();
-        var pendingNotifiers = new Queue<(NodeId Node, int Depth)>();
-        var visitedNotifiers = new HashSet<NodeId>();
+        var scheduled = new HashSet<NodeId> { notifier };
+        var heights = new Dictionary<NodeId, int>();
         budget.ChargeNotifier();
-        pendingNotifiers.Enqueue((notifier, 0));
-        while (pendingNotifiers.TryDequeue(out var pending))
+        await VisitAsync(notifier, 0).ConfigureAwait(false);
+        if (discovered.CanonicalTypes.Count == 0)
         {
-            if (pending.Depth >= MaxNotifierDepth)
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "The notifier hierarchy declares no recognized xRegistry EventTypes.");
+        }
+        return discovered.CanonicalTypes;
+
+        async ValueTask<int> VisitAsync(NodeId node, int depth)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // An active ancestor is a cycle. A completed subtree may have several parents.
+            if (heights.TryGetValue(node, out var height) && height < 0)
+            {
+                throw new FederationException(FederationErrorCode.InvalidPackage, "The notifier hierarchy contains a cycle.");
+            }
+            if (depth + height >= MaxNotifierDepth)
             {
                 throw new FederationException(FederationErrorCode.LimitExceeded,
                     "The notifier hierarchy exceeds the event discovery depth limit.");
             }
-            if (!visitedNotifiers.Add(pending.Node))
-            {
-                throw new FederationException(FederationErrorCode.InvalidPackage,
-                    "The notifier hierarchy contains a cycle or a notifier with competing parents.");
-            }
+            if (!heights.TryAdd(node, -1)) { return height; }
 
-            var supportsEvents = pending.Node == notifier ||
-                await SupportsEventSubscriptionsAsync(session, expectedSession, pending.Node, cancellationToken)
+            var supportsEvents = node == notifier ||
+                await SupportsEventSubscriptionsAsync(session, expectedSession, node, cancellationToken)
                     .ConfigureAwait(false);
             if (supportsEvents)
             {
-                var typeDefinitions = await BrowseAllAsync(session, pending.Node, BrowseDirection.Forward,
+                var typeDefinitions = await BrowseAllAsync(session, node, BrowseDirection.Forward,
                     ReferenceTypeIds.HasTypeDefinition, expectedSession, budget, cancellationToken)
                     .ConfigureAwait(false);
                 if (typeDefinitions.Count != 1 || typeDefinitions[0].NodeClass != NodeClass.ObjectType)
@@ -167,8 +176,9 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
                     expectedSession, budget, cancellationToken).ConfigureAwait(false);
             }
 
-            var children = await BrowseAllAsync(session, pending.Node, BrowseDirection.Forward,
+            var children = await BrowseAllAsync(session, node, BrowseDirection.Forward,
                 ReferenceTypeIds.HasNotifier, expectedSession, budget, cancellationToken).ConfigureAwait(false);
+            var targets = new List<NodeId>();
             foreach (var child in children)
             {
                 if (child.NodeClass != NodeClass.Object)
@@ -177,17 +187,16 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
                         "A HasNotifier reference must identify an Object.");
                 }
                 var childNode = ToLocalNodeId(namespaceUris, child.NodeId);
-                budget.ChargeNotifier();
-                pendingNotifiers.Enqueue((childNode, pending.Depth + 1));
+                if (scheduled.Add(childNode)) { budget.ChargeNotifier(); }
+                targets.Add(childNode);
             }
+            foreach (var child in targets)
+            {
+                height = Math.Max(height, 1 + await VisitAsync(child, depth + 1).ConfigureAwait(false));
+            }
+            heights[node] = height;
+            return height;
         }
-
-        if (discovered.CanonicalTypes.Count == 0)
-        {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation,
-                "The notifier hierarchy declares no recognized xRegistry EventTypes.");
-        }
-        return discovered.CanonicalTypes;
     }
 
     private sealed class EventTypeCatalog

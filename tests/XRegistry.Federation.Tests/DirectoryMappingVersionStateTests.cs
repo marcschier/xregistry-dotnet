@@ -17,6 +17,56 @@ public class DirectoryMappingVersionStateTests
     private static readonly string[] VersionIdentityFields = ["versionid", "ancestorid", "defaultversionid"];
 
     [Test]
+    [Arguments("v2", "v1", false, true)]
+    [Arguments("missing", "v1", false, false)]
+    [Arguments("v4", "v1", false, false)]
+    [Arguments("v2", "v1", true, false)]
+    [Arguments("v2", "v3", false, false)]
+    [Arguments("v2", "v3", true, true)]
+    public async Task SelectiveReadChecksInlineSiblingInExternalVersionIndex(
+        string ancestorId, string defaultId, bool siblingIsDefault, bool accepted)
+    {
+        // Select self-rooted v1. Inline v4 points to v3; v3 can reach external v2 or close a cycle.
+        var tree = Tree(MappingUriFixture.Inline(Chain(4).Files,
+            path => path is "records/chain-v3.json" or "records/chain-v4.json", record =>
+        {
+            if (record["entity"] is not JsonObject entity) { return; }
+            switch (entity["xid"]?.GetValue<string>())
+            {
+                case Item + "/meta":
+                    entity["defaultversionid"] = defaultId;
+                    break;
+                case Version:
+                    entity["isdefault"] = defaultId == "v1";
+                    break;
+                case Item + "/versions/v3":
+                    entity["ancestorid"] = ancestorId;
+                    entity["isdefault"] = siblingIsDefault;
+                    break;
+            }
+        }));
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+
+        if (accepted)
+        {
+            var result = await mapping.ReadAsync(new(FederationOperation.Entity, Version));
+            await Assert.That(result.SelectedXid).IsEqualTo(Version);
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("isdefault").GetBoolean())
+                .IsEqualTo(defaultId == "v1");
+        }
+        else
+        {
+            await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Entity, Version)).AsTask(),
+                FederationErrorCode.InvalidPackage);
+        }
+        await Assert.That(tree.Reads.Contains("indexes/n6.json")).IsTrue();
+        await Assert.That(tree.Reads.Contains("records/nb.json")).IsFalse();
+        await Assert.That(tree.Reads.Contains("records/chain-v3.json")).IsFalse();
+        await Assert.That(tree.Reads.Contains("records/chain-v4.json")).IsFalse();
+        await NoDocuments(tree);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CompleteVersionCollectionsRejectMissingAndDuplicateDefaultFlags(bool duplicate)

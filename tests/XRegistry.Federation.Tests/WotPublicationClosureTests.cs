@@ -203,7 +203,6 @@ public class WotPublicationClosureTests
     [Arguments("td:subthing")]
     [Arguments("td:ref")]
     [Arguments("type")]
-    [Arguments(WotJsonLdBaseResolver.ProjectionVocabulary + "projects")]
     public async Task ClosureRepresentationAcceptsExactlyTheSelectedCanonicalOperators(string operation)
     {
         var root = Example();
@@ -212,6 +211,7 @@ public class WotPublicationClosureTests
     }
 
     [Test]
+    [Arguments(WotJsonLdBaseResolver.ProjectionVocabulary + "projects")]
     [Arguments("TM:ref")]
     [Arguments("model:ref")]
     [Arguments("describedby")]
@@ -299,7 +299,7 @@ public class WotPublicationClosureTests
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         var canceledBudget = new FederationReadBudget();
-        await Assert.That(() => WotPublicationClosure.Parse(bytes, canceledBudget, cancellation.Token))
+        await Assert.That(() => WotPublicationClosure.Parse(bytes, canceledBudget, cancellationToken: cancellation.Token))
             .Throws<OperationCanceledException>();
         await Assert.That(canceledBudget.Work).IsEqualTo(0L);
     }

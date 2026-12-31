@@ -4,6 +4,7 @@
 using System.Diagnostics;
 using TUnit.Assertions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
 
@@ -11,6 +12,26 @@ namespace XRegistry.File.Tests;
 
 public class FileDocumentTreeReaderTests
 {
+    [Test]
+    [RunOn(OS.Windows)]
+    public async Task LockedOciIndexIsUnavailableAndCanBeOpenedAfterRelease()
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        try
+        {
+            FileIntegrationFixture.CopyFixture(root.FullName, FileRegistryLayout.OciLayout);
+            var endpoint = FileIntegrationFixture.Uri(root.FullName);
+            using (System.IO.File.Open(Path.Combine(root.FullName, "index.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                await FileIntegrationFixture.Error(() => FileRegistrySource.OpenAsync(endpoint,
+                    FileRegistryLayout.OciLayout, "offline", endpoint).AsTask(), FederationErrorCode.Unavailable);
+            }
+            await using var source = await FileRegistrySource.OpenAsync(endpoint, FileRegistryLayout.OciLayout, "offline", endpoint);
+            await Assert.That(source.Context.FileOrigin!.Layout).IsEqualTo("oci-layout");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Test]
     public async Task ActualFilesystemMappingReturnsPinnedBinaryBytesAndNoImmutableClaim()
     {

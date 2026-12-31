@@ -291,7 +291,7 @@ public sealed partial class ProducerRegistryView
                 JsonValue type when type.TryGetValue<string>(out var text) => text,
                 _ => throw Invalid("The captured Version content type must be a string.")
             };
-            var format = options.Binary ? RegistryDocumentFormat.Binary :
+            var format = options.Binary || bytes.SequenceEqual("null"u8) ? RegistryDocumentFormat.Binary :
                 resource.ResolveInlineDocumentFormat(contentType);
             if (bytes.Length != 0 && format == RegistryDocumentFormat.Json)
             {

@@ -24,7 +24,8 @@ public static partial class WotJsonLdBaseResolver
         Dictionary<(string Pointer, string Name), string?>? meanings = null,
         (WotReferenceTargetKind SourceKind, List<WotAuthoredReferenceOccurrence> Occurrences)? links = null,
         bool includeOrdinary = true, Dictionary<string, List<WotNestedLinkRequirement>>? nestedLinkRequirements = null,
-        AuthoredInventoryByteCount? inventoryBytes = null)
+        AuthoredInventoryByteCount? inventoryBytes = null, WotReferenceTargetKind? sourceKind = null,
+        Dictionary<string, string>? requirementOwners = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(documentUri);
@@ -32,8 +33,8 @@ public static partial class WotJsonLdBaseResolver
         cancellationToken.ThrowIfCancellationRequested();
         budget.CheckObjectBytes(document.Length);
         budget.ChargeWork(document.Length);
-        var documentBase = JsonLdDocumentBase(document, documentUri, budget, cancellationToken);
         var root = FederationJson.ParseSpan(document.ExactBytes, budget, cancellationToken);
+        var documentBase = ReferenceBase(document, root, links?.SourceKind ?? sourceKind, ref documentUri, budget, cancellationToken);
         var warned = false;
         var source = new CapturedContextSource(capturedContexts, budget, cancellationToken, _ => warned = true);
         var members = new List<ExpandedAuthoredMember>();
@@ -83,6 +84,17 @@ public static partial class WotJsonLdBaseResolver
                 var iri = member.ExpandedIri;
                 meanings.TryAdd((member.ObjectPointer, member.Name),
                     iri is not null && (iri.IndexOf(':') > 0 || IsContextKeyword(iri)) ? iri : null);
+            }
+            if (floorMembers is not null && member.NodePointer.Length == 0 && IsMinimumVersionIri(member.ExpandedIri))
+            {
+                throw new RegistryException(new("invalid-floor", member.ObjectPointer,
+                    "A minimum version must belong to a reference, not the document root."));
+            }
+            if (requirementOwners is not null && member.ObjectPointer != member.NodePointer &&
+                (IsMinimumVersionIri(member.ExpandedIri) || member.ExpandedIri == CompatibilityLineIri))
+            {
+                budget.ChargeWork(1L + member.ObjectPointer.Length);
+                requirementOwners.TryAdd(member.ObjectPointer, member.NodePointer);
             }
             if (includeOrdinary && member.ExpandedIri is (TmReferenceIri or TdReferenceIri) ||
                 floorMembers is not null && IsMinimumVersionIri(member.ExpandedIri) ||
@@ -189,6 +201,17 @@ public static partial class WotJsonLdBaseResolver
             ReserveOccurrenceBytes(ref occurrenceBytes, member.ObjectPointer, member.Name, operation, href, target, budget);
             occurrences.Add(new(member.ObjectPointer, member.Name, operation, href, target));
         }
+    }
+
+    private static Uri ReferenceBase(FederationDocument document, JsonElement root, WotReferenceTargetKind? kind,
+        ref Uri documentUri, FederationReadBudget budget, CancellationToken token)
+    {
+        var fallback = JsonLdDocumentBase(document, documentUri, budget, token);
+        if (kind != WotReferenceTargetKind.ThingDescription || !root.TryGetProperty("base", out _)) { return fallback; }
+        var text = FederationJson.String(root, "base");
+        budget.ChargeWork(1L + text.Length);
+        documentUri = RequireSupportedJsonLdUri(FederationJson.AbsoluteUri(text));
+        return documentUri;
     }
 
     private static void ReserveOccurrenceBytes(ref long total, string pointer, string name, string operation,

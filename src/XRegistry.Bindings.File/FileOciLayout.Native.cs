@@ -363,13 +363,8 @@ internal sealed partial class FileOciLayoutNative : IDisposable
 
     internal static FederationException Changed(string message) => new(FederationErrorCode.InconsistentSnapshot, message);
 
-    private static FederationException Io(string message, int? errorCode = null)
-    {
-        var error = errorCode ?? Marshal.GetLastPInvokeError();
-        var denied = OperatingSystem.IsWindows() ? error is 5 or 4390 or 4392 : error is 1 or 13 or 20 or 40;
-        return new(denied ? FederationErrorCode.PolicyDenied : FederationErrorCode.Unavailable,
-            message, innerException: new Win32Exception(error));
-    }
+    private static FederationException Io(string message, int? errorCode = null) =>
+        FileDocumentTreeReader.NativeError(message, errorCode ?? Marshal.GetLastPInvokeError());
 
     public void Dispose()
     {

@@ -49,6 +49,9 @@ public sealed record WotPublicationGraphInputs(IReadOnlyList<WotCapturedGraphEnt
         }
         var source = await CapturedRegistryReadSource.FromPublicationAsync(snapshot, budget: budget,
             cancellationToken: cancellationToken).ConfigureAwait(false);
+        var recorded = WotPublicationDocumentIdentities.IsRequired(snapshot.Manifest)
+            ? await WotPublicationDocumentIdentities.ReadAsync(snapshot, source, budget, cancellationToken).ConfigureAwait(false)
+            : null;
         var identities = await WotCapturedUriIdentityIndex.CaptureRegistryAsync(source,
             SelectedAssociations(), budget, cancellationToken).ConfigureAwait(false);
         var entries = new List<WotCapturedGraphEntry>(selected.Count);
@@ -63,6 +66,14 @@ public sealed record WotPublicationGraphInputs(IReadOnlyList<WotCapturedGraphEnt
 
         IEnumerable<WotCapturedUriAssociation> SelectedAssociations()
         {
+            if (recorded is not null)
+            {
+                foreach (var (uri, xid) in recorded)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    yield return new(source, FederationJson.AbsoluteUri(uri), WotCapturedUriIdentityKind.DocumentView, xid);
+                }
+            }
             foreach (var association in additionalAssociations?.Invoke(source) ?? [])
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -70,7 +81,12 @@ public sealed record WotPublicationGraphInputs(IReadOnlyList<WotCapturedGraphEnt
                 {
                     throw FederationJson.Invalid("A supplemental URI association must use the selected Publication snapshot.");
                 }
-                yield return association;
+                if (recorded is null) { yield return association; }
+                else if (association.Kind != WotCapturedUriIdentityKind.DocumentView ||
+                    !recorded.Contains((association.Uri.OriginalString, DocumentTreeFormat.XidPath(FederationSyntax.Xid(association.TargetXid)))))
+                {
+                    throw FederationJson.Invalid("A supplemental identity is not recorded in the selected Publication.");
+                }
             }
         }
     }
@@ -98,18 +114,21 @@ public sealed class WotPublicationGraphValidator : IPublicationExtensionValidato
     private readonly Func<PublicationOpenedSnapshot, WotPublicationClosure, FederationReadBudget, CancellationToken,
         ValueTask<GraphEvidence>> _buildGraph;
     private readonly FederationReadLimits? _limits;
+    private readonly bool _allowProjectionOperator;
     private readonly Func<WotProjectionAffordanceSelection, CancellationToken, ValueTask<string?>>? _selectHostForms;
     private readonly Func<RegistryJson, WotReferenceTargetKind, Uri, FederationReadBudget, CancellationToken, ValueTask>?
         _validateProjection;
 
     /// <summary>Creates a validator for a host that can independently establish the expected graph.</summary>
     public WotPublicationGraphValidator(Func<PublicationOpenedSnapshot, FederationReadBudget, CancellationToken,
-        ValueTask<WotCapturedDependencyGraph>> buildGraph, FederationReadLimits? limits = null)
+        ValueTask<WotCapturedDependencyGraph>> buildGraph, FederationReadLimits? limits = null,
+        bool allowProjectionOperator = false)
     {
         ArgumentNullException.ThrowIfNull(buildGraph);
         _buildGraph = async (snapshot, _, budget, token) => new(
             await AwaitHostEvidenceAsync(buildGraph(snapshot, budget, token), token).ConfigureAwait(false), null);
         _limits = limits;
+        _allowProjectionOperator = allowProjectionOperator;
     }
 
     private WotPublicationGraphValidator(Func<PublicationOpenedSnapshot, WotPublicationClosure, FederationReadBudget,
@@ -120,6 +139,7 @@ public sealed class WotPublicationGraphValidator : IPublicationExtensionValidato
         _buildGraph = buildGraph;
         _limits = limits;
         _validateProjection = validateProjection;
+        _allowProjectionOperator = validateProjection is not null;
         _selectHostForms = selectHostForms;
     }
 
@@ -179,46 +199,77 @@ public sealed class WotPublicationGraphValidator : IPublicationExtensionValidato
     /// <inheritdoc />
     public string ExtensionUri => WotPublicationClosure.ExtensionUri;
 
+    /// <summary>Registers the closure and its required document identity artifact together.</summary>
+    public IReadOnlyList<IPublicationExtensionValidator> ProfileValidators =>
+        [this, new WotPublicationDocumentIdentities(_limits)];
+
     /// <inheritdoc />
     public async ValueTask ValidateAsync(PublicationOpenedSnapshot snapshot, ReadOnlyMemory<byte> exactExtensionBytes,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        var budget = new FederationReadBudget(_limits);
+        WotPublicationClosure closure;
+        GraphEvidence evidence;
+        try
+        {
+            (closure, evidence) = await ValidateCoreAsync(snapshot, exactExtensionBytes, budget, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (FederationException exception) when (exception.Diagnostic is null &&
+            exception.Code is FederationErrorCode.InvalidPackage or FederationErrorCode.Ambiguous)
+        {
+            throw new FederationException(exception.Code, exception.Message, "closure-incomplete", exception);
+        }
+        if (evidence.Contexts is { } contexts && _validateProjection is not null)
+        {
+            closure.RecheckPublicationPolicies(snapshot, budget, cancellationToken);
+            await WotJsonLdBaseResolver.ValidateGraphProjectionEnvelopesAsync(evidence.Graph, contexts, _validateProjection,
+                budget, _selectHostForms, cancellationToken).ConfigureAwait(false);
+        }
+        WotPublicationClosure.RecheckGraphDocumentPolicies(evidence.Graph, budget, cancellationToken);
+        closure.RecheckPublicationPolicies(snapshot, budget, cancellationToken);
+    }
+
+    private async ValueTask<(WotPublicationClosure, GraphEvidence)> ValidateCoreAsync(PublicationOpenedSnapshot snapshot,
+        ReadOnlyMemory<byte> exactExtensionBytes, FederationReadBudget budget, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         if (!snapshot.Manifest.Extensions.TryGetValue(ExtensionUri, out var descriptor))
         {
             throw FederationJson.Invalid("The selected manifest does not declare a WoT closure extension.");
         }
-        var budget = new FederationReadBudget(_limits);
         budget.CheckObjectBytes(exactExtensionBytes.Length);
         budget.ChargeBytes(exactExtensionBytes.Length);
         budget.ChargeObject();
         budget.ChargeWork(exactExtensionBytes.Length);
         PublicationIntegrity.Verify(exactExtensionBytes.Span, descriptor);
-        var closure = WotPublicationClosure.Parse(exactExtensionBytes, budget, cancellationToken);
+        var closure = WotPublicationClosure.Parse(exactExtensionBytes, budget, _allowProjectionOperator, cancellationToken);
         closure.ValidateDocumentAssociations(snapshot.Manifest, budget, cancellationToken);
         closure.RecheckPublicationPolicies(snapshot, budget, cancellationToken);
+        HashSet<(string Uri, string Xid)>? recorded = null;
+        CapturedRegistryReadSource? retained = null;
+        if (WotPublicationDocumentIdentities.IsRequired(snapshot.Manifest))
+        {
+            retained = CapturedRegistryReadSource.FromPublicationMetadata(snapshot, null, budget, cancellationToken);
+            recorded = await WotPublicationDocumentIdentities.ReadAsync(snapshot, retained, budget, cancellationToken)
+                .ConfigureAwait(false);
+        }
         var evidence = await _buildGraph(snapshot, closure, budget, cancellationToken).ConfigureAwait(false);
         var graph = evidence.Graph ?? throw new InvalidOperationException("The WoT graph builder returned no captured graph.");
         closure.ValidatePublicationGraph(snapshot.Manifest, graph, budget, cancellationToken);
-        var registry = evidence.Registry ??
+        var registry = evidence.Registry ?? retained ??
             CapturedRegistryReadSource.FromPublicationMetadata(snapshot, model: null, budget, cancellationToken);
         WotPublicationClosure.ValidateRetainedGraphMetadata(registry, graph, budget, cancellationToken);
-        if (evidence.Contexts is { } contexts)
+        if (recorded is not null)
         {
-            if (_validateProjection is not null)
-            {
-                closure.RecheckPublicationPolicies(snapshot, budget, cancellationToken);
-                await WotJsonLdBaseResolver.ValidateGraphProjectionEnvelopesAsync(graph, contexts, _validateProjection,
-                    budget, _selectHostForms, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                WotPublicationClosure.RequireNoProjectionPlans(graph, budget, cancellationToken);
-            }
+            WotPublicationDocumentIdentities.VerifyMappings(graph, recorded, budget, cancellationToken);
         }
-        WotPublicationClosure.RecheckGraphDocumentPolicies(graph, budget, cancellationToken);
-        closure.RecheckPublicationPolicies(snapshot, budget, cancellationToken);
+        if (evidence.Contexts is not null && _validateProjection is null)
+        {
+            WotPublicationClosure.RequireNoProjectionPlans(graph, budget, cancellationToken);
+        }
+        return (closure, evidence);
     }
 
     private sealed record GraphEvidence(WotCapturedDependencyGraph Graph, IReadOnlyDictionary<Uri, FederationDocument>? Contexts,

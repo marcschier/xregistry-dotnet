@@ -17,6 +17,9 @@ public sealed class WotPublicationClosure
     /// <summary>The required publication extension's exact URI.</summary>
     public const string ExtensionUri = "http://opcfoundation.org/UA/WoT-Binding/publication-closure/1";
 
+    /// <summary>Required URI-to-Resource and URI-to-Version mappings for a domain-complete publication.</summary>
+    public const string DocumentIdentitiesUri = "http://opcfoundation.org/UA/WoT-Binding/publication-document-identities/1";
+
     /// <summary>The selected closure document format.</summary>
     public const string Format = "wot-publication-closure/1";
 
@@ -33,9 +36,10 @@ public sealed class WotPublicationClosure
 
     /// <summary>Encodes a closure record from independently discovered graph entries and reference occurrences.</summary>
     /// <remarks>The record must fit both the object and result byte limits.
-    /// The producer must separately verify domain admission and the captured Publication manifest.</remarks>
+    /// The producer must separately verify domain admission and the captured Publication manifest.
+    /// Only opt into the experimental projection operator by agreement with the consumer.</remarks>
     public static byte[] Encode(WotCapturedDependencyGraph graph, FederationReadBudget? budget = null,
-        CancellationToken cancellationToken = default)
+        bool allowProjectionOperator = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(graph);
         cancellationToken.ThrowIfCancellationRequested();
@@ -79,7 +83,7 @@ public sealed class WotPublicationClosure
         {
             throw FederationJson.FromCore(exception);
         }
-        var closure = ParseCore(json.WrittenSpan, readBudget, cancellationToken);
+        var closure = ParseCore(json.WrittenSpan, readBudget, allowProjectionOperator, cancellationToken);
         closure.ValidateAgainstGraphCore(graph, readBudget, cancellationToken);
         RecheckGraphDocumentPolicies(graph, readBudget, cancellationToken);
         return json.WrittenSpan.ToArray();
@@ -121,7 +125,7 @@ public sealed class WotPublicationClosure
     /// This does not verify the authored occurrences or establish domain completeness.
     /// </remarks>
     public static async ValueTask<WotPublicationClosure> ReadAssociatedAsync(PublicationOpenedSnapshot snapshot,
-        FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+        FederationReadBudget? budget = null, bool allowProjectionOperator = false, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         cancellationToken.ThrowIfCancellationRequested();
@@ -135,7 +139,7 @@ public sealed class WotPublicationClosure
             readBudget.ReserveReads((long)descriptor.Size, 1);
         }
         var bytes = await snapshot.ReadExtensionAsync(ExtensionUri, cancellationToken).ConfigureAwait(false);
-        var closure = Parse(bytes, readBudget, cancellationToken);
+        var closure = Parse(bytes, readBudget, allowProjectionOperator, cancellationToken);
         closure.ValidateDocumentAssociations(snapshot.Manifest, readBudget, cancellationToken);
         closure.RecheckPublicationPolicies(snapshot, readBudget, cancellationToken);
         return closure;
@@ -202,6 +206,10 @@ public sealed class WotPublicationClosure
         {
             snapshot.CheckRetainedContextPolicy(cancellationToken);
             snapshot.CheckRetainedExtensionPolicy(ExtensionUri, cancellationToken);
+            if (WotPublicationDocumentIdentities.IsRequired(snapshot.Manifest))
+            {
+                snapshot.CheckRetainedExtensionPolicy(DocumentIdentitiesUri, cancellationToken);
+            }
             foreach (var entry in Entries) { Check(entry); }
             foreach (var binding in Bindings)
             {
@@ -248,6 +256,16 @@ public sealed class WotPublicationClosure
         foreach (var node in graph.Nodes)
         {
             var key = VersionKey(node.VersionXid, readBudget, cancellationToken);
+            foreach (var occurrence in node.Inventory.OrdinaryReferences)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                readBudget.ChargeWork();
+                if (occurrence.Operator == "tm:ref" && occurrence.Target.Fragment is null)
+                {
+                    throw new RegistryException(new("invalid-fragment", occurrence.SourcePointer,
+                        "A published Thing Model import requires an explicit JSON Pointer fragment."));
+                }
+            }
             if (!associations.TryGetValue(key, out var association))
             {
                 throw FederationJson.Invalid("A WoT closure graph node has no exact Version document association in the manifest.");
@@ -620,6 +638,8 @@ public sealed class WotPublicationClosure
         {
             throw FederationJson.Invalid("The source-derived graph contains a Version unreachable from every closure entry.");
         }
+        WotRegistryResolver.CheckCapturedCompositionCycles(graph.Nodes, graph.Edges, readBudget, projectionsOnly: false,
+            cancellationToken);
         var inventoriedBindings = 0;
         foreach (var (source, node) in nodes)
         {
@@ -713,12 +733,14 @@ public sealed class WotPublicationClosure
     /// This checks syntax, not captured Registry membership, target kind, source occurrences,
     /// reachability, binding completeness or whether a pinned view can be reconstructed.
     /// No source is read and no publication extension is registered as supported.
+    /// The experimental projection operator is not one of the seven baseline labels.
     /// </remarks>
     public static WotPublicationClosure Parse(ReadOnlyMemory<byte> utf8Json, FederationReadBudget? budget = null,
-        CancellationToken cancellationToken = default) => ParseCore(utf8Json.Span, budget ?? new(), cancellationToken);
+        bool allowProjectionOperator = false, CancellationToken cancellationToken = default) =>
+        ParseCore(utf8Json.Span, budget ?? new(), allowProjectionOperator, cancellationToken);
 
     private static WotPublicationClosure ParseCore(ReadOnlySpan<byte> utf8Json, FederationReadBudget readBudget,
-        CancellationToken cancellationToken)
+        bool allowProjectionOperator, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         readBudget.CheckObjectBytes(utf8Json.Length);
@@ -767,7 +789,7 @@ public sealed class WotPublicationClosure
             var operation = FederationJson.String(value, "operator");
             if (operation is not ("tm:extends" or "tm:submodel" or "tm:ref" or "td:extends" or
                 "td:subthing" or "td:ref" or "type") &&
-                operation != WotJsonLdBaseResolver.ProjectionVocabulary + "projects")
+                !(allowProjectionOperator && operation == WotJsonLdBaseResolver.ProjectionVocabulary + "projects"))
             {
                 throw FederationJson.Invalid("A WoT closure binding must use a canonical operator.");
             }

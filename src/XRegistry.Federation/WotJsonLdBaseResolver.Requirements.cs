@@ -17,7 +17,7 @@ public static partial class WotJsonLdBaseResolver
         CheckLocalOccurrence(reference);
         var meanings = new Dictionary<(string Pointer, string Name), string?>();
         var references = DiscoverExpandedReferences(containing.Document, documentUri, capturedContexts, budget,
-            cancellationToken, meanings: meanings);
+            cancellationToken, meanings: meanings, sourceKind: containing.Kind);
         return BuildLocalReferenceRequirements(containing, reference, references,
             key => meanings.GetValueOrDefault(key), budget, cancellationToken);
     }
@@ -180,7 +180,8 @@ public static partial class WotJsonLdBaseResolver
 
         ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadReferences() =>
             dependency.Reference.Operator is "tm:ref" or "td:ref"
-                ? ValueTask.FromResult(DiscoverExpandedReferences(document, documentUri, contexts, budget, token, meanings: meanings))
+                ? ValueTask.FromResult(DiscoverExpandedReferences(document, documentUri, contexts, budget, token,
+                    meanings: meanings, sourceKind: sourceKind))
                 : ReadStandaloneLinks();
 
         ValueTask<IReadOnlyList<WotAuthoredReferenceOccurrence>> ReadStandaloneLinks() =>
@@ -401,19 +402,7 @@ public static partial class WotJsonLdBaseResolver
                 version.TryGetProperty("model", out authoredModel);
             }
             var links = await readLinks().ConfigureAwait(false);
-            var typeLinkCount = 0;
-            foreach (var link in links)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                readBudget.ChargeWork();
-                if (link.Operator != "type") { continue; }
-                if (++typeLinkCount > 1)
-                {
-                    throw new RegistryException(new("invalid-type-link", reference.SourcePointer,
-                        "A Thing Description can have at most one type link."));
-                }
-            }
-            if (typeLinkCount == 0)
+            if (!CheckTypeLinks(links, readBudget, cancellationToken))
             {
                 throw FederationJson.Invalid("The supplied occurrence is not an authored TD type link.");
             }
@@ -435,6 +424,24 @@ public static partial class WotJsonLdBaseResolver
             AllThingModelTypeLinksHaveMinimumVersion: operation != WotReferenceOperator.ThingModelTypeLink || minimum is not null,
             DigestPin: sourceDigest)
         { CompatibilityLine = compatibilityLine };
+    }
+
+    private static bool CheckTypeLinks(IReadOnlyList<WotAuthoredReferenceOccurrence> links,
+        FederationReadBudget budget, CancellationToken token)
+    {
+        string? first = null;
+        foreach (var link in links)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (link.Operator != "type") { continue; }
+            if (first is not null)
+            {
+                throw new RegistryException(new("invalid-type-link", first, "A Thing Description can have at most one type link."));
+            }
+            first = link.SourcePointer;
+        }
+        return first is not null;
     }
 
     private static bool IsMinimumVersionIri(string? iri) => iri is "https://www.w3.org/2019/wot/tm#minVersion" or
