@@ -533,23 +533,35 @@ public class HttpTests
             {"openapi":"3.1.1","info":{"title":"External","version":"1"},
              "paths":{"/value":{"$ref":"operations.json#/Read"}}}
             """;
-        var externalRequests = 0;
+        var initialRequests = 0;
+        var finalRequests = 0;
+        await using var destination = await TestHost.StartAsync(configureEndpoints: app =>
+            app.MapGet("/relocated/api.json", (HttpContext context) =>
+            {
+                Interlocked.Increment(ref finalRequests);
+                return context.Request.Headers.ContainsKey("Authorization") ||
+                    context.Request.Headers.ContainsKey("Cookie")
+                    ? Results.StatusCode(StatusCodes.Status403Forbidden)
+                    : Results.Text(entry, "application/json");
+            }));
+        var effectiveUri = new Uri(destination.Client.BaseAddress!, "/relocated/api.json");
+        var redirect = effectiveUri;
         await using var host = await TestHost.StartAsync(model: BuiltInRegistryModels.Compile(RegistryModelKind.Api),
             useBoundPublicRoot: true, documentReferencePolicy: new ExternalApiReferencePolicy(), configureEndpoints: app =>
             {
-                app.MapGet("/api-entry", () =>
+                app.MapGet("/api-entry", (HttpContext context) =>
                 {
-                    Interlocked.Increment(ref externalRequests);
-                    return Results.Redirect("/relocated/api.json");
-                });
-                app.MapGet("/relocated/api.json", () =>
-                {
-                    Interlocked.Increment(ref externalRequests);
-                    return Results.Text(entry, "application/json");
+                    Interlocked.Increment(ref initialRequests);
+                    return context.Request.Headers.Authorization.ToString() == "Fixture entry-only"
+                        ? Results.Redirect(redirect.AbsoluteUri)
+                        : Results.StatusCode(StatusCodes.Status401Unauthorized);
                 });
             });
         var initialUri = new Uri(host.Client.BaseAddress!, "/api-entry");
-        var effectiveUri = new Uri(host.Client.BaseAddress!, "/relocated/api.json");
+        using var transport = new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, UseProxy = false, UseCookies = false
+        }) { MaxResponseContentBufferSize = 4096 };
         const string version = "/apigroups/g/apis/a/versions/1";
         using (var request = new HttpRequestMessage(HttpMethod.Put, version + "$details")
         {
@@ -572,18 +584,23 @@ public class HttpTests
             await ApiRegistryDocumentAcquirer.AcquireAsync(source, version, budget))
             .Throws<FederationException>() ?? throw new InvalidOperationException("Expected unfetched descriptor.");
         await Assert.That(unfetched.Code).IsEqualTo(FederationErrorCode.Unavailable);
-        await Assert.That(externalRequests).IsEqualTo(0);
+        await Assert.That(initialRequests).IsZero();
+        foreach (var denied in new[] { new Uri("file:///unavailable.json"), new Uri("http://10.0.0.1/api"),
+            new Uri(effectiveUri, "/unapproved"), initialUri })
+        {
+            redirect = denied;
+            var failure = await Assert.That(async () =>
+                await ApiRegistryDocumentAcquirer.AcquireAsync(source, version, budget, Resolve))
+                .Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        }
+        await Assert.That(initialRequests).IsEqualTo(4);
+        await Assert.That(finalRequests).IsZero();
+        redirect = effectiveUri;
         var acquired = await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, "/apigroups/g/apis/a", budget,
-            resolveExternal: async (uri, token) =>
-            {
-                if (uri != initialUri) { throw new UnauthorizedAccessException("Only this entry URL is authorized."); }
-                using var response = await host.Client.GetAsync(uri, token);
-                response.EnsureSuccessStatusCode();
-                return new FederationDocument(await response.Content.ReadAsByteArrayAsync(token),
-                    response.Content.Headers.ContentType!.MediaType,
-                    documentOrigin: response.RequestMessage!.RequestUri!.AbsoluteUri);
-            });
-        await Assert.That(externalRequests).IsEqualTo(2);
+            resolveExternal: Resolve);
+        await Assert.That(initialRequests).IsEqualTo(5);
+        await Assert.That(finalRequests).IsEqualTo(1);
         await Assert.That(acquired.VersionXid).IsEqualTo(version);
         await Assert.That(acquired.Document.Origin).IsEqualTo(effectiveUri.AbsoluteUri);
         await Assert.That(acquired.Document.Base).IsEqualTo(effectiveUri.AbsoluteUri);
@@ -605,6 +622,25 @@ public class HttpTests
         await Assert.That(calls.Count).IsEqualTo(1);
         await Assert.That(calls[0]).IsEqualTo(new Uri(effectiveUri, "operations.json").AbsoluteUri);
         await Assert.That(selected.DocumentUri!.AbsoluteUri).IsEqualTo(calls[0]);
+
+        async ValueTask<FederationDocument?> Resolve(Uri uri, CancellationToken token)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(10));
+            if (uri.AbsoluteUri != initialUri.AbsoluteUri) { throw new UnauthorizedAccessException(); }
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Fixture", "entry-only");
+            using var first = await transport.SendAsync(request, deadline.Token);
+            if (first.StatusCode != HttpStatusCode.Found || first.Headers.Location is not { } location ||
+                new Uri(uri, location).AbsoluteUri != effectiveUri.AbsoluteUri)
+            {
+                throw new UnauthorizedAccessException();
+            }
+            using var last = await transport.GetAsync(effectiveUri, deadline.Token);
+            last.EnsureSuccessStatusCode();
+            return new FederationDocument(await last.Content.ReadAsByteArrayAsync(deadline.Token),
+                last.Content.Headers.ContentType!.MediaType, documentOrigin: effectiveUri.AbsoluteUri);
+        }
     }
 
     [Test]
@@ -625,6 +661,38 @@ public class HttpTests
         await Assert.That(metadata.GetProperty(field).GetString()).IsEqualTo(expected);
         await Assert.That(metadata.TryGetProperty(field == "file" ? "filebase64" : "file", out _)).IsFalse();
         await Assert.That(await host.Client.GetStringAsync(path)).IsEqualTo(document);
+    }
+
+    [Test]
+    public async Task ProducerDocumentLocatorServesExactBytesIndependentlyOfTheRegistry()
+    {
+        byte[] expected = [0, 13, 10, 255, 128, 1];
+        var reads = 0;
+        await using var producer = await TestHost.StartAsync(configureEndpoints: app =>
+            app.MapGet("/api-entry", () =>
+            {
+                Interlocked.Increment(ref reads);
+                return Results.Bytes([0, 13, 10, 255, 128, 1], "application/octet-stream");
+            }));
+        var locator = new Uri(producer.Client.BaseAddress!, "/api-entry");
+        await using var registry = await TestHost.StartAsync(documentReferencePolicy: new ExternalApiReferencePolicy(locator));
+        await Assert.That(registry.Client.BaseAddress!.Port).IsNotEqualTo(locator.Port);
+        using var client = new XRegistryHttpClient(registry.Client.BaseAddress, new() { AllowLoopbackHttp = true });
+        const string version = "teams/g/files/f/versions/v1";
+        using var created = await client.SendAsync(HttpMethod.Put, version + "$details",
+            Encoding.UTF8.GetBytes($$"""{"fileurl":"{{locator.AbsoluteUri}}"}"""), "application/json");
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var response = await client.SendAsync(HttpMethod.Get, version);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.SeeOther);
+        await Assert.That(response.Headers.Location).IsEqualTo(locator);
+        await Assert.That(Volatile.Read(ref reads)).IsZero();
+        await registry.DisposeAsync();
+
+        using var consumer = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+        using var document = await consumer.GetAsync(locator);
+        await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That((await document.Content.ReadAsByteArrayAsync()).SequenceEqual(expected)).IsTrue();
+        await Assert.That(Volatile.Read(ref reads)).IsEqualTo(1);
     }
 
     [Test]
@@ -685,17 +753,87 @@ public class HttpTests
         await Assert.That(local.RootElement.TryGetProperty("fileurl", out _)).IsFalse();
     }
 
-    private sealed class ExternalApiReferencePolicy : IRegistryDocumentReferencePolicy
+    private sealed class ExternalApiReferencePolicy(Uri? approved = null) : IRegistryDocumentReferencePolicy
     {
         public ValueTask AuthorizeAsync(ClaimsPrincipal caller, Uri reference,
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!reference.IsLoopback || reference.Scheme != "http" || reference.AbsolutePath != "/api-entry")
+            if (!reference.IsLoopback || reference.Scheme != "http" || reference.AbsolutePath != "/api-entry" ||
+                approved is not null && reference.AbsoluteUri != approved.AbsoluteUri)
             {
                 throw new UnauthorizedAccessException("Only the loopback API entry is authorized.");
             }
             return ValueTask.CompletedTask;
+        }
+    }
+
+    [Test]
+    public async Task RelocatedApiUsesItsNewBaseAndPinnedImportDespiteDefaultChanges()
+    {
+        await using var host = await TestHost.StartAsync(model: BuiltInRegistryModels.Compile(RegistryModelKind.Api),
+            useBoundPublicRoot: true);
+        var root = host.Client.BaseAddress!;
+        using var source = await HttpFederationReadSource.OpenAsync(root, new() { AllowLoopbackHttp = true });
+        foreach (var group in new[] { "original", "relocated" })
+        {
+            var prefix = $"/apigroups/{group}/apis/";
+            var dependency = prefix + "operations";
+            var entry = prefix + "entry/versions/1";
+            var pinned = dependency + "/versions/1";
+            var relative = new Uri(root, entry).MakeRelativeUri(new Uri(root, pinned)).OriginalString;
+            await Publish(pinned, Operation("Read"));
+            await Publish(entry, Entry(relative));
+            var original = await ApiRegistryDocumentAcquirer.AcquireAsync(source, entry);
+            await Resolve(original, pinned, ApiOperationResolutionStatus.Selected);
+            await Publish(dependency + "/versions/2", Operation("Changed"));
+            var current = await ApiRegistryDocumentAcquirer.AcquireDefaultAsync(source, dependency);
+            await Assert.That(current.VersionXid).IsEqualTo(dependency + "/versions/2");
+            var reacquired = await ApiRegistryDocumentAcquirer.AcquireAsync(source, entry);
+            await Assert.That(reacquired.ContentDigest).IsEqualTo(original.ContentDigest);
+            await Resolve(reacquired, pinned, ApiOperationResolutionStatus.Selected);
+            var floating = prefix + "floating/versions/1";
+            await Publish(floating, Entry("../../operations"));
+            await Resolve(await ApiRegistryDocumentAcquirer.AcquireAsync(source, floating), dependency,
+                ApiOperationResolutionStatus.NotFound);
+        }
+
+        static string Entry(string path) => """
+            {"openapi":"3.1.1","info":{"title":"Entry","version":"1"},
+             "paths":{"/telemetry":{"$ref":"DEPENDENCY#/paths/~1telemetry"}}}
+            """.Replace("DEPENDENCY", path, StringComparison.Ordinal);
+        static string Operation(string name) => """
+            {"openapi":"3.1.1","info":{"title":"Operations","version":"1"},
+             "paths":{"/telemetry":{"get":{"operationId":"METHOD","responses":{"200":{"description":"OK"}}}}}}
+            """.Replace("METHOD", name, StringComparison.Ordinal);
+        async Task Publish(string path, string bytes)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Put, path) { Content = Json(bytes) };
+            request.Headers.Add("xRegistry-format", "OpenAPI/3.1");
+            using var response = await host.Client.SendAsync(request);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        }
+        async Task Resolve(ApiAcquiredDocument api, string dependency, ApiOperationResolutionStatus expected)
+        {
+            var origin = new Uri(api.Document.Origin!);
+            await Assert.That(origin).IsEqualTo(new Uri(root, api.VersionXid));
+            using var input = api.Document.OpenRead();
+            using var bytes = new MemoryStream();
+            await input.CopyToAsync(bytes);
+            var authorized = new Uri(root, dependency);
+            var selected = await ApiOperationDocumentResolver.ResolveAsync(api.Format, api.Document.ContentType!,
+                bytes.ToArray(), ApiOperationReference.Parse(api.VersionXid + "#operations/Read"), origin,
+                async (uri, token) =>
+                {
+                    if (uri != authorized.AbsoluteUri) { throw new UnauthorizedAccessException(); }
+                    return await host.Client.GetByteArrayAsync(authorized, token);
+                });
+            await Assert.That(selected.Status).IsEqualTo(expected);
+            if (expected == ApiOperationResolutionStatus.Selected)
+            {
+                await Assert.That(selected.DocumentUri).IsEqualTo(authorized);
+                await Assert.That(selected.Operation.GetProperty("operationId").GetString()).IsEqualTo("Read");
+            }
         }
     }
 

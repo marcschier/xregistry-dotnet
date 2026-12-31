@@ -59950,11 +59950,19 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): The caller can pass the observed effective base, supply virtual imports and assemble shapes without treating IDs as URLs. Acquisition and resolution are separate; moving a publication does not itself establish that its relative dependencies still resolve. Open check: Exercise a publisher relocating an embedded entry and dependencies, including changed relative bases, then reacquire and resolve the same operation."
+        "note": "A publisher relocates an embedded OpenAPI entry and its referenced Path Item to a second Group. Reacquisition resolves the same operation only at the new authorized Version URL. External dependencies use the approved effective URL. Separate tests cover native virtual imports, Smithy shape identity and WSDL namespace resolution."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.RelocatedApiUsesItsNewBaseAndPinnedImportDespiteDefaultChanges",
+          "HttpTests.HttpExternalApiAcquisitionRetainsTheAuthorizedEffectiveUrlForRelativeDependencies",
+          "ApiYamlOperationResolutionTests.ContentAwareDependenciesUseTheAuthorizedEffectiveUriForNestedReferences",
+          "GrpcOperationResolutionTests.GrpcSourceTreeUsesExactRootRelativeNamesEvenWithADocumentUri",
+          "ThriftOperationResolutionTests.ThriftIncludeSearchUsesAuthoredPathsAndRequiresEffectiveDocumentIdentity",
+          "SmithyModelOperationResolutionTests.BuiltInSmithyValidationChecksEveryOperationWithoutAcquiringShapes",
+          "Wsdl20OperationReferenceTests.Wsdl20RelativeSchemaNamespaceIdentityIsNotResolvedAsARetrievalLocation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -59983,11 +59991,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact selection and the entry digest do not pin imports. Changed dependencies leave compatibility unchecked. No evidence that the publishing path prefers versioned references. Open check: Demonstrate explicit dependency versioning in a publisher fixture and vary the unversioned default."
+        "note": "The example publisher uses an exact dependency Version. After a new default removes the operation, the explicit reference still selects it while the floating reference does not. The entry digest is unchanged. Imported gRPC contracts are not certified by identical entry bytes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.RelocatedApiUsesItsNewBaseAndPinnedImportDespiteDefaultChanges",
+          "ModelAndVersionTests.ApiGrpcCompatibilityDoesNotEquateMutableImportedContracts"
+        ],
         "nativeEvidence": []
       }
     },
@@ -61753,11 +61764,19 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Parsing and resolution have budgets, cycle checks, XML DTD prohibition and constrained YAML tags. External callbacks own I/O policy. The HTTP redirect fixture authorizes the initial URI and records the final URI, not a policy decision for every hop. Open check: Exercise a host resolver with per-hop authorization, local and private destination limits, credential isolation across origins and a bounded deadline."
+        "note": "The host resolver fixture limits retrieval to two explicitly authorized requests with bounded buffering and a shared deadline. It rejects file, private, unexpected and looping destinations before dispatch. The second origin rejects forwarded credentials. Separate checks cover cancellation, cumulative budgets, recursive imports, XML DTDs and YAML tags. Applications supplying their own transport remain responsible for the same controls."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.HttpExternalApiAcquisitionRetainsTheAuthorizedEffectiveUrlForRelativeDependencies",
+          "ApiRegistryDocumentAcquirerTests.ExternalApiAcquisitionHasInclusiveCumulativeByteObjectAndWorkLimits",
+          "ApiRegistryDocumentAcquirerTests.ExternalApiCallbackCancellationAndDefaultRacesPropagateWithoutReplacement",
+          "GrpcOperationResolutionTests.GrpcSourceTreeRejectsCyclesWithoutAcquiringItsExplicitEntry",
+          "Wsdl20OperationReferenceTests.Wsdl20SchemaDepthCannotBeBypassedByPreviouslyCachedNamespaceDocuments",
+          "Wsdl20OperationReferenceTests.Wsdl20RejectsInvalidEncodedBytesAndProhibitsDtds",
+          "ApiYamlOperationResolutionTests.InvalidYamlCannotAcquireAnExternalDependency"
+        ],
         "nativeEvidence": []
       }
     },
@@ -129696,11 +129715,12 @@
         "roles": [
           "producer"
         ],
-        "note": "An HTTP redirect proves the Registry does not proxy the Document. Retrieval still requires an authorized producer-controlled network locator and independent expected bytes."
+        "note": "An independently hosted producer serves a binary Document at an explicitly approved network URL. The Registry returns that URL without fetching it. After Registry shutdown a separate HTTP client retrieves the exact expected bytes directly from the producer. This is loopback network evidence, not a claim about arbitrary third-party availability."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "HttpTests.ProducerDocumentLocatorServesExactBytesIndependentlyOfTheRegistry",
           "RegistryErrorContractHttpTests.DocumentUrlUses303AndAnEmptyBodyWithHostPolicyRatherThanProxyFetching"
         ],
         "nativeEvidence": []

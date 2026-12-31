@@ -238,6 +238,14 @@ origin; the selected operation reports that dependency's URI. The entry
 Document and supplied dependency bytes remain separate.
 This does not freeze unversioned dependencies or qualify full API language validation.
 
+When relocating an entry, publish its dependencies at the destination and
+resolve each relative reference against the entry's new retrieval URL.
+For example, from `/apigroups/g/apis/entry/versions/1`, the relative path
+`../../operations/versions/1` selects an exact dependency Version in the
+same Group. `../../operations` follows that Resource's current default.
+Reacquire the entry and check the selected operation and its supplying URL
+after moving it. An unchanged entry digest alone cannot establish either.
+
 ### Authorized external API Documents
 
 Both acquisition methods accept an optional `resolveExternal` callback.
@@ -248,7 +256,12 @@ credentials and fragment-bearing retrieval URLs are rejected. A valid
 descriptor remains `Unavailable` without a resolver and causes no outbound
 retrieval.
 
-The callback owns transport authorization, redirects and bounded I/O. It
+The callback owns transport authorization, redirects and bounded I/O.
+Disable automatic redirects. Authorize each destination before sending
+the request, including any local or private address. Start a new request
+with credentials selected for that destination; do not copy authorization
+headers or cookies from the previous origin. Bound the whole redirect chain
+by request count, byte limits and a shared deadline. The callback
 returns independently owned `FederationDocument` bytes with an absolute
 effective retrieval `Origin`, including any approved redirect, or null when
 the Document cannot be acquired. Cancellation stops waiting for an
