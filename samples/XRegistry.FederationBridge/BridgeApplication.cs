@@ -184,7 +184,6 @@ public static class BridgeApplication
                     FederationErrorCode.Unavailable => 503,
                     _ => 502
                 };
-                if (exception.Diagnostic == "alias_origin_conflict") { status = 409; }
                 if (exception.Diagnostic is "malformed_xref" or "cannot_doc_xref" or "bad_inline" or "bad_flag") { status = 400; }
                 Log(http, exception);
                 var code = exception.Diagnostic is "alias_origin_conflict" or "malformed_xref" or "cannot_doc_xref" or "bad_inline" or "bad_flag"

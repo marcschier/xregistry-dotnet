@@ -67,6 +67,12 @@ public sealed class FederationException : Exception
     /// <summary>The abstract federation outcome.</summary>
     public FederationErrorCode Code { get; }
 
+    /// <summary>True when the selected Registry or access context could not be established,
+    /// rather than the requested member being absent from an established source.</summary>
+    public bool IsSourceLookupFailure { get; init; }
+
+    internal bool IsTargetMiss => Code == FederationErrorCode.NotFound && !IsSourceLookupFailure;
+
     /// <summary>An optional underlying Core or transport diagnostic, without credentials.</summary>
     public string? Diagnostic { get; }
 

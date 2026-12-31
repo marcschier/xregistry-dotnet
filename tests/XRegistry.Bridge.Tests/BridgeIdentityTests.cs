@@ -129,7 +129,7 @@ public class BridgeIdentityTests
         await using var app = await BridgeFixture.StartAsync([local.Registration(), remote.Registration()]);
         using var client = BridgeFixture.Client(app);
         using var response = await client.GetAsync("/registry/dirs/g/files/alias%3A1%40home$details");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotImplemented);
         await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo("alias_origin_conflict");
         await Assert.That(remote.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
         await Assert.That(local.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();

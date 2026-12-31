@@ -1174,6 +1174,21 @@ public class HttpFederationReadSourceTests
     }
 
     [Test]
+    public async Task MissingHttpRootIsNotAMissingMember()
+    {
+        await using var app = await StartAsync(app =>
+            app.MapGet("/mount/", () => Results.Text(
+                """{"type":"https://github.com/xregistry/spec/blob/main/core/spec.md#not_found"}""",
+                "application/problem+json", statusCode: 404)));
+        var error = await Assert.That(async () => await HttpFederationReadSource.OpenAsync(
+            new Uri(new Uri(app.Urls.Single()), "/mount/"), new() { AllowLoopbackHttp = true }))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.NotFound);
+        await Assert.That(error.IsSourceLookupFailure).IsTrue();
+        await Assert.That(error.HttpStatusCode).IsEqualTo(404);
+    }
+
+    [Test]
     [Arguments(401, "#access_denied", FederationErrorCode.PolicyDenied)]
     [Arguments(403, "#access_denied", FederationErrorCode.PolicyDenied)]
     [Arguments(404, "https://github.com/xregistry/spec/blob/main/core/spec.md#not_found", FederationErrorCode.NotFound)]
@@ -1205,6 +1220,7 @@ public class HttpFederationReadSourceTests
             "/documents/main/assets/item", representation: FederationRepresentation.ApiView)));
         await Assert.That(error.Code).IsEqualTo(code);
         await Assert.That(error.HttpStatusCode).IsEqualTo((int?)status);
+        await Assert.That(error.IsSourceLookupFailure).IsFalse();
         await Assert.That(error.HttpProblemDetails.GetProperty("type").GetString()).IsEqualTo(type);
         await Assert.That(error.HttpProblemDetails.GetProperty("detail").GetString()).IsEqualTo("source detail");
         await Assert.That(requests).IsEqualTo(1);

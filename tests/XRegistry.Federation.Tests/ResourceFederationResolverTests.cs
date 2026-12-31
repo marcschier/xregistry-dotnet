@@ -86,6 +86,71 @@ public class ResourceFederationResolverTests
     }
 
     [Test]
+    public async Task ProducerCannotReturnPartialMembershipOrFallBackToAnotherSource()
+    {
+        var producer = new Source("producer", _ => RegistryJson.Parse("""
+            {"kind":"collection","xid":"/groups/main/resources","complete":false,"entities":{}}
+            """).RootElement)
+        {
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement
+        };
+        var other = new Source("other", _ => Collection("{}"));
+        var resolver = new ResourceFederationResolver(producer, [other], static (_, _) => true);
+        await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Collection, "/groups/main/resources"))
+            .AsTask(), FederationErrorCode.LimitExceeded);
+        await Assert.That(producer.Reads).IsEqualTo(1);
+        await Assert.That(other.GroupChecks).IsZero();
+        await Assert.That(other.Reads).IsZero();
+    }
+
+    [Test]
+    public async Task ProducerCollectionsAndLabelMissNeverConsultTheCatalog()
+    {
+        const string collection = "/groups/main/resources";
+        var producer = new Source("producer", request => request.Selector is null
+            ? Collection("""{"item":{"xid":"/groups/main/resources/item"}}""") : throw Missing())
+        {
+            Capabilities = RegistryJson.Parse("""{"federation":{"resolution":"producer"}}""").RootElement
+        };
+        var remote = new Source("remote", _ => throw new InvalidOperationException("Unexpected catalog traversal."));
+        var resolver = new ResourceFederationResolver(producer, [remote], static (_, _) => false);
+        var listed = await resolver.ReadAsync(new(FederationOperation.Collection, collection));
+        await Assert.That(listed.Selected).IsNull();
+        await Assert.That(listed.Members.Single().SelectedXid).IsEqualTo(Resource);
+        await Assert.That(listed.Members.Single().Context).IsEqualTo(producer.Context);
+        await Check.Error(() => resolver.ReadAsync(new(FederationOperation.Collection, collection,
+            new FederationLabelSelector("stage", "production"))).AsTask(), FederationErrorCode.NotFound);
+        await Assert.That(producer.Reads).IsEqualTo(2);
+        await Assert.That(producer.GroupChecks).IsZero();
+        await Assert.That(remote.Reads).IsZero();
+        await Assert.That(remote.GroupChecks).IsZero();
+    }
+
+    [Test]
+    [Arguments("/groups/main", false)]
+    [Arguments(Resource, false)]
+    [Arguments("/groups/main", true)]
+    [Arguments(Resource, true)]
+    public async Task MissingSourceOrChangedContextCannotBeTreatedAsTargetAbsence(string path, bool change)
+    {
+        var first = new Source("first", _ => throw Missing()) { Group = null };
+        Source? selected = null;
+        selected = new Source("selected", _ =>
+        {
+            if (change) { selected!.Context = new("test", "urn:test:replacement"); }
+            throw new FederationException(FederationErrorCode.NotFound, "Missing") { IsSourceLookupFailure = !change };
+        });
+        var later = new Source("later", request => Entity(request.Target));
+        var resolver = new ResourceFederationResolver(first, [selected, later], static (_, _) => true);
+        var error = await Assert.That(async () => await resolver.ReadAsync(new(FederationOperation.Entity, path)))
+            .Throws<FederationException>();
+        await Assert.That(error!.Code).IsEqualTo(change ? FederationErrorCode.InconsistentSnapshot : FederationErrorCode.NotFound);
+        await Assert.That(error.IsSourceLookupFailure).IsEqualTo(!change);
+        await Assert.That(later.Reads).IsZero();
+        await Assert.That(later.GroupChecks).IsZero();
+    }
+
+    [Test]
     public async Task ProducerViewIsReadExactlyOnceWithoutProbingSources()
     {
         var local = new Source("producer", request => Entity(request.Target))

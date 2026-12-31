@@ -16,6 +16,8 @@ public interface IFederationReadSource
     /// <summary>Gets the effective source model when needed to verify local alias type identity.</summary>
     RegistryModel? Model => null;
     /// <summary>Reads under that context; collection results use the complete directory-mapping envelope.</summary>
+    /// <remarks>Reserve NotFound for an absent target. When an adapter must report NotFound for a
+    /// failed source lookup, set <see cref="FederationException.IsSourceLookupFailure"/>.</remarks>
     ValueTask<FederationReadResult> ReadAsync(FederationReadRequest request, CancellationToken cancellationToken = default);
 }
 
@@ -38,7 +40,9 @@ public sealed class ResourceFederationResult
 }
 
 /// <summary>Local-first Resource-level federation over an explicit eligible source policy.</summary>
-/// <remarks>Catalog discovery, type projection and frontend metadata materialization remain explicit host responsibilities.</remarks>
+/// <remarks>Source order applies uniformly to the same typed XID in each eligible Registry.
+/// There is no many-to-one path remapping. Catalog discovery, type projection and frontend
+/// metadata materialization remain explicit host responsibilities.</remarks>
 public sealed class ResourceFederationResolver
 {
     private static readonly AsyncLocal<int> Depth = new();
@@ -79,6 +83,10 @@ public sealed class ResourceFederationResolver
             _local.Context.CheckIdentity(request.ExpectedRegistryUri);
             if (Capture(_local, captures).Owner == FederationResolutionOwner.Producer)
             {
+                if (request.Operation == FederationOperation.Collection && request.Selector is null)
+                {
+                    return await CollectionAsync(request, captures, cancellationToken, producerOwned: true).ConfigureAwait(false);
+                }
                 return new(request.Target, await ReadSourceAsync(_local, request, captures, cancellationToken).ConfigureAwait(false));
             }
 
@@ -152,22 +160,26 @@ public sealed class ResourceFederationResolver
                 representation: request.Representation), captures, token), token);
 
     private async ValueTask<ResourceFederationResult> CollectionAsync(
-        FederationReadRequest request, Dictionary<IFederationReadSource, SourceCapture> captures, CancellationToken cancellationToken)
+        FederationReadRequest request, Dictionary<IFederationReadSource, SourceCapture> captures, CancellationToken cancellationToken,
+        bool producerOwned = false)
     {
         var visible = new Dictionary<string, (IFederationReadSource Source, FederationReadResult Result)>(StringComparer.Ordinal);
         var spellings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var groups = await CheckSiblingsAsync(request, null, captures, cancellationToken).ConfigureAwait(false);
+        var groups = producerOwned ? null : await CheckSiblingsAsync(request, null, captures, cancellationToken).ConfigureAwait(false);
         if (groups?.Count == 0)
         {
             throw new FederationException(FederationErrorCode.NotFound, "The requested Group is absent.");
         }
-        foreach (var source in new[] { _local }.Concat(_sources))
+        var eligible = producerOwned ? [_local] : new[] { _local }.Concat(_sources);
+        foreach (var source in eligible)
         {
             if (groups is not null && !groups.Contains(source)) { continue; }
-            var unfiltered = new FederationReadRequest(FederationOperation.Collection, request.Target, representation: request.Representation);
+            var unfiltered = producerOwned ? request :
+                new FederationReadRequest(FederationOperation.Collection, request.Target, representation: request.Representation);
             var response = await ReadSourceAsync(source, unfiltered, captures, cancellationToken).ConfigureAwait(false);
             var envelope = response.Metadata;
-            if (FederationJson.String(envelope, "kind") != "collection" ||
+            if (!FederationSyntax.SameXid(response.SelectedXid, request.Target, true) ||
+                FederationJson.String(envelope, "kind") != "collection" ||
                 !FederationSyntax.SameXid(FederationJson.String(envelope, "xid"), request.Target, true))
             {
                 throw FederationJson.Invalid("A source returned a collection for another typed path.");
@@ -245,7 +257,7 @@ public sealed class ResourceFederationResolver
                         meta = await ReadSourceAsync(member.Source,
                             new(FederationOperation.Entity, target + "/meta"), captures, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound)
+                    catch (FederationException exception) when (exception.IsTargetMiss)
                     {
                         continue;
                     }
@@ -362,8 +374,10 @@ public sealed class ResourceFederationResolver
             }
             return result;
         }
-        catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound)
+        catch (FederationException exception) when (exception.IsTargetMiss)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            _ = Capture(source, captures);
             return null;
         }
     }

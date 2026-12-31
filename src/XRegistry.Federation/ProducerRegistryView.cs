@@ -127,6 +127,8 @@ public sealed class ProducerRegistryResult
 /// <summary>Bounded request-scoped producer materialization over ordered, caller-authorized sources.</summary>
 /// <remarks>
 /// Ordinary Registry/Group metadata is first-source-wins; complete membership is composed.
+/// Each eligible source supplies at most one candidate per typed XID. The supported mapping
+/// preserves collection keys and identifiers; it does not remap multiple paths onto one path.
 /// Resources, Meta and every Version/Document remain one source unit. There is no catalog discovery,
 /// shared cache, immutable HTTP claim, native-view fallback, or concurrent reuse of a source session.
 /// Core API/document views and one-hop source-local aliases are materialized without changing origin meaning.
@@ -493,7 +495,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             if (parts.Length == 3)
             {
                 try { await source.ReadAsync(new(FederationOperation.Entity, "/" + parts[0] + "/" + parts[1]), token).ConfigureAwait(false); }
-                catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { continue; }
+                catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
             }
             var result = await source.ReadAsync(new(FederationOperation.Collection, target), token).ConfigureAwait(false);
             foreach (var item in Complete(source, target, result))
@@ -554,7 +556,7 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
             {
                 found = await source.ReadAsync(new(FederationOperation.Entity, owner), token).ConfigureAwait(false);
             }
-            catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { continue; }
+            catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
             CheckEntityIdentity(Entity(found), PathFor(owner));
             await CheckSiblingsAsync(owner, source, token).ConfigureAwait(false);
             _owners.Add(owner, source);
@@ -578,11 +580,12 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
         {
             var source = await candidate.GetAsync(token).ConfigureAwait(false);
             try { await source.ReadAsync(new(FederationOperation.Entity, target), token).ConfigureAwait(false); }
-            catch (FederationException exception) when (exception.Code == FederationErrorCode.NotFound) { continue; }
+            catch (FederationException exception) when (exception.IsTargetMiss) { continue; }
             await CheckSiblingsAsync(target, source, token).ConfigureAwait(false);
             _owners.Add(target, source);
             return source;
         }
+        await CheckSiblingsAsync(target, null, token).ConfigureAwait(false);
         throw NotFound();
     }
 
@@ -1057,8 +1060,18 @@ public sealed partial class ProducerRegistryView : IAsyncDisposable
                 return existing;
             }
             view._budget.ChargeRequest();
-            var result = await _lease!.Source.ReadAsync(
-                new(request.Operation, request.Target, representation: registration.Representation), cancellationToken).ConfigureAwait(false);
+            FederationReadResult result;
+            try
+            {
+                result = await _lease!.Source.ReadAsync(
+                    new(request.Operation, request.Target, representation: registration.Representation), cancellationToken).ConfigureAwait(false);
+            }
+            catch (FederationException exception) when (exception.IsTargetMiss)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Check();
+                throw;
+            }
             Check();
             if (result.Context != Context) { throw Invalid("The read returned a different source context."); }
             view._origins.TryAdd(Name, new(Name, Context, _lease.CredentialStamp));

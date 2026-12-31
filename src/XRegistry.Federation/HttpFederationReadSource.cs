@@ -1474,7 +1474,8 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         checkReadPolicy?.Invoke(token);
         if (response.StatusCode != HttpStatusCode.OK)
         {
-            throw await FailureAsync(response, token, checkReadPolicy).ConfigureAwait(false);
+            throw await FailureAsync(response, token, checkReadPolicy, sourceLookup: path.Length == 0 || Model is null)
+                .ConfigureAwait(false);
         }
         var json = await ReadMetadataBodyAsync(response, token, checkReadPolicy).ConfigureAwait(false);
         if (xid is not null)
@@ -1926,7 +1927,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     }
 
     private async ValueTask<FederationException> FailureAsync(XRegistryHttpResponse response, CancellationToken token,
-        Action<CancellationToken>? checkReadPolicy = null)
+        Action<CancellationToken>? checkReadPolicy = null, bool sourceLookup = false)
     {
         var (transaction, invalidTransaction) = ReadResponseTransactionId(response);
         if (response.StatusCode is HttpStatusCode.NotModified or HttpStatusCode.PartialContent)
@@ -2019,6 +2020,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         };
         return new FederationException(code, "The selected HTTP source rejected the read.", diagnostic)
         {
+            IsSourceLookupFailure = sourceLookup,
             HttpStatusCode = (int)response.StatusCode,
             HttpProblemDetails = problem,
             HttpTransactionId = transaction,

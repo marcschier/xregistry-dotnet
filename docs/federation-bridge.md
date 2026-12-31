@@ -35,7 +35,15 @@ request budgets and are not forwarded to sources. If retained-read authorization
 is not configured, `limit` is ignored and `cursor` requests remain unavailable.
 An aggregate cursor request cannot add other query parameters.
 
-Source order is configuration, not arrival timing. Ordinary Registry/Group
+Source order is configuration, not arrival timing. The supported policy
+maps each eligible source path to the same typed path in the view. It does
+not merge several paths from one source or rename collections. Each source
+must supply a unique member at that path and a compatible model. A source
+lookup failure is not a target miss: adapters that encounter `not_found`
+while establishing a Registry must set `IsSourceLookupFailure` so the
+resolver stops rather than consulting a lower-priority source.
+
+Ordinary Registry/Group
 metadata comes from the first eligible source; the Registry ID is the configured
 view ID. Group membership and Resource collections are composed from complete
 source collections before counts, uniqueness or visibility decisions. Conflicting
@@ -86,7 +94,9 @@ turning a dangling reference into a live one.
 
 If an existing source-local target XID
 would be owned by a different configured source in the aggregate, projection
-returns **409 `alias_origin_conflict`**. Silently keeping that `xref` would
+returns **501 `alias_origin_conflict`** (`unsupported_operation`). The
+ordered policy has already chosen the winner; the failure is that the alias
+cannot be represented. Silently keeping that `xref` would
 change its meaning. This bounded check may perform targeted Resource probes in
 other sources; it never substitutes a competing Document or Version.
 Producer-owned first views do not retraverse excluded configured sources.

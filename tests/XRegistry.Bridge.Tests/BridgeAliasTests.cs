@@ -254,6 +254,7 @@ public class BridgeAliasTests
     [Test]
     [Arguments("origin", HttpStatusCode.Forbidden)]
     [Arguments("competitor", HttpStatusCode.Forbidden)]
+    [Arguments("transport", HttpStatusCode.ServiceUnavailable)]
     [Arguments("occupied", HttpStatusCode.NotImplemented)]
     public async Task DanglingAliasRequiresConfirmedAbsenceAcrossSources(string scenario, HttpStatusCode expected)
     {
@@ -262,10 +263,11 @@ public class BridgeAliasTests
         var other = new ControlledSource("remote", "v2", ["missing"]);
         if (scenario != "occupied")
         {
-            var denied = scenario == "origin" ? source : other;
+            var denied = scenario is "origin" or "transport" ? source : other;
             var original = denied.Override;
             denied.Override = (request, token) => request.Target == target
-                ? throw new FederationException(FederationErrorCode.PolicyDenied, "Target lookup denied.")
+                ? throw new FederationException(scenario == "transport" ? FederationErrorCode.Unavailable :
+                    FederationErrorCode.PolicyDenied, "Target lookup failed.")
                 : original is null ? denied.ReadDefault(request) : original(request, token);
         }
         await using var app = await BridgeFixture.StartAsync([source.Registration(), other.Registration()]);
@@ -273,8 +275,13 @@ public class BridgeAliasTests
         using var response = await client.GetAsync("/registry/dirs/g/files/alias$details");
         await Assert.That(response.StatusCode).IsEqualTo(expected);
         await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString())
-            .IsEqualTo(scenario == "occupied" ? "source_unsupportedoperation" : "source_policydenied");
-        await Assert.That(other.Reads.Any(r => r.Target == target)).IsEqualTo(scenario != "origin");
+            .IsEqualTo(scenario switch
+            {
+                "occupied" => "source_unsupportedoperation",
+                "transport" => "source_unavailable",
+                _ => "source_policydenied"
+            });
+        await Assert.That(other.Reads.Any(r => r.Target == target)).IsEqualTo(scenario is "occupied" or "competitor");
     }
 
     [Test]
@@ -284,10 +291,21 @@ public class BridgeAliasTests
         var remote = AliasSource.Create("remote", "v1", new Dictionary<string, string> { ["alias"] = "/dirs/g/files/real" });
         await using var app = await BridgeFixture.StartAsync([local.Registration(), remote.Registration()]);
         using var client = BridgeFixture.Client(app);
-        using var response = await client.GetAsync("/registry/dirs/g/files/alias$details");
-        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Conflict);
-        await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo("alias_origin_conflict");
+        foreach (var path in new[] { "/alias$details", "/alias/meta", "", "$doc" })
+        {
+            using var response = await client.GetAsync("/registry/dirs/g/files" + path);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotImplemented).Because(path);
+            await Assert.That((await BridgeFixture.Json(response)).GetProperty("code").GetString()).IsEqualTo("alias_origin_conflict");
+        }
         await Assert.That(remote.Reads.Any(read => read.Operation == FederationOperation.Document)).IsFalse();
+        using var winner = await client.GetAsync("/registry/dirs/g/files/real$details");
+        await Assert.That((await BridgeFixture.Json(winner)).GetProperty("versionid").GetString()).IsEqualTo("local-v");
+        await using var direct = await BridgeFixture.StartAsync([remote.Registration()]);
+        using var sourceClient = BridgeFixture.Client(direct);
+        using var alias = await sourceClient.GetAsync("/registry/dirs/g/files/alias$details?inline=meta");
+        var metadata = await BridgeFixture.Json(alias);
+        await Assert.That(metadata.GetProperty("versionid").GetString()).IsEqualTo("v1");
+        await Assert.That(metadata.GetProperty("meta").GetProperty("xref").GetString()).IsEqualTo("/dirs/g/files/real");
     }
 
     [Test]

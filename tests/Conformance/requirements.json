@@ -159641,11 +159641,13 @@
         "roles": [
           "client"
         ],
-        "note": "Producer Version success and entity miss both avoid remote reads, but producer-owned collection enumeration and label miss need an explicit zero-traversal assertion."
+        "note": "Producer-owned entity, Version, collection and label reads use the first source only. A complete producer collection returns its members, not a singular envelope. Missing labels and incomplete membership fail without consulting another source, including for case checks."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "ResourceFederationResolverTests.ProducerCollectionsAndLabelMissNeverConsultTheCatalog",
+          "ResourceFederationResolverTests.ProducerCannotReturnPartialMembershipOrFallBackToAnotherSource",
           "ResourceFederationResolverTests.ProducerMissCannotFallBackAndIncompleteCollectionsCannotClaimUniqueness",
           "ResourceFederationResolverTests.ProducerViewIsReadExactlyOnceWithoutProbingSources",
           "ProducerModelCompletionTests.ProducerOwnedCompleteCaptureChecksVersionsAndItsAuthorizedGroupWithoutRetraversingOtherSources"
@@ -159750,11 +159752,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Explicit ordered sources, exact typed paths, a projection predicate and a strict producer model comparison cover identity mappings. No same-source many-to-one tie selection was located. Open check: Bound the declared policy to identity mappings or exercise per-path eligibility, preferred candidate absence, exact ties and type remaps."
+        "note": "The configured source list is the total order for all eligible identity-mapped Group and Resource paths. Reversing the list reverses winners, irrespective of source names. No discovery order, renaming or many-to-one policy is used."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerRegistryGraphCaptureTests.ConfiguredOrderSelectsWholeResourceAndGroupRatherThanSortingSourceNames",
+          "BridgeReadTests.CallerSourcePolicyRunsBeforeAcquisitionAndCachesAreRequestScoped"
+        ],
         "nativeEvidence": []
       }
     },
@@ -159784,11 +159789,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Explicit ordered sources, exact typed paths, a projection predicate and a strict producer model comparison cover identity mappings. No same-source many-to-one tie selection was located. Open check: Bound the declared policy to identity mappings or exercise per-path eligibility, preferred candidate absence, exact ties and type remaps."
+        "note": "Under the identity mapping, a source has at most one Resource for the requested path. The first exact winner supplies Versions, labels and origin. Later sources cannot fill a missing Version. Visible case collisions remain ambiguous; same-source path remapping is not offered."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerRegistryGraphCaptureTests.ConfiguredOrderSelectsWholeResourceAndGroupRatherThanSortingSourceNames",
+          "ResourceFederationResolverTests.CollectionShadowingPrecedesLabelsAndLaterSourcesStillAffectUniqueness",
+          "ProducerRegistryGraphCaptureTests.ExactProducerReadsCheckCompetingSiblingsBeforeContent"
+        ],
         "nativeEvidence": []
       }
     },
@@ -160008,11 +160017,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Explicit ordered sources, exact typed paths, a projection predicate and a strict producer model comparison cover identity mappings. No same-source many-to-one tie selection was located. Open check: Bound the declared policy to identity mappings or exercise per-path eligibility, preferred candidate absence, exact ties and type remaps."
+        "note": "The producer compares effective and authored models, preserving the typed path and import identity. An incompatible source fails unsupported_operation rather than being treated as absent. The low-level resolver requires the caller's projection check; no type remap is advertised."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeReadTests.IncompleteCollectionsAndIncompatibleModelsNeverProducePartialSuccess",
+          "ResourceFederationResolverTests.SiblingCheckFailuresAreNotAbsenceAndProjectionFailuresAreNotInvalidPackages"
+        ],
         "nativeEvidence": []
       }
     },
@@ -160081,11 +160093,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Producer acquisition is outside the NotFound catch; exact probes advance only on NotFound. Low-level probes rely on pre-established sources not using that code for an internal root failure. Open check: Test exact Group and Resource acquisition failures versus target misses, including a late root failure inside an adapter."
+        "note": "The identity policy advances only after a Resource miss in the same established source. Acquisition failures and late source lookup failures remain distinct from target absence. A changed context, denied read or incompatible projection cannot trigger fallback."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerRegistryGraphCaptureTests.SourceAcquisitionMissCannotAdvancePastAnUnestablishedRegistry",
+          "ResourceFederationResolverTests.MissingSourceOrChangedContextCannotBeTreatedAsTargetAbsence",
+          "ResourceFederationResolverTests.PolicyDenialIsNotAResourceMiss",
+          "ResourceFederationResolverTests.SiblingCheckFailuresAreNotAbsenceAndProjectionFailuresAreNotInvalidPackages"
+        ],
         "nativeEvidence": []
       }
     },
@@ -160115,11 +160132,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Explicit ordered sources, exact typed paths, a projection predicate and a strict producer model comparison cover identity mappings. No same-source many-to-one tie selection was located. Open check: Bound the declared policy to identity mappings or exercise per-path eligibility, preferred candidate absence, exact ties and type remaps."
+        "note": "Each source contributes at most one exact Group under the identity policy. The first present Group supplies metadata, while lower-priority sources may still supply distinct child Resources. Missing preferred Groups do not exclude subsequent eligible sources."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerRegistryGraphCaptureTests.ConfiguredOrderSelectsWholeResourceAndGroupRatherThanSortingSourceNames",
+          "ProducerRegistryGraphCaptureTests.CapturesVisibleMembersFromMultipleSourcesWithResourceUnitShadowing",
+          "ProducerRegistryGraphCaptureTests.SourceAcquisitionMissCannotAdvancePastAnUnestablishedRegistry"
+        ],
         "nativeEvidence": []
       }
     },
@@ -160148,11 +160169,17 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Producer acquisition is outside the NotFound catch; exact probes advance only on NotFound. Low-level probes rely on pre-established sources not using that code for an internal root failure. Open check: Test exact Group and Resource acquisition failures versus target misses, including a late root failure inside an adapter."
+        "note": "Exact Group reads distinguish missing roots from confirmed target absence, recheck source context on a miss, and check sibling membership even if no exact Group was found. Missing HTTP roots retain their status without authorizing fallback."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "ProducerRegistryGraphCaptureTests.SourceAcquisitionMissCannotAdvancePastAnUnestablishedRegistry",
+          "ProducerRegistryGraphCaptureTests.AbsentGroupRequiresCompleteSiblingChecksBeforeReportingAMiss",
+          "ResourceFederationResolverTests.MissingSourceOrChangedContextCannotBeTreatedAsTargetAbsence",
+          "HttpFederationReadSourceTests.MissingHttpRootIsNotAMissingMember",
+          "HttpFederationReadSourceTests.HttpStatusAndCoreDetailArePreservedWithoutFallback"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161370,11 +161397,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Same-type, one-hop aliases and exact ownership are checked. A competing owner blocks projection but is categorized as ambiguous with alias_origin_conflict, not a valid-source projection failure. Open check: Keep the diagnostic, map unrepresentable projections to unsupported_operation, and assert collection failure, unaffected direct reads and transport errors."
+        "note": "An absent target leaves the alias visible with its source identity. A denied or unavailable lookup is propagated instead of returning a dangling shape or searching another source."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeAliasTests.DanglingAliasRequiresConfirmedAbsenceAcrossSources",
+          "BridgeAliasTests.DanglingAndSecondHopAliasesHaveOnlyIdentityShapeAndNeverFollowAgain"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161443,11 +161473,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Same-type, one-hop aliases and exact ownership are checked. A competing owner blocks projection but is categorized as ambiguous with alias_origin_conflict, not a valid-source projection failure. Open check: Keep the diagnostic, map unrepresentable projections to unsupported_operation, and assert collection failure, unaffected direct reads and transport errors."
+        "note": "The bridge uses explicit ordered identity projection. Local Resources shadow remote aliases as entire units. Equal outward XIDs do not make different origins identical, and independent but structurally identical model types cannot supply an xref."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeAliasTests.LocalNormalResourceShadowsARemoteAliasAsOneResourceUnit",
+          "BridgeAliasTests.StructurallyIdenticalButIndependentTypesCannotBeAliasTargets",
+          "ProducerRegistryGraphCaptureTests.AliasProjectionIsUnsupportedWhenItsActualTargetIsShadowed"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161478,11 +161512,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Same-type, one-hop aliases and exact ownership are checked. A competing owner blocks projection but is categorized as ambiguous with alias_origin_conflict, not a valid-source projection failure. Open check: Keep the diagnostic, map unrepresentable projections to unsupported_operation, and assert collection failure, unaffected direct reads and transport errors."
+        "note": "The projected alias retains the source-local same-type target. A higher-priority owner of that path makes projection unsupported, including equivalent escaped paths. No remapping or target replacement occurs."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeAliasTests.OneHopAliasKeepsAliasIdentityAndEveryReadInItsSelectedSource",
+          "BridgeIdentityTests.EscapedAliasTargetCannotResolveAgainstAnUnrelatedAggregateShadow",
+          "ProducerRegistryGraphCaptureTests.AliasProjectionIsUnsupportedWhenItsActualTargetIsShadowed"
+        ],
         "nativeEvidence": []
       }
     },
@@ -161550,11 +161588,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Same-type, one-hop aliases and exact ownership are checked. A competing owner blocks projection but is categorized as ambiguous with alias_origin_conflict, not a valid-source projection failure. Open check: Keep the diagnostic, map unrepresentable projections to unsupported_operation, and assert collection failure, unaffected direct reads and transport errors."
+        "note": "An unrepresentable alias fails point and collection reads with unsupported_operation and alias_origin_conflict. The bridge returns 501 rather than omitting a member, changing its target or reporting an unresolved tie. The winning target and direct source alias remain readable."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeAliasTests.AliasCannotBeProjectedOntoAnUnrelatedAggregateTargetShadow",
+          "ProducerRegistryGraphCaptureTests.AliasProjectionIsUnsupportedWhenItsActualTargetIsShadowed"
+        ],
         "nativeEvidence": []
       }
     },
