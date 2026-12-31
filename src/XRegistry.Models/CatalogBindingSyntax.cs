@@ -75,7 +75,8 @@ public static class CatalogBindingSyntax
             return false;
         }
 
-        return uri.Host.Length != 0 && uri.UserInfo.Length == 0 &&
+        return uri.Scheme is "opc.tcp" or "opc.https" or "opc.wss" &&
+            uri.Host.Length != 0 && !DocumentUriReference.HasAuthoredUserInfo(value) &&
             !value.Contains('?', StringComparison.Ordinal) && !value.Contains('#', StringComparison.Ordinal) &&
             uri.Query.Length == 0 && uri.Fragment.Length == 0;
     }

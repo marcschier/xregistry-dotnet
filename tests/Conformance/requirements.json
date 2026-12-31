@@ -156745,11 +156745,17 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Common validation checks URI host and prohibited components, not whether an arbitrary host-bearing scheme is native. The Session checks channel availability and endpoint identity later; an application URI or index cannot replace the required NodeId. Open check: Establish the allowed native endpoint grammar and test a clearly non-native host-bearing scheme before filtering versus an unsupported valid transport during discovery."
+        "note": "The shared catalog validator follows OPC 10000-6 v1.05.07 sections 7.2, 7.4.1 and 7.5.1. Non-UA schemes fail before filtering, while a valid opc.wss endpoint without a registered transport fails at Session selection. W92 in xregistry/spec#721 asks whether generic https is also permitted. Keep this interpretation pending."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "CatalogDeclarationRulesTests.OpcUaAdvertisementsValidateEndpointRootAndOptionalUris",
+          "CatalogDeclarationValidationTests.InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy",
+          "CatalogBindingPublicationTests.OpcUaEndpointSyntaxIsValidatedAtPublication",
+          "OpcUaSessionConnectionTests.OpenAsyncRejectsUnregisteredTransportSchemesBeforeEndpointDiscovery",
+          "OpcUaSessionConnectionTests.OpenAsyncRejectsUnsupportedRequestedTransportBeforeEndpointDiscovery"
+        ],
         "nativeEvidence": []
       }
     },
@@ -156891,14 +156897,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Common validation checks URI host and prohibited components, not whether an arbitrary host-bearing scheme is native. The Session checks channel availability and endpoint identity later; an application URI or index cannot replace the required NodeId. Open check: Establish the allowed native endpoint grammar and test a clearly non-native host-bearing scheme before filtering versus an unsupported valid transport during discovery."
+        "note": "An Application URN or table index cannot identify the serving endpoint or stand in for its portable Registry root. The parser rejects these substitutions and stored server and namespace indexes. A namespace URI is mapped to the connected Server table separately from the endpoint and application."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "OpcUaFederationTargetTests.OpcUaParametersAreClosedAndRequireRegistryRoot",
           "OpcUaFederationTargetTests.RegistryRootMustUseNonNullPortableNodeIdForm",
-          "CatalogDeclarationValidationTests.InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy"
+          "CatalogDeclarationValidationTests.InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy",
+          "CatalogDeclarationRulesTests.OpcUaAdvertisementsValidateEndpointRootAndOptionalUris",
+          "OpcUaFederationTargetTests.PortableRegistryRootMapsItsNamespaceUriToTheConnectedServer"
         ],
         "nativeEvidence": []
       }

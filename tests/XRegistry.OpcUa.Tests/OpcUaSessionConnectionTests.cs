@@ -85,7 +85,7 @@ public class OpcUaSessionConnectionTests
         var target = OpcUaFederationTarget.FromAdvertisement(CatalogDescription.Parse(Encoding.UTF8.GetBytes("""
             {"federationprofiles":[{
                 "binding":"opcua",
-                "endpoint":"xregistry-unregistered://registry.example.test",
+                "endpoint":"opc.wss://registry.example.test",
                 "parameters":{"registryroot":"i=85"}
             }]}
             """)).Select(new(["opcua"])));

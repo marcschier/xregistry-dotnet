@@ -55,7 +55,7 @@ public static partial class RegistryDomainRules
             case "opcua":
                 if (!CatalogBindingSyntax.IsNativeEndpoint(endpoint))
                 {
-                    throw Invalid("Expected an absolute OPC UA endpoint URL with a host.", endpointPath);
+                    throw Invalid("Expected an opc.tcp, opc.https or opc.wss endpoint URL with a host.", endpointPath);
                 }
                 break;
             case "mqtt":

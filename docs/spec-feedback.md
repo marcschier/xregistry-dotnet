@@ -852,6 +852,12 @@ proposals, not selected requirements.
   identifies the companion model as Version `0.11.0` without listing an
   artifact for that version. Proposed: identify how implementers obtain the
   reviewed dependency when it is available without implying publication.
+- **OPC UA HTTPS endpoint scheme (W92).** The [catalog](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/models/registry/spec.md#L779-L787)
+  requires a native endpoint. The [binding](https://github.com/xregistry/spec/blob/e1584f3b90b507a79e17279a542378aaf2f6ccdc/workingdrafts/bindings/opcua.md#L2975-L2983)
+  mentions `https`, but [Part 6](https://reference.opcfoundation.org/specs/OPC-10000-6/v1.05.07/7.4.1)
+  specifies `opc.https` for the UA endpoint. This implementation follows
+  Part 6. [xregistry/spec#721](https://github.com/xregistry/spec/issues/721)
+  asks whether the catalog also accepts the underlying `https` scheme.
 
 The grouped header example needs no correction. Markdown code spans remove one
 leading and one trailing space, so the rendered grouped values match the

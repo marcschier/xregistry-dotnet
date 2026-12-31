@@ -40,6 +40,7 @@ public class CatalogBindingPublicationTests
 
     [Test]
     [Arguments("urn:example:ua", "/federationprofiles/0/endpoint")]
+    [Arguments("ftp://ua.example/registry", "/federationprofiles/0/endpoint")]
     [Arguments("opc.tcp://ua.example:4840/?mode=fast", "/federationprofiles/0/endpoint")]
     [Arguments("opc.tcp://user:password@ua.example:4840/", "/federationprofiles/0/endpoint")]
     public async Task OpcUaEndpointSyntaxIsValidatedAtPublication(string invalidEndpoint, string errorPath)

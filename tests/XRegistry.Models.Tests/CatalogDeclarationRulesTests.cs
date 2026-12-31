@@ -122,6 +122,13 @@ public class CatalogDeclarationRulesTests
 
     [Test]
     [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"i=85"}""", true, "")]
+    [Arguments("opc.https://ua.example/UA", """{"registryroot":"i=85"}""", true, "")]
+    [Arguments("opc.wss://ua.example/UA", """{"registryroot":"i=85"}""", true, "")]
+    [Arguments("ftp://ua.example/UA", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("https://ua.example/application", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("opc.wss://@ua.example/UA", """{"registryroot":"i=85"}""", false, "/endpoint")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"urn:example:application"}""", false, "/parameters/registryroot")]
+    [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"1"}""", false, "/parameters/registryroot")]
     [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"s=Registry"}""", true, "")]
     [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"g=72962B91-FA75-4AE6-8D28-B404DC7DAF63"}""", true, "")]
     [Arguments("opc.tcp://ua.example:4840/", """{"registryroot":"b=AQID"}""", true, "")]

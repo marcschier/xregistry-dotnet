@@ -773,6 +773,13 @@ selected OPC UA advertisement, maps its portable Registry root into a supplied
 `NamespaceTable`, and selects one discovered endpoint only when caller policy
 permits it. `CatalogDescription.Parse` checks the endpoint URL before
 selection. It does not resolve the Registry root or contact the Server.
+Use the native endpoint schemes from [OPC 10000-6, section 7](https://reference.opcfoundation.org/specs/OPC-10000-6/v1.05.07/7):
+`opc.tcp`, `opc.https` or `opc.wss`. A generic HTTPS URL or Application URI
+does not identify a native transport. A valid declaration does not establish
+that the local stack supports its transport. A missing channel factory or
+unsupported requested transport profile returns `unsupported_operation`
+before discovery. The `registryroot` parameter identifies a portable NodeId,
+not an Application URI or Server table index.
 
 `OpcUaRegistryReader` applies the protocol rules over an abstract Session: it
 rejects a root that is not a Registry, pages Browse to completion and releases
