@@ -266,7 +266,7 @@ internal static class EmbeddingRuntimeCases
         const string thingId = "urn:example:pump";
         const string family = "example.pump.pressure";
         const string endpoint = "https://views.example.test";
-        var view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:pump","title":"Pump","events":{"pressure":{"data":{"type":"number"}}}}"""u8.ToArray();
+        var view = """{"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:example:pump","version":{"instance":"1.0.0"},"title":"Pump","events":{"pressure":{"data":{"type":"number"}}}}"""u8.ToArray();
         var contract = RegistryJson.Parse("""{"envelope":"number","meaning":"pump pressure"}""");
         var closure = "sha256:" + new string('a', 64);
         var model = WotRegistryProfiles.Compile(WotVersionProfile.SemVer);
@@ -363,7 +363,7 @@ internal static class EmbeddingRuntimeCases
             using var input = new MemoryStream(body, writable: false);
             await engine.ExecuteAsync(new(RegistryAction.Replace, path)
             {
-                Document = input, ContentType = "application/json", Metadata = RegistryJson.Parse("""{"wotid":"urn:example:meter"}""")
+                Document = input, ContentType = "application/tm+json", Metadata = RegistryJson.Parse("""{"wotid":"urn:example:meter"}""")
             },
                 writer).ConfigureAwait(false);
             documents.Add(path.ToXid(), new(body, documentBase: endpoint + path.EscapedPath));

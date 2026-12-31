@@ -25,6 +25,7 @@ public class HttpPublicationReadBindingTests
     private const string RegistryVersion = "/publications/team/objects/capture/versions/content";
     private const string DocumentVersion = "/publications/team/objects/document/versions/content";
     private const string ViewVersion = "/sets/manual/documents/intro/versions/1";
+    private const string ViewMeta = """{"xid":"/sets/manual/documents/intro/meta","defaultversionid":"1"}""";
     private const string Scope = "urn:example:release";
     private static readonly XRegistryHttpClientOptions Loopback = new() { AllowLoopbackHttp = true };
 
@@ -584,7 +585,7 @@ public class HttpPublicationReadBindingTests
         var failure = await Assert.That(async () => await source.ReadAsync(new(FederationOperation.Document, ViewVersion)))
             .Throws<FederationException>();
         await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.LimitExceeded);
-        await Assert.That(budget.BytesRead).IsEqualTo(before);
+        await Assert.That(budget.BytesRead).IsEqualTo(before + Encoding.UTF8.GetByteCount(ViewMeta));
         await Assert.That(fixture.Paths.Count(path => path == "/mount" + ViewVersion)).IsEqualTo(1);
     }
 
@@ -1980,6 +1981,7 @@ public class HttpPublicationReadBindingTests
                 }
                 if (projectionRegistryId is not null)
                 {
+                    app.MapGet("/mount/sets/manual/documents/intro/meta", () => HttpFederationReadSourceTests.Json(ViewMeta));
                     app.MapGet("/mount" + ViewVersion, (HttpContext context) =>
                     {
                         fixture.Track(context);
@@ -2029,6 +2031,10 @@ public class HttpPublicationReadBindingTests
                     return fixture.Json(context, fixture.AdvanceChannel && count > 1
                         ? fixture._nextChannel : fixture._channel);
                 });
+                app.MapGet("/mount/publications/team/snapshots/{id}/meta", (string id) =>
+                    HttpFederationReadSourceTests.Json($$"""{"xid":"/publications/team/snapshots/{{Uri.EscapeDataString(id)}}/meta","defaultversionid":"manifest"}"""));
+                app.MapGet("/mount/publications/team/objects/{id}/meta", (string id) =>
+                    HttpFederationReadSourceTests.Json($$"""{"xid":"/publications/team/objects/{{Uri.EscapeDataString(id)}}/meta","defaultversionid":"content"}"""));
                 app.MapGet("/mount/publications/team/snapshots/{id}/versions/manifest",
                     (HttpContext context, string id) =>
                     {

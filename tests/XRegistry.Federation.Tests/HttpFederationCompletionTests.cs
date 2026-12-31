@@ -857,7 +857,7 @@ public class HttpFederationCompletionTests
             await Assert.That(result.SelectedXid).IsEqualTo(xid);
             await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("01");
         }
-        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+        await Assert.That(source.Observations.Count).IsEqualTo(before + (error is null ? 3 : 2));
     }
 
     [Test]
@@ -927,7 +927,7 @@ public class HttpFederationCompletionTests
             await Assert.That(failure.HttpStatusCode).IsEqualTo(status);
         }
         await Assert.That(requests.Single()).IsEqualTo(route + "|\"pinned\"");
-        await Assert.That(source.Observations.Count).IsEqualTo(before + 1);
+        await Assert.That(source.Observations.Count).IsEqualTo(before + (succeeds ? 3 : 2));
     }
 
     [Test]
@@ -1212,7 +1212,7 @@ public class HttpFederationCompletionTests
             await Assert.That(result.SelectedXid).IsEqualTo(version);
             await Assert.That(await DirectoryMappingTests.ReadHex(result.Document!)).IsEqualTo("00FF");
         }
-        await Assert.That(metadataReads).IsEqualTo(defaultRead ? error is null ? 2 : 1 : 0);
+        await Assert.That(metadataReads).IsEqualTo(error is null ? 2 : 1);
     }
 
     [Test]

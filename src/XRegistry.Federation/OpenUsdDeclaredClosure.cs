@@ -47,7 +47,7 @@ public sealed record OpenUsdResolvedClosureAsset(string AssetIdentifier, OpenUsd
 /// <summary>Plans retrieval for the dependencies declared by a captured Asset Container.</summary>
 public static class OpenUsdDeclaredClosure
 {
-    private const string OpenUsdModelUri = "https://xregistry.io/xreg/domains/openusd/specs/model.json";
+    private const string OpenUsdModelUri = OpenUsdIdentifiers.ModelUri;
 
     /// <summary>Resolves an identifier from acquired bytes without re-reading any Version or URL.</summary>
     /// <remarks>The outer package takes precedence. Only its absence permits an individually published

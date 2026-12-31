@@ -1379,7 +1379,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         const string generated = """{"title":"Generated"}""";
         using var create = new HttpRequestMessage(HttpMethod.Put, path)
         {
-            Content = new StringContent(generated, Encoding.UTF8, "application/json")
+            Content = new StringContent(generated, Encoding.UTF8, "application/tm+json")
         };
         await Assert.That(create.Headers.TryAddWithoutValidation("xRegistry-wotid", "urn:example:conditional")).IsTrue();
         await Assert.That(create.Headers.TryAddWithoutValidation("xRegistry-reading", "generated")).IsTrue();
@@ -1391,7 +1391,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         var authored = $$$"""{"id":"urn:example:conditional","version":{"model":"{{{authoredId}}}"}}""";
         using var publish = new HttpRequestMessage(HttpMethod.Post, path)
         {
-            Content = new StringContent(authored, Encoding.UTF8, "application/json")
+            Content = new StringContent(authored, Encoding.UTF8, "application/tm+json")
         };
         publish.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(publish.Headers.TryAddWithoutValidation("xRegistry-reading", "42")).IsTrue();
@@ -1403,7 +1403,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         const string next = """{"id":"urn:example:conditional","title":"Next"}""";
         using var append = new HttpRequestMessage(HttpMethod.Post, path)
         {
-            Content = new StringContent(next, Encoding.UTF8, "application/json")
+            Content = new StringContent(next, Encoding.UTF8, "application/tm+json")
         };
         append.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(append.Headers.TryAddWithoutValidation("xRegistry-reading", "next")).IsTrue();
@@ -1416,10 +1416,6 @@ public class RegistryConditionalDocumentHeaderHttpTests
     [Test]
     [Arguments("thingdescription", "instance", "application/td+json", "application/td+json")]
     [Arguments("thingmodel", "model", "application/tm+json", "application/tm+json")]
-    [Arguments("thingdescription", "instance", "text/html", "application/td+json")]
-    [Arguments("thingdescription", "instance", "application/xhtml+xml", "application/td+json")]
-    [Arguments("thingmodel", "model", "image/svg+xml", "application/tm+json")]
-    [Arguments("thingmodel", "model", "application/json", "application/tm+json")]
     public async Task WotDocumentReadsPreventContentSniffing(string kind, string versionField,
         string submittedType, string expectedType)
     {
@@ -1457,6 +1453,42 @@ public class RegistryConditionalDocumentHeaderHttpTests
             await Assert.That(System.Net.Http.Headers.MediaTypeHeaderValue.Parse(storedType).MediaType)
                 .IsEqualTo(submittedType);
         }
+
+        using var replace = new HttpRequestMessage(HttpMethod.Put, path + "/versions/1.2.3")
+        {
+            Content = new ByteArrayContent(Encoding.UTF8.GetBytes(document))
+        };
+        replace.Headers.Add("xRegistry-wotid", "urn:example:fixture");
+        using var replaced = await host.Client.SendAsync(replace);
+        await Assert.That(replaced.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        using var raw = await host.Client.GetAsync(path);
+        await Assert.That(raw.Content.Headers.ContentType?.MediaType).IsEqualTo(expectedType);
+        await Assert.That(await raw.Content.ReadAsStringAsync()).IsEqualTo(document);
+        var metadata = RegistryJson.Parse(await host.Client.GetByteArrayAsync(path + "/versions/1.2.3$details"));
+        await Assert.That(metadata.RootElement.TryGetProperty("contenttype", out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("thingdescription", "text/html")]
+    [Arguments("thingdescription", "application/xhtml+xml")]
+    [Arguments("thingmodel", "image/svg+xml")]
+    [Arguments("thingmodel", "application/json")]
+    public async Task WotRejectsUnregisteredMediaBeforePublishing(string kind, string mediaType)
+    {
+        await using var host = await HttpTests.TestHost.StartAsync(model: WotRegistryProfiles.Compile(WotVersionProfile.SemVer));
+        var path = $"/{kind}groups/g/{kind}s/t";
+        using var request = new HttpRequestMessage(HttpMethod.Put, path)
+        {
+            Content = new StringContent("""{"id":"urn:example:fixture"}""", Encoding.UTF8, mediaType)
+        };
+        request.Headers.Add("xRegistry-wotid", "urn:example:fixture");
+        using var rejected = await host.Client.SendAsync(request);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var error = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(error.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        await Assert.That(error.GetProperty("args").GetProperty("name").GetString()).IsEqualTo("contenttype");
+        using var absent = await host.Client.GetAsync(path + "$details");
+        await Assert.That(absent.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
     }
 
     [Test]
@@ -1499,7 +1531,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
         const string document = """{"id":"urn:example:conditional","version":{"model":"1.2.3"}}""";
         using var create = new HttpRequestMessage(HttpMethod.Put, path)
         {
-            Content = new StringContent(document, Encoding.UTF8, "application/json")
+            Content = new StringContent(document, Encoding.UTF8, "application/tm+json")
         };
         create.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(create.Headers.TryAddWithoutValidation("xRegistry-reading", "42")).IsTrue();
@@ -1510,7 +1542,7 @@ public class RegistryConditionalDocumentHeaderHttpTests
 
         using var update = new HttpRequestMessage(HttpMethod.Post, path)
         {
-            Content = new StringContent(document, Encoding.UTF8, "application/json")
+            Content = new StringContent(document, Encoding.UTF8, "application/tm+json")
         };
         update.Headers.Add("xRegistry-wotid", "urn:example:conditional");
         await Assert.That(update.Headers.TryAddWithoutValidation("xRegistry-reading", "not-an-integer")).IsTrue();

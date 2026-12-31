@@ -13,6 +13,45 @@ namespace XRegistry.Server.Tests;
 public class MessageEndpointRuntimeTests
 {
     [Test]
+    [Arguments(RegistryModelKind.Message, "/messagegroups/g/messages/m")]
+    [Arguments(RegistryModelKind.Endpoint, "/endpoints/e/messages/m")]
+    [Arguments(RegistryModelKind.CloudEvents, "/messagegroups/g/messages/m")]
+    [Arguments(RegistryModelKind.CloudEvents, "/endpoints/e/messages/m")]
+    public async Task PackagedMessageOwnersRetainOnlyTheLatestVersion(RegistryModelKind kind, string path)
+    {
+        var engine = CreateDomain(kind);
+        if (path.StartsWith("/endpoints/", StringComparison.Ordinal))
+        {
+            await Send(engine, RegistryAction.Replace, "/endpoints/e", """{"usage":["subscriber"]}""");
+        }
+        await Send(engine, RegistryAction.Replace, path + "/versions/first", """{"name":"Previous"}""");
+        await Send(engine, RegistryAction.Replace, path + "/versions/second", """{"name":"Current"}""");
+        var versions = (await Send(engine, RegistryAction.Read, path + "/versions")).Metadata!.RootElement;
+        await Assert.That(versions.EnumerateObject().Single().Name).IsEqualTo("second");
+        var current = (await Send(engine, RegistryAction.Read, path)).Metadata!.RootElement;
+        await Assert.That(current.GetProperty("name").GetString()).IsEqualTo("Current");
+        await Assert.That(current.GetProperty("versionid").GetString()).IsEqualTo("second");
+        await ExpectCode(() => Send(engine, RegistryAction.Read, path + "/versions/first"), "not_found");
+    }
+
+    [Test]
+    public async Task SubscriberProductLabelIsOptionalAndDoesNotReplaceTheRole()
+    {
+        var engine = CreateDomain(RegistryModelKind.Endpoint);
+        await Send(engine, RegistryAction.Replace, "/endpoints/labeled",
+            """{"usage":["subscriber"],"labels":{"product":"ExampleSubscriptions"}}""");
+        await Send(engine, RegistryAction.Replace, "/endpoints/plain", """{"usage":["subscriber"]}""");
+        var entries = (await Send(engine, RegistryAction.Read, "/endpoints")).Metadata!.RootElement;
+        var selected = entries.EnumerateObject().Single(item => item.Value.TryGetProperty("labels", out var labels) &&
+            labels.TryGetProperty("product", out var product) && product.ValueEquals("ExampleSubscriptions"));
+        await Assert.That(selected.Name).IsEqualTo("labeled");
+        foreach (var id in new[] { "labeled", "plain" })
+        {
+            await Assert.That(entries.GetProperty(id).GetProperty("usage")[0].GetString()).IsEqualTo("subscriber");
+        }
+    }
+
+    [Test]
     [Arguments(false, false, false)]
     [Arguments(false, false, true)]
     [Arguments(false, true, false)]

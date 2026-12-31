@@ -1657,8 +1657,8 @@ validates the selected transport and portable NodeId grammar.
 `HttpPublicationReadBinding.OpenAsync` opens one explicitly selected HTTP
 Registry through `HttpFederationReadSource`. HTTP access has no supported
 parameters. `XRegistryHttpClientOptions` supplies destination-scoped credentials
-and network policy. The binding retains the selected endpoint spelling even
-when the HTTP client normalizes the root for requests, and owns its HTTP source.
+and network policy. The binding retains the selected endpoint spelling,
+requests the advertised root itself and owns its HTTP source.
 A caller can share a `FederationReadBudget` across binding sessions.
 
 The binding reads `scope`, the complete `head` and `epoch` in one HTTP Meta

@@ -33,6 +33,17 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
             throw new BridgeHttpException(413, "too_large", "The complete page capture exceeds its record limit.");
         }
         var pageSize = (int)Math.Min(limit, (ulong)options.PagingLimits.MaxPageRecords);
+        var prefix = result.SelectedXid + "/";
+        var memberOrigins = result.MemberOrigins.ToLookup(pair =>
+        {
+            budget.Spend();
+            if (!pair.Key.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                throw new BridgeHttpException(502, "invalid_origin", "A member origin is outside the selected collection.");
+            }
+            var end = pair.Key.IndexOf('/', prefix.Length);
+            return pair.Key[prefix.Length..(end < 0 ? pair.Key.Length : end)];
+        }, StringComparer.Ordinal);
         var pages = new List<Page>();
         long storedBytes = 0;
         var count = 0;
@@ -79,10 +90,8 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         }
         await AuthorizeAsync(caller, capture, budget).ConfigureAwait(false);
         var initial = Response(capture, 0);
-        // Tokens have fixed lengths and page offsets grow monotonically, so these
-        // cover the longest interior and final response headers.
-        if (capture.Pages.Length > 2) { budget.Spend(); _ = Response(capture, capture.Pages.Length - 2); }
-        if (capture.Pages.Length > 1) { budget.Spend(); _ = Response(capture, capture.Pages.Length - 1); }
+        // Each page has different origins. Validate every header set before publishing any token.
+        for (var index = 1; index < capture.Pages.Length; index++) { budget.Spend(); _ = Response(capture, index); }
         budget.Spend(0);
         lock (_gate)
         {
@@ -112,12 +121,14 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
                 throw new BridgeHttpException(413, "too_large", "The frozen page set exceeds its token budget.");
             }
             output.WriteByte((byte)'}');
-            storedBytes += output.Length + 2048;
+            var origins = BridgeApplication.EncodeOrigins(records.Skip(total - count).Take(count)
+                .SelectMany(record => memberOrigins[record.Name]), options, budget.CancellationToken);
+            storedBytes += output.Length + 2048 + 2L * origins.Length;
             if (storedBytes > options.PagingLimits.MaxCaptureBytes)
             {
                 throw new BridgeHttpException(413, "too_large", "The frozen page set exceeds its retention budget.");
             }
-            pages.Add(new(output.ToArray(), total - count));
+            pages.Add(new(output.ToArray(), total - count, origins));
             output.SetLength(0);
             output.Position = 0;
             output.WriteByte((byte)'{');
@@ -214,6 +225,7 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         }
         headers["Link"] = string.Join(", ", links);
         headers["X-Bridge-Capture"] = "frozen-result-bytes";
+        headers["X-Bridge-Origins"] = capture.Pages[index].Origins;
         BridgeApplication.ValidateResponseHeaders(headers, options.MaxHeaderBytes);
         return new BridgeResponse(200, capture.Pages[index].Bytes, headers);
 
@@ -282,7 +294,7 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         return SHA256.HashData(output.GetBuffer().AsSpan(0, checked((int)output.Length)));
     }
 
-    private sealed record Page(byte[] Bytes, int Offset);
+    private sealed record Page(byte[] Bytes, int Offset, string Origins);
 
     private sealed class Capture(string path, string root, string model, byte[] caller, string query, Page[] pages,
         Dictionary<string, string> headers, FederationViewOrigin[] origins, FederationViewDependency[] dependencies,
@@ -302,7 +314,7 @@ internal sealed class BridgePageStore(BridgeHostOptions options, IReadOnlyList<F
         internal long Started { get; } = started;
         internal string[] Tokens { get; } = pages.Select(_ => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_')).ToArray();
-        internal long ChargedBytes => Pages.Sum(page => (long)page.Bytes.Length + 2048) +
+        internal long ChargedBytes => Pages.Sum(page => (long)page.Bytes.Length + 2048 + 2L * page.Origins.Length) +
             Headers.Sum(header => Encoding.UTF8.GetByteCount(header.Key + header.Value) * 2L) +
             Dependencies.Sum(dependency => Encoding.UTF8.GetByteCount(dependency.Source + dependency.Path.EscapedPath) * 2L + 64) +
             Origins.Sum(origin => Encoding.UTF8.GetByteCount(origin.Name + origin.Context.Source + origin.Context.Revision + origin.CredentialStamp) * 2L + 256) +

@@ -12,6 +12,22 @@ namespace XRegistry.Server.Tests;
 
 public class CatalogServerPresetTests
 {
+    [Test]
+    public async Task CatalogAllowsAnEmptyCategoryAlongsideUnrelatedGroups()
+    {
+        var engine = CreatePreset(true, new InMemoryRegistryPersistence());
+        await Send(engine, RegistryAction.Replace, "/categories/mqtt", "{}");
+        await Send(engine, RegistryAction.Replace, "/schemagroups/other", "{}");
+        var empty = (await Send(engine, RegistryAction.Read, "/categories/mqtt")).Metadata!.RootElement;
+        await Assert.That(empty.GetProperty("registriescount").GetInt32()).IsZero();
+        var entries = (await Send(engine, RegistryAction.Read, "/categories/mqtt/registries")).Metadata!.RootElement;
+        await Assert.That(entries.EnumerateObject()).IsEmpty();
+        var entry = await Send(engine, RegistryAction.Replace, "/categories/mqtt/registries/http",
+            """{"xregurl":"https://example.test/registry"}""");
+        await Assert.That(entry.Metadata!.RootElement.GetProperty("xregurl").GetString()).IsEqualTo("https://example.test/registry");
+        await Assert.That(entry.Metadata.RootElement.TryGetProperty("federationprofiles", out _)).IsFalse();
+    }
+
     private const string Entry = "/categories/public/registries/entry";
 
     [Test]

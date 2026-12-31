@@ -148,7 +148,7 @@ public class WotIncrementalHttpWorkflowTests
             await Assert.That(selected.Version.Profile).IsEqualTo(WotVersionProfile.Incremental);
             await Assert.That(selected.Version.CompatibilityLine).IsEqualTo(Line);
             await Assert.That(selected.Version.ContentDigest).IsEqualTo(Digest(Generated));
-            await Assert.That(selected.Version.Origin).IsEqualTo(client.Root.AbsoluteUri);
+            await Assert.That(selected.Version.Origin).IsEqualTo(new Uri(client.Root, "/registry").AbsoluteUri);
             var pin = Request(description) with { VersionIdPin = authoredId };
             if (history == "preserved")
             {
@@ -196,7 +196,7 @@ public class WotIncrementalHttpWorkflowTests
         await Assert.That(selected.Version.VersionId).IsEqualTo("10");
         await Assert.That(selected.Version.Profile).IsEqualTo(WotVersionProfile.Incremental);
         await Assert.That(selected.Version.CompatibilityLine).IsEqualTo(Line);
-        await Assert.That(selected.Version.Origin).IsEqualTo(client.Root.AbsoluteUri);
+        await Assert.That(selected.Version.Origin).IsEqualTo(new Uri(client.Root, "/registry").AbsoluteUri);
         await Assert.That(selected.Version.ContentDigest).IsEqualTo(Digest(Generated));
         await Assert.That(selected.ResourceXid).IsEqualTo("/" + path);
         using var bytes = selected.Document.OpenRead();
@@ -254,7 +254,7 @@ public class WotIncrementalHttpWorkflowTests
         await Assert.That(digest.Version.VersionId).IsEqualTo("12");
         await Assert.That(digest.Version.CompatibilityLine).IsNull();
         await Assert.That(digest.Version.ContentDigest).IsEqualTo(Digest(Generated));
-        await Assert.That(digest.Version.Origin).IsEqualTo(client.Root.AbsoluteUri);
+        await Assert.That(digest.Version.Origin).IsEqualTo(new Uri(client.Root, "/registry").AbsoluteUri);
         await Assert.That(documents.Count).IsEqualTo(4);
         await Assert.That(documents.Distinct(StringComparer.Ordinal).Count()).IsEqualTo(4);
     }
@@ -408,7 +408,7 @@ public class WotIncrementalHttpWorkflowTests
         string document, string? line, HttpMethod method, string suffix = "", string? versionId = null)
     {
         using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(document));
-        var values = new JsonObject { ["contenttype"] = "application/json", ["wotid"] = Identity };
+        var values = new JsonObject { ["contenttype"] = description ? "application/td+json" : "application/tm+json", ["wotid"] = Identity };
         if (line is not null) { values["compatibilityline"] = line; }
         if (versionId is not null) { values["versionid"] = versionId; }
         var metadata = RegistryJson.Parse(values.ToJsonString());

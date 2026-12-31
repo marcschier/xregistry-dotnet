@@ -11,6 +11,14 @@ namespace XRegistry.Models;
 /// <summary>Pure OpenUSD authored-identifier operations, independent of storage and transport.</summary>
 public static class OpenUsdIdentifiers
 {
+    internal const string ModelUri = "https://xregistry.io/xreg/domains/openusd/specs/model.json";
+    private static readonly HashSet<string> s_nativeFormats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OpenUSD/1.0", "USDZ/1.0", "MaterialX/1.39", "USD-PlugInfo/1.0", "USD-GeneratedSchema/1.0"
+    };
+
+    internal static bool RequiresNativeValidation(string format) => s_nativeFormats.Contains(format);
+
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
     /// <summary>Selects a symbolic ID without mutating the supplied complete sibling assignment snapshot.</summary>

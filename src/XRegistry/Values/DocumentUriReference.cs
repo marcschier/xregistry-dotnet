@@ -28,11 +28,47 @@ internal static class DocumentUriReference
             serialized.AsSpan(serializedStart + serializedLength));
     }
 
-    internal static string SerializeDocument(Uri uri)
+    internal static string SerializeDocument(Uri uri) => WithoutFragment(Serialize(uri));
+
+    internal static string WithoutFragment(string identity)
     {
-        var identity = Serialize(uri);
         var fragment = identity.IndexOf('#');
         return fragment < 0 ? identity : identity[..fragment];
+    }
+
+    // System.Uri folds host case, default ports and escaped unreserved characters. Identity comparison
+    // needs the authored spelling after RFC 3986 path merging, not the retrieval URI's canonical form.
+    internal static string ResolveSpelling(Uri baseUri, string reference, Uri resolved)
+    {
+        if (UriSyntax.IsReference(reference, out var absolute) && absolute) { return reference; }
+        var source = WithoutFragment(baseUri.OriginalString);
+        if (reference.Length == 0 || reference[0] == '#') { return source + reference; }
+        var query = source.IndexOf('?');
+        if (query >= 0) { source = source[..query]; }
+        if (reference[0] == '?') { return source + reference; }
+        var schemeEnd = source.IndexOf(':') + 1;
+        if (reference.StartsWith("//", StringComparison.Ordinal)) { return source[..schemeEnd] + reference; }
+        if (!source.AsSpan(schemeEnd).StartsWith("//", StringComparison.Ordinal)) { return resolved.OriginalString; }
+        var path = source.IndexOf('/', schemeEnd + 2);
+        if (path < 0) { path = source.Length; }
+        var end = reference.AsSpan().IndexOfAny('?', '#');
+        if (end < 0) { end = reference.Length; }
+        var merged = reference[0] == '/' ? reference[..end] :
+            (path == source.Length ? "/" : source[path..(source.LastIndexOf('/') + 1)]) + reference[..end];
+        var segments = new List<string>();
+        foreach (var segment in merged[1..].Split('/'))
+        {
+            if (segment == "..")
+            {
+                if (segments.Count > 0) { segments.RemoveAt(segments.Count - 1); }
+            }
+            else if (segment != ".") { segments.Add(segment); }
+        }
+        if (merged.EndsWith("/.", StringComparison.Ordinal) || merged.EndsWith("/..", StringComparison.Ordinal))
+        {
+            segments.Add("");
+        }
+        return source[..path] + "/" + string.Join('/', segments) + reference[end..];
     }
 
     internal static string SerializeDocumentPreservingAuthoredHost(Uri uri)

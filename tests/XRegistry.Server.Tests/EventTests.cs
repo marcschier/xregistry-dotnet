@@ -1044,6 +1044,23 @@ public class EventTests
     }
 
     [Test]
+    public async Task UnlinkReportsOnlyAnUpdateForAVersionVisibleOnBothSides()
+    {
+        var engine = Create();
+        const string alias = "/teams/g/notes/alias";
+        const string target = "/teams/g/notes/target";
+        await Send(engine, RegistryAction.Replace, target + "/versions/1", """{"name":"target"}""");
+        await Send(engine, RegistryAction.Replace, alias, """{"meta":{"xref":"/teams/g/notes/target"}}""");
+        var removed = await Send(engine, RegistryAction.Patch, alias + "/meta", """{"xref":null}""");
+        var local = (await Send(engine, RegistryAction.Read, alias + "/versions/1")).Metadata!.RootElement;
+        await Assert.That(local.TryGetProperty("name", out _)).IsFalse();
+        var versionEvent = (await EventsFor(engine, removed)).Single(item =>
+            item.GetProperty("type").GetString()!.StartsWith("io.xregistry.version.", StringComparison.Ordinal));
+        await Assert.That(versionEvent.GetProperty("type").GetString()).IsEqualTo("io.xregistry.version.updated");
+        await Assert.That(versionEvent.GetProperty("subject").GetString()).IsEqualTo(alias + "/versions/1");
+    }
+
+    [Test]
     public async Task TargetVersionAndDeprecationChangesAlsoReachDirectAliases()
     {
         var store = new InMemoryRegistryPersistence();

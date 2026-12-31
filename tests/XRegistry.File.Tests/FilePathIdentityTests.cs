@@ -3,6 +3,7 @@
 
 using TUnit.Assertions;
 using TUnit.Core;
+using TUnit.Core.Enums;
 using XRegistry.Bindings.File;
 using XRegistry.Federation;
 
@@ -10,6 +11,41 @@ namespace XRegistry.File.Tests;
 
 public class FilePathIdentityTests
 {
+    [Test]
+    [RunOn(OS.Linux)]
+    public async Task LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks()
+    {
+        var root = FileIntegrationFixture.CreateDirectory();
+        try
+        {
+            const string composed = "caf\u00e9.bin";
+            const string decomposed = "cafe\u0301.bin";
+            var original = Path.Combine(root.FullName, composed);
+            System.IO.File.WriteAllBytes(original, [42]);
+            using var handle = System.IO.File.OpenHandle(original);
+            await FileIntegrationFixture.Error(() =>
+            {
+                FileDocumentTreeReader.VerifyLinuxName(handle, decomposed);
+                return Task.CompletedTask;
+            }, FederationErrorCode.InvalidPackage);
+
+            using var link = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ln")
+            {
+                UseShellExecute = false,
+                ArgumentList = { original, Path.Combine(root.FullName, decomposed) }
+            }) ?? throw new InvalidOperationException("Could not create a hard link.");
+            await link.WaitForExitAsync();
+            await Assert.That(link.ExitCode).IsZero();
+            using var reader = FileDocumentTreeReader.Open(FileIntegrationFixture.Uri(root.FullName));
+            foreach (var name in new[] { composed, decomposed })
+            {
+                using var stream = await reader.OpenReadAsync(name);
+                await Assert.That(stream!.ReadByte()).IsEqualTo(42);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     [Test]
     public async Task RootAndIntermediateDirectoryCaseAliasesCannotRedirectReads()
     {

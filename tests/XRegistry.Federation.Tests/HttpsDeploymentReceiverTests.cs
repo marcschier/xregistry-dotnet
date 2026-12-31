@@ -15,6 +15,48 @@ namespace XRegistry.Federation.Tests;
 public sealed class HttpsDeploymentReceiverTests
 {
     [Test]
+    public async Task BeginCannotAllocateAStageThatWouldEvictALiveVersion()
+    {
+        var directory = Directory.CreateTempSubdirectory("xregistry-deployment-retention-");
+        try
+        {
+            var store = new InMemoryRegistryPersistence();
+            var engine = new RegistryEngine(new RegistryEngineOptions
+            {
+                RegistryId = "registry",
+                PublicRoot = new("https://registry.example.test"),
+                Model = RegistryModel.Compile(RegistryJson.Parse("""
+                    {"groups":{"gs":{"singular":"g","resources":{"rs":{"singular":"r","hasdocument":false,"maxversions":1}}}}}
+                    """))
+            }, store, new AllowPolicy());
+            var group = RegistryPath.Parse("/gs/g");
+            var first = RegistryPath.Parse("/gs/g/rs/r/versions/v1");
+            var next = RegistryPath.Parse("/gs/g/rs/r/versions/v2");
+            await engine.ExecuteAsync(new(RegistryAction.Replace, group) { Metadata = RegistryJson.Parse("{}") }, new(Caller("alice")));
+            using var receiver = new HttpsDeploymentReceiver(engine, new()
+            {
+                Registry = "registry", Binding = "https-deploy/1:retention", StagingDirectory = directory.FullName
+            });
+            await receiver.ProvisionGrantAsync(new("alice", group, "rs", ["r"], ["name"]));
+            var absent = (HttpsDeploymentReply.Inspection)await Send(receiver, new DeploymentRequest.InspectTarget(first, ["name"]));
+            var stage = (HttpsDeploymentReply.Stage)await Send(receiver, new DeploymentRequest.Begin(first, DeploymentMode.Create, null));
+            await Assert.That(await Send(receiver, new DeploymentRequest.Commit(stage.Id, absent.Token!,
+                RegistryJson.Parse("""{"name":"live"}""").RootElement), stage: stage)).IsTypeOf<HttpsDeploymentReply.Committed>();
+            using var before = await store.ReadSnapshotAsync();
+            var files = directory.GetFiles().Select(file => file.Name).ToArray();
+            var rejected = await Send(receiver, new DeploymentRequest.Begin(next, DeploymentMode.Create, null));
+            await Assert.That((rejected as HttpsDeploymentReply.Error)?.Code).IsEqualTo("validation_error");
+            using var after = await store.ReadSnapshotAsync();
+            await Assert.That(after.Generation).IsEqualTo(before.Generation);
+            await Assert.That(after.Find(first.ToXid())!.Metadata.RootElement.GetProperty("attributes").GetProperty("name").GetString())
+                .IsEqualTo("live");
+            await Assert.That(after.Find(next.ToXid())).IsNull();
+            await Assert.That(directory.GetFiles().Select(file => file.Name).ToArray()).IsEquivalentTo(files, StringComparer.Ordinal);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task InspectionKeepsItsVersionFingerprintAcrossAConcurrentWrite(bool exceedsComparisonLimit)

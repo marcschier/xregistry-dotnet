@@ -443,7 +443,10 @@ public sealed class HttpsDeploymentClientTests
     }
 
     [Test]
-    public async Task IndeterminateCommitCannotBeDispatchedAgainUsingTheSameCompletedUpload()
+    [Arguments(null)]
+    [Arguments("integrity_error")]
+    [Arguments("validation_error")]
+    public async Task FailedCommitCannotBeDispatchedAgainUsingTheSameCompletedUpload(string? definitiveError)
     {
         var handler = new ScriptedHandler(
             _ => Reply(HttpStatusCode.OK, LimitsJson),
@@ -451,7 +454,8 @@ public sealed class HttpsDeploymentClientTests
                 {"target":"{{Target}}","state":"version_absent","mode":"create","readableFields":[],"writableFields":[],
                  "token":"fresh","expires":"2026-11-26T14:00:00Z","stateMarker":"m"}
                 """),
-            _ => throw new HttpRequestException("Commit response lost."));
+            _ => definitiveError is null ? throw new HttpRequestException("Commit response lost.") :
+                Reply(HttpStatusCode.UnprocessableEntity, $$$"""{"error":{"code":"{{{definitiveError}}}"}}"""));
         using var client = Client(handler);
         await client.SendAsync(new DeploymentRequest.Limits());
         var upload = (HttpsDeploymentUpload.Complete)await client.UploadAsync(s_stage, document: null);
@@ -466,7 +470,15 @@ public sealed class HttpsDeploymentClientTests
                 return ValueTask.CompletedTask;
             });
 
-        await Assert.That(async () => await Commit()).Throws<DeploymentCommitIndeterminateException>();
+        if (definitiveError is null)
+        {
+            await Assert.That(async () => await Commit()).Throws<DeploymentCommitIndeterminateException>();
+        }
+        else
+        {
+            var sent = (HttpsDeploymentCommit.Sent)await Commit();
+            await Assert.That((sent.Reply as HttpsDeploymentReply.Error)?.Code).IsEqualTo(definitiveError);
+        }
         var retry = await Assert.That(async () => await Commit()).Throws<RegistryException>();
         await Assert.That(retry!.Diagnostic.Code).IsEqualTo("invalid_deployment_exchange");
         await Assert.That(attempts).IsEqualTo(1);

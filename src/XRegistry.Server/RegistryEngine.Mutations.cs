@@ -688,7 +688,7 @@ public sealed partial class RegistryEngine
             {
                 throw ServerErrors.With("hasdocument_violation", key, "A separate Document cannot be supplied for this type.", ("plural", definition.Plural));
             }
-            CheckVersionContentType(ServerJson.Text(entity.Attributes, "contenttype"), key);
+            CheckVersionContentType(ServerJson.Text(entity.Attributes, "contenttype"), key, definition);
 
             if (isNew)
             {
@@ -706,11 +706,18 @@ public sealed partial class RegistryEngine
             return entity;
         }
 
-        private static void CheckVersionContentType(string? contentType, string key)
+        private static void CheckVersionContentType(string? contentType, string key, RegistryResourceDefinition? definition = null)
         {
-            if (contentType is not null && !RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out _))
+            if (contentType is null) { return; }
+            if (!RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out var parsed))
             {
                 throw ServerErrors.With("invalid_attribute", key, "The contenttype attribute must name a concrete media type.",
+                    ("name", "contenttype"));
+            }
+            if (definition is not null && IsWotResource(definition) &&
+                !string.Equals(parsed.MediaType, WotMediaType(definition), StringComparison.OrdinalIgnoreCase))
+            {
+                throw ServerErrors.With("invalid_attribute", key, "The media type is not registered for this WoT document kind.",
                     ("name", "contenttype"));
             }
         }
@@ -807,7 +814,7 @@ public sealed partial class RegistryEngine
                 if (!input.ContainsKey("contenttype") && (submitted[0] == name && !patch || entity.Attributes["contenttype"] is null))
                 {
                     entity.Attributes["contenttype"] = IsWotResource(definition)
-                        ? name == "thingdescription" ? "application/td+json" : "application/tm+json"
+                        ? WotMediaType(definition)
                         : DefaultOpenUsdDocumentMediaType(definition, entity.Attributes) ?? _operation.ContentType ?? "application/json";
                 }
             }

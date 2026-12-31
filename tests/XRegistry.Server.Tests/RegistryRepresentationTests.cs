@@ -14,6 +14,73 @@ namespace XRegistry.Server.Tests;
 public class RegistryRepresentationTests
 {
     [Test]
+    public async Task ExternalValidatorLabelDoesNotEnableCompatibilityValidation()
+    {
+        var engine = Create("""
+            {"groups":{"teams":{"singular":"team","resources":{"files":{
+              "singular":"file","validatecompatibility":false}}}}}
+            """);
+        const string path = "/teams/g/files/f";
+        await Send(engine, RegistryAction.Replace, path + "$details", """
+            {"file":{"v":1},"meta":{"labels":{"validator":"https://example.test/validator"}}}
+            """);
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("labels").GetProperty("validator").GetString()).IsEqualTo("https://example.test/validator");
+        var version = (await Send(engine, RegistryAction.Read, path + "/versions/1$details")).Metadata!.RootElement;
+        await Assert.That(version.TryGetProperty("compatibilityvalidated", out _)).IsFalse();
+        await Assert.That(version.TryGetProperty("compatibilityvalidatedreason", out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task RegistryMetadataRoundTripsAndClearsWithoutAcceptingClientSpecVersion()
+    {
+        var engine = MutableEngine();
+        var written = await Send(engine, RegistryAction.Patch, "/", """
+            {"description":"Site registry","documentation":"https://example.test/docs","icon":"https://example.test/icon",
+             "labels":{"region":"east"},"specversion":"forged"}
+            """);
+        foreach (var value in new[] { written.Metadata!.RootElement,
+            (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement,
+            (await Send(engine, RegistryAction.Read, "/$doc")).Metadata!.RootElement })
+        {
+            await Assert.That(value.GetProperty("description").GetString()).IsEqualTo("Site registry");
+            await Assert.That(value.GetProperty("documentation").GetString()).IsEqualTo("https://example.test/docs");
+            await Assert.That(value.GetProperty("icon").GetString()).IsEqualTo("https://example.test/icon");
+            await Assert.That(value.GetProperty("labels").GetProperty("region").GetString()).IsEqualTo("east");
+            await Assert.That(value.GetProperty("specversion").GetString()).IsEqualTo("1.0-rc4");
+        }
+        await Send(engine, RegistryAction.Patch, "/", """
+            {"description":null,"documentation":null,"icon":null,"labels":null,"specversion":null}
+            """);
+        var cleared = (await Send(engine, RegistryAction.Read, "/")).Metadata!.RootElement;
+        foreach (var field in new[] { "description", "documentation", "icon", "labels" })
+        {
+            await Assert.That(cleared.TryGetProperty(field, out _)).IsFalse();
+        }
+        await Assert.That(cleared.GetProperty("specversion").GetString()).IsEqualTo("1.0-rc4");
+    }
+
+    [Test]
+    public async Task VersionIconAndComputedDocumentUrlSurviveDirectAndInlineReads()
+    {
+        var engine = Create();
+        const string resource = "/teams/g/files/f";
+        const string version = resource + "/versions/v1";
+        var created = await Send(engine, RegistryAction.Replace, version + "$details",
+            """{"file":{"value":1},"icon":"https://example.test/icon","documenturl":"https://other.test/create"}""");
+        await Send(engine, RegistryAction.Patch, version + "$details", """{"documenturl":"https://other.test/patch","name":"edited"}""");
+        var direct = (await Send(engine, RegistryAction.Read, version + "$details")).Metadata!.RootElement;
+        var inline = (await Send(engine, RegistryAction.Read, resource + "$details", null,
+            new KeyValuePair<string, string?>("inline", "versions"))).Metadata!.RootElement.GetProperty("versions").GetProperty("v1");
+        foreach (var value in new[] { created.Metadata!.RootElement, direct, inline })
+        {
+            await Assert.That(value.GetProperty("icon").GetString()).IsEqualTo("https://example.test/icon");
+            await Assert.That(value.GetProperty("documenturl").GetString()).IsEqualTo("https://registry.example/catalog" + version);
+        }
+        await Assert.That(inline.GetProperty("name").GetString()).IsEqualTo("edited");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ResourceSerializationKeepsNavigationSeparateFromDefaultVersionMetadata(bool documentView)

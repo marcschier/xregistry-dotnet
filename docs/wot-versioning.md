@@ -117,8 +117,14 @@ not reserve an ID or perform a write.
 For `PublishResolvedWotDescriptionAsync`, include `wotid` in the Version
 metadata. `PublishResolvedWotDescriptionIfChangedAsync` acts as the producer:
 it reads the resolved TD's `id` and supplies the decoded string as `wotid`
-without rewriting the document. Both paths use the same Registry identity
-checks.
+without rewriting the document. Use a separate Resource for resolved views.
+Supply a fresh `version.instance` in the completed TD whenever the view or
+closure changes, even if no other TD member changes. It must be a SemVer
+identifier or a canonical positive integer above the Incremental watermark,
+as appropriate. The Registry does not invent a missing instance for a
+resolved view. Identical inputs to conditional publication reuse the previous
+Version. Publish a new Descriptor Version pointing at the exact returned
+Version URL, not the Resource default.
 
 Incremental-profile allocation, durable revision counters, publication channels, retained snapshots and publication storage are outside this API's implemented scope. No production registry adapter calls this resolver automatically.
 

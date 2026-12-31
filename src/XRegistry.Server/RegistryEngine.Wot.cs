@@ -26,7 +26,7 @@ public sealed partial class RegistryEngine
 
     /// <summary>Publishes already resolved WoT Thing Description bytes as a new Version.</summary>
     /// <remarks>
-    /// The caller supplies wotid in metadata, resolves the view and retains the authored sources separately. This operation uses
+    /// The caller supplies wotid in metadata and a fresh version.instance in the resolved view, retaining authored sources separately. This operation uses
     /// the configured WoT profile to assign the Version and refuses to replace an existing Version.
     /// The new Version's Document, WoT identity, and format are retained in the same commit, so later
     /// operations cannot overwrite or remove that view. An optional captured closure fingerprint is
@@ -68,7 +68,7 @@ public sealed partial class RegistryEngine
     /// <summary>Publishes a new resolved Thing Description Version only when the view or its captured closure changes.</summary>
     /// <remarks>
     /// Compares the exact document and the supplied closure fingerprint against the last producer publication
-    /// at this Resource, not the current Core default. The Document must supply its WoT identity.
+    /// at this Resource, not the current Core default. Changed inputs require a fresh, profile-valid version.instance.
     /// A concurrent publisher can cause a generation conflict; retry with a fresh Document stream.
     /// </remarks>
     public ValueTask<WotDescriptionPublicationResult> PublishResolvedWotDescriptionIfChangedAsync(
@@ -234,6 +234,9 @@ public sealed partial class RegistryEngine
             definition.Annotations.ModelCompatibleWith == RegistryDomainRules.WotModelUri &&
             definition.Singular is "thingmodel" or "thingdescription";
 
+        private static string WotMediaType(RegistryResourceDefinition definition) =>
+            definition.Singular == "thingdescription" ? "application/td+json" : "application/tm+json";
+
         private Entity ApplyAssignedVersion(Entity resource, string? requestedVersionId, JsonObject input,
             bool patch, bool documentMode, bool generated, bool? defaultMembership = null)
         {
@@ -298,6 +301,22 @@ public sealed partial class RegistryEngine
             {
                 throw ServerErrors.Create("invalid_request", resource.Key,
                     "A resolved WoT publication requires a complete Document.");
+            }
+            if (assignment is not null && definition.Singular == "thingdescription")
+            {
+                var resolvedSequence = _snapshot.Find(WotPublicationHeadPrefix + resource.Key) is not null;
+                if (_operation.CreateResolvedWotDescriptionVersion && assignment.Origin != "authored")
+                {
+                    throw ServerErrors.With("invalid-version", resource.Key,
+                        "A resolved Thing Description requires a fresh version.instance for the publication profile.",
+                        ("name", "versionid"));
+                }
+                if (_operation.CreateResolvedWotDescriptionVersion != resolvedSequence &&
+                    (resolvedSequence || Children(resource.Key + "/versions").Count != 0))
+                {
+                    throw ServerErrors.Create("policy_denied", resource.Key,
+                        "Authored and resolved Thing Descriptions require separate Resource sequences.");
+                }
             }
             var versionId = assignment?.VersionId ?? requestedVersionId ?? GenerateVersionId(resource, definition);
             var omitContentType = assignment is not null && !documentMode && !input.ContainsKey("contenttype") &&

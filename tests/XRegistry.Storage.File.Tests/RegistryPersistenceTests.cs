@@ -392,7 +392,7 @@ public class RegistryPersistenceTests
             var created = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(resource))
             {
                 Document = content,
-                ContentType = "application/json",
+                ContentType = "application/tm+json",
                 Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump","compatibilityline":"urn:example:line:a"}""")
             }, context);
             await Assert.That(created.Path.VersionId!.Value).IsEqualTo("184467440737095516160");
@@ -423,7 +423,7 @@ public class RegistryPersistenceTests
             var next = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(resource))
             {
                 Document = content,
-                ContentType = "application/json",
+                ContentType = "application/tm+json",
                 Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump","compatibilityline":"urn:example:line:b"}""")
             }, context);
             await Assert.That(next.Path.VersionId!.Value).IsEqualTo("184467440737095516161");
@@ -542,7 +542,7 @@ public class RegistryPersistenceTests
             Metadata = RegistryJson.Parse("""
                 {"name":"g","rootlayer":"scene.usda","usdassets":{"scene.usda":{
                   "name":"scene.usda","assetidentifier":"scene.usda","assetkind":"RootLayer",
-                  "format":"OpenUSD/1.0","usdassetbase64":""}}}
+                  "format":"OpenUSD/1.0","usdassetbase64":"I3VzZGEgMS4wCg=="}}}
                 """)
         }, context);
         long generation;

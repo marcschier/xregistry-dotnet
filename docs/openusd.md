@@ -325,7 +325,9 @@ When no media type is supplied or retained, local `USDZ/1.0` writes use
 `model/vnd.usdz+zip`. Local `OpenUSD/1.0` writes use `model/vnd.usda` for
 `.usda` identifiers, `model/vnd.usdc` for `.usdc`, and `model/vnd.usd`
 otherwise. The host preserves explicit media types and does not inspect
-Document bytes to choose these defaults. Format matching is case-insensitive,
+Document bytes to choose these defaults. Local writes reject a contradictory
+USDA, Crate or USDZ signature. A matching signature alone never sets
+`formatvalidated` to true. Format matching is case-insensitive,
 including when resolving package members; the authored spelling is retained.
 `SchemaPlugin` artifacts require `USD-PlugInfo/1.0`, and `GeneratedSchema`
 artifacts require `USD-GeneratedSchema/1.0`, in either Group type. Closure
@@ -340,6 +342,13 @@ reservation does not consume any object slots. The reader also rejects an
 entry count that cannot fit in the supplied archive bytes.
 Before verifying selected members, it checks that their checksum work
 and that of pending siblings fit the shared work budget.
+
+Before preparing a Publication, call `capture.WithOpenUsdFormatValidator`
+and use the returned capture. The validator must check the exact bytes for
+each reserved layer, package, MaterialX, plugin or generated schema format.
+Without a validator, preparation reports `unsupported_operation`. A rejected
+artifact fails the entire candidate with `invalid_package`. Advisory storage
+and a verified digest do not substitute for this check.
 
 Opaque artifacts never reach format validators. In the advisory OpenUSD
 model, `formatvalidated` is `false` with a reason; the same applies to

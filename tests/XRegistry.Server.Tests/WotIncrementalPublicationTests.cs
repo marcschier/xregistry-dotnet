@@ -462,7 +462,7 @@ public class WotIncrementalPublicationTests
         {
             Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump"}"""),
             Document = stream,
-            ContentType = "application/json"
+            ContentType = "application/tm+json"
         }, context)).Throws<IOException>();
         await Assert.That(proposed!.Code).IsEqualTo("wot-line-ineligible");
         await Assert.That(proposed.Path).IsEqualTo(Resource + "/versions/1");
@@ -545,7 +545,7 @@ public class WotIncrementalPublicationTests
                 var result = await engine.ExecuteAsync(new(RegistryAction.Post, RegistryPath.Parse(Resource))
                 {
                     Document = stream,
-                    ContentType = "application/json",
+                    ContentType = "application/tm+json",
                     Metadata = RegistryJson.Parse("""{"wotid":"urn:example:pump","compatibilityline":"urn:example:line:a"}""")
                 }, context);
                 await Assert.That(result.Path.VersionId!.Value).IsEqualTo("1");
@@ -598,8 +598,7 @@ public class WotIncrementalPublicationTests
         return await engine.ExecuteAsync(new(action, RegistryPath.Parse(path))
         {
             Metadata = RegistryJson.Parse(properties.ToJsonString()),
-            Document = stream,
-            ContentType = "application/json"
+            Document = stream
         }, Writer());
     }
 

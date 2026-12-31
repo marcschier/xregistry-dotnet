@@ -79,6 +79,32 @@ public class OpcUaTrustedProviderLeaseTests
     }
 
     [Test]
+    [Arguments("urn:registry:Site", true)]
+    [Arguments("urn:registry:site", false)]
+    public async Task StableOriginChecksTheProvidersReportedRegistryBeforeTargetAcquisition(string reported, bool matches)
+    {
+        var lease = new TrackingLease();
+        lease.Session.ReportRegistryUri(reported);
+        var origin = OpcUaRegistryOrigin.Stable("urn:registry:Site");
+        var target = new OpcUaExternalNodeId(ServerUri, NamespaceUri, IdType.String, "schema-a");
+        async Task Resolve()
+        {
+            await using var resolved = await OpcUaRegistryReadSource.ResolveOriginTargetAsync(origin, origin, target,
+                (_, _, _) => ValueTask.FromResult<IOpcUaTrustedProviderLease>(lease),
+                version => version == Version, OpcUaExternalTargetRole.LogicalResource);
+            await Assert.That(resolved.Xid).IsEqualTo(ResourceXid);
+        }
+        if (matches) { await Resolve(); }
+        else
+        {
+            var failure = await Assert.ThrowsAsync<FederationException>(Resolve);
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.IntegrityError);
+        }
+        await Assert.That(lease.Session.TargetReads > 0).IsEqualTo(matches);
+        await Assert.That(lease.DisposeCalls).IsEqualTo(1);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task OriginAdmissionPassesIndependentBindingToProviderAndRetainsOrigin(bool stable)
@@ -498,8 +524,13 @@ public class OpcUaTrustedProviderLeaseTests
             CancellationToken cancellationToken) => new(actualType == declaredType);
         public ValueTask<OpcUaBrowsePage> BrowseAsync(NodeId node, CancellationToken cancellationToken) =>
             new(pages[node]);
-        public ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken) =>
-            new(values[variable].Value.GetString()!);
+        internal void ReportRegistryUri(string uri) => AddProperty(Root, "RegistryUri", uri, BuiltInType.String);
+        internal int TargetReads { get; private set; }
+        public ValueTask<string> ReadStringAsync(NodeId variable, CancellationToken cancellationToken)
+        {
+            if (variable == new NodeId(Resource.IdentifierAsString + ":Xid", 1)) { TargetReads++; }
+            return new(values[variable].Value.GetString()!);
+        }
         public ValueTask<OpcUaJsonValue> ReadJsonValueAsync(NodeId variable, CancellationToken cancellationToken) =>
             new(values[variable]);
         public int OpenCount { get; private set; }

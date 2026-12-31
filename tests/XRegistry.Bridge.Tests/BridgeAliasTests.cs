@@ -71,6 +71,11 @@ public class BridgeAliasTests
         await Assert.That(document.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(Convert.ToHexString(await document.Content.ReadAsByteArrayAsync())).IsEqualTo("00FF0D0A41");
         await Assert.That(document.Headers.GetValues("xRegistry-xid").Single()).IsEqualTo("/dirs/g/files/alias");
+        var origins = RegistryJson.Parse(document.Headers.GetValues("X-Bridge-Origins").Single()).RootElement;
+        var supplier = origins.EnumerateObject().Single();
+        await Assert.That(supplier.Name).IsEqualTo("/dirs/g/files/real/versions/v1");
+        await Assert.That(supplier.Value.GetProperty("source").GetString()).IsEqualTo("local");
+        await Assert.That(supplier.Value.GetProperty("revision").ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Null);
         await Assert.That(document.Headers.GetValues("xRegistry-self").Single())
             .IsEqualTo("https://bridge.example/registry/dirs/g/files/alias");
         await Assert.That(document.Headers.GetValues("xRegistry-detailsurl").Single())

@@ -505,12 +505,11 @@ metadata PUT or PATCH, even when the request supplies just one Version.
 When a metadata write embeds a Thing Description or Thing Model without a
 `contenttype`, the Document defaults to `application/td+json` or
 `application/tm+json`, respectively, not the metadata envelope's media type.
-The Registry engine returns raw Thing Description and Thing Model Documents as
-`application/td+json` and `application/tm+json`, respectively, even if stored
-metadata declares a different media type. This does not rewrite the Document
-bytes or the stored metadata. The HTTP adapter also sends
-`X-Content-Type-Options: nosniff` on GET and HEAD. No alternate WoT response
-media types are registered.
+These are the only registered WoT media types for their respective kinds.
+Writes and metadata patches reject other types, including `application/json`,
+with `invalid_attribute`. A raw replacement without `Content-Type` removes
+the previous value. GET and HEAD use the kind's default without writing it
+to Version metadata and send `X-Content-Type-Options: nosniff`.
 
 With Core filtering and inlining enabled, a registry-wide Thing Model lookup
 can query `/thingmodelgroups?filter=thingmodels.wotid%3Durn%3Aexample%3Alamp&inline=*`.

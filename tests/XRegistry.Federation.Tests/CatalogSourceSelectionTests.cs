@@ -77,6 +77,26 @@ public class CatalogSourceSelectionTests
     }
 
     [Test]
+    public async Task SharedAuthorityCannotSubstituteAnotherRegistryIdentity()
+    {
+        var source = new Source
+        {
+            Result = context => FederationReadResult.FromMetadata("/", context,
+                RegistryJson.Parse("""{"xid":"/","registryuri":"urn:one"}""").RootElement)
+        };
+        ValueTask<FederationSourceLease> Open(string identity) => CatalogSourceSelection.OpenAsync(
+            CatalogDescription.Parse(Encoding.UTF8.GetBytes($$"""
+                {"versionid":"catalog-v2","authority":"https://admin.example/team","registryuri":"{{identity}}",
+                 "federationprofiles":[{"binding":"http","endpoint":"https://target.example/registry"}]}
+                """)), Catalog, DescriptionXid, new(["http"]),
+            (_, _, _) => ValueTask.FromResult(new FederationSourceLease(source, static () => ValueTask.CompletedTask)));
+        await using var first = await Open("urn:one");
+        await Assert.That(first.Source.Context.RegistryUri).IsEqualTo("urn:one");
+        await Check.Error(() => Open("urn:two").AsTask(), FederationErrorCode.IntegrityError);
+        await Assert.That(source.Reads).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task OpeningASelectedDescriptionRetainsAllThreeIdentityScopesOutsideCoreMetadata()
     {
         var description = Description();

@@ -22,6 +22,39 @@ namespace XRegistry.Bridge.Tests;
 public class BridgeReadTests
 {
     [Test]
+    public async Task TransformedRegistryMetadataDoesNotReuseTheUpstreamStrongValidator()
+    {
+        var model = RegistryModel.Compile(RegistryJson.Parse("{}"));
+        var root = BridgeFixture.Common("/", "registryid", "upstream", "https://origin.example");
+        root["specversion"] = "1.0-rc4";
+        var bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+        await using var upstream = await BridgeFixture.StartAsync([new ControlledSource("unused", "v1", []).Registration()],
+            configure: app =>
+            {
+                app.MapGet("/origin/", (HttpContext http) =>
+                {
+                    http.Response.Headers.ETag = "\"upstream-exact\"";
+                    return Results.Bytes(bytes, "application/json");
+                });
+                app.MapGet("/origin/model", () => Results.Text(model.EffectiveModel.RootElement.GetRawText(), "application/json"));
+                app.MapGet("/origin/capabilities", () => Results.Text(
+                    """{"available":{"entities":{"mutable":false},"model":{"mutable":false}},"flags":[],"pagination":false}""",
+                    "application/json"));
+            });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(upstream.Urls.Single()), "/origin/"),
+            new() { AllowLoopbackHttp = true });
+        var registration = new FederationSourceRegistration("upstream", FederationRepresentation.ApiView,
+            (_, _) => ValueTask.FromResult(new FederationSourceLease(source, static () => ValueTask.CompletedTask)));
+        await using var bridge = await BridgeFixture.StartAsync([registration], BridgeFixture.Options with { Model = source.Model });
+        using var client = BridgeFixture.Client(bridge);
+        using var response = await client.GetAsync("/registry");
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK).Because(await response.Content.ReadAsStringAsync());
+        await Assert.That(source.Observations.Last(item => item.SelectedXid == "/").ETag).IsEqualTo("\"upstream-exact\"");
+        await Assert.That((await BridgeFixture.Json(response)).GetProperty("registryid").GetString()).IsEqualTo("bridge");
+        await Assert.That(response.Headers.Contains("ETag")).IsFalse();
+    }
+
+    [Test]
     public async Task RootAndGroupCollectionsComposeOrderedResourceUnits()
     {
         var local = new ControlledSource("local", "local-v", ["shared", "local"]);
@@ -53,6 +86,9 @@ public class BridgeReadTests
         await Assert.That(group.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(groupJson.GetProperty("filescount").GetInt32()).IsEqualTo(3);
         await Assert.That(groupJson.GetProperty("filesurl").GetString()).IsEqualTo("https://bridge.example/registry/dirs/g/files");
+        var groupOrigin = RegistryJson.Parse(group.Headers.GetValues("X-Bridge-Origins").Single()).RootElement.EnumerateObject().Single();
+        await Assert.That(groupOrigin.Name).IsEqualTo("/dirs/g");
+        await Assert.That(groupOrigin.Value.GetProperty("source").GetString()).IsEqualTo("local");
 
         using var resources = await client.GetAsync("/registry/dirs/g/files");
         var resourceJson = await BridgeFixture.Json(resources);

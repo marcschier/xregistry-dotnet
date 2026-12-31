@@ -35,31 +35,31 @@ it does not transfer historical qualification to a successor.
 
 | Family | Blocks | Reviewed | Qualified |
 | --- | ---: | ---: | ---: |
-| api | 53 | 5 | 0 |
+| api | 53 | 7 | 0 |
 | catalog | 141 | 141 | 0 |
-| cloudevents | 8 | 5 | 0 |
-| core | 1247 | 774 | 0 |
+| cloudevents | 8 | 7 | 0 |
+| core | 1247 | 788 | 0 |
 | descriptor | 38 | 24 | 0 |
-| endpoint | 187 | 117 | 0 |
-| events | 139 | 96 | 0 |
-| federation | 204 | 67 | 0 |
-| file | 49 | 23 | 0 |
-| git | 44 | 19 | 0 |
-| http | 536 | 303 | 0 |
-| http-federation | 101 | 40 | 0 |
-| mapping | 96 | 45 | 0 |
+| endpoint | 187 | 120 | 0 |
+| events | 139 | 99 | 0 |
+| federation | 204 | 74 | 0 |
+| file | 49 | 25 | 0 |
+| git | 44 | 21 | 0 |
+| http | 536 | 307 | 0 |
+| http-federation | 101 | 50 | 0 |
+| mapping | 96 | 49 | 0 |
 | media-endpoints | 45 | 27 | 0 |
-| message | 193 | 123 | 0 |
-| model | 500 | 263 | 0 |
-| mqtt | 113 | 33 | 0 |
-| oci | 153 | 64 | 0 |
-| opcua | 219 | 25 | 0 |
-| openusd | 120 | 60 | 0 |
-| pagination | 91 | 40 | 0 |
-| publication | 90 | 13 | 0 |
-| registry | 154 | 62 | 0 |
-| schema | 48 | 29 | 0 |
-| wot | 163 | 37 | 0 |
+| message | 193 | 129 | 0 |
+| model | 500 | 264 | 0 |
+| mqtt | 113 | 36 | 0 |
+| oci | 153 | 66 | 0 |
+| opcua | 219 | 31 | 0 |
+| openusd | 120 | 66 | 0 |
+| pagination | 91 | 41 | 0 |
+| publication | 90 | 14 | 0 |
+| registry | 154 | 67 | 0 |
+| schema | 48 | 32 | 0 |
+| wot | 163 | 48 | 0 |
 
 ## Artifacts and procedural coverage
 

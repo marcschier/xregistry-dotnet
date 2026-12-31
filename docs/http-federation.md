@@ -26,7 +26,11 @@ var result = await source.ReadAsync(new(
     representation: FederationRepresentation.ApiView), cancellation);
 ```
 
-Bootstrap verifies the returned `specversion` before interpreting the model.
+Bootstrap requests the advertised path without adding or collapsing trailing
+slashes. Without a root assertion, the verified response URL after permitted
+redirects supplies the base for later requests. Root assertions must agree
+exactly after reference resolution, including escape spelling and explicit
+ports. Bootstrap verifies the returned `specversion` before interpreting the model.
 This baseline supports `1.0-rc4`. It keeps the effective model and available
 model source distinct, validates their consistency, and interprets only
 enabled capabilities. An empty `modelsource` object means no source was
@@ -81,6 +85,13 @@ An alias's document-view Meta must not contain its target's state, such as
 labels, epoch, or default Version attributes.
 
 ## Reads and ownership
+
+For live Document reads, the reader checks the owning Resource's Meta before
+and after acquisition. A one-hop alias retains the requested Version ID even
+if the target has a different default. An alias-facing `If-Match` validator
+cannot move to the target. Without supplier evidence, otherwise successful
+bytes or locators report `unsupported_operation`. A verified Publication
+uses its retained ownership evidence instead.
 
 All typed paths retain the selected Registry mount prefix and exact IDs.
 Core XIDs are relative URI paths. The source accepts ordinary or percent-escaped

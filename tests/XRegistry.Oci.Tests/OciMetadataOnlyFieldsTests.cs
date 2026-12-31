@@ -15,6 +15,30 @@ public class OciMetadataOnlyFieldsTests
     private const string Version = "/dirs/main/notes/info/versions/v1";
 
     [Test]
+    public async Task MetadataOnlyDanglingAliasRejectsDocumentsBeforeReadingTheAlias()
+    {
+        const string alias = "/imports/shared/files/alias";
+        var tree = MemoryLayout.Load();
+        GraphFixture.Record(tree, alias + "/meta", record => record["entity"]!["xref"] = "/dirs/main/files/missing");
+        GraphFixture.Record(tree, "/", record =>
+        {
+            var source = record["modelresolved"]!;
+            source["groups"]!["dirs"]!["resources"]!["files"]!["hasdocument"] = false;
+            record["entity"]!["modelsource"] = source.DeepClone();
+            record["entity"]!["model"] = JsonNode.Parse(RegistryModel.Compile(RegistryJson.Parse(source.ToJsonString()))
+                .EffectiveModel.RootElement.GetRawText());
+        });
+        await using var snapshot = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+        var reads = tree.Reads.Count;
+        foreach (var suffix in new[] { "", "/versions/v1" })
+        {
+            await Check.Error(() => snapshot.ReadAsync(new(FederationOperation.Document, alias + suffix)).AsTask(),
+                FederationErrorCode.UnsupportedOperation);
+        }
+        await Assert.That(tree.Reads.Count).IsEqualTo(reads);
+    }
+
+    [Test]
     [Arguments("note", """{"nested":null,"value":42}""")]
     [Arguments("notebase64", "\"not a document encoding\"")]
     [Arguments("noteurl", "\"https://must-not-fetch.invalid/blob\"")]

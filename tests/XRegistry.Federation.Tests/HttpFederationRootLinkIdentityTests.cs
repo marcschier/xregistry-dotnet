@@ -12,7 +12,44 @@ namespace XRegistry.Federation.Tests;
 public class HttpFederationRootLinkIdentityTests
 {
     [Test]
+    [Arguments("/mount", "/mount")]
+    [Arguments("/mount//", "/mount//")]
+    [Arguments("/mount", "/mount/new//")]
+    public async Task BootstrapRetainsTheAdvertisedPathAndUsesTheVerifiedResponseRoot(string advertised, string effective)
+    {
+        var paths = new List<string>();
+        var prefix = effective.EndsWith('/') ? effective : effective + "/";
+        await using var app = await StartAsync(app =>
+        {
+            app.Run(async context =>
+            {
+                var path = context.Request.Path.Value!;
+                paths.Add(path);
+                if (advertised != effective && path == advertised)
+                {
+                    context.Response.Redirect(effective);
+                    return;
+                }
+                var result = path == effective ? Json("""{"registryid":"source","specversion":"1.0-rc4","xid":"/","epoch":1}""")
+                    : path == prefix + "model" ? Json(RegistryModel.Compile(RegistryJson.Parse(ModelSource)).EffectiveModel.RootElement.GetRawText())
+                    : path == prefix + "capabilities" ? Json("""{"available":{"modelsource":{"mutable":false}},"flags":[],"pagination":false}""")
+                    : path == prefix + "modelsource" ? Json(ModelSource)
+                    : Results.NotFound();
+                await result.ExecuteAsync(context);
+            });
+        });
+        var origin = new Uri(app.Urls.Single());
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(origin, advertised),
+            new() { AllowLoopbackHttp = true }, new() { FollowSameRegistryRedirects = true });
+        await Assert.That(paths[0]).IsEqualTo(advertised);
+        await Assert.That(source.Context.Source).IsEqualTo(new Uri(origin, effective).AbsoluteUri);
+        await Assert.That(paths.Skip(advertised == effective ? 1 : 2).ToArray())
+            .IsEquivalentTo([prefix + "model", prefix + "capabilities", prefix + "modelsource"], StringComparer.Ordinal);
+    }
+
+    [Test]
     [Arguments("/mount/", true)]
+    [Arguments("/%6Dount/", false)]
     [Arguments("/mount", false)]
     [Arguments("/other/", false)]
     public async Task MultipleRootAssertionsMustResolveToExactlyOneString(string alternative, bool same)

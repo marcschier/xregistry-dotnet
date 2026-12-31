@@ -12,7 +12,8 @@ public sealed partial class XRegistryHttpClient : IDisposable
 {
     private readonly HttpClient _client;
     private readonly RegistryHttpConnectionPolicy _policy;
-    private readonly Uri _root;
+    private Uri _root;
+    private Uri? _readRoot;
     private readonly XRegistryHttpClientOptions _options;
     private readonly bool _ownsClient;
     private bool _disposed;
@@ -63,6 +64,25 @@ public sealed partial class XRegistryHttpClient : IDisposable
 
     /// <summary>Gets the configured, normalized Registry root; upstream links do not change it.</summary>
     public Uri Root => _root;
+
+    internal Uri ReadRoot => _readRoot ?? _root;
+
+    // Federation distinguishes the exact root request from the directory used for descendants.
+    internal void SelectReadRoot(Uri root)
+    {
+        EnsureOrigin(root);
+        var mount = !root.AbsolutePath.EndsWith('/') && root.AbsolutePath + "/" == _root.AbsolutePath;
+        if (root.Query.Length != 0 || root.Fragment.Length != 0 || !mount && !ContainsPath(root.AbsolutePath))
+        {
+            throw new InvalidDataException("The selected read root is outside the configured Registry.");
+        }
+        _readRoot = root;
+        _root = root.AbsolutePath.EndsWith('/') ? root : new Uri(root.AbsoluteUri + "/", UriKind.Absolute);
+    }
+
+    private bool ContainsPath(string path) =>
+        path.StartsWith(_root.AbsolutePath, StringComparison.Ordinal) ||
+        path == _readRoot?.AbsolutePath;
 
     /// <summary>Sends exactly one complete HTTP request and returns its unchanged result.</summary>
     /// <param name="method">The HTTP method required by the binding for the addressed representation.</param>
@@ -289,7 +309,7 @@ public sealed partial class XRegistryHttpClient : IDisposable
             }
         }
 
-        var builder = new StringBuilder(_root.AbsoluteUri);
+        var builder = new StringBuilder(relative.Length == 0 ? ReadRoot.AbsoluteUri : _root.AbsoluteUri);
         builder.Append(relative);
         var parameterCount = query?.Count ?? 0;
         if (parameterCount > _options.MaxQueryParameters - (filterGroups?.Count ?? 0))
@@ -355,7 +375,7 @@ public sealed partial class XRegistryHttpClient : IDisposable
 
         var result = new Uri(builder.ToString(), UriKind.Absolute);
         if (result.AbsoluteUri.Length > _options.MaxUriLength ||
-            !result.AbsolutePath.StartsWith(_root.AbsolutePath, StringComparison.Ordinal))
+            !ContainsPath(result.AbsolutePath))
         {
             throw new ArgumentException("The request escapes the configured Registry root.", nameof(path));
         }

@@ -257,6 +257,8 @@ public sealed partial class ProducerPublicationCapture
                     registryDigest, true, registryDigest),
                 new Dictionary<string, FederationDocument>(StringComparer.Ordinal), budget, false, cancellationToken);
             var expected = graph.DocumentVersionXids(budget, cancellationToken).ToHashSet(StringComparer.Ordinal);
+            var hasOpenUsd = model.Groups.Values.Any(group => group.Resources.Values.Any(resource =>
+                resource.Annotations.ModelCompatibleWith == OpenUsdIdentifiers.ModelUri));
             foreach (var document in Documents)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -281,6 +283,20 @@ public sealed partial class ProducerPublicationCapture
                 ChargeText(document.Origin.Registry);
                 ChargeText(document.Origin.VersionXid);
                 ChargeText(document.Origin.Base);
+                if (hasOpenUsd && DocumentTreeFormat.Resource(model, FederationSyntax.Xid(document.ViewVersionXid))
+                    .Annotations.ModelCompatibleWith == OpenUsdIdentifiers.ModelUri)
+                {
+                    var format = FederationJson.String(graph.GetCapturedVersionMetadata(document.ViewVersionXid), "format");
+                    if (OpenUsdIdentifiers.RequiresNativeValidation(format))
+                    {
+                        var validate = OpenUsdValidator ?? throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                            "Publication of a reserved OpenUSD format requires an explicit native format validator.");
+                        budget.CheckObjectBytes(document.Document.Length);
+                        var accepted = validate(document.ViewVersionXid, format, document.Document, budget, cancellationToken);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!accepted) { throw FederationJson.Invalid("The captured artifact failed native OpenUSD format validation."); }
+                    }
+                }
                 documents.Add(new(document.ViewVersionXid, document.Origin.Registry, document.Origin.VersionXid,
                     document.Origin.Base, Describe(document.Document)));
             }

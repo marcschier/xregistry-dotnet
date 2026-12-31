@@ -66,7 +66,7 @@ RUNTIME_MEASUREMENTS = {
     "federationEscapedMetadataForms": 9, "federationEscapedDocumentForms": 6,
     "federationEscapedDocumentBytes": 90, "federationEscapedInvalidTargets": 6,
     "publicationChannelEpoch": 1, "publicationBundleObjects": 1,
-    "wotRetainedContractRevision": 1, "wotRetainedViewBytes": 138,
+    "wotRetainedContractRevision": 1, "wotRetainedViewBytes": 169,
     "rtspInterleavedPacketBytes": 16,
 }
 

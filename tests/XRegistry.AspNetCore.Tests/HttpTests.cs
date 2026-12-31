@@ -2574,12 +2574,12 @@ public class HttpTests
             new() { AllowLoopbackHttp = true });
         var exact = new FederationReadRequest(FederationOperation.Document, version);
         var original = await source.ReadAsync(exact);
-        var initialTag = source.Observations[^1].ETag ?? throw new InvalidOperationException("Expected a raw Document ETag.");
+        var initialTag = RawObservation().ETag ?? throw new InvalidOperationException("Expected a raw Document ETag.");
         await Assert.That(await ReadHexAsync(original)).IsEqualTo("010203");
         var firstMatch = await source.ReadDocumentIfMatchAsync(version, initialTag);
         await Assert.That(await ReadHexAsync(firstMatch)).IsEqualTo("010203");
-        await Assert.That(source.Observations[^1].SelectedXid).IsEqualTo(version);
-        await Assert.That(source.Observations[^1].ETag).IsEqualTo(initialTag);
+        await Assert.That(RawObservation().SelectedXid).IsEqualTo(version);
+        await Assert.That(RawObservation().ETag).IsEqualTo(initialTag);
 
         using var updated = await host.Client.PutAsync(version, new ByteArrayContent([4, 5, 6]));
         await Assert.That(updated.StatusCode).IsEqualTo(HttpStatusCode.OK);
@@ -2590,16 +2590,18 @@ public class HttpTests
         await Assert.That(failure.HttpStatusCode).IsEqualTo(412);
         await Assert.That(failure.HttpProblemDetails.GetProperty("code").GetString()).IsEqualTo("document_precondition_failed");
         await Assert.That(failure.HttpTransactionId).IsNotNull();
-        await Assert.That(source.Observations.Count).IsEqualTo(observations + 1);
+        await Assert.That(source.Observations.Count).IsEqualTo(observations + 2);
         await Assert.That(source.Observations[^1].TransactionId).IsEqualTo(failure.HttpTransactionId);
         await Assert.That(await ReadHexAsync(original)).IsEqualTo("010203");
 
         var current = await source.ReadAsync(exact);
-        var changedTag = source.Observations[^1].ETag ?? throw new InvalidOperationException("Expected a replacement raw Document ETag.");
+        var changedTag = RawObservation().ETag ?? throw new InvalidOperationException("Expected a replacement raw Document ETag.");
         await Assert.That(changedTag).IsNotEqualTo(initialTag);
         await Assert.That(await ReadHexAsync(current)).IsEqualTo("040506");
         await Assert.That(await ReadHexAsync(await source.ReadDocumentIfMatchAsync(version, changedTag))).IsEqualTo("040506");
         await Assert.That(source.Context.IsImmutable).IsFalse();
+
+        HttpFederationObservation RawObservation() => source.Observations.Last(entry => entry.RequestUri.AbsolutePath == version);
 
         static async Task<string> ReadHexAsync(FederationReadResult result)
         {

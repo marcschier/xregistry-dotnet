@@ -13,7 +13,8 @@ public static partial class WotRegistryResolver
     /// <remarks>
     /// Supports the same composition subset as partial Thing Description preparation. The caller supplies
     /// the concrete Thing's absolute identifier, instance values and communication metadata, and validates
-    /// the completed Description before publication. The authored model's identifier is not reused as a default.
+    /// the completed Description before publication. Supply a fresh version.instance in completion for a changed
+    /// view or closure. The authored model's identifier is not reused as a default.
     /// Each optional omission must identify a whole affordance; omitted affordances do not use placeholder
     /// values and must not have a completion entry.
     /// The Registry checks access to the destination before deriving the view and again when publishing it.

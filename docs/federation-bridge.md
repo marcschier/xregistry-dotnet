@@ -179,6 +179,16 @@ when the URL or origin is not accepted and 502 when the metadata URL is missing
 or differs from the descriptor. Relative URLs and binding-specific external
 references cannot be redirected by this host.
 
+`X-Bridge-Origins` is a JSON object separate from Core metadata. For each
+returned entity XID it gives the winning `source` label, `binding` and
+`revision` (null for an unpinned read). A Group uses its metadata source.
+For a raw Document or redirect the key is the supplying Version XID, even
+when the Core headers describe an alias. The Bridge does not disclose
+source endpoints, Registry URIs or credential stamps through this header.
+Filtered pages include only their returned members and inlined descendants.
+The Bridge checks every page's header limit before issuing a cursor and
+rechecks access before returning a retained page.
+
 `X-Bridge-Sources` lists the sources consulted, including those checked for
 conflicting sibling IDs. For Documents, `X-Bridge-Binding`, `X-Bridge-Revision`
 and `X-Bridge-Root-Sha256` describe the source that supplied the bytes or

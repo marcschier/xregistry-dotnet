@@ -232,6 +232,14 @@ public static class BridgeApplication
                 ? "per-source-pins" : "live-best-effort"
         };
         var origin = result.DocumentSelection?.Source ?? (result.Origins.Count == 1 ? result.Origins[0] : null);
+        if (!paginated && result.DocumentSelection is { } selection)
+        {
+            headers["X-Bridge-Origins"] = EncodeOrigins([new(selection.VersionXid, selection.Source)], options, token);
+        }
+        else if (!paginated && result.MemberOrigins.Count != 0)
+        {
+            headers["X-Bridge-Origins"] = EncodeOrigins(result.MemberOrigins, options, token);
+        }
         if (origin is not null)
         {
             headers["X-Bridge-Binding"] = RegistryHeaderEncoding.Encode(origin.Context.Binding);
@@ -327,6 +335,23 @@ public static class BridgeApplication
         ValidateResponseHeaders(headers, options.MaxHeaderBytes);
         return new(status, body, headers);
     }
+
+    internal static string EncodeOrigins(IEnumerable<KeyValuePair<string, FederationViewOrigin>> origins,
+        BridgeHostOptions options, CancellationToken token) =>
+        RegistryJson.Create(writer =>
+        {
+            writer.WriteStartObject();
+            foreach (var (xid, origin) in origins)
+            {
+                token.ThrowIfCancellationRequested();
+                writer.WriteStartObject(xid);
+                writer.WriteString("source", origin.Name);
+                writer.WriteString("binding", origin.Context.Binding);
+                writer.WriteString("revision", origin.Context.Revision);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }, new RegistryJsonLimits { MaxBytes = options.MaxHeaderBytes }).RootElement.GetRawText();
 
     private static string AuthorizedDocumentLocation(string location, BridgeHostOptions options)
     {

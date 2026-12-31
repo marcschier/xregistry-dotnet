@@ -302,6 +302,7 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
             {
                 throw Denied("The root-relative object is not the required regular file or directory.");
             }
+            if (name != ".") { VerifyLinuxName(handle, name); }
 
             return handle;
         }
@@ -313,6 +314,19 @@ public sealed partial class FileDocumentTreeReader : IDocumentTreeReader, IDispo
     }
 
     private static FederationException Denied(string message) => new(FederationErrorCode.PolicyDenied, message);
+
+    internal static void VerifyLinuxName(SafeFileHandle handle, string expected)
+    {
+        // Compare the opened directory entry, not its inode: two hard links can have distinct valid names.
+        var target = new FileInfo($"/proc/self/fd/{handle.DangerousGetHandle()}").LinkTarget;
+        GC.KeepAlive(handle);
+        if (target is null) { throw Denied("The opened File object's directory entry cannot be verified."); }
+        if (!string.Equals(Path.GetFileName(target), expected, StringComparison.Ordinal))
+        {
+            throw new FederationException(FederationErrorCode.InvalidPackage,
+                "The opened File object's directory entry does not match the stored spelling.");
+        }
+    }
 
     internal static FederationException NativeError(string message, int error)
     {

@@ -25,6 +25,14 @@ public class FilePublicationReadBindingTests
     private const string Document = MappingPublicationFixture.DocumentVersion;
     private const string ViewVersion = MappingPublicationFixture.ViewVersion;
 
+    private static void MapAlternateOwners(WebApplication app)
+    {
+        app.MapGet("/alternate/documents/main/objects/capture/meta", () =>
+            Results.Text("""{"xid":"/documents/main/objects/capture/meta","defaultversionid":"content"}""", "application/json"));
+        app.MapGet("/alternate/documents/main/assets/item/meta", () =>
+            Results.Text("""{"xid":"/documents/main/assets/item/meta","defaultversionid":"v1"}""", "application/json"));
+    }
+
     [Test]
     public async Task ReadsChannelMetadataAndExactBytesFromOneSelectedFileTree()
     {
@@ -112,6 +120,7 @@ public class FilePublicationReadBindingTests
             app.MapGet("/alternate/capabilities", () => Results.Text(
                 """{"available":{"entities":{},"model":{},"modelsource":{}},"flags":["doc"],"pagination":false}""",
                 "application/json"));
+            MapAlternateOwners(app);
             app.MapGet("/alternate" + MappingPublicationFixture.RegistryVersion, () => Results.Bytes(fixture.Registry, "application/json"));
             app.MapGet("/alternate" + Document, () => Results.Bytes(fixture.Document, "application/octet-stream"));
             await app.StartAsync();
@@ -264,6 +273,7 @@ public class FilePublicationReadBindingTests
             app.MapGet("/alternate/capabilities", () => Results.Text(
                 """{"available":{"entities":{},"model":{},"modelsource":{}},"flags":["doc"],"pagination":false}""",
                 "application/json"));
+            MapAlternateOwners(app);
             app.MapGet("/alternate" + MappingPublicationFixture.RegistryVersion, () => Results.Bytes(alternateRegistry, "application/json"));
             app.MapGet("/alternate" + Document, () =>
             {

@@ -33,6 +33,12 @@ resolved tree as the same object. Case and short-name aliases cannot silently
 select another spelling. Dedicated root/intermediate/file case regressions
 supplement reparse and boundary tests.
 
+Linux also checks each opened entry's exact spelling through `/proc/self/fd`
+before reading it. The reader rejects a different Unicode spelling as
+`invalid_package`. It compares names rather than inode numbers, so distinct
+hard links remain valid. Linux deployments must provide access to the
+process's descriptor links.
+
 The reader checks file size on the opened handle and verifies size/mtime again
 on stream disposal. A non-empty read that reaches end of file before the
 captured length reports `InconsistentSnapshot`, even if the length and

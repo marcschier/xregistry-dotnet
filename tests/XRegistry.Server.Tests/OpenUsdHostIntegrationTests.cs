@@ -255,7 +255,8 @@ public class OpenUsdHostIntegrationTests
         var path = "/usdassetgroups/g/usdassets/" + OpenUsdIdentifiers.CreateSymbolicIdCandidate(identifier, 4096);
         var submitted = Artifact(identifier, kind, format);
         submitted.Remove("contenttype");
-        using var bytes = new MemoryStream([0, 255, 1]);
+        var original = submitted["usdassetbase64"]!.GetValue<string>();
+        using var bytes = new MemoryStream(Convert.FromBase64String(original));
         if (raw)
         {
             submitted.Remove("usdassetbase64");
@@ -269,7 +270,6 @@ public class OpenUsdHostIntegrationTests
         else
         {
             if (contentType is not null) { submitted["contenttype"] = contentType; }
-            submitted["usdassetbase64"] = "AP8B";
             await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path + "$details"))
             {
                 Metadata = RegistryJson.Parse(submitted.ToJsonString()),
@@ -284,7 +284,24 @@ public class OpenUsdHostIntegrationTests
         using var stored = document.Document!.OpenRead();
         using var actual = new MemoryStream();
         await stored.CopyToAsync(actual);
-        await Assert.That(Convert.ToBase64String(actual.ToArray())).IsEqualTo("AP8B");
+        await Assert.That(Convert.ToBase64String(actual.ToArray())).IsEqualTo(original);
+    }
+
+    [Test]
+    [Arguments("OpenUSD/1.0", "SubLayer")]
+    [Arguments("usdz/1.0", "Package")]
+    [Arguments("USD-GeneratedSchema/1.0", "GeneratedSchema")]
+    public async Task ReservedUsdFormatsRejectUnrelatedBytesEvenWithAdvisoryValidation(string format, string kind)
+    {
+        var engine = CreateOpenUsd();
+        await Seed(engine);
+        var artifact = Artifact("other", kind, format);
+        artifact["usdassetbase64"] = "AP8B";
+        var before = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/usdassetgroups/g/usdassets/other$details",
+            artifact.ToJsonString()), "invalid_attribute");
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(before);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, "/usdassetgroups/g/usdassets/other$details"), "not_found");
     }
 
     [Test]
@@ -818,7 +835,15 @@ public class OpenUsdHostIntegrationTests
         ["assetkind"] = kind,
         ["format"] = format,
         ["contenttype"] = "application/octet-stream",
-        ["usdassetbase64"] = "",
+        ["usdassetbase64"] = format.ToUpperInvariant() switch
+        {
+            "OPENUSD/1.0" => Convert.ToBase64String("#usda 1.0\n"u8),
+            "USD-GENERATEDSCHEMA/1.0" => Convert.ToBase64String("#usda 1.0\nclass \"Vendor\" {}\n"u8),
+            "USD-PLUGINFO/1.0" => Convert.ToBase64String("""{"Name":"Vendor","Type":"resource"}"""u8),
+            // Empty scene.usda packaged and reopened by OpenUSD 26.05.
+            "USDZ/1.0" => "UEsDBAoAAAAAALNen13vqIYxCwAAAAsAAAAKABgAc2NlbmUudXNkYYYZFAAAAAAAAAAAAAAAAAAAAAAAAAAAACN1c2RhIDEuMAoKUEsBAgAACgAAAAAAs16fXe+ohjELAAAACwAAAAoAGAAAAAAAAAAAAAAAAAAAAHNjZW5lLnVzZGGGGRQAAAAAAAAAAAAAAAAAAAAAAAAAAABQSwUGAAAAAAEAAQBQAAAASwAAAAAA",
+            _ => ""
+        },
     };
 
     internal static JsonObject Group() => new()

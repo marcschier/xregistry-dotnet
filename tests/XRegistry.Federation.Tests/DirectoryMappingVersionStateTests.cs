@@ -17,6 +17,54 @@ public class DirectoryMappingVersionStateTests
     private static readonly string[] VersionIdentityFields = ["versionid", "ancestorid", "defaultversionid"];
 
     [Test]
+    [Arguments("same")]
+    [Arguments("size")]
+    [Arguments("digest")]
+    [Arguments("role")]
+    public async Task SharedDocumentPathsRequireMatchingDescriptorsAndOneRole(string change)
+    {
+        var tree = Changed(record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() != Item + "/versions/v2") { return; }
+            var document = record["document"]!;
+            document["href"] = change == "role" ? "indexes/n6.json" : "documents/n1.bin";
+            document["size"] = change == "size" ? 17 : 18;
+            document["sha256"] = change == "digest" ? new string('0', 64) :
+                "6a47c31b7b7c3b9a1dbc960669f4674ce088c8fc9d9a4f7e9fcc3f6a81f7b86c";
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var first = await mapping.ReadAsync(new(FederationOperation.Document, Version));
+        ValueTask<FederationReadResult> Second() => mapping.ReadAsync(new(FederationOperation.Document, Item + "/versions/v2"));
+        if (change == "same")
+        {
+            var second = await Second();
+            await Assert.That(second.SelectedXid).IsEqualTo(Item + "/versions/v2");
+            await Assert.That(await DirectoryMappingTests.ReadHex(second.Document!)).IsEqualTo(await DirectoryMappingTests.ReadHex(first.Document!));
+        }
+        else { await Check.Error(() => Second().AsTask(), FederationErrorCode.InvalidPackage); }
+        await Assert.That(tree.Reads.Count(path => path == "documents/n1.bin")).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task MetadataOnlyDanglingAliasRejectsDocumentsBeforeOpeningItsIndex()
+    {
+        var tree = Changed(record =>
+        {
+            if (record["entity"]?["xid"]?.GetValue<string>() == "/")
+            {
+                record["entity"]!["modelsource"]!["groups"]!["documents"]!["resources"]!["assets"]!["hasdocument"] = false;
+            }
+        });
+        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        foreach (var suffix in new[] { "", "/versions/v1" })
+        {
+            await Check.Error(() => mapping.ReadAsync(new(FederationOperation.Document,
+                "/mirrors/local/assets/dangling" + suffix)).AsTask(), FederationErrorCode.UnsupportedOperation);
+        }
+        await Assert.That(tree.Reads.Single()).IsEqualTo("registry.json");
+    }
+
+    [Test]
     [Arguments("v2", "v1", false, true)]
     [Arguments("missing", "v1", false, false)]
     [Arguments("v4", "v1", false, false)]

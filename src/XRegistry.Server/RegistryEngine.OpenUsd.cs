@@ -13,7 +13,7 @@ public sealed partial class RegistryEngine
 {
     private sealed partial class Request
     {
-        private const string OpenUsdModel = "https://xregistry.io/xreg/domains/openusd/specs/model.json";
+        private const string OpenUsdModel = OpenUsdIdentifiers.ModelUri;
         private bool _openUsdReverseCheck;
 
         private static bool IsOpaqueOpenUsd(RegistryResourceDefinition definition, JsonElement metadata) =>
@@ -157,6 +157,23 @@ public sealed partial class RegistryEngine
                         await ValidateOpenUsdDigestAsync(version, resourceType).ConfigureAwait(false);
                         var kind = OpenUsdText(version, "assetkind");
                         var format = OpenUsdText(version, "format");
+                        if (version.Dirty && version.Attributes[resourceType.Singular + "url"] is null &&
+                            (OpenUsdIdentifiers.IsUsdzPackage(format) ||
+                             format.Equals("OpenUSD/1.0", StringComparison.OrdinalIgnoreCase) ||
+                             format.Equals("USD-GeneratedSchema/1.0", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            var bytes = await ReadDocumentAsync(version).ConfigureAwait(false);
+                            // A signature can disprove a label, but cannot establish formatvalidated.
+                            var matches = OpenUsdIdentifiers.IsUsdzPackage(format)
+                                ? bytes.AsSpan().StartsWith("PK\x03\x04"u8)
+                                : bytes.AsSpan().StartsWith("#usda "u8) ||
+                                  format.Equals("OpenUSD/1.0", StringComparison.OrdinalIgnoreCase) &&
+                                  bytes.AsSpan().StartsWith("PXR-USDC"u8);
+                            if (!matches)
+                            {
+                                throw OpenUsdError(version.Key, "format", "The Document does not match the declared USD format.");
+                            }
+                        }
                         if (OpenUsdIdentifiers.RequiredPluginArtifactFormat(kind) is { } requiredFormat &&
                             !string.Equals(format, requiredFormat, StringComparison.OrdinalIgnoreCase))
                         {

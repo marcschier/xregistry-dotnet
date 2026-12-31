@@ -14,6 +14,21 @@ namespace XRegistry.Server.Tests;
 public class SchemaRegistryDomainTests
 {
     [Test]
+    public async Task SchemaMetaCanNameAReplacementWithoutChangingTheDefaultVersion()
+    {
+        var engine = SchemaEngine();
+        const string path = "/schemagroups/g/schemas/s";
+        await Send(engine, RegistryAction.Replace, path + "$details",
+            """{"format":"JsonSchema/draft-07","schema":{"type":"string"}}""");
+        await Send(engine, RegistryAction.Patch, path + "/meta",
+            """{"deprecated":{"alternative":"https://registry.example/catalog/schemagroups/g/schemas/next"}}""");
+        var meta = (await Send(engine, RegistryAction.Read, path + "/meta")).Metadata!.RootElement;
+        await Assert.That(meta.GetProperty("deprecated").GetProperty("alternative").GetString())
+            .IsEqualTo("https://registry.example/catalog/schemagroups/g/schemas/next");
+        await Assert.That(meta.GetProperty("defaultversionid").GetString()).IsEqualTo("1");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task SchemaFormatIsRequiredOnCreationAndCannotBeRemovedFromAnExistingVersion(bool exactVersion)

@@ -14,6 +14,25 @@ public class MqttShortReadReplyTests
     private const string Origin = """{"source":"broker-local","selectedxid":"/gs/g/rs/r/versions/1","revision":null}""";
 
     [Test]
+    [Arguments("""{"flags":{"doc":true,"\u0064oc":false}}""")]
+    [Arguments("""{"page":{"next":"one","\u006eext":"two"}}""")]
+    [Arguments("""{"document":{"base64":"AA==","\u0062ase64":"AQ=="}}""")]
+    [Arguments("""{"origin":{"source":"first","\u0073ource":"second"}}""")]
+    [Arguments("""{"result":{"value":{},"\u0076alue":{}}}""")]
+    [Arguments("""{"error":{"code":"not_found","\u0063ode":"other"}}""")]
+    public async Task EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers(string wrapper)
+    {
+        var request = Encoding.UTF8.GetBytes("""{"operation":"document","target":"/gs/g/rs/r/versions/1","nested":""" + wrapper + "}");
+        var invalid = await Assert.That(() => MqttShortReadRequest.Parse(request, new())).Throws<RegistryException>();
+        await Assert.That(invalid!.Diagnostic.Code).IsEqualTo("invalid_package");
+        await Assert.That((invalid.InnerException as RegistryException)?.Diagnostic.Code).IsEqualTo("duplicate_member");
+        var read = new MqttShortReadRequest("document", RegistryPath.Parse(Version), null, null);
+        var duplicate = await Assert.That(() => MqttShortReadReply.Parse(Encoding.UTF8.GetBytes(wrapper), read, new(), Resource(true)))
+            .Throws<RegistryException>();
+        await Assert.That(duplicate!.Diagnostic.Code).IsEqualTo("duplicate_member");
+    }
+
+    [Test]
     [Arguments("""{"base64":""}""", 0)]
     [Arguments("""{"base64":"AP8=","contenttype":"application/octet-stream"}""", 2)]
     public async Task DocumentBytesRequireAnApplicableModel(string value, int length)

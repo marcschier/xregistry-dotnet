@@ -41,14 +41,16 @@ public class CapturedRegistryReadSourceTests
         var projection = new RegistryEngine(options, new CapturedThingDescriptionReadOnlyPersistence(persistence), policy);
         var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "producer")], "test"));
         var context = new RegistryOperationContext(caller);
+        var rootBytes = "#usda 1.0\ndef Xform \"Scene\" {}\n"u8.ToArray();
+        var childBytes = "#usda 1.0\ndef Xform \"Child\" {}\n"u8.ToArray();
         await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(group))
         {
-            Metadata = RegistryJson.Parse("""
+            Metadata = RegistryJson.Parse($$$$"""
                 {"name":"site","rootlayer":"root.usda","usdassets":{
                   "root.usda":{"name":"root.usda","assetidentifier":"root.usda","assetkind":"RootLayer","dependson":["child.usda"],
-                          "format":"OpenUSD/1.0","contenttype":"application/octet-stream","usdassetbase64":"cm9vdA=="},
+                          "format":"OpenUSD/1.0","contenttype":"application/octet-stream","usdassetbase64":"{{{{Convert.ToBase64String(rootBytes)}}}}"},
                   "child.usda":{"name":"child.usda","assetidentifier":"child.usda","assetkind":"SubLayer","format":"OpenUSD/1.0",
-                           "contenttype":"application/octet-stream","usdassetbase64":"Y2hpbGQ="}}}
+                           "contenttype":"application/octet-stream","usdassetbase64":"{{{{Convert.ToBase64String(childBytes)}}}}"}}}
                 """)
         }, context);
         var exported = await projection.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse("/export")), context);
@@ -56,14 +58,26 @@ public class CapturedRegistryReadSourceTests
         var documents = new[]
         {
             new ProducerCapturedDocument(root, new(origin, root), new("urn:test:assets", root, "https://assets.example.test/root.usda"),
-                new("root"u8, "application/octet-stream")),
+                new(rootBytes, "application/octet-stream")),
             new ProducerCapturedDocument(child, new(origin, child), new("urn:test:assets", child, "https://assets.example.test/child.usda"),
-                new("child"u8, "application/octet-stream"))
+                new(childBytes, "application/octet-stream"))
         };
         var capture = new ProducerPublicationCapture(Encoding.UTF8.GetBytes(exported.Metadata!.RootElement.GetRawText()), documents, [origin], []);
         var access = new PublicationRegistryAccess("http", "https://publication.example.test",
             new Dictionary<string, string>(StringComparer.Ordinal));
-        var candidate = capture.PrepareOffline("urn:test:openusd", access, "/publications/site/objects");
+        var uncheckedFormat = await Assert.That(() => capture.PrepareOffline("urn:test:openusd", access, "/publications/site/objects"))
+            .Throws<FederationException>();
+        await Assert.That(uncheckedFormat!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        var rejected = await Assert.That(() => capture.WithOpenUsdFormatValidator((xid, _, _, _, _) => xid != child)
+            .PrepareOffline("urn:test:openusd", access, "/publications/site/objects")).Throws<FederationException>();
+        await Assert.That(rejected!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+        var validated = new List<string>();
+        var candidate = capture.WithOpenUsdFormatValidator((xid, format, document, _, _) =>
+        {
+            validated.Add(xid);
+            return format == "OpenUSD/1.0" && document.ExactBytes.SequenceEqual(xid == root ? rootBytes : childBytes);
+        }).PrepareOffline("urn:test:openusd", access, "/publications/site/objects");
+        await Assert.That(validated).IsEquivalentTo([root, child], StringComparer.Ordinal);
         var store = new PublicationChannelStore(new InMemoryRegistryPersistence(), access);
         var record = await store.PublishAsync("/publications/site/channels/stable", candidate.Manifest.GetExactBytes(),
             candidate.Objects.Select(item => new PublicationStoredObject(item.Descriptor, item.GetExactBytes())).ToArray(), 0);
@@ -90,7 +104,7 @@ public class CapturedRegistryReadSourceTests
             });
             ValueTask<DescriptorOpenUsdAssociationResult> Resolve() => DescriptorOpenUsdAssociations.ResolveFromContainerAsync(
                 descriptor, RegistryJson.Parse("{}"),
-                (_, _) => ValueTask.FromResult<FederationDocument?>(new("root"u8, "application/octet-stream")),
+                (_, _) => ValueTask.FromResult<FederationDocument?>(new(rootBytes, "application/octet-stream")),
                 new(source, "root.usda", [root, child]), (_, _, _) =>
                 {
                     if (revoke && operation == "compose") { allowRoot = false; }
@@ -144,7 +158,7 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
-    [Arguments(WotVersionProfile.SemVer, false, "0.0.0-1", "0.0.0-2", "0.0.0-3")]
+    [Arguments(WotVersionProfile.SemVer, false, "1.0.0", "2.0.0", "3.0.0")]
     [Arguments(WotVersionProfile.SemVer, true, "1.0.0", "2.0.0", "3.0.0")]
     [Arguments(WotVersionProfile.Incremental, false, "1", "2", "3")]
     public async Task CapturedThingDescriptionPublicationCompletesAndRetainsTheExactResolvedView(
@@ -188,7 +202,7 @@ public class CapturedRegistryReadSourceTests
         var completion = CompleteWithInstanceVersion(RegistryJson.Parse("""
             {"security":"public","securityDefinitions":{"public":{"scheme":"nosec"}},
              "properties":{"level":{"forms":[{"href":"https://device.example/level","op":"readproperty"}]}}}
-            """), "1.0.0");
+            """), firstId);
         string? validatedBytes = null;
         ValueTask Validate(RegistryJson td, CancellationToken token)
         {
@@ -309,16 +323,14 @@ public class CapturedRegistryReadSourceTests
                 route, changed, thingId, values, completion, context, static (_, _) =>
                     throw new InvalidDataException("A caller validator rejected the resolved TD."), omitted))
                 .Throws<InvalidDataException>();
-            if (authoredVersion)
-            {
-                var reusedVersion = await Assert.That(async () => await Publish(changed)).Throws<RegistryException>();
-                await Assert.That(reusedVersion!.Diagnostic.Code).IsEqualTo("wot_publication_version_exists");
-            }
+            var reusedVersion = await Assert.That(async () => await Publish(changed)).Throws<RegistryException>();
+            await Assert.That(reusedVersion!.Diagnostic.Code).IsEqualTo(profile == WotVersionProfile.Incremental
+                ? "invalid-version" : "wot_publication_version_exists");
             using var after = await persistence.ReadSnapshotAsync();
             await Assert.That(after.Generation).IsEqualTo(before.Generation);
         }
 
-        var republished = await Publish(changed, CompleteWithInstanceVersion(completion, "2.0.0"));
+        var republished = await Publish(changed, CompleteWithInstanceVersion(completion, nextId));
         await Assert.That(republished.Published).IsTrue();
         await Assert.That(republished.Version.VersionId!.Value).IsEqualTo(nextId);
         foreach (var (version, graph, expectedBytes) in new[]
@@ -333,10 +345,10 @@ public class CapturedRegistryReadSourceTests
         }
         var document = RegistryJson.Parse(validatedBytes!).RootElement;
         await Assert.That(document.GetProperty("id").GetString()).IsEqualTo(thingId);
+        await Assert.That(document.GetProperty("version").GetProperty("instance").GetString()).IsEqualTo(nextId);
         if (authoredVersion)
         {
             await Assert.That(document.GetProperty("version").GetProperty("model").GetString()).IsEqualTo("1.0.0");
-            await Assert.That(document.GetProperty("version").GetProperty("instance").GetString()).IsEqualTo("2.0.0");
         }
         await Assert.That(entry.Document.Version.WotId).IsNotEqualTo(thingId);
         await Assert.That(FederationJson.Parse(entry.Document.Document.CopyBytes()).GetProperty("id").GetString())
@@ -353,7 +365,7 @@ public class CapturedRegistryReadSourceTests
              "properties":{
                "level":{"forms":[{"href":"https://device.example/level","op":"readproperty"}]},
                "label":{"forms":[{"href":"https://device.example/label","op":"readproperty"}]}}}
-            """), "3.0.0");
+            """), latestId);
         var latest = await WotRegistryResolver.PublishCapturedThingDescriptionAsync(engine, route, changed, thingId,
             RegistryJson.Parse("""{"name":"Pump","limit":9,"label":"Label"}"""), withLabel, context, Validate);
         await Assert.That(latest.Published).IsTrue();
@@ -398,7 +410,6 @@ public class CapturedRegistryReadSourceTests
 
         RegistryJson CompleteWithInstanceVersion(RegistryJson source, string instance)
         {
-            if (!authoredVersion) { return source; }
             var value = JsonNode.Parse(source.RootElement.GetRawText())!;
             value["version"] = new JsonObject { ["instance"] = instance };
             return RegistryJson.Parse(value.ToJsonString());

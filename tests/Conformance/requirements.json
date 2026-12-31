@@ -60066,9 +60066,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" are to be interpreted as described in BCP 14 ([RFC 2119][rfc2119] and [RFC 8174][rfc8174]) when, and only when, they appear in all capitals.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -60097,9 +60101,13 @@
       ],
       "text": "In the pseudo-JSON snippets, `?` marks an OPTIONAL member, `*` marks zero or more occurrences, and `+` marks one or more occurrences. Text after `#` is a comment. Whitespace in these snippets is non-normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -63291,13 +63299,18 @@
       ],
       "text": "- `subscriber`: A subscriber endpoint is made available to consumers for the purpose of setting up their own consumer endpoint. The [CloudEvents Subscriptions API](https://github.com/cloudevents/spec/blob/main/subscriptions/spec.md) specification enumerates the subscription mechanisms intended for these endpoints. As subscription mechanisms can vary substantially across products that implement the same protocol, it is RECOMMENDED to use the `label` mechanism to identify the specific product that provides the endpoint.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A subscriber can be selected by a product label; the role is independently present with or without the label.",
+        "roles": [
+          "client",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.SubscriberProductLabelIsOptionalAndDoesNotReplaceTheRole"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63424,9 +63437,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -63490,9 +63507,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding attribute is OPTIONAL, `*` means the preceding attribute MAY appear zero or more times, and `+` means the preceding attribute MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -66296,9 +66317,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -68033,9 +68058,13 @@
       ],
       "text": "This specification defines how a federation resolver uses the existing [xRegistry HTTP binding][core-http] to perform [xRegistry Federation](../federation/spec.md) reads. It specifies catalog bootstrap, binding selection and capture requirements without changing the Core HTTP API. The OPTIONAL [downstream deployment profile](#downstream-deployment) defines a separate HTTPS API.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope summary distinguishing the existing binding, discovery, read resolution and optional profiles. The profile clauses separately define their operations.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -68073,9 +68102,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119][rfc2119].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -68330,13 +68363,18 @@
       ],
       "text": "The advertised root can have an arbitrary base path. For example, XID `/documents/main/assets/item` at `https://first.example.com/services/xreg/` is below `/services/xreg/documents/main/assets/item`, not `/documents/main/assets/item`. The initial root request uses the advertised root itself. When constructing descendant URLs from typed XIDs, the resolver MUST retain the complete base path of the selected root `B`, preserve case-sensitive Core IDs and encode path segments without double encoding. A resolver MUST NOT derive global entity identity by splitting an arbitrary URL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The initial request preserves missing and repeated trailing separators. Descendants retain the complete selected mount and escape typed IDs once.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationRootLinkIdentityTests.BootstrapRetainsTheAdvertisedPathAndUsesTheVerifiedResponseRoot",
+          "HttpFederationReadSourceTests.EncodedAndLiteralReservedIdsPreserveOneTypedHttpIdentity"
+        ],
         "nativeEvidence": []
       }
     },
@@ -68392,13 +68430,20 @@
       ],
       "text": "The resolver considers only `xregistry-root` assertions applicable to that representation under RFC 8288. After resolving those references, it MUST compare the resulting URL strings exactly, without further equivalence normalization. Identical strings count as one assertion. An HTTPS URL with an explicit `:443` is distinct from the otherwise identical URL that omits the port. If an applicable assertion is malformed, or applicable assertions resolve to distinct root URLs, the resolver MUST report `invalid_package` rather than choose a root. If the response does not contain an applicable assertion, the resolver uses the effective URL of the verified Registry-root response.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Compare root assertions after lexical path resolution without folding escapes, host or explicit ports. Ignore links with an overridden context. With no applicable assertion, a permitted redirect establishes the effective response base.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationRootLinkIdentityTests.BootstrapRetainsTheAdvertisedPathAndUsesTheVerifiedResponseRoot",
+          "HttpFederationRootLinkIdentityTests.MultipleRootAssertionsMustResolveToExactlyOneString",
+          "HttpFederationRootLinkIdentityTests.AnchoredRootLinksAreIgnoredRatherThanAppliedToTheResponse",
+          "HttpFederationRootLinkIdentityTests.ExistingRootLinkTrustBoundariesRemainEnforced"
+        ],
         "nativeEvidence": []
       }
     },
@@ -68849,13 +68894,21 @@
       ],
       "text": "For a Federation `document` result that returns bytes or a locator, the resolver MUST identify the exact supplying Version XID. For a non-alias Resource read, the checked `xRegistry-versionid` in the same Core `200` or `303` response can identify that Version under the verified Resource XID. The resolver uses `Content-Location` as supplier evidence only after verifying that it names the actual Version in the selected source context. An exact-Version read from the supplying Resource identifies the supplier when the response is verified to belong to that Version.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Live Version and Resource document reads check owning Meta, select the one-hop supplier, and recheck the observation. Preserve the exact Version suffix for bytes or an external descriptor, never transferring an alias validator. Verify supplied identity and Content-Location fields against the selected Version.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.ExactVersionRequiresAnObservedSupplierAndNeverForwardsAnAliasValidator",
+          "HttpFederationReadSourceTests.SameRegistryAliasesUseAtMostOneModelCheckedHop",
+          "HttpFederationCompletionTests.RawDocumentIdentityChecksAllSuppliedCoreIdentityHeaders",
+          "HttpFederationCompletionTests.RawExactVersionContentLocationMustIdentifyTheSameRepresentation",
+          "HttpFederationReadSourceTests.DocumentRelocationRequiresSupplierEvidenceAndDoesNotFollowCore303"
+        ],
         "nativeEvidence": []
       }
     },
@@ -68880,13 +68933,19 @@
       ],
       "text": "If an otherwise valid document result lacks evidence of its exact supplier, the resolver MUST report `unsupported_operation`. It preserves more specific failures and verified conflicts in the selected state. Lack of supplier evidence does not establish absence or permit fallback to another source or advertisement.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "An otherwise valid exact response without Meta supplier evidence is unsupported. Distinguish changed aliases, access denial, explicit Core absence and conditional conflicts; never fall back to another owner.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.ExactVersionRequiresAnObservedSupplierAndNeverForwardsAnAliasValidator",
+          "HttpFederationReadSourceTests.MissingAliasTargetIsNotReportedAsAbsentIfTheAliasRetargeted",
+          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69006,13 +69065,17 @@
       ],
       "text": "For a native filter, the resolver MUST construct the [Core dot notation][core-dot] relative to the requested collection while preserving the selector's literal meaning. It MUST escape a literal wildcard using Core's backslash escape before URI encoding. It MUST quote label keys containing dot-notation operators using Core bracket notation. For example:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "No native filter is emitted, even with advertised support. Local literal selection checks every page, treating a dotted key and a wildcard-bearing value as data.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.UniqueLiteralSelectionWaitsForEveryOpaqueUnfilteredPage"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69290,13 +69353,18 @@
       ],
       "text": "A resolver assembling partial bytes MUST apply [RFC 9110 \u00a714.4](https://www.rfc-editor.org/rfc/rfc9110#section-14.4) to `Content-Range` and [\u00a715.3.7.3](https://www.rfc-editor.org/rfc/rfc9110#section-15.3.7.3) when combining parts. It MUST verify representation identity and account for every byte.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "This client does not assemble ranges or issue If-Range. It accepts only complete successful representations and rejects unsolicited partial or Content-Range responses rather than combining them.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.PartialOrFailedConditionalDocumentReadCannotBecomeACapture",
+          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69321,13 +69389,18 @@
       ],
       "text": "The resolver applies the validator restrictions for [`If-Range`](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.5). If an `If-Range` request returns a complete `200` response, the resolver MUST replace, not append to, its partial bytes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "This client does not assemble ranges or issue If-Range. It accepts only complete successful representations and rejects unsolicited partial or Content-Range responses rather than combining them.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.PartialOrFailedConditionalDocumentReadCannotBecomeACapture",
+          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69383,13 +69456,17 @@
       ],
       "text": "If a gateway transforms a representation, it MUST NOT forward the upstream strong ETag unchanged as the validator for different bytes. The gateway either preserves HTTP validator semantics for its own representation or omits that validator. Federation does not require preservation of the upstream ETag.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The aggregate Bridge omits the upstream strong HTTP ETag when it transforms a Registry representation.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgeReadTests.TransformedRegistryMetadataDoesNotReuseTheUpstreamStrongValidator"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70121,9 +70198,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -70296,13 +70377,17 @@
       ],
       "text": "Several Versions MAY reference the same local document file using the same path and identical size/digest values. A producer MUST NOT also allocate a document path to a metadata record or index.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Identical document descriptors may share a file. A second Version reuses the verified bytes; mismatched size, digest or metadata role fails.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingVersionStateTests.SharedDocumentPathsRequireMatchingDescriptorsAndOneRole"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70396,9 +70481,13 @@
       ],
       "text": "| Kind | REQUIRED metadata in `entity`, in addition to `xid` |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Introduces a requirements table or names its columns. The entries, rather than this heading, specify the required checks.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -71279,13 +71368,18 @@
       ],
       "text": "For a `document` request to such a Resource or Version, the consumer MUST report `unsupported_operation` before resolving an alias. This differs from a present zero-byte document.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Document requests for a metadata-only dangling alias and its Version fail before opening the alias index. Empty binary content remains a present document.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingVersionStateTests.MetadataOnlyDanglingAliasRejectsDocumentsBeforeOpeningItsIndex",
+          "DirectoryMappingTests.MetadataOnlyDiffersFromEmptyBinary"
+        ],
         "nativeEvidence": []
       }
     },
@@ -71954,9 +72048,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -72564,13 +72662,19 @@
       ],
       "text": "The resolver MUST preserve stored path spellings. If two distinct stored paths checked during an operation resolve to the same directory entry because the selected filesystem treats their Unicode spellings as equal, the resolver MUST reject the package as `invalid_package`. Equal file bytes or distinct directory entries that are hard links do not establish a name collision. This check applies to filesystem lookup, not to the spelling or comparison of paths in the layout itself.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Check the exact opened directory entry rather than inode equality. Linux compares descriptor link names and permits distinct hard links. Windows rejects case and short-name substitutions. Verification on a filesystem with Unicode normalization enabled remains outstanding.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "FilePathIdentityTests.LinuxChecksTheOpenedEntrySpellingButAllowsDistinctHardLinks",
+          "FilePathIdentityTests.InternalCaseAliasesNeverSelectADifferentCanonicalFileSpelling",
+          "FilePathIdentityTests.RootAndIntermediateDirectoryCaseAliasesCannotRedirectReads"
+        ],
         "nativeEvidence": []
       }
     },
@@ -72927,9 +73031,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -73469,9 +73577,13 @@
       ],
       "text": "| Git object or indirection | REQUIRED outcome |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Introduces a requirements table or names its columns. The entries, rather than this heading, specify the required checks.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -73789,9 +73901,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119][rfc2119].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -75985,13 +76101,19 @@
       ],
       "text": "The `document` operation is distinct from the Core `doc` metadata flag. For a metadata-only Resource or Version the resolver MUST report `unsupported_operation` before alias resolution. For a document-bearing alias the resolver MAY support one local `xref` hop. If it does not support that operation, it reports `unsupported_operation`.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "OCI rejects a metadata-only alias Resource or Version before reading its missing target. Document-bearing aliases use the frozen one-hop selection and do not traverse a second hop.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciMetadataOnlyFieldsTests.MetadataOnlyDanglingAliasRejectsDocumentsBeforeReadingTheAlias",
+          "OciDocumentTests.FrozenDefaultUsesV1NotNewerV2AndImportedAliasesKeepSourceIdentity",
+          "OciAliasConstraintTests.ConstraintsDoNotFollowSecondHopOrDanglingTargets"
+        ],
         "nativeEvidence": []
       }
     },
@@ -76713,9 +76835,13 @@
       ],
       "text": "This binding defines remote procedure calls (RPC) for the xRegistry API using MQTT 5.0 PUBLISH properties and JSON payloads. Clients can access a Registry directly without a Federation catalog or an HTTP endpoint. Resolvers use the same read operations for [xRegistry Federation](../federation/spec.md). The binding also defines an OPTIONAL mapping for [Registry events](#registry-events). The OPTIONAL [downstream deployment profile](#downstream-deployment) defines a separate MQTT API.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope summary distinguishing the existing binding, discovery, read resolution and optional profiles. The profile clauses separately define their operations.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -76753,9 +76879,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119][rfc2119].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -77434,13 +77564,19 @@
       ],
       "text": "The Registry MUST check requests and the client MUST check replies for duplicate member names in binding-defined JSON objects before collapsing object members. Each MUST reject duplicates, including those in `flags`, `page`, document wrappers, `result`, `error`, and origin objects. These checks do not redefine Core processing of entity metadata or mutation objects and do not apply to opaque domain bytes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Request and reply parsing reject escaped duplicates in nested objects before semantic projection. The dispatcher rejects duplicate flags without calling the source.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadReplyTests.EscapedDuplicateNamesFailBeforeInterpretingRequestOrReplyWrappers",
+          "MqttEnvelopeTests.RoutedRequestsValidateInProtocolOrder"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81034,13 +81170,17 @@
       ],
       "text": "For SemVer Thing Models, the Resource's `meta.compatibility` MUST default to `backward`. Core defines the scope of that value and of `backward_transitive` in its [Compatibility Attribute clause][Core compatibility].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Creating a Thing Model defaults its Meta compatibility to backward in the SemVer profile only.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.ThingModelCompatibilityDefaultsOnlyForSemVer"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81312,9 +81452,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -81376,9 +81520,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding attribute is OPTIONAL, `*` means the preceding attribute MAY appear zero or more times, and `+` means the preceding attribute MUST appear at least once. An unquoted `#` starts a comment in these pseudo-JSON snippets. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -81626,13 +81774,21 @@
       ],
       "text": "The Version's [`contenttype`][Core contenttype] is OPTIONAL. When present, it MUST be [`application/td+json`][WoT-TD media] or another media type explicitly registered by the deployment for WoT documents. The Registry uses that media type when serving the stored bytes. If the Version does not have `contenttype`, the Registry MUST serve local TD bytes as `application/td+json`. The Registry MUST NOT populate Version metadata from this default. [Core's HTTP rules][Core HTTP contenttype] govern updates, including removal of `contenttype` when a client omits the `Content-Type` header on an update with metadata in HTTP headers.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Stored contenttype must match the document kind. Preserve permitted parameters, reject unregistered or swapped types and clear omitted header metadata on replacement. GET and HEAD use the kind default without populating metadata.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryConditionalDocumentHeaderHttpTests.WotDocumentReadsPreventContentSniffing",
+          "RegistryConditionalDocumentHeaderHttpTests.WotRejectsUnregisteredMediaBeforePublishing",
+          "WotVersionAssignmentContractTests.RawWotResultsUseTheProfileMediaTypeWithoutChangingStoredBytes",
+          "WotVersionAssignmentContractTests.WotMetadataCannotSwitchToTheOtherDocumentKind",
+          "WotVersionAssignmentContractTests.EmbeddedWotDocumentDefaultsToItsDomainMediaTypeInsteadOfTheMetadataEnvelope"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81658,13 +81814,18 @@
       ],
       "text": "The Registry MUST NOT serve a stored document under a media type that would interpret it as active content, such as `text/html`, `image/svg+xml`, or `application/xhtml+xml`. The Registry MUST either reject such a write or serve the document under a permitted media type. [Section 1.4](#14-document-store) distinguishes serving stored bytes from redirecting to an external document.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Reject active media types before committing a Version. GET and HEAD serve the profile type with nosniff and preserve the original bytes.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryConditionalDocumentHeaderHttpTests.WotDocumentReadsPreventContentSniffing",
+          "RegistryConditionalDocumentHeaderHttpTests.WotRejectsUnregisteredMediaBeforePublishing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81816,13 +81977,17 @@
       ],
       "text": "A Registry MAY expose the following read-only string attributes on a Thing Description Version. Both are OPTIONAL and describe the stored TD:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The optional manufacturer and model indexes are not generated. The server ignores submitted values, removes retained indexes when replacing the TD and preserves exact bytes without resolving external contexts.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.ReplacingDescriptionBytesDropsOldObservationAndIgnoresSpoofedIndexes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81848,13 +82013,17 @@
       ],
       "text": "The Registry matches the expanded terms under the applicable JSON-LD context. The manufacturer object MUST explicitly have the type `https://schema.org/Organization`. A Registry that exposes these attributes MUST copy each decoded string from that Version without normalization. It MUST omit the corresponding attribute if the source is missing, empty or ambiguous, is an identifier or object instead of a string, or needs a language choice. It MUST NOT dereference an Organization or model identifier, read an affordance, or infer a value from a publisher, title or Thing Model. If the Registry needs to fetch the context to interpret it, the Registry MUST omit the affected attributes rather than fetch the context for indexing. If a permitted write replaces the Version's document, the Registry MUST recompute or omit these attributes. Extraction does not change the TD.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The optional manufacturer and model indexes are not generated. The server ignores submitted values, removes retained indexes when replacing the TD and preserves exact bytes without resolving external contexts.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.ReplacingDescriptionBytesDropsOldObservationAndIgnoresSpoofedIndexes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -81942,13 +82111,21 @@
       ],
       "text": "The Version's `contenttype` is OPTIONAL. When present, it MUST be [`application/tm+json`][WoT-TM media] or another media type explicitly registered by the deployment for WoT documents. The Registry uses that media type when serving the stored bytes. If the Version does not have `contenttype`, the Registry MUST serve local TM bytes as `application/tm+json` without populating Version metadata. The HTTP update and active content rules in [Section 4.2](#42-thing-description-resources) apply with the TM media type.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Stored contenttype must match the document kind. Preserve permitted parameters, reject unregistered or swapped types and clear omitted header metadata on replacement. GET and HEAD use the kind default without populating metadata.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryConditionalDocumentHeaderHttpTests.WotDocumentReadsPreventContentSniffing",
+          "RegistryConditionalDocumentHeaderHttpTests.WotRejectsUnregisteredMediaBeforePublishing",
+          "WotVersionAssignmentContractTests.RawWotResultsUseTheProfileMediaTypeWithoutChangingStoredBytes",
+          "WotVersionAssignmentContractTests.WotMetadataCannotSwitchToTheOtherDocumentKind",
+          "WotVersionAssignmentContractTests.EmbeddedWotDocumentDefaultsToItsDomainMediaTypeInsteadOfTheMetadataEnvelope"
+        ],
         "nativeEvidence": []
       }
     },
@@ -82577,13 +82754,17 @@
       ],
       "text": "The observation does not make the URL an exact Version address or a retrieval instruction. It does not grant read or write access. If the stored bytes are replaced, the Registry MUST remove the observation unless it has an observation of the replacement bytes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A trusted stored discovery observation is visible before replacement and removed when the TD bytes change. Spoofed observations are not retained.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "WotVersionAssignmentContractTests.ReplacingDescriptionBytesDropsOldObservationAndIgnoresSpoofedIndexes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -83351,13 +83532,22 @@
       ],
       "text": "The Producer MUST use a separate Thing Description Resource sequence for generated resolved views, distinct from the authored source sequence. When the resolved view or its source closure changes, the Producer MUST publish a new Version containing a generated TD with a fresh `version.instance` valid for the publication sequence's profile. The Registry assigns the new publication Version's `versionid` from that value under the [SemVer](#13-versioning) or [Incremental](#55-incremental-profile) rules. The Producer leaves the stored authored TD and its `version.instance` unchanged. The Descriptor Publisher MUST publish a new Descriptor Version that points to the exact new resolved TD Version. Bytes at previously published Version URLs remain unchanged.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Require a separate resolved sequence and fresh profile-valid version.instance for any changed view or closure. Preserve the authored sequence, unchanged replay and old retained bytes. Automatic Descriptor Publisher rollover to the new exact URL remains unverified.",
+        "roles": [
+          "producer",
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "WotVersionAssignmentContractTests.ConditionalResolvedDescriptionReusesIdenticalInputsAndPublishesEitherChange",
+          "WotVersionAssignmentContractTests.ResolvedDescriptionPublicationCreatesANewVersionAndRetainsAuthoredSource",
+          "WotVersionAssignmentContractTests.ResolvedDescriptionRetainsSeparateClosureFingerprintsForFreshInstances",
+          "WotVersionAssignmentContractTests.ResolvedDescriptionPublicationRetainsExactBytesAcrossSubsequentMutations",
+          "CapturedRegistryReadSourceTests.CapturedThingDescriptionPublicationCompletesAndRetainsTheExactResolvedView"
+        ],
         "nativeEvidence": []
       }
     },
@@ -84056,9 +84246,13 @@
       ],
       "text": "| Request | How it selects a Version | What the resolver MUST check |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Introduces a requirements table or names its columns. The entries, rather than this heading, specify the required checks.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -85835,9 +86029,13 @@
       ],
       "text": "- A schema plugin's generated schema declares USD prim types. Where those types are also described in an xRegistry Schema Registry, the two MAY be cross-referenced. See [Section 5.5](#55-openusd-registry-to-schema-registry).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Informative examples of links to Schema and Endpoint Registries. The text expressly makes target validation optional and defines no additional Message mapping.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -85866,9 +86064,13 @@
       ],
       "text": "- A scene whose attributes are driven by live data has that data delivered by some endpoint, which MAY be managed by an xRegistry Endpoint Registry. See [Section 5.6](#56-openusd-registry-to-endpoint-registry).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Informative examples of links to Schema and Endpoint Registries. The text expressly makes target validation optional and defines no additional Message mapping.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -85897,9 +86099,13 @@
       ],
       "text": "These cross-references are informative. An implementation MAY validate them, but this specification does not require every reference to resolve. This specification defines no separate mapping to the [Message][xRegistry Message] registry.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Informative examples of links to Schema and Endpoint Registries. The text expressly makes target validation optional and defines no additional Message mapping.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -86062,9 +86268,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -86126,9 +86336,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding attribute is OPTIONAL, `*` means the preceding attribute MAY appear zero or more times, and `+` means the preceding attribute MUST appear at least once. Text after `#` on a line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -86785,13 +86999,21 @@
       ],
       "text": "An OpenUSD Artifact Registry MUST recognize the following values of the Version's [Core `format` attribute][xRegistry format]. Implementations MAY define extension format identifiers for other artifact classes, but MUST NOT use the identifiers below for any document that is not conformant with the corresponding specification.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Reject contradictory layer, generated schema and package signatures during local writes. Offline candidates require positive host validation of each reserved native format against its exact bytes, independent of advisory metadata. Complete native format-specific evidence including MaterialX and plugin grammar is outstanding.",
+        "roles": [
+          "producer",
+          "server"
+        ]
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "OpenUsdHostIntegrationTests.ReservedUsdFormatsRejectUnrelatedBytesEvenWithAdvisoryValidation",
+          "OpenUsdHostIntegrationTests.UsdLayerWritesUseTheAuthoredSuffixForTheMediaTypeDefault",
+          "OpenUsdHostIntegrationTests.UsdzWritesUseTheRecommendedMediaTypeUnlessTheCallerSuppliesOne",
+          "CapturedRegistryReadSourceTests.OpenUsdClosureRechecksEarlierPublicationArtifactsBeforeReturning"
+        ],
         "nativeEvidence": []
       }
     },
@@ -87768,9 +87990,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -90605,9 +90831,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -90671,9 +90901,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding attribute is OPTIONAL, `*` means the preceding attribute MAY appear zero or more times, and `+` means the preceding attribute MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -90778,9 +91012,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -90844,9 +91082,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding attribute is OPTIONAL, `*` means the preceding attribute MAY appear zero or more times, and `+` means the preceding attribute MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -90906,13 +91148,17 @@
       ],
       "text": "In terms of versioning, you can think of a **schema** as a collection of versions that are compatible according to the selected `compatibility` mode. The [`deprecated`][xRegistry deprecated] attribute MAY be used to indicate the appropriate new schema to use following a breaking change.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Schema Meta can identify a replacement through deprecated.alternative without redirecting or changing its current Version.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "SchemaRegistryDomainTests.SchemaMetaCanNameAReplacementWithoutChangingTheDefaultVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -97679,13 +97925,17 @@
       ],
       "text": "- In cases where this attribute is `false`, but there is a desire to advertise the external entity that has performed the validation, a `label` MAY be added to the Resource's model or to the Resource instance itself with this information.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A Resource Meta label can advertise an external validator without enabling compatibility validation or synthesizing a result.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.ExternalValidatorLabelDoesNotEnableCompatibilityValidation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -99700,9 +99950,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -99733,9 +99987,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding item is OPTIONAL, `*` means the preceding item MAY appear zero or more times, and `+` means the preceding item MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -102276,13 +102534,17 @@
       ],
       "text": "- A `version.updated` MUST be generated for any `versionid` that is present in both.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "On unlink a Version ID visible in both projections receives only version.updated for the alias-facing subject.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EventTests.UnlinkReportsOnlyAnUpdateForAVersionVisibleOnBothSides"
+        ],
         "nativeEvidence": []
       }
     },
@@ -102800,13 +103062,17 @@
       ],
       "text": "- Message Resource types SHOULD be defined with a `maxversions` of `1`. This eliminates the need for each incoming Message to include some unique Version discriminator.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Message and imported Endpoint owners retain only the latest Message Version, including in the CloudEvents preset.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.PackagedMessageOwnersRetainOnlyTheLatestVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -102934,9 +103200,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -103000,9 +103270,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding attribute is OPTIONAL, `*` means the preceding attribute MAY appear zero or more times, and `+` means the preceding attribute MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -103919,13 +104193,20 @@
       ],
       "text": "- If present, `dataschemaformat` MUST be present.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "dataschema requires dataschemaformat. The model reports the exact missing attribute; a rejected create or later format removal leaves state and events unchanged.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeRulesTests.MessageSchemaRulesDiagnoseEachIndependentConstraint",
+          "MessageEndpointRuntimeRulesTests.MessageSchemaRulesAcceptNearestValidDeclarations",
+          "MessageEndpointRuntimeTests.MessageSchemaDeclarationsAreValidatedAtomically"
+        ],
         "nativeEvidence": []
       }
     },
@@ -104012,13 +104293,20 @@
       ],
       "text": "- If present, `dataschemaformat` MUST be present.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "dataschemauri requires dataschemaformat. The model reports the exact missing attribute; a rejected create or later format removal leaves state and events unchanged.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeRulesTests.MessageSchemaRulesDiagnoseEachIndependentConstraint",
+          "MessageEndpointRuntimeRulesTests.MessageSchemaRulesAcceptNearestValidDeclarations",
+          "MessageEndpointRuntimeTests.MessageSchemaDeclarationsAreValidatedAtomically"
+        ],
         "nativeEvidence": []
       }
     },
@@ -105408,13 +105696,19 @@
       ],
       "text": "The `correlation-id` declaration permits the `binary`, `string`, and `stringtemplate` types. A binary `value` encoded as JSON MUST use the Base64 encoding defined in [RFC 4648, Section 4][RFC4648].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Accept binary, string and stringtemplate AMQP correlation IDs. Reject unsupported UUID type, truncated padding and nonzero Base64 pad bits at the corresponding property path.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeRulesTests.MessageProtocolAndTemplateRulesReturnExactPaths",
+          "MessageEndpointRuntimeRulesTests.MessageProtocolAndTemplateRulesAcceptPermittedConstraints"
+        ],
         "nativeEvidence": []
       }
     },
@@ -106491,9 +106785,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -106557,9 +106855,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding item is OPTIONAL, `*` means the preceding item MAY appear zero or more times, and `+` means the preceding item MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -111801,13 +112103,18 @@
       ],
       "text": "- `alternative`<br> An OPTIONAL property specifying the URL to an alternative entity the client can consider as a replacement for this entity. There is no guarantee that the referenced entity is an exact replacement, rather the client is expected to investigate the entity to determine if it is appropriate.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The Group retains distinct alternative and documentation URLs. Invalid replacements fail atomically. A client can query the documentation without the Registry retrieving it.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryScalarMetadataContractHttpTests.DeprecationLinksRemainDistinctAndTheDocumentationCanBeQueried"
+        ],
         "nativeEvidence": []
       }
     },
@@ -111833,13 +112140,18 @@
       ],
       "text": "- `documentation`<br> An OPTIONAL property specifying the URL to additional information about the deprecation of the entity. This specification does not mandate any particular format or information, however some possibilities include: reasons for the deprecation or additional information about likely alternative entities. The URL MUST support retrieval of the information via a query.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The Group retains distinct alternative and documentation URLs. Invalid replacements fail atomically. A client can query the documentation without the Registry retrieving it.",
+        "roles": [
+          "server",
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryScalarMetadataContractHttpTests.DeprecationLinksRemainDistinctAndTheDocumentationCanBeQueried"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113048,13 +113360,17 @@
       ],
       "text": "- [`description`](#description-attribute) - OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Root PATCH stores description, documentation, icon and labels. API and document views preserve each field and null removes it.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.RegistryMetadataRoundTripsAndClearsWithoutAcceptingClientSpecVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113079,13 +113395,17 @@
       ],
       "text": "- [`documentation`](#documentation-attribute) - OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Root PATCH stores description, documentation, icon and labels. API and document views preserve each field and null removes it.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.RegistryMetadataRoundTripsAndClearsWithoutAcceptingClientSpecVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113110,13 +113430,17 @@
       ],
       "text": "- [`icon`](#icon-attribute) - OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Root PATCH stores description, documentation, icon and labels. API and document views preserve each field and null removes it.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.RegistryMetadataRoundTripsAndClearsWithoutAcceptingClientSpecVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113141,13 +113465,17 @@
       ],
       "text": "- [`labels`](#labels-attribute) - OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Root PATCH stores description, documentation, icon and labels. API and document views preserve each field and null removes it.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.RegistryMetadataRoundTripsAndClearsWithoutAcceptingClientSpecVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -113277,13 +113605,17 @@
       ],
       "text": "- MUST be a read-only attribute.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The root ignores client specversion values including null while applying other edits. Both views report the server version.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.RegistryMetadataRoundTripsAndClearsWithoutAcceptingClientSpecVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -119708,13 +120040,17 @@
       ],
       "text": "- [`icon`](#icon-attribute) - OPTIONAL.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Version metadata retains icon on direct and inline reads. The server computes documenturl on creation and patch rather than retaining a supplied URL.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.VersionIconAndComputedDocumentUrlSurviveDirectAndInlineReads"
+        ],
         "nativeEvidence": []
       }
     },
@@ -122447,13 +122783,17 @@
       ],
       "text": "- MUST be a read-only attribute.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Version metadata retains icon on direct and inline reads. The server computes documenturl on creation and patch rather than retaining a supplied URL.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryRepresentationTests.VersionIconAndComputedDocumentUrlSurviveDirectAndInlineReads"
+        ],
         "nativeEvidence": []
       }
     },
@@ -126886,13 +127226,17 @@
       ],
       "text": "| Source | OPTIONAL. A non-empty string representing the component that raised the error. This is not meant to be used by clients, rather it is for debugging purposes. |",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "A failed HTTP backend response reports the configured public Registry root as the nonempty source, even when a backend changes its root during preparation.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryBackendPublicRootHttpTests.RootChangedDuringResponsePreparationPreventsMutation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -127201,13 +127545,17 @@
       ],
       "text": "Attempts to reference an unknown Group type MUST generate an error ([unknown_group_type](#unknown_group_type)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Collection GET and entity PUT for an unknown Group type return HTTP 400 with the exact unknown_group_type Core problem, subject and arguments.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryErrorContractHttpTests.RouteBodyAndFlagErrorsUseIndependentFrozenWireVectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -127232,13 +127580,17 @@
       ],
       "text": "Attempts to reference an unknown Resource type MUST generate an error ([unknown_resource_type](#unknown_resource_type)).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Collection GET and entity PUT for an unknown Resource type return HTTP 400 with the exact unknown_resource_type Core problem, subject and arguments.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryErrorContractHttpTests.RouteBodyAndFlagErrorsUseIndependentFrozenWireVectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -127272,9 +127624,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://tools.ietf.org/html/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -127338,9 +127694,13 @@
       ],
       "text": "In the pseudo JSON format snippets `?` means the preceding item is OPTIONAL, `*` means the preceding item MAY appear zero or more times, and `+` means the preceding item MUST appear at least once. The presence of the `#` character means the remaining portion of the line is a comment. Whitespace characters in the JSON snippets are used for readability and are not normative.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -127992,9 +128352,13 @@
       ],
       "text": "See the [`Request Flags`](#request-flags--query-parameters) section for the list of flags/query parameters that MAY be used for each API.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Cross-reference or notation identifying where request flag and paging rules apply. The operation and pagination clauses specify the behavior.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -129690,9 +130054,13 @@
       ],
       "text": "In the remainder of this specification, the presence of the `Link` HTTP header indicates that the [pagination specification](../pagination/spec.md) MAY be used for that API.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Cross-reference or notation identifying where request flag and paging rules apply. The operation and pagination clauses specify the behavior.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -135770,9 +136138,13 @@
       ],
       "text": "This informative guide summarizes the unpublished OPC 30460-1 RC2 mapping and distinguishes it from the xRegistry editions in [\u00a72](#2-normative-references). It does not add OPC UA conformance requirements. The [deployment mapping](#107-downstream-deployment) applies only to implementations claiming the OPTIONAL `opcua-deploy/1` profile under xRegistry Federation. That profile uses the deployment model of OPC 30460-5.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope and reference notes distinguish the informative companion guide from the optional profiles. No companion conformance claim or exclusion of profile requirements follows from this entry.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -135863,9 +136235,13 @@
       ],
       "text": "- [xRegistry Publication](../publication/spec.md) \u2014 OPTIONAL retained-publication behavior used by \u00a710.4.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope and reference notes distinguish the informative companion guide from the optional profiles. No companion conformance claim or exclusion of profile requirements follows from this entry.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -135903,9 +136279,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -141131,13 +141511,19 @@
       ],
       "text": "When the stable `OriginUri` form is used and the source reports a `registryuri` that can be disclosed, `OriginUri` MUST equal that value. The native Application URI and Registry-root NodeId form remains valid. It does not replace a separate identity check at the selected root.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Stable origin must equal the exact disclosed provider Registry URI before target acquisition. A mismatch disposes the lease without reading target identity. The separate native origin alternative remains valid.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaTrustedProviderLeaseTests.StableOriginChecksTheProvidersReportedRegistryBeforeTargetAcquisition",
+          "OpcUaTrustedProviderLeaseTests.OriginAdmissionPassesIndependentBindingToProviderAndRetainsOrigin",
+          "OpcUaRegistryReaderTests.FederationIdentityComesFromTheSelectedRoot"
+        ],
         "nativeEvidence": []
       }
     },
@@ -141601,13 +141987,19 @@
       ],
       "text": "The OPTIONAL [publication extension](../publication/spec.md) provides retained exact Version documents rather than inferring a snapshot from these live indicators. Its descriptors select Registry access with `binding: \"opcua\"`, the endpoint and the parameters in \u00a710.1, followed by an exact Version XID. The adapter resolves that Version under the selected Registry root using \u00a74.2, then reads its raw document bytes using \u00a75.13.1. This applies to the manifest and captured Registry JSON as well as domain documents. A captured Registry JSON Version is not the live multi-read export in \u00a75.3. No HTTP facade, HTTP GET or standard UA context node is needed.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "Pinned UA access reads exact manifest, Registry and Version bytes through the selected Session. Wrong-case selections and external references do not read an arbitrary file or invoke HTTP.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.PublicationBindingReadsPinnedChannelAndExactVersionDocuments",
+          "OpcUaRegistryReaderTests.PublicationBindingResolvesEquivalentEscapingButRejectsWrongCaseVersion",
+          "OpcUaRegistryReaderTests.PublicationBindingDoesNotFetchAnExternalVersionDocument"
+        ],
         "nativeEvidence": []
       }
     },
@@ -142391,9 +142783,13 @@
       ],
       "text": "OPC 30460-1's REQUIRED fields depend on the claimed conformance unit:",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Introduces a requirements table or names its columns. The entries, rather than this heading, specify the required checks.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -142769,9 +143165,13 @@
       ],
       "text": "This specification defines a Registry-of-Registries domain for xRegistry. Its catalog stores versioned descriptions of independently administered Registries and human-facing websites, with OPTIONAL federation advertisements. A Consumer can discover an entry without fetching or copying the contents it describes.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope summary distinguishing the existing binding, discovery, read resolution and optional profiles. The profile clauses separately define their operations.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -142871,9 +143271,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119][RFC2119].",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -142933,9 +143337,13 @@
       ],
       "text": "The following schematic fragment omits Core attributes. Angle brackets enclose placeholders for IDs or [Core data types][Core types]. A `?` marks an OPTIONAL attribute, `*` permits zero or more occurrences, and `{ ... }` stands for the binding-specific parameters.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Explains schematic JSON notation, not a syntax extension for wire documents. Member cardinality and types are checked against their respective definitions.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -143059,13 +143467,20 @@
       ],
       "text": "Every catalog entry MUST belong to a Category. Category IDs have no fixed set. A Producer MUST NOT assume that a Category ID selects a protocol, grants trust, or proves a target model. Empty Categories are valid. A catalog MAY host other Group types in addition to this domain.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The combined preset permits empty Categories and unrelated Groups. A protocol-like Category name does not select a binding. Trust and access remain explicit.",
+        "roles": [
+          "producer",
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogServerPresetTests.CatalogAllowsAnEmptyCategoryAlongsideUnrelatedGroups",
+          "CatalogServerPresetTests.CatalogIdsKeepCoreCaseSensitiveLookupAndScopedSiblingUniqueness",
+          "CatalogSelectionTests.DescriptiveMetadataDoesNotChangeBindingPriorityOrAuthorizeAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -144116,13 +144531,17 @@
       ],
       "text": "- A shared value MUST NOT establish that two Registries are identical.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The shared authority and endpoint do not establish Registry identity. Each selection checks the independently reported root and rejects a different Registry URI.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.SharedAuthorityCannotSubstituteAnotherRegistryIdentity"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147979,9 +148398,13 @@
       ],
       "text": "This specification defines how a consumer reads entities and documents across independently administered xRegistries. A catalog is an xRegistry that uses the Registry domain to describe how to access other Registries. It describes those Registries rather than containing their data. A resolver uses the [composition policy](#local-resources-and-ordered-sources) to order candidate sources and selects an access method for each catalog-based source it tries. It uses xRegistry Core to interpret identifiers and metadata in that source's Registry context. Protocol bindings define how the resolver retrieves the data. Federation resolution is read-only. An independent, OPTIONAL deployment capability lets an authorized sender push selected Versions to a configured destination Registry that grants write access.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope summary distinguishing the existing binding, discovery, read resolution and optional profiles. The profile clauses separately define their operations.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -148010,9 +148433,13 @@
       ],
       "text": "An authorized sender can explicitly [deploy](#downstream-deployment) selected content to one destination over HTTPS, MQTT, or the OPTIONAL OPC UA deployment profile mapped by OPC 30460-5. Deployment does not perform bidirectional synchronization, automatic propagation, replication, or write-through. This specification does not define global entity identifiers, arbitrary merge precedence, or discovery of dependencies inside domain documents. OCI publication is a separate producer operation.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Scope summary distinguishing the existing binding, discovery, read resolution and optional profiles. The profile clauses separately define their operations.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -148050,9 +148477,13 @@
       ],
       "text": "The key words \"MUST\", \"MUST NOT\", \"REQUIRED\", \"SHALL\", \"SHALL NOT\", \"SHOULD\", \"SHOULD NOT\", \"RECOMMENDED\", \"MAY\", and \"OPTIONAL\" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "informative",
+        "note": "Defines the interpretation of normative keywords. The individual clauses using these keywords supply the observable requirements.",
+        "roles": [
+          "client",
+          "server",
+          "producer"
+        ]
       },
       "implementation": {
         "status": "pending",
@@ -149447,13 +149878,19 @@
       ],
       "text": "A composed collection result MUST provide this origin information for each returned member, including a member returned by a selector. A returned Group entity uses the origin of its selected metadata, not the origins of its children. A read that does not return or use Group metadata does not need to select that metadata or its origin. The member's exposed XID remains in the composed Registry context; its origin identifies the member in the selected source context.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The Bridge reports winning source context per returned XID, not consulted-source order. Filters and frozen pages restrict member origins; Group metadata has its own source. Check access on retained reads.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgePagingTests.MixedPagesExposeOnlyTheSelectedMembersAndTheirWinningSources",
+          "BridgeReadTests.RootAndGroupCollectionsComposeOrderedResourceUnits",
+          "BridgePagingTests.RetainedReadAuthorizationAndCredentialContextAreRecheckedWithoutOpeningSources"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149478,13 +149915,19 @@
       ],
       "text": "A library can return origin information alongside the value. A producer-resolved service MUST document how an authorized consumer obtains the result's context through a binding extension or associated metadata interface. An internal server log alone does not provide that context to the consumer.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "The documented X-Bridge-Origins response header exposes authorized source labels, bindings, revisions and exact Document suppliers separately from Core metadata. The Bridge withholds source URLs and credentials and checks the header budget before issuing tokens.",
+        "roles": [
+          "producer"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BridgePagingTests.MixedPagesExposeOnlyTheSelectedMembersAndTheirWinningSources",
+          "BridgeAliasTests.OneHopAliasKeepsAliasIdentityAndEveryReadInItsSelectedSource",
+          "BridgePagingTests.PageLinkHeaderBudgetFailureDoesNotPublishOrConsumeCaptureCapacity"
+        ],
         "nativeEvidence": []
       }
     },
@@ -151141,13 +151584,17 @@
       ],
       "text": "Before allocating a new stage, the receiver MUST check the destination Group, write eligibility, and whether the requested write would evict a live Version under known Core or store limits. If the write would cause such an eviction, the receiver MUST reject `begin` with `validation_error` without allocating a stage. The receiver reports `limit_exceeded` if the upload exceeds a staging size or quota bound. See [Deployment Errors](#deployment-errors).",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "After filling maxversions, a create that would evict the managed Version fails with validation_error before any stage allocation, persistence generation change or file change.",
+        "roles": [
+          "server"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentReceiverTests.BeginCannotAllocateAStageThatWouldEvictALiveVersion"
+        ],
         "nativeEvidence": []
       }
     },
@@ -152216,13 +152663,17 @@
       ],
       "text": "When a `commit` has definitively failed with `integrity_error` or `validation_error`, the receiver MAY retain or end the stage according to its staging policy. Before reusing the stage, the sender MUST obtain an authorized `inspectStage` result for the exact target and stage ID in the original commit's Registry, binding context, principal, and grant generation. The result MUST confirm that the stage is still live. The sender MUST correct the failure and satisfy the current policy and token checks before another commit. Inspection does not replace the exact-context `abort` and target inspection when the commit outcome is indeterminate.",
       "review": {
-        "status": "unreviewed",
-        "note": "",
-        "roles": []
+        "status": "reviewed",
+        "note": "This client never reuses an attempted upload. A definitive integrity or validation rejection and a lost commit response all prohibit a second dispatch from the same upload.",
+        "roles": [
+          "client"
+        ]
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpsDeploymentClientTests.FailedCommitCannotBeDispatchedAgainUsingTheSameCompletedUpload"
+        ],
         "nativeEvidence": []
       }
     },

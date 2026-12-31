@@ -223,7 +223,7 @@ public sealed partial class RegistryEngine
                 : "application/json; charset=utf-8";
             if (document is not null && resource is not null && IsWotResource(resource))
             {
-                var wotType = resource.Singular == "thingdescription" ? "application/td+json" : "application/tm+json";
+                var wotType = WotMediaType(resource);
                 if (!RegistryHeaderMetadata.TryParseConcreteMediaType(contentType, out var suppliedType) ||
                     !string.Equals(suppliedType.MediaType, wotType, StringComparison.OrdinalIgnoreCase))
                 {

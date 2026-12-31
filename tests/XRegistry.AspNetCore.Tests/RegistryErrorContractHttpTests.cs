@@ -37,7 +37,7 @@ public class RegistryErrorContractHttpTests
         {
             Content = new ByteArrayContent(Encoding.UTF8.GetBytes(document))
         };
-        create.Content.Headers.ContentType = new("application/json");
+        create.Content.Headers.ContentType = new("application/tm+json");
         create.Headers.Add("xRegistry-wotid", "urn:example:tm-url");
         using var created = await host.Client.SendAsync(create);
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created)
