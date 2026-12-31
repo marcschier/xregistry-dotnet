@@ -175,7 +175,6 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
         ArgumentNullException.ThrowIfNull(record);
         cancellationToken.ThrowIfCancellationRequested();
         budget ??= new();
-        budget.ChargeSource();
         try
         {
             var snapshot = await OpenPinnedRecordAsync(reader, record, budget, cancellationToken).ConfigureAwait(false);
@@ -201,7 +200,20 @@ public sealed class CapturedRegistryReadSource : IFederationReadSource
                 "The selected manifest or Registry Document exceeds the object limit.");
         }
         ReservePinnedReads((long)record.Snapshot.Size + (long)record.Registry.Size, 2);
-        return reader.OpenRecordAsync(record, budget.Limits.MaxObjectBytes, ReservePinnedReads, cancellationToken);
+        var destinations = new HashSet<string>(StringComparer.Ordinal);
+        return reader.WithAccessBudget(ReserveDestination).OpenRecordAsync(record, budget.Limits.MaxObjectBytes,
+            ReservePinnedReads, cancellationToken);
+
+        void ReserveDestination(PublicationRegistryAccess access)
+        {
+            var key = PublicationReferenceComparer.GetAccessIdentityKey(access);
+            lock (destinations)
+            {
+                if (destinations.Contains(key)) { return; }
+                budget.ChargeSource();
+                destinations.Add(key);
+            }
+        }
 
         void ReservePinnedReads(long bytes, int count)
         {

@@ -1988,6 +1988,10 @@ change to the retained Document fails digest verification.
 type map. Its access context must match the connection's selected endpoint,
 Registry root and any selected application or transport profile. The binding
 does not acquire another connection or choose a fallback.
+`ReplaceChannelHeadAsync` returns `unsupported_operation` without sending
+a UA request. This binding has no atomic channel update Method, and epoch
+zero is not permission to bypass the comparison. A deployment Method or
+separate Property writes cannot substitute for the guarded operation.
 If the verified Session is replaced, the binding rejects subsequent reads
 and discards an in-flight result rather than reusing a Session-local root.
 
@@ -2659,7 +2663,13 @@ to fetch constituents.
 Use `CapturedRegistryReadSource.OpenPublicationAsync` to open an existing
 record through a `PublicationReadClient` without reading the channel again.
 The manifest, Registry, required extensions and associated documents share a
-Federation read budget. A reader requiring atomic capture rejects `assembled`
+Federation read budget. Each distinct binding, endpoint and parameter set
+counts against `MaxSources` before the binding opens. Repeated Versions at
+the same destination still count against request and byte limits. Authorize
+each destination independently in the binding resolver. A source count or
+valid digest is not authority to forward credentials. Revoking access also
+blocks subsequent reads of retained bytes.
+A reader requiring atomic capture rejects `assembled`
 and `live-observation` with `UnsupportedOperation` before opening the Registry.
 `source-snapshot` still requires a trusted validator for mandatory provenance.
 Publication failures retain their original diagnostic as the inner exception

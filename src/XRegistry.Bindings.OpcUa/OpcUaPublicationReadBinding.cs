@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.ObjectModel;
+using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using XRegistry.Federation;
@@ -29,6 +30,21 @@ public sealed class OpcUaPublicationReadBinding : IPublicationReadBinding
 
     /// <inheritdoc />
     public PublicationRegistryAccess Access { get; }
+
+    /// <summary>Rejects a channel update because this binding has no atomic head-and-epoch Method.</summary>
+    /// <remarks>Read access and the deployment Methods do not confer write support. No UA request is
+    /// issued, including for an expected epoch of zero. Never emulate this operation with Property writes.</remarks>
+    public ValueTask ReplaceChannelHeadAsync(string channelResource, PublicationByteDescriptor head,
+        BigInteger expectedEpoch, CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(channelResource);
+        ArgumentNullException.ThrowIfNull(head);
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedEpoch);
+        return ValueTask.FromException(new FederationException(FederationErrorCode.UnsupportedOperation,
+            "The selected OPC UA binding cannot atomically replace a complete channel head against its Meta epoch."));
+    }
 
     /// <summary>Opens a read binding on a caller-authorized connection to the exact selected Registry.</summary>
     public static async ValueTask<OpcUaPublicationReadBinding> OpenAsync(PublicationRegistryAccess access,

@@ -19467,6 +19467,55 @@ public class CapturedRegistryReadSourceTests
     }
 
     [Test]
+    [Arguments("one-source")]
+    [Arguments("two-sources")]
+    [Arguments("denied")]
+    [Arguments("revoked")]
+    public async Task PinnedPublicationChargesDistinctDestinationsAndRechecksRetainedAccess(string scenario)
+    {
+        var fixture = new PublicationFixture(new Fixture(), manifest =>
+        {
+            foreach (var association in manifest["documents"]!.AsArray())
+            {
+                association!["content"]!["reference"]!["registry"] = new JsonObject
+                {
+                    ["binding"] = "opcua", ["endpoint"] = "opc.tcp://supplier.example:4840",
+                    ["parameters"] = new JsonObject { ["registryroot"] = "i=85" }
+                };
+            }
+        });
+        var budget = new FederationReadBudget(new(maxSources: scenario == "one-source" ? 1 : 2));
+        var allowed = scenario != "denied";
+        var destinations = new List<string>();
+        var reader = fixture.Reader(canReadVersion: reference => reference.Registry.Binding == "http" || allowed,
+            openDestination: access => destinations.Add(access.Binding));
+        if (scenario is "one-source" or "denied")
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () =>
+                await CapturedRegistryReadSource.OpenPublicationAsync(reader, fixture.Record(), budget: budget));
+            await Assert.That(error!.Code).IsEqualTo(scenario == "denied"
+                ? FederationErrorCode.PolicyDenied : FederationErrorCode.LimitExceeded);
+            await Assert.That(destinations.SequenceEqual(["http", "http"])).IsTrue();
+            return;
+        }
+        var retained = await CapturedRegistryReadSource.OpenPublicationAsync(reader, fixture.Record(), budget: budget);
+        await Assert.That(destinations.SequenceEqual(["http", "http", "opcua", "opcua"])).IsTrue();
+        var request = new FederationReadRequest(FederationOperation.Document, Fixture.Resource + "/versions/1.0.0");
+        if (scenario == "revoked")
+        {
+            allowed = false;
+            await Check.Error(() => retained.ReadAsync(request).AsTask(), FederationErrorCode.PolicyDenied);
+        }
+        else
+        {
+            var response = await retained.ReadAsync(request);
+            await Assert.That(response.Document!.ExactBytes.SequenceEqual(Fixture.First)).IsTrue();
+        }
+        await Assert.That(destinations.Count).IsEqualTo(4);
+        await Assert.That(fixture.ChannelReads).IsZero();
+    }
+
+    [Test]
     [Arguments(1, 0)]
     [Arguments(3, 2)]
     [Arguments(4, 4)]
@@ -23692,8 +23741,14 @@ public class CapturedRegistryReadSourceTests
         }
 
         internal PublicationReadClient Reader(bool atomic = false, IPublicationExtensionValidator? validator = null,
-            Func<PublicationVersionReference, bool>? canReadVersion = null) =>
-            new PublicationReadClient((_, _) => ValueTask.FromResult<IPublicationReadBinding>(new Binding(this)),
+            Func<PublicationVersionReference, bool>? canReadVersion = null,
+            Action<PublicationRegistryAccess>? openDestination = null) =>
+            new PublicationReadClient((access, _) =>
+            {
+                openDestination?.Invoke(access);
+                return ValueTask.FromResult<IPublicationReadBinding>(new Binding(this,
+                    openDestination is null ? Access : access));
+            },
                 extensionValidators: validator is WotPublicationGraphValidator wot ? wot.ProfileValidators :
                     validator is null ? null : [validator], canReadVersion: canReadVersion, requireAtomicSourceCapture: atomic);
 
@@ -23730,9 +23785,9 @@ public class CapturedRegistryReadSourceTests
             ["size"] = bytes.Length
         };
 
-        private sealed class Binding(PublicationFixture owner) : IPublicationReadBinding
+        private sealed class Binding(PublicationFixture owner, PublicationRegistryAccess access) : IPublicationReadBinding
         {
-            public PublicationRegistryAccess Access => PublicationFixture.Access;
+            public PublicationRegistryAccess Access => access;
             public ValueTask<PublicationChannelMetadata> ReadChannelMetadataAsync(string channelResource, CancellationToken cancellationToken = default)
             {
                 if (owner.FailOnRead) { throw new InvalidOperationException("The selected channel must not reopen."); }

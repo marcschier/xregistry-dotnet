@@ -377,6 +377,25 @@ public class PublicationPackageTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task OfflinePublicationRejectsMissingCaptureProvenanceBeforeOpeningRegistry(bool openDirectory)
+    {
+        var fixture = Fixture.Create(capture: "source-snapshot");
+        await using var directory = await PackageDirectory.CreateAsync(fixture, writeObjects: false);
+        Directory.CreateDirectory(Path.Combine(directory.PackagePath, "objects"));
+        await File.WriteAllBytesAsync(Path.Combine(directory.PackagePath, "objects", "manifest.json"), fixture.ManifestBytes);
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+        {
+            _ = openDirectory
+                ? await PublicationPackage.OpenDirectoryAsync(directory.PackagePath)
+                : await fixture.Package.OpenSnapshotAsync(directory.PackagePath);
+        });
+        await Assert.That(failure!.Code).IsEqualTo("missing_capture_provenance");
+        await Assert.That(failure.Path).IsEqualTo("/requiredExtensions");
+    }
+
+    [Test]
     [Arguments(true, "assembled")]
     [Arguments(true, "live-observation")]
     [Arguments(false, "assembled")]

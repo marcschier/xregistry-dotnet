@@ -274,20 +274,28 @@ public static class PublicationReferenceComparer
     public static string GetReferenceIdentityKey(PublicationVersionReference reference)
     {
         ArgumentNullException.ThrowIfNull(reference);
+        ArgumentNullException.ThrowIfNull(reference.Version);
+        return IdentityKey(reference.Registry, reference.Version);
+    }
+
+    internal static string GetAccessIdentityKey(PublicationRegistryAccess registry) => IdentityKey(registry, null);
+
+    private static string IdentityKey(PublicationRegistryAccess registry, string? version)
+    {
         using var buffer = new MemoryStream();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
-            writer.WriteString("binding", reference.Registry.Binding);
-            writer.WriteString("endpoint", reference.Registry.Endpoint);
+            writer.WriteString("binding", registry.Binding);
+            writer.WriteString("endpoint", registry.Endpoint);
             writer.WriteStartObject("parameters");
-            foreach (var parameter in NormalizeParameters(reference.Registry)
+            foreach (var parameter in NormalizeParameters(registry)
                 .OrderBy(static pair => pair.Key, StringComparer.Ordinal))
             {
                 writer.WriteString(parameter.Key, parameter.Value);
             }
             writer.WriteEndObject();
-            writer.WriteString("version", PublicationJson.GetVersionIdentity(reference.Version));
+            if (version is not null) { writer.WriteString("version", PublicationJson.GetVersionIdentity(version)); }
             writer.WriteEndObject();
             writer.Flush();
         }

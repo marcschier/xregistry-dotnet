@@ -20,6 +20,59 @@ public partial class OpcUaRegistryReaderTests
     private const string PublicationEndpoint = "opc.tcp://localhost:4840";
 
     [Test]
+    [Arguments("source-snapshot", false, "missing_capture_provenance", "/requiredExtensions")]
+    [Arguments("assembled", true, "atomic_capture_unavailable", "/capture")]
+    [Arguments("live-observation", true, "atomic_capture_unavailable", "/capture")]
+    public async Task NativePublicationRejectsUnprovenCaptureBeforeOpeningRegistry(
+        string capture, bool atomic, string code, string path)
+    {
+        var fixture = await OpenPublicationSource(capture);
+        var client = new PublicationReadClient((_, _) =>
+            ValueTask.FromResult<IPublicationReadBinding>(new OpcUaPublicationReadBinding(fixture.Access, fixture.Source)),
+            requireAtomicSourceCapture: atomic);
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+            await client.OpenChannelAsync(fixture.Access, PublicationChannel));
+        await Assert.That(failure!.Code).IsEqualTo(code);
+        await Assert.That(failure.Path).IsEqualTo(path);
+        await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles)).IsEqualTo("Model|Capabilities|Metadata|snapshot-version");
+    }
+
+    [Test]
+    public async Task NativePublicationRejectsTamperedBytesWithoutReselectingTheChannel()
+    {
+        var fixture = await OpenPublicationSource();
+        var client = new PublicationReadClient((_, _) =>
+            ValueTask.FromResult<IPublicationReadBinding>(new OpcUaPublicationReadBinding(fixture.Access, fixture.Source)));
+        var opened = await client.OpenChannelAsync(fixture.Access, PublicationChannel);
+        fixture.Document[0] ^= 1;
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+            await opened.ReadDocumentAsync("/sets/manual/documents/intro/versions/1"));
+        await Assert.That(failure!.Code).IsEqualTo("digest_mismatch");
+        await Assert.That(NodeIdTrace(fixture.Session.OpenedFiles))
+            .IsEqualTo("Model|Capabilities|Metadata|snapshot-version|registry-version|document-version");
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(17)]
+    [Arguments(18)]
+    public async Task PublicationHeadRequiresAGuardedMappingEvenForEpochZero(int epoch)
+    {
+        var fixture = await OpenPublicationSource();
+        await using var binding = new OpcUaPublicationReadBinding(fixture.Access, fixture.Source);
+        var channel = await binding.ReadChannelMetadataAsync(PublicationChannel);
+        var before = fixture.Session.OpenedFiles.Count;
+        var calls = fixture.Session.MethodCalls.Count;
+        var failure = await Assert.ThrowsAsync<FederationException>(async () =>
+            await binding.ReplaceChannelHeadAsync(PublicationChannel, channel.Head, epoch));
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.UnsupportedOperation);
+        await Assert.That(fixture.Session.OpenedFiles.Count).IsEqualTo(before);
+        await Assert.That(fixture.Session.MethodCalls.Count).IsEqualTo(calls);
+        await Assert.That(fixture.Session.WrittenValues).IsEmpty();
+        await Assert.That(fixture.Session.WrittenFiles).IsEmpty();
+    }
+
+    [Test]
     public async Task PublicationBindingReadsPinnedChannelAndExactVersionDocuments()
     {
         var fixture = await OpenPublicationSource();
@@ -390,7 +443,7 @@ public partial class OpcUaRegistryReaderTests
         await Assert.That(error!.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
     }
 
-    private static async ValueTask<PublicationFixture> OpenPublicationSource()
+    private static async ValueTask<PublicationFixture> OpenPublicationSource(string capture = "assembled")
     {
         const string model = """
             {"groups":{"publications":{"singular":"publication","resources":{
@@ -428,7 +481,7 @@ public partial class OpcUaRegistryReaderTests
         {
             ["format"] = "xregistry-publication/1",
             ["scope"] = PublicationScope,
-            ["capture"] = "assembled",
+            ["capture"] = capture,
             ["completeness"] = "linked",
             ["registry"] = Descriptor(registryVersion, registry),
             ["documents"] = new JsonArray(new JsonObject

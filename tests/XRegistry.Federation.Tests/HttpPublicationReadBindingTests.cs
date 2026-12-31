@@ -30,6 +30,25 @@ public class HttpPublicationReadBindingTests
     private static readonly XRegistryHttpClientOptions Loopback = new() { AllowLoopbackHttp = true };
 
     [Test]
+    [Arguments("source-snapshot", false, "missing_capture_provenance", "/requiredExtensions")]
+    [Arguments("assembled", true, "atomic_capture_unavailable", "/capture")]
+    [Arguments("live-observation", true, "atomic_capture_unavailable", "/capture")]
+    public async Task HttpPublicationRejectsUnprovenCaptureBeforeOpeningRegistry(
+        string capture, bool atomic, string code, string path)
+    {
+        await using var fixture = await Fixture.StartAsync(capture: capture);
+        var client = new PublicationReadClient(async (access, token) =>
+            await HttpPublicationReadBinding.OpenAsync(access, Loopback, cancellationToken: token),
+            requireAtomicSourceCapture: atomic);
+        var failure = await Assert.ThrowsAsync<PublicationException>(async () =>
+            await client.OpenChannelAsync(fixture.Access, Channel));
+        await Assert.That(failure!.Code).IsEqualTo(code);
+        await Assert.That(failure.Path).IsEqualTo(path);
+        await Assert.That(fixture.ChannelReads).IsEqualTo(1);
+        await Assert.That(fixture.Paths.Any(p => p.StartsWith("/mount" + RegistryVersion, StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
     [Arguments("format", FederationErrorCode.UnsupportedVersion, "unsupported_version")]
     [Arguments("missing", FederationErrorCode.InvalidPackage, "missing_property")]
     [Arguments("scope", FederationErrorCode.InconsistentSnapshot, "inconsistent_snapshot")]
@@ -1901,7 +1920,7 @@ public class HttpPublicationReadBindingTests
             string? projectedMetadata = null, string? metadataXid = null, string? lastVersionPage = null,
             string? collectionXid = null, string? collectionJson = null,
             string? projectedExport = null, bool serveProjectedAlias = false, string? additionalProjectedDocumentXid = null,
-            string? requiredExtension = null, byte[]? document = null)
+            string? requiredExtension = null, byte[]? document = null, string capture = "assembled")
         {
             var fixture = new Fixture
             {
@@ -2105,7 +2124,7 @@ public class HttpPublicationReadBindingTests
                     return Results.Bytes("external"u8.ToArray());
                 });
             });
-            fixture.Initialize(requiredExtension);
+            fixture.Initialize(requiredExtension, capture);
             return fixture;
         }
 
@@ -2118,7 +2137,7 @@ public class HttpPublicationReadBindingTests
 
         public ValueTask DisposeAsync() => _app.DisposeAsync();
 
-        private void Initialize(string? requiredExtension)
+        private void Initialize(string? requiredExtension, string capture)
         {
             var endpoint = _app.Urls.Single().TrimEnd('/') + "/mount";
             Access = new("http", endpoint, new Dictionary<string, string>(StringComparer.Ordinal));
@@ -2126,7 +2145,7 @@ public class HttpPublicationReadBindingTests
             {
                 ["format"] = "xregistry-publication/1",
                 ["scope"] = Scope,
-                ["capture"] = "assembled",
+                ["capture"] = capture,
                 ["completeness"] = "linked",
                 ["registry"] = Descriptor(RegistryVersion, Registry),
                 ["documents"] = new JsonArray(new JsonObject

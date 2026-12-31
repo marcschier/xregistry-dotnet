@@ -57,6 +57,24 @@ public sealed class PublicationReadClient
     private readonly Func<PublicationVersionReference, bool>? _canReadVersion;
     internal bool HasVersionPolicy => _canReadVersion is not null;
 
+    private PublicationReadClient(PublicationReadClient parent, Action<PublicationRegistryAccess> beforeOpen)
+    {
+        _openBinding = (access, token) =>
+        {
+            token.ThrowIfCancellationRequested();
+            beforeOpen(access);
+            return parent._openBinding(access, token);
+        };
+        _maxDocumentBytes = parent._maxDocumentBytes;
+        _extensionValidators = parent._extensionValidators;
+        _requiredProfileExtensions = parent._requiredProfileExtensions;
+        _requireAtomicSourceCapture = parent._requireAtomicSourceCapture;
+        _canReadVersion = parent._canReadVersion;
+    }
+
+    internal PublicationReadClient WithAccessBudget(Action<PublicationRegistryAccess> beforeOpen) =>
+        new(this, beforeOpen);
+
     /// <summary>Creates a reader with an explicit binding resolver and finite per-document byte limit.</summary>
     /// <remarks>
     /// Every source-snapshot requires a trusted mandatory provenance validator, even when other capture kinds are allowed.

@@ -93732,11 +93732,21 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): All three public access interfaces can return exact pinned bytes, but their common provenance and error behavior is not uniformly enforced. Open check: Cross-check the same invalid manifest and evidence through all interfaces after IDs 165 and 178."
+        "note": "Native OPC UA, HTTP and package readers reject source-snapshot without mandatory provenance and reject assembled or live-observation under atomic policy before opening Registry bytes. All detect changed content at an unchanged length. Scope and completeness use the shared manifest and pinned record checks."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.NativePublicationRejectsUnprovenCaptureBeforeOpeningRegistry",
+          "OpcUaRegistryReaderTests.NativePublicationRejectsTamperedBytesWithoutReselectingTheChannel",
+          "HttpPublicationReadBindingTests.HttpPublicationRejectsUnprovenCaptureBeforeOpeningRegistry",
+          "HttpPublicationReadBindingTests.RejectsChangedBytesEvenWhenTheirLengthIsUnchanged",
+          "PublicationPackageTests.OfflinePublicationRejectsMissingCaptureProvenanceBeforeOpeningRegistry",
+          "PublicationPackageTests.OfflineAtomicSourceCaptureRejectsUnprovenClassificationsBeforeOtherObjects",
+          "PublicationPackageTests.OfflineCompletePackageRejectsMissingContentAndTamperedContent",
+          "PublicationReadClientTests.ReopenRejectsARecordWithADifferentScopeBeforeFetchingRegistryBytes",
+          "CapturedRegistryReadSourceTests.FederatedPublicationRequiresCompleteGraphsAndHonorsAtomicCapture"
+        ],
         "nativeEvidence": []
       }
     },
@@ -93998,11 +94008,13 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): The documented UA publication role is read-only. Native deployment is not a guarded channel Meta update. No callable guarded head writer or explicit unsupported write outcome was demonstrated. Open check: Verify attempted publication writes fail unsupported; require atomic comparison including epoch zero before exposing a writer."
+        "note": "The native Publication adapter has no guarded write mapping. ReplaceChannelHeadAsync reports unsupported_operation for zero, current and different epochs without opening a file, writing Properties or invoking a deployment Method. No native write support is claimed."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryReaderTests.PublicationHeadRequiresAGuardedMappingEvenForEpochZero"
+        ],
         "nativeEvidence": []
       }
     },
@@ -95098,11 +95110,21 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Version policies are rechecked during reads. Offline and composition operations have aggregate limits, while the generic reader depends on caller-supplied binding authority and shared budgets. Open check: Verify aggregate cross-binding traversal, destination and credential restrictions with the deployed policy and distinct retention revocation behavior."
+        "note": "Federation charges distinct Publication destinations before binding acquisition and shares byte, request and traversal limits. The host selects credentials and independently authorizes reads and channel changes. Channel removal retains immutable objects, but revoked access blocks buffered and retained reads even when the pin is valid."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.PinnedPublicationChargesDistinctDestinationsAndRechecksRetainedAccess",
+          "CapturedRegistryReadSourceTests.PinnedPublicationReservesBothRootsAndAllAssociationsBeforeReadingPayloads",
+          "HttpPublicationReadBindingTests.UsesCallerCredentialsForTheSelectedOriginWithoutRecordingThem",
+          "HttpPublicationReadBindingTests.SharedBudgetAppliesAcrossIndependentlyOpenedBindings",
+          "PublicationReadClientTests.CompositionPreflightsAuthorizationBeforeOpeningItsDefinitionOrSourceBatch",
+          "PublicationPackageTests.OfflinePackageVersionPolicyProtectsAcquisitionAndRetainedReplay",
+          "PublicationChannelStoreTests.StoreReadBindingRetainsPinnedDocumentsAfterChannelMovementAndDeletion",
+          "PublicationChannelStoreTests.StoreReadBindingRechecksRevocationOnAlreadyOpenedVersionStreams",
+          "PublicationChannelStoreTests.ChannelWritePolicyRejectsUnauthorizedAndRevokedChangesWithoutRetainingObjects"
+        ],
         "nativeEvidence": []
       }
     },
