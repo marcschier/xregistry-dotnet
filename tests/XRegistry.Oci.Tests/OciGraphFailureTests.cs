@@ -172,6 +172,30 @@ public class OciGraphFailureTests
     }
 
     [Test]
+    public async Task EveryMissingContainmentDescendantIsInvalidRatherThanAnAbsentMember()
+    {
+        var tree = MemoryLayout.Load();
+        await using (var complete = await OciSnapshot.OpenLayoutAsync(tree, "offline"))
+        {
+            _ = await complete.ValidateAsync();
+        }
+        var paths = tree.Reads.Where(path => path.StartsWith("blobs/", StringComparison.Ordinal) &&
+            path != "blobs/sha256/" + OciBootstrapTests.Offline[7..]).Distinct(StringComparer.Ordinal).ToArray();
+        await Assert.That(paths.Length).IsEqualTo(98);
+        foreach (var path in paths)
+        {
+            var bytes = tree.Files[path];
+            tree.Files.Remove(path);
+            await Check.Error(async () =>
+            {
+                await using var incomplete = await OciSnapshot.OpenLayoutAsync(tree, "offline");
+                _ = await incomplete.ValidateAsync();
+            }, FederationErrorCode.InvalidPackage);
+            tree.Files.Add(path, bytes);
+        }
+    }
+
+    [Test]
     public async Task MissingUnvisitedPayloadFailsClosureNotSelectiveRead()
     {
         var tree = MemoryLayout.Load();

@@ -39,6 +39,47 @@ public sealed record OciValidationResult
 
 public sealed partial class OciSnapshot
 {
+    /// <summary>Captures the validated containment closure for byte-preserving publication elsewhere.</summary>
+    /// <remarks>The copy excludes layout entrypoints, unrelated roots and referrers. It never follows
+    /// external document locators. Publish the returned package using a separately authorized destination.</remarks>
+    public async ValueTask<OciSnapshotPackage> CreateCopyAsync(CancellationToken cancellationToken = default)
+    {
+        var validation = await ValidateAsync(cancellationToken).ConfigureAwait(false);
+        Enter(cancellationToken);
+        try
+        {
+            var objects = new List<OciSnapshotObject>(validation.Objects);
+            var seen = new HashSet<(bool Manifest, string Digest)>();
+            var pending = new Stack<(OciDescriptor Descriptor, bool Expanded)>();
+            pending.Push((rootDescriptor, false));
+            while (pending.TryPop(out var item))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                session.Budget.ChargeWork();
+                var descriptor = item.Descriptor;
+                var manifest = descriptor.MediaType is OciFormat.Index or OciFormat.Manifest;
+                if (!item.Expanded && !seen.Add((manifest, descriptor.Digest))) { continue; }
+                var node = manifest ? session.CachedNode(descriptor.Digest) : null;
+                if (node is not null && !item.Expanded)
+                {
+                    pending.Push((descriptor, true));
+                    foreach (var entry in node.Entries) { pending.Push((entry, false)); }
+                    if (node.Config is not null) { pending.Push((node.Config, false)); }
+                    if (node.Layer is not null) { pending.Push((node.Layer, false)); }
+                    continue;
+                }
+                var bytes = await session.BytesAsync(descriptor, cancellationToken).ConfigureAwait(false);
+                var copy = new OciSnapshotObject(bytes, descriptor.MediaType, node?.ArtifactType);
+                if (copy.Digest != descriptor.Digest) { throw OciObjectSession.Integrity(); }
+                objects.Add(copy);
+            }
+            session.CheckContext();
+            cancellationToken.ThrowIfCancellationRequested();
+            return new OciSnapshotPackage(objects[^1], objects.ToArray(), validation, Context.RegistryUri);
+        }
+        finally { Volatile.Write(ref reading, 0); }
+    }
+
     /// <summary>Exhaustively verifies every required object, routing partition, model collection and Resource state.</summary>
     /// <remarks>Unrelated stored blobs and other advertised roots are outside this closure. Budget failure is never partial success.</remarks>
     public async ValueTask<OciValidationResult> ValidateAsync(CancellationToken cancellationToken = default)

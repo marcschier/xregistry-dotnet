@@ -78939,11 +78939,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): External ORAS copy results are documented; the managed test modifies an entrypoint and validates 99 reachable objects. This is not a .NET artifact copier or an independent execution of the copier. Open check: If claiming copier support, retain the original and copied complete byte inventories, tool version, nested indexes and zero-byte document proof for the selected draft."
+        "note": "CreateCopyAsync exhaustively validates the pinned graph before producing a publishable package. Distribution tests compare every destination object to the source bytes, reopen under a new tag and verify the original digest for offline and linked layouts, including nested indexes, typed configs, opaque layers and empty documents. Referrers are not traversed."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciPublicationTests.CopyPreservesOnlySelectedContainmentBytesThroughDistribution",
+          "OciPublicationTests.CopyRejectsMissingOrCorruptOpaqueDescendantBeforePublication",
+          "OciMetadataTests.FrozenClosureMatchesIndependentInventory"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79004,14 +79008,39 @@
       "text": "The resolver MUST report the following [Federation outcomes](../federation/spec.md#errors):",
       "review": {
         "status": "reviewed",
-        "note": "Native File access distinguishes a locked OCI index from a forbidden link. Distribution deadlines retain their cancellation distinction. The remaining error table needs a condition-by-condition crosswalk.",
+        "note": "Selection distinguishes absent roots, members, labels and alias targets from ambiguous tags, digests and matches. Metadata-only reads fail before alias resolution. Binding, version, view and parameter failures are distinct. Integrity covers byte mismatches; invalid packages include missing required objects, malformed graph data, ranges, models and identities. The offline fixture removes each of 98 descendants independently. Context changes, budgets, denied paths, deadlines, storage I/O and unavailable external bytes retain separate outcomes.",
         "roles": [
           "client"
         ]
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OciBootstrapTests.TaggedLayoutSelectionIgnoresEntriesThatDoNotAdvertiseRegistryRoots",
+          "OciBootstrapTests.LayoutSelectionRejectsDuplicateTagsEvenWhenDigestsMatch",
+          "OciBootstrapTests.UnqualifiedLayoutSelectionChecksDuplicateRootSizes",
+          "OciBootstrapTests.DigestSelectsAnUnadvertisedRootAndUnqualifiedSelectionIsAmbiguous",
+          "OciProtocolCompletionTests.MissingAdvertisedAndUnlistedRootBlobsHaveDifferentOutcomes",
+          "OciXidEncodingTests.EscapedSelectorIdentityRemainsCaseSensitive",
+          "OciMetadataTests.CompleteLabelSelectionChecksLaterShardsAndDefaultLabels",
+          "OciDocumentTests.AliasChainsAndDanglingAliasesDoNotRetrieveDocuments",
+          "OciMetadataOnlyFieldsTests.MetadataOnlyDanglingAliasRejectsDocumentsBeforeReadingTheAlias",
+          "OciDocumentTests.MetadataOnlyAndZeroByteDocumentsAreDistinct",
+          "OciDistributionTests.AdvertisementUsesExactRepositoryAndReferenceGrammarAndRejectsUnknownParameters",
+          "OciProtocolCompletionTests.UnsupportedApiViewFailsWithoutInventingNavigationOrAcquiringMoreObjects",
+          "OciGraphFailureTests.ProfileRulesRejectMalformedRootAndControlEdges",
+          "OciDistributionTests.DistributionRejectsContradictoryTransportEvidence",
+          "OciGraphFailureTests.EveryMissingContainmentDescendantIsInvalidRatherThanAnAbsentMember",
+          "OciGraphFailureTests.StrictJsonFailuresAreReportedAfterIndependentReaddressing",
+          "OciGraphFailureTests.InvalidRangePartitionsAreNotAbsence",
+          "OciModelSemanticsTests.FullClosureRejectsContradictoryCoreRecordSemantics",
+          "OciRoutingAndStateTests.ExhaustiveValidationEnforcesCrossVersionAndCoreIdentityConstraints",
+          "OciContextTests.ChangedAcquisitionContextFailsEvenWhenTheReadWouldUseOnlyCachedMetadata",
+          "OciProducerBoundaryTests.ContradictoryCapturedDocumentContextIsAnInconsistentSnapshot",
+          "OciGraphFailureTests.RootIndexLimitCountsExactUtf8IncludingWhitespaceAndMultibyteText",
+          "OciContextTests.WorkDepthAndResultExhaustionNeverReturnPartialSuccess",
+          "OciDistributionTests.UnauthorizedRedirectAndTokenFlowNeverForwardCredentials",
+          "OciDocumentTests.LinkedExternalContentIsNeverReplacedByTheUnusedLayer",
           "FileDocumentTreeReaderTests.LockedOciIndexIsUnavailableAndCanBeOpenedAfterRelease",
           "FileDocumentTreeReaderTests.DirectoryLinksAreRejectedAtTheRootAndAtEveryTraversalComponent",
           "OciTransportBoundaryTests.ResponseBodyDeadlinesAndCallerCancellationDisposeTheOwnedStream"

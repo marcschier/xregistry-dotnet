@@ -207,6 +207,12 @@ public class OciDistributionTests
     [Test]
     public async Task AdvertisementUsesExactRepositoryAndReferenceGrammarAndRejectsUnknownParameters()
     {
+        await Check.Error(() => Task.FromResult(OciRepository.ParseProfile("""
+            {"binding":"git","endpoint":"https://registry.example.org/team/repo","parameters":{"reference":"main"}}
+            """u8.ToArray())), FederationErrorCode.UnsupportedBinding);
+        await Check.Error(() => Task.FromResult(OciRepository.ParseProfile("""
+            {"binding":"oci","endpoint":"oci://registry.example.org/team/repo","parameters":{}}
+            """u8.ToArray())), FederationErrorCode.InvalidPackage);
         var profile = OciRepository.ParseProfile("""
             {"binding":"oci","endpoint":"oci://registry.example.org:5443/team/a__b/c--d","parameters":{"reference":"_release.1"}}
             """u8.ToArray());

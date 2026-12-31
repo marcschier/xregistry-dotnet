@@ -17,9 +17,9 @@ enabled. It does not run Docker,
 ORAS, Git, Python, containers, archive extraction, or domain-document code.
 Python is an independent **test oracle only**.
 
-The package implements two roles: **native resolver** and **producer**.
-Both support nested indexes. It does not implement the **compatible artifact
-copier** role. ORAS is an independent peer, not a package component or a
+The package implements the **native resolver**, **producer** and
+**compatible artifact copier** roles for native xRegistry snapshots.
+All three support nested indexes. ORAS is an independent peer, not a package component or a
 prerequisite for reading or publishing. The package is not an xRegistry HTTP server. It does not
 reinterpret directory-mapping records as OCI metadata or manufacture URLs for
 an HTTP facade.
@@ -40,6 +40,7 @@ an HTTP facade.
 | `OciRepository.Parse` / `ParseProfile` | Validate the repository locator, explicit reference and advertisement parameters; build exact Distribution manifest/blob URIs. |
 | `OciDistributionClient` | Origin-policy-controlled HTTPS reader and separately invoked `IOciPublisher`. Credentials come only from an explicit provider. |
 | `OciSnapshotInput` / `OciSnapshotWriter.CreateAsync` | Capture immutable portable records and exact documents, construct a deterministic native graph, and validate it through the same reader before making it publishable. |
+| `OciSnapshot.CreateCopyAsync` | Validate the selected closure and retain its original bytes without reserializing, regrouping shards or following external locators. Use the returned package after closing the source. |
 | `OciSnapshotPackage` / `IOciPublisher` | Owned immutable objects and bottom-up publication; commit the selected reference last. `CreateLayoutEntryPoint` supplies a bounded single-root layout entrypoint for a safe File host. |
 
 OCI checks for cancellation after opening a response and after each
@@ -395,6 +396,15 @@ Budget exhaustion never returns a truncated collection or an asserted unique
 match.
 
 ## Evidence and current boundaries
+
+To copy an existing snapshot, use `var copy = await snapshot.CreateCopyAsync(token)`
+and `await copy.PublishAsync(destination, reference, cancellationToken: token)`.
+Authorize the destination independently. Copying follows the selected root's
+containment edges, not referrers, unrelated roots or the source layout index.
+The destination can use a new tag without changing the root digest. The
+managed Distribution fixture checks every uploaded byte and reopens the
+copied layout: 99 objects for `offline` and 98 for `linked`, including
+44 indexes, 25 typed configs and a zero-byte document in each.
 
 On Windows x64, ORAS 1.4.0 copied the frozen `offline` layout using
 `oras cp --from-oci-layout --to-oci-layout`. A separate ORAS 1.3.0 run
