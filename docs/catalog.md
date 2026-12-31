@@ -2413,6 +2413,27 @@ rechecks retained Publication access for the plan and the sources it visits.
 It does not produce a final resolved TD or TM. Bound consumer admission runs
 this membership check before accepting a required WoT closure extension.
 
+**Optional event payload schema replay.** The publisher and consumer agree
+on the same immutable `WotEventSchemaProfile` outside the snapshot. Before
+advancing a channel, open the staged manifest by exact descriptor with
+`PublicationReadClient.OpenSnapshotAsync` and call
+`WotPublicationPayloadSchema.ReadAsync(snapshot, profile)`. Consumers repeat
+the check on the selected snapshot. This does not add a closure binding or
+establish that a schema describes a particular payload or envelope.
+
+The profile selects one exact TD Version and one named event with exactly
+one explicit `subscribeevent` Form. It supports the standard TD 1.1 context
+alone, single-string operations and a schema member written as its full
+IRI. An optional absent member returns `null`; malformed or ambiguous
+selection fails. The embedded TD `base` takes precedence over the captured
+association base. Neither `href` nor the publication location supplies it.
+The resolved fragment-free URL must match the agreed HTTP Registry root
+(without a trailing slash) plus the exact `originVersion` of one non-alias
+Schema in the agreed origin Registry. The returned bytes must validate as
+`JsonSchema/draft/2020-12` using the Schema association's own base and no
+external resolver. No default, live URL or Descriptor bundle substitutes
+for missing, inaccessible or corrupt bytes.
+
 For a WoT publication closure, producer preparation and bound consumer
 verification check the exact bytes of each graph document. Link discovery
 recognizes relation, href, minimum-version, and compatibility-line members

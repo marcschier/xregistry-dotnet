@@ -18,6 +18,174 @@ namespace XRegistry.Federation.Tests;
 public class CapturedRegistryReadSourceTests
 {
     [Test]
+    [Arguments("relative")]
+    [Arguments("absolute")]
+    [Arguments("association")]
+    [Arguments("optional")]
+    [Arguments("required")]
+    [Arguments("fragment")]
+    [Arguments("default")]
+    [Arguments("metadata")]
+    [Arguments("wrong-case")]
+    [Arguments("missing")]
+    [Arguments("ambiguous")]
+    [Arguments("two-forms")]
+    [Arguments("array")]
+    [Arguments("context")]
+    [Arguments("invalid-base")]
+    [Arguments("wrong-origin")]
+    [Arguments("unsupported")]
+    [Arguments("external-ref")]
+    [Arguments("corrupt")]
+    [Arguments("denied")]
+    [Arguments("revoked")]
+    [Arguments("result-limit")]
+    [Arguments("no-form")]
+    [Arguments("no-td")]
+    [Arguments("wrong-td-origin")]
+    [Arguments("alias")]
+    [Arguments("moved")]
+    [Arguments("self-reference")]
+    public async Task CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation(string scenario)
+    {
+        const string member = "https://profile.example/schema";
+        const string schema = "/sets/team/schemas/a/versions/2.0.0";
+        const string url = "https://source.example/root" + schema;
+        var profile = new WotEventSchemaProfile(Fixture.Resource + "/versions/1.0.0", "change", member,
+            "urn:test:original-registry", "https://source.example/root", scenario != "optional");
+        var fixture = new Fixture();
+        fixture.UseThingDescription();
+        var team = fixture.Root["sets"]!["team"]!.AsObject();
+        team["schemascount"] = 1;
+        team["schemasurl"] = "#/sets/team/schemas";
+        team["schemas"] = JsonNode.Parse(team["things"]!.ToJsonString()
+            .Replace("/things/", "/schemas/", StringComparison.Ordinal)
+            .Replace("thingdescriptionid", "schemaid", StringComparison.Ordinal));
+        var resources = fixture.Root["modelsource"]!["groups"]!["sets"]!["resources"]!.AsObject();
+        resources["schemas"] = JsonNode.Parse("""{"singular":"schema","attributes":{"format":"string"}}""");
+        foreach (var version in team["schemas"]!["a"]!["versions"]!.AsObject())
+        {
+            version.Value!.AsObject().Remove("wotid");
+            version.Value["format"] = scenario == "unsupported" ? "Avro/1.11" : WotPublicationPayloadSchema.Format;
+        }
+        if (scenario == "alias")
+        {
+            var alias = team["schemas"]!["a"]!.AsObject();
+            alias.Remove("versions");
+            alias.Remove("versionscount");
+            alias.Remove("versionsurl");
+            alias["meta"]!.AsObject().Remove("defaultversionid");
+            alias["meta"]!.AsObject().Remove("defaultversionurl");
+            alias["meta"]!.AsObject().Remove("defaultversionsticky");
+            alias["meta"]!.AsObject().Remove("readonly");
+            alias["meta"]!["xref"] = "/sets/team/schemas/other";
+        }
+        var form = new JsonObject { ["op"] = "subscribeevent", ["href"] = "https://not-the-base.invalid/events" };
+        if (scenario is not ("optional" or "required"))
+        {
+            form[member] = scenario switch
+            {
+                "absolute" => url,
+                "moved" => "https://source.example/root/other/site/schemas/input/versions/fixed",
+                "fragment" => url + "#",
+                "metadata" => url + "$details",
+                "default" => "https://source.example/root/sets/team/schemas/a",
+                "wrong-case" => url.Replace("source", "SOURCE", StringComparison.Ordinal),
+                "array" => new JsonArray(url),
+                _ => "../sets/team/schemas/a/versions/2.0.0"
+            };
+        }
+        if (scenario == "context") { form["@context"] = "https://not-captured.invalid/context"; }
+        var forms = new JsonArray(form);
+        if (scenario == "no-form") { forms.Clear(); }
+        if (scenario == "two-forms") { forms.Add(form.DeepClone()); }
+        var td = new JsonObject
+        {
+            ["@context"] = "https://www.w3.org/2022/wot/td/v1.1",
+            ["id"] = Fixture.WotId,
+            ["title"] = "Device",
+            ["securityDefinitions"] = new JsonObject { ["none"] = new JsonObject { ["scheme"] = "nosec" } },
+            ["security"] = "none",
+            ["events"] = new JsonObject { ["change"] = new JsonObject { ["forms"] = forms } }
+        };
+        if (scenario != "association") { td["base"] = scenario == "invalid-base" ? null : "https://source.example/root/td/"; }
+        var tdBytes = Encoding.UTF8.GetBytes(td.ToJsonString());
+        var schemaBytes = Encoding.UTF8.GetBytes(scenario switch
+        {
+            "external-ref" => """{"$ref":"https://never-fetch.invalid/other.json"}""",
+            "self-reference" => """{"$defs":{"x":{"type":"number"}},"$ref":"original.json#/$defs/x"}""",
+            _ => """{ "$defs":{"event":{"type":"number"}}, "$ref":"#/$defs/event" }"""
+        });
+        var publication = new PublicationFixture(fixture, manifest =>
+        {
+            var docs = manifest["documents"]!.AsArray();
+            docs[0]!["base"] = scenario == "association" ? "https://source.example/root/td/x.json" : "https://elsewhere.invalid/";
+            docs[0]!["content"] = PublicationFixture.Descriptor(PublicationFixture.FirstVersion, tdBytes);
+            var entry = docs[1]!;
+            entry["viewVersion"] = schema;
+            entry["originVersion"] = scenario == "moved" ? "/other/site/schemas/input/versions/fixed" : schema;
+            entry["base"] = "https://schemas.example/original.json";
+            entry["content"] = PublicationFixture.Descriptor(PublicationFixture.SecondVersion, schemaBytes);
+            if (scenario == "wrong-origin") { entry["originRegistry"] = "urn:test:other"; }
+            if (scenario == "wrong-td-origin") { docs[0]!["originRegistry"] = "urn:test:other"; }
+            if (scenario == "no-td") { docs.RemoveAt(0); }
+            if (scenario == "missing") { docs.RemoveAt(1); }
+            if (scenario == "ambiguous")
+            {
+                var duplicate = entry.DeepClone();
+                duplicate["viewVersion"] = "/sets/team/schemas/a/versions/1.0.0";
+                docs.Add(duplicate);
+            }
+        });
+        publication.Objects[PublicationFixture.FirstVersion] = tdBytes;
+        publication.Objects[PublicationFixture.SecondVersion] = scenario == "corrupt" ? new byte[schemaBytes.Length] : schemaBytes;
+        var allowTd = true;
+        publication.OnOpen = version =>
+        {
+            if (scenario == "revoked" && version == PublicationFixture.SecondVersion) { allowTd = false; }
+        };
+        var snapshot = await publication.OpenAsync(canReadVersion: item =>
+            (scenario != "denied" || item.Version != PublicationFixture.SecondVersion) &&
+            (allowTd || item.Version != PublicationFixture.FirstVersion));
+        var budget = scenario == "result-limit" ? new FederationReadBudget(new(maxResultBytes: schemaBytes.Length - 1)) : null;
+        Task<WotPublicationPayloadSchema?> Read() => WotPublicationPayloadSchema.ReadAsync(snapshot, profile, budget).AsTask();
+        if (scenario is "relative" or "absolute" or "association" or "moved" or "self-reference")
+        {
+            var candidate = await publication.Reader().OpenSnapshotAsync(publication.ManifestDescriptor);
+            var admitted = await WotPublicationPayloadSchema.ReadAsync(candidate, profile);
+            await Assert.That(candidate.GetExactManifestBytes().SequenceEqual(snapshot.GetExactManifestBytes())).IsTrue();
+            var replay = await Read();
+            await Assert.That(admitted!.Association.Content.Digest).IsEqualTo(replay!.Association.Content.Digest);
+            await Assert.That(replay!.Association.ViewVersion).IsEqualTo(schema);
+            await Assert.That(replay.Document.Base).IsEqualTo("https://schemas.example/original.json");
+            await Assert.That(replay.Document.ExactBytes.SequenceEqual(schemaBytes)).IsTrue();
+        }
+        else if (scenario == "optional") { await Assert.That(await Read()).IsNull(); }
+        else if (scenario is "corrupt" or "denied")
+        {
+            var error = await Assert.ThrowsAsync<PublicationException>(async () => await Read());
+            await Assert.That(error!.Code).IsEqualTo(scenario == "denied" ? "policy_denied" : "digest_mismatch");
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(async () => await Read());
+            await Assert.That(error!.Code).IsEqualTo(scenario switch
+            {
+                "ambiguous" or "two-forms" => FederationErrorCode.Ambiguous,
+                "unsupported" => FederationErrorCode.UnsupportedOperation,
+                "result-limit" => FederationErrorCode.LimitExceeded,
+                "revoked" or "wrong-td-origin" => FederationErrorCode.PolicyDenied,
+                _ => FederationErrorCode.InvalidPackage
+            });
+        }
+        if (scenario is not ("relative" or "absolute" or "association" or "moved" or "self-reference" or
+            "external-ref" or "corrupt" or "revoked" or "result-limit"))
+        {
+            await Assert.That(publication.OpenedVersions.Contains(PublicationFixture.SecondVersion)).IsFalse();
+        }
+    }
+
+    [Test]
     [Arguments(false, "acquire")]
     [Arguments(true, "acquire")]
     [Arguments(false, "compose")]

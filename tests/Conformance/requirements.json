@@ -89007,11 +89007,13 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic captured documents, excluded Schema descriptions and Descriptor payload selection exist. None establishes an immutable Form-based schema capture profile for the optional replay feature. Open check: Declare the option unused or implement a jointly accepted profile selecting an exact TD operation, one Form, an expanded member and the correct base."
+        "note": "The optional event schema profile uses ordinary Publication document associations. Staged manifest verification and channel replay read the same bytes without adding a baseline closure binding."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89042,11 +89044,13 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic captured documents, excluded Schema descriptions and Descriptor payload selection exist. None establishes an immutable Form-based schema capture profile for the optional replay feature. Open check: Declare the option unused or implement a jointly accepted profile selecting an exact TD operation, one Form, an expanded member and the correct base."
+        "note": "Publisher and consumer apply the same out-of-band immutable event profile. It fixes one TD Version, named event, unique explicit subscribeevent Form, expanded member IRI, requiredness, authorized Registry root and self-contained JSON Schema 2020-12."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89077,11 +89081,13 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic captured documents, excluded Schema descriptions and Descriptor payload selection exist. None establishes an immutable Form-based schema capture profile for the optional replay feature. Open check: Declare the option unused or implement a jointly accepted profile selecting an exact TD operation, one Form, an expanded member and the correct base."
+        "note": "The supported TD 1.1 context and full IRI spelling require no live expansion. The verified Form must contain one string; relative references use the embedded base or, only when absent, the association base. Neither href nor the snapshot URL is used."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89108,13 +89114,16 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "producer"
+          "producer",
+          "client"
         ],
-        "note": "Baseline review (2d4289d): Generic capture reads associated bytes and keeps their base. No profile-scoped unique match from a Form URI to an authorized non-alias Schema Version origin or self-contained schema check was found. Open check: For this option verify exact origin URL and scope, reject alias, metadata or default URLs and resolve only internal schema references using the checked association base."
+        "note": "Exact URL spelling must identify one captured non-alias Schema Version by authorized originRegistry and originVersion. Relocated view XIDs work; fragments, default and metadata URLs, changed spelling, wrong origins and duplicates fail."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89141,13 +89150,16 @@
       "review": {
         "status": "reviewed",
         "roles": [
-          "producer"
+          "producer",
+          "client"
         ],
-        "note": "Baseline review (2d4289d): Generic capture reads associated bytes and keeps their base. No profile-scoped unique match from a Form URI to an authorized non-alias Schema Version origin or self-contained schema check was found. Open check: For this option verify exact origin URL and scope, reject alias, metadata or default URLs and resolve only internal schema references using the checked association base."
+        "note": "The staged snapshot and reopened channel verify the exact schema descriptor. The validator resolves a document-relative self-reference using the association base and rejects a dependency outside the verified document without a network resolver."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89176,11 +89188,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Existing publication readers enforce integrity and authorization, but no end-to-end optional Form schema replay path was found to demonstrate the required rejection matrix and prohibition on substitution. Open check: Test missing or ambiguous Form, unsupported profile, bad base, missing schema and failed integrity with zero live, default or bundle fallback."
+        "note": "Replay rejects missing or ambiguous Forms, invalid bases, absent required members, unavailable or ambiguous Schema Versions, unsupported formats and corrupt bytes. Only an explicitly optional absent member succeeds without a schema."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -89209,11 +89223,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Existing publication readers enforce integrity and authorization, but no end-to-end optional Form schema replay path was found to demonstrate the required rejection matrix and prohibition on substitution. Open check: Test missing or ambiguous Form, unsupported profile, bad base, missing schema and failed integrity with zero live, default or bundle fallback."
+        "note": "The reader preserves Publication digest_mismatch and policy_denied, rechecks TD access after schema reads and applies retrieval and result limits. It has no live, bundle or default fallback."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CapturedRegistryReadSourceTests.CapturedEventSchemaUsesOnlyTheAgreedFormAndVerifiedAssociation"
+        ],
         "nativeEvidence": []
       }
     },
