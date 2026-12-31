@@ -218,8 +218,9 @@ exec mosquitto -c /mosquitto/config/mosquitto.conf
     $cases = 5
     if ($env:XREGISTRY_TEST_MQTT_PAHO) {
         $methods += @('ReaderVerifiesShortFormsAndNativeReadsFromAnIndependentMqttProducer',
-            'IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost')
-        $cases += 2
+            'IndependentMqttRequesterVerifiesShortAndNativeReadsFromTheDotnetHost',
+            'IndependentSubscriberSendsTheExactResolvedSharedFilter')
+        $cases += 3
     }
     $options = @('--treenode-filter', ('/*/*/*/(' + ($methods -join '|') + ')'),
         '--zero-tests-policy', 'strict', '--no-ansi')

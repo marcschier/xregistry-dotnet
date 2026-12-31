@@ -8,15 +8,8 @@ namespace XRegistry.Models;
 
 public static partial class RegistryDomainRules
 {
-    private static void ValidateMessageProtocol(JsonElement message, CancellationToken cancellationToken)
-    {
-        if (!TryObject(message, "protocoloptions", out var options))
-        {
-            return;
-        }
-
-        var protocol = OptionalText(message, "protocol", "/protocol");
-        string[] textFields = HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
+    private static string[] MessageTextFields(string? protocol) =>
+        HttpProtocolSemantics.IsHttp(protocol) ? ["path", "method", "status"] :
             AsciiCase.ToUpper(protocol) switch
             {
                 "MQTT/3.1.1" => ["topic_name"],
@@ -25,7 +18,16 @@ public static partial class RegistryDomainRules
                 "NATS" => ["subject", "reply-to"],
                 _ => []
             };
-        foreach (var name in textFields)
+
+    private static void ValidateMessageProtocol(JsonElement message, CancellationToken cancellationToken)
+    {
+        if (!TryObject(message, "protocoloptions", out var options))
+        {
+            return;
+        }
+
+        var protocol = OptionalText(message, "protocol", "/protocol");
+        foreach (var name in MessageTextFields(protocol))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = At("/protocoloptions", name);

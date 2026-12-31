@@ -197,6 +197,15 @@ carriers. Diagnostics do not echo rejected values. This is not a general secret
 detector for arbitrary extensions: callers must not put secrets in metadata or
 bindings and must supply runtime credentials separately.
 
+Call `SelectAuthorization` with a host evaluator to check each alternative
+and select the first supported one in declaration order. Return `Invalid`
+for unrelated or insufficient configuration and `Unsupported` for a valid
+mechanism the client cannot use. An invalid entry fails selection even if
+an earlier entry was usable. No supplied alternatives returns an undefined
+JSON value, not an anonymous-access grant. For OAuth 2.0, use `authorityuri`
+to identify RFC 8414 server metadata and check the issuer against independent
+configuration. The host must authorize discovery; the SDK does not fetch it.
+
 There is no incoming-header/credential forwarding interface, DNS lookup, network
 fetch, token acquisition, subscription creation, or broker/auth-secret provisioning.
 The caller still owns destination authorization, TLS trust, transport configuration,
@@ -252,6 +261,14 @@ to disambiguate, or `""` to select the inline collection. Missing, ambiguous, an
 incomplete selections have distinct errors. Set `RejectDuplicateMessageIds=true`
 only when that optional uniqueness policy is wanted. No runtime CloudEvents
 discriminator or JSON/XML serialization discriminator is guessed.
+For an explicit producer check see [Bind one runtime message](message-materialization.md#bind-one-runtime-message).
+
+Publish one Endpoint per protocol version even when MQTT 3.1.1 and MQTT 5.0
+share the same broker port. Use a nonempty `channel` only to relate endpoints
+in the same deployment. For example, give the HTTP subscription manager,
+delivery target and pull consumer separate IDs and the same `orders` channel.
+Publish Kafka subscriber and consumer roles separately as well. A shared
+channel does not establish equal protocol options, access or identity.
 
 Missing Groups, omitted referenced `messages` collections, and count-mismatched
 collections are incomplete, not empty success results. Explicit `messages: {}`

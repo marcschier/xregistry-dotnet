@@ -8,6 +8,17 @@ using static XRegistry.Models.EndpointTemplateExpansion;
 
 namespace XRegistry.Models;
 
+/// <summary>A host's evaluation of a single, credential-free authorization alternative.</summary>
+public enum EndpointAuthorizationDecision
+{
+    /// <summary>The configuration is incomplete or contains unrelated data.</summary>
+    Invalid,
+    /// <summary>The configuration is meaningful but the client does not support this alternative.</summary>
+    Unsupported,
+    /// <summary>The client can identify the mechanism and its independently authorized provider.</summary>
+    Supported
+}
+
 internal static partial class EndpointDefinitionSemantics
 {
     private static void ValidateAuthorizationShape(JsonElement options, CancellationToken cancellationToken)

@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using TUnit.Assertions;
 using TUnit.Core;
+using XRegistry.Models;
 using XRegistry.Server;
 
 namespace XRegistry.Federation.Tests;
@@ -430,7 +431,49 @@ public class MqttShortReadSourceTests
             CancellationToken cancellationToken = default) => ValueTask.FromResult(caller.Identity?.IsAuthenticated == true);
     }
 
-    private static System.Diagnostics.Process StartIndependentPeer(string packages, string? mode = null)
+    [Test]
+    public async Task IndependentSubscriberSendsTheExactResolvedSharedFilter()
+    {
+        var packages = Environment.GetEnvironmentVariable("XREGISTRY_TEST_MQTT_PAHO") ??
+            throw new TUnit.Core.Exceptions.SkipTestException("Set the Paho package directory for the independent subscriber.");
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["subscriber","consumer"],"protocol":"MQTT/5.0",
+             "protocoloptions":{"topicfilter":"orders/{tenant}/+/#","sharedsubscriptiongroup":"{group}"}}
+            """), RegistryJson.Parse("""{"tenant":"a/b","group":"west"}"""));
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        using var peer = StartIndependentPeer(packages, "subscribe", port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            endpoint.MqttSubscriptionFilter!);
+        var errors = peer.StandardError.ReadToEndAsync(token);
+        try
+        {
+            using var connection = await listener.AcceptTcpClientAsync(token);
+            await using var stream = connection.GetStream();
+            var connect = await MqttPacketStream.ReadAsync(stream, 4096, token);
+            await Assert.That(connect![0]).IsEqualTo((byte)0x10);
+            await stream.WriteAsync(new byte[] { 0x20, 3, 0, 0, 0 }, token);
+            var frame = await MqttPacketStream.ReadAsync(stream, 4096, token);
+            var packet = new MqttPacketStream.Cursor(frame!);
+            await Assert.That(packet.Byte()).IsEqualTo((byte)0x82);
+            await Assert.That(packet.VariableInteger()).IsEqualTo(packet.Remaining);
+            var id = packet.UInt16();
+            await Assert.That(packet.VariableInteger()).IsZero();
+            await Assert.That(packet.Text()).IsEqualTo("$share/west/orders/a%2Fb/+/#");
+            await Assert.That(packet.Byte()).IsEqualTo((byte)1);
+            await Assert.That(packet.Remaining).IsZero();
+            await stream.WriteAsync(new byte[] { 0x90, 4, (byte)(id >> 8), (byte)id, 0, 1 }, token);
+        }
+        finally
+        {
+            await peer.WaitForExitAsync(CancellationToken.None);
+        }
+        await Assert.That(peer.ExitCode).IsZero().Because(await errors);
+    }
+
+    private static System.Diagnostics.Process StartIndependentPeer(string packages, params string[] arguments)
     {
         var start = new System.Diagnostics.ProcessStartInfo("python")
         {
@@ -439,7 +482,7 @@ public class MqttShortReadSourceTests
             RedirectStandardError = true,
         };
         start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MqttIndependentResponder.py"));
-        if (mode is not null) { start.ArgumentList.Add(mode); }
+        foreach (var argument in arguments) { start.ArgumentList.Add(argument); }
         start.Environment["PYTHONPATH"] = packages;
         start.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
         return System.Diagnostics.Process.Start(start) ??

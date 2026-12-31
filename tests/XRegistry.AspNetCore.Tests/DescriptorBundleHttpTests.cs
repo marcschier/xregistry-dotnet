@@ -1989,4 +1989,261 @@ public class DescriptorBundleHttpTests
         if (ifMatch is not null) { request.Headers.IfMatch.ParseAdd(ifMatch); }
         return await client.SendAsync(request);
     }
+
+    [Test]
+    [Arguments(@"https://types.example/\u0050ump#motor", true)]
+    [Arguments("https://types.example/pump#motor", false)]
+    [Arguments("https://TYPES.example/Pump#motor", false)]
+    [Arguments("https://types.example/%50ump#motor", false)]
+    [Arguments("https://types.example/Pump#Motor", false)]
+    [Arguments("https://types.example/Pump", false)]
+    public async Task NegotiatedMetadataComparesDecodedEntityTypeOrdinally(string supplied, bool matches)
+    {
+        const string metadata = """
+            {"xid":"/descriptorgroups/assets/descriptors/pump/versions/1","descriptorid":"pump","versionid":"1",
+             "entityid":"urn:pump","entitytype":"https://types.example/Pump#motor",
+             "entries":{"label":{"class":"example","value":"fixed"}}}
+            """;
+        var root = new Uri("https://registry.example/");
+        var version = new Uri(root, Resource + "/versions/1");
+        var body = metadata.Replace("https://types.example/Pump#motor", supplied, StringComparison.Ordinal);
+        using var handler = new StaticBundleHandler(body, [Bundle]);
+        using var http = new HttpClient(handler);
+        using var client = XRegistryHttpClient.Create(root, http);
+        ValueTask<RegistryJson> Acquire() =>
+            DescriptorBundleAcquirer.AcquireNegotiatedAsync(client, version, RegistryJson.Parse(metadata));
+        if (matches)
+        {
+            var result = await Acquire();
+            await Assert.That(result.RootElement.GetProperty("entitytype").GetString()).IsEqualTo("https://types.example/Pump#motor");
+        }
+        else
+        {
+            var failure = await Assert.That(async () => await Acquire()).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.InvalidPackage);
+            await Assert.That(failure.Message).Contains("selected Descriptor Version");
+        }
+        await Assert.That(handler.Requests.Single()).IsEqualTo(version.AbsoluteUri);
+    }
+
+    private const string EventUrl = "https://registry.example" + Resource + "/versions/1";
+    private const string ViewUrl = "https://assets.example/views/selected";
+    private const string EventMetadata = """
+        {"descriptorid":"pump","versionid":"1","entityid":"urn:pump","entries":{
+          "alternate":{"class":"thingdescription","url":"https://assets.example/views/default"},
+          "selected":{"class":"thingdescription","url":"https://assets.example/views/selected",
+                      "affordanceselector":"/events/reading"}}}
+        """;
+    private const string EventView = """
+        {"@context":"https://www.w3.org/2022/wot/td/v1.1","title":"Pump","security":["nosec_sc"],
+         "securityDefinitions":{"nosec_sc":{"scheme":"nosec"}},
+         "events":{"reading":{"title":"Pressure","forms":[{"href":"https://assets.example/pressure"}]}}}
+        """;
+
+    [Test]
+    [Arguments(true, "/entityid")]
+    [Arguments(false, "/entries")]
+    public async Task MissingDescriptorFieldsStopLinkedReads(bool missingIdentity, string path)
+    {
+        var root = JsonNode.Parse(EventMetadata)!.AsObject();
+        root["name"] = "urn:pump";
+        root["description"] = ViewUrl;
+        root["documentation"] = ViewUrl;
+        if (missingIdentity) { root.Remove("entityid"); }
+        else
+        {
+            root["entries"]!.AsObject().Remove("alternate");
+            root["entries"]!["selected"]!["class"] = "example";
+        }
+        var calls = new List<string>();
+        ValueTask<FederationDocument?> Read(Uri uri, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            calls.Add(uri.OriginalString);
+            var bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
+            if (uri.OriginalString == EventUrl)
+            {
+                // The event profile designates this Descriptor as the source identity.
+                if (!RegistryDomainRules.MatchesDescriptorEventSource(RegistryJson.Parse(bytes).RootElement, "urn:pump", token))
+                {
+                    throw new InvalidDataException("Wrong event source.");
+                }
+            }
+            return ValueTask.FromResult<FederationDocument?>(new(bytes, "application/json"));
+        }
+        var failure = await Assert.That(async () =>
+            await DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(EventUrl, Read, "selected")).Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo(path);
+        await Assert.That(calls.SequenceEqual([EventUrl])).IsTrue();
+    }
+
+    [Test]
+    [Arguments("descriptor", "descriptor")]
+    [Arguments("media", "descriptor")]
+    [Arguments("shape", "descriptor")]
+    [Arguments("selection", "descriptor")]
+    [Arguments("unavailable", "descriptor,view")]
+    [Arguments("selector", "descriptor,view")]
+    [Arguments("invalid", "descriptor,view,validate")]
+    [Arguments("valid", "descriptor,view,validate,use:Pressure")]
+    public async Task AcquisitionStopsAtFirstFailedStageWithoutRetry(string scenario, string expected)
+    {
+        var trace = new List<string>();
+        var urls = new List<string>();
+        var metadata = scenario == "shape" ? EventMetadata.Replace(ViewUrl, "relative", StringComparison.Ordinal) : EventMetadata;
+        var view = scenario switch
+        {
+            "selector" => EventView.Replace("\"reading\"", "\"other\"", StringComparison.Ordinal),
+            "invalid" => EventView.Replace("\"nosec_sc\":", "\"unrelated\":", StringComparison.Ordinal),
+            _ => EventView
+        };
+        ValueTask<FederationDocument?> Read(Uri uri, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            urls.Add(uri.OriginalString);
+            var descriptor = uri.OriginalString == EventUrl;
+            trace.Add(descriptor ? "descriptor" : "view");
+            var unavailable = descriptor ? scenario == "descriptor" : scenario == "unavailable";
+            return ValueTask.FromResult<FederationDocument?>(unavailable ? null :
+                new(Encoding.UTF8.GetBytes(descriptor ? metadata : view),
+                    descriptor ? scenario == "media" ? "text/plain" : "application/json" : "application/td+json"));
+        }
+        async Task Process()
+        {
+            var result = await DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(EventUrl, Read,
+                scenario == "selection" ? "missing" : "selected");
+            await Assert.That(result.EntryName).IsEqualTo("selected");
+            trace.Add("validate");
+            using var stream = result.Document.OpenRead();
+            using var td = await JsonDocument.ParseAsync(stream);
+            // Caller profile: a resolving selector does not establish that the TD's security references resolve.
+            var definitions = td.RootElement.GetProperty("securityDefinitions");
+            foreach (var scheme in td.RootElement.GetProperty("security").EnumerateArray())
+            {
+                if (!definitions.TryGetProperty(scheme.GetString()!, out _))
+                {
+                    throw new InvalidDataException("Undefined security scheme: " + scheme.GetString());
+                }
+            }
+            var title = result.Affordance!.Value.GetProperty("title").GetString();
+            await Assert.That(title).IsEqualTo("Pressure");
+            trace.Add("use:" + title);
+        }
+        if (scenario is "shape" or "selection" or "selector")
+        {
+            var failure = await Assert.That(Process).Throws<RegistryException>();
+            await Assert.That(failure!.Diagnostic.Path).IsEqualTo(scenario switch
+            {
+                "shape" => "/entries/selected/url",
+                "selection" => "/entries",
+                _ => "/affordanceselector"
+            });
+        }
+        else if (scenario == "invalid")
+        {
+            var failure = await Assert.That(Process).Throws<InvalidDataException>();
+            await Assert.That(failure!.Message).IsEqualTo("Undefined security scheme: nosec_sc");
+        }
+        else if (scenario == "valid") { await Process(); }
+        else
+        {
+            var failure = await Assert.That(Process).Throws<FederationException>();
+            await Assert.That(failure!.Code).IsEqualTo(scenario == "media" ? FederationErrorCode.InvalidPackage : FederationErrorCode.Unavailable);
+            await Assert.That(failure.Message).Contains(scenario == "unavailable" ? "Thing Description" : "Descriptor");
+        }
+        await Assert.That(string.Join(',', trace)).IsEqualTo(expected);
+        await Assert.That(urls.SequenceEqual(expected == "descriptor" ? [EventUrl] : new[] { EventUrl, ViewUrl })).IsTrue();
+    }
+
+    [Test]
+    [Arguments(EventUrl, "authorize", 1)]
+    [Arguments(EventUrl, "outbound", 2)]
+    [Arguments(EventUrl, "accept", 4)]
+    [Arguments(ViewUrl, "authorize", 5)]
+    [Arguments(ViewUrl, "outbound", 6)]
+    [Arguments(ViewUrl, "accept", 8)]
+    [Arguments(null, null, 9)]
+    public async Task CallerPolicyGatesFetchAndCorrelation(string? deniedUrl, string? decision, int steps)
+    {
+        var trace = new List<string>();
+        var permitted = new HashSet<string>([EventUrl, ViewUrl], StringComparer.Ordinal);
+        var destinations = new HashSet<string>(["registry.example", "assets.example"], StringComparer.Ordinal);
+        var metadata = decision == "accept" && deniedUrl == EventUrl
+            ? EventMetadata.Replace("urn:pump", "urn:other", StringComparison.Ordinal) : EventMetadata;
+        var view = decision == "accept" && deniedUrl == ViewUrl
+            ? EventView.Replace("\"nosec_sc\":", "\"unrelated\":", StringComparison.Ordinal) : EventView;
+        if (decision == "authorize") { permitted.Remove(deniedUrl!); }
+        if (decision == "outbound") { destinations.Remove(new Uri(deniedUrl!).Host); }
+
+        ValueTask<FederationDocument?> Read(Uri url, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var key = url.OriginalString;
+            trace.Add("authorize:" + key);
+            if (!permitted.Contains(key)) { throw new UnauthorizedAccessException("authorize"); }
+            trace.Add("outbound:" + key);
+            if (!destinations.Contains(url.Host)) { throw new UnauthorizedAccessException("outbound"); }
+            trace.Add("fetch:" + key);
+            var document = key == EventUrl ? new FederationDocument(Encoding.UTF8.GetBytes(metadata), "application/json")
+                : new FederationDocument(Encoding.UTF8.GetBytes(view), "application/td+json");
+            trace.Add("accept:" + key);
+            using var bytes = document.OpenRead();
+            using var json = JsonDocument.Parse(bytes);
+            var content = json.RootElement;
+            var accepted = key == EventUrl
+                ? RegistryDomainRules.MatchesDescriptorEventSource(content, "urn:pump", token)
+                : content.GetProperty("security").EnumerateArray().All(scheme =>
+                    content.GetProperty("securityDefinitions").TryGetProperty(scheme.GetString()!, out _));
+            if (!accepted) { throw new UnauthorizedAccessException("accept"); }
+            return ValueTask.FromResult<FederationDocument?>(document);
+        }
+        async Task Process()
+        {
+            var result = await DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(EventUrl, Read, "selected");
+            trace.Add("use:" + result.Affordance!.Value.GetProperty("title").GetString());
+        }
+        if (decision is null) { await Process(); }
+        else
+        {
+            var error = await Assert.That(Process).Throws<UnauthorizedAccessException>();
+            await Assert.That(error!.Message).IsEqualTo(decision);
+        }
+        string[] allowed = ["authorize:" + EventUrl, "outbound:" + EventUrl, "fetch:" + EventUrl, "accept:" + EventUrl,
+            "authorize:" + ViewUrl, "outbound:" + ViewUrl, "fetch:" + ViewUrl, "accept:" + ViewUrl, "use:Pressure"];
+        await Assert.That(trace.SequenceEqual(allowed.Take(steps))).IsTrue();
+    }
+
+    [Test]
+    public async Task RequiredLinkAvailabilityAndByteStabilityAreIndependent()
+    {
+        var calls = new List<string>();
+        string? current = EventView;
+        ValueTask<FederationDocument?> Read(Uri uri, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            calls.Add(uri.OriginalString);
+            var content = uri.OriginalString == EventUrl ? EventMetadata : current;
+            return ValueTask.FromResult<FederationDocument?>(content is null ? null : new(Encoding.UTF8.GetBytes(content), "application/json"));
+        }
+        async Task<byte[]> Acquire()
+        {
+            var result = await DescriptorBundleAcquirer.AcquireWotThingDescriptionAsync(EventUrl, Read, "selected");
+            await Assert.That(result.HasExactSourceBytes).IsTrue();
+            using var stream = result.Document.OpenRead();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            return bytes.ToArray();
+        }
+        var first = await Acquire();
+        await Assert.That(first.SequenceEqual(Encoding.UTF8.GetBytes(EventView))).IsTrue();
+        await Assert.That((await Acquire()).SequenceEqual(first)).IsTrue();
+        current = EventView.Replace("Pressure", "Flow", StringComparison.Ordinal);
+        var changed = await Acquire();
+        await Assert.That(changed.SequenceEqual(first)).IsFalse();
+        await Assert.That(changed.SequenceEqual(Encoding.UTF8.GetBytes(current))).IsTrue();
+        current = null;
+        var failure = await Assert.That(async () => await Acquire()).Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(FederationErrorCode.Unavailable);
+        await Assert.That(calls.SequenceEqual(Enumerable.Repeat(new[] { EventUrl, ViewUrl }, 4).SelectMany(pair => pair))).IsTrue();
+    }
 }

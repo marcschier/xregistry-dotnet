@@ -139,7 +139,7 @@ public static partial class MessageDefinitionMaterializer
             groupMetadata.RootElement, cancellationToken);
     }
 
-    private static bool IsUnresolvedCrossReference(MessageDefinition definition)
+    internal static bool IsUnresolvedCrossReference(MessageDefinition definition)
     {
         var root = definition.Metadata.RootElement;
         if (!(root.TryGetProperty("xref", out var xref) ||

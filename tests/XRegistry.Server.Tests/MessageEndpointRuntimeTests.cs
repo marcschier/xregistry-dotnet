@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using TUnit.Assertions;
 using TUnit.Core;
 using XRegistry.Models;
+using XRegistry.Validation;
 using static XRegistry.Server.Tests.EngineTests;
 using static XRegistry.Server.Tests.LifecycleTests;
 
@@ -12,6 +13,140 @@ namespace XRegistry.Server.Tests;
 
 public class MessageEndpointRuntimeTests
 {
+    [Test]
+    [Arguments("Protobuf/3", "#Count", SchemaObjectSelectionStatus.Selected)]
+    [Arguments("pRoToBuF/3", "#Count", SchemaObjectSelectionStatus.Selected)]
+    [Arguments("Protobuf/3", "", SchemaObjectSelectionStatus.Invalid)]
+    [Arguments("Protobuf/3", "#Missing", SchemaObjectSelectionStatus.NotFound)]
+    [Arguments("Protobuf/99", "#Count", SchemaObjectSelectionStatus.Unsupported)]
+    [Arguments("Vendor/1", "#Count", SchemaObjectSelectionStatus.Unsupported)]
+    public async Task PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload(
+        string format, string selector, SchemaObjectSelectionStatus expected)
+    {
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","messages":{"count":{"basemessage":"https://registry.example/base/definition"}}}
+            """));
+        var candidate = endpoint.SelectMessage("count");
+        var original = new MessageDefinition(candidate.Metadata, new Uri("https://publisher.example/messages/count"));
+        var baseline = new MessageDefinition(RegistryJson.Parse(new JsonObject
+        {
+            ["envelope"] = "CloudEvents/1.0",
+            ["envelopemetadata"] = JsonNode.Parse("""{"source":{"value":"urn:example:device"},"type":{"value":"count"}}"""),
+            ["dataschemaformat"] = format,
+            ["dataschemauri"] = "events.proto" + selector
+        }.ToJsonString()), new Uri("https://registry.example/base/definition"));
+        var result = await MessageDefinitionMaterializer.MaterializeAsync(original,
+            (_, _) => ValueTask.FromResult(MessageDefinitionSourceResult.Found(baseline)));
+        var binding = MessagePropertyBinding.Create(result, RegistryJson.Parse("""{"/envelopemetadata/id":"event-1"}"""),
+            cloudEventsMode: "binary");
+        const string documentUri = "https://registry.example/base/events.proto";
+        var schema = "syntax='proto3'; message Count {}"u8.ToArray();
+        SchemaObjectSelectionResult? decision = null;
+        async ValueTask<bool> Validate(MessagePropertyBinding message, ReadOnlyMemory<byte> payload, CancellationToken token)
+        {
+            var uri = message.Values.RootElement.GetProperty("/envelopemetadata/dataschema").GetString()!;
+            decision = await SchemaObjectSelector.SelectAsync(message.Constraints.DataSchemaFormat!, schema, uri,
+                new() { DocumentReference = documentUri }, token);
+            return decision.Selection?.TypeName == "Count" && payload.IsEmpty;
+        }
+        await Assert.That(binding.Values.RootElement.GetProperty("/envelopemetadata/dataschema").GetString())
+            .IsEqualTo(documentUri + selector);
+        await Assert.That(binding.Definition.PropertySources["/dataschemauri"]).IsSameReferenceAs(baseline);
+        ValueTask Publish() => endpoint.ValidatePublicationAsync("count", binding, ReadOnlyMemory<byte>.Empty, null, Validate);
+        if (expected == SchemaObjectSelectionStatus.Selected)
+        {
+            await Publish();
+            await Assert.That(decision!.Selection!.Document.Span.SequenceEqual(schema)).IsTrue();
+            await Assert.That(decision.Selection.SchemaUri).IsEqualTo(documentUri + selector);
+        }
+        else
+        {
+            var error = await Assert.That(async () => await Publish()).Throws<RegistryException>();
+            await Assert.That(error!.Diagnostic.Path).IsEqualTo("/dataschema");
+            await Assert.That(decision!.Selection).IsNull();
+        }
+        await Assert.That(decision.Status).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task MultiplexedMqttVersionsRemainSeparatelyAddressableAtOneBroker()
+    {
+        var engine = CreateDomain(RegistryModelKind.Endpoint);
+        const string broker = "mqtts://broker.example:8883";
+        foreach (var (id, protocol) in new[] { ("legacy", "MQTT/3.1.1"), ("current", "MQTT/5.0") })
+        {
+            await Send(engine, RegistryAction.Replace, "/endpoints/" + id, $$$$"""
+                {"usage":["producer"],"protocol":"{{{{protocol}}}}","channel":"devices",
+                 "protocoloptions":{"endpoints":[{"uri":"{{{{broker}}}}"}],"topic":"devices/status"}}
+                """);
+        }
+        var entries = (await Send(engine, RegistryAction.Read, "/endpoints")).Metadata!.RootElement;
+        await Assert.That(entries.EnumerateObject().Count()).IsEqualTo(2);
+        foreach (var (id, protocol) in new[] { ("legacy", "MQTT/3.1.1"), ("current", "MQTT/5.0") })
+        {
+            var entry = entries.GetProperty(id);
+            await Assert.That(entry.GetProperty("xid").GetString()).IsEqualTo("/endpoints/" + id);
+            await Assert.That(entry.GetProperty("protocol").GetString()).IsEqualTo(protocol);
+            await Assert.That(entry.GetProperty("protocoloptions").GetProperty("endpoints")[0].GetProperty("uri").GetString())
+                .IsEqualTo(broker);
+        }
+    }
+
+    [Test]
+    [Arguments("HTTP", "subscriber,producer,consumer")]
+    [Arguments("KAFKA", "subscriber,consumer")]
+    public async Task RelatedEndpointRolesUseDistinctEntriesAndOneChannel(string protocol, string roles)
+    {
+        var engine = CreateDomain(RegistryModelKind.Endpoint);
+        foreach (var role in roles.Split(','))
+        {
+            await Send(engine, RegistryAction.Replace, "/endpoints/" + role, $$"""
+                {"usage":["{{role}}"],"protocol":"{{protocol}}","channel":"orders"}
+                """);
+        }
+        await Send(engine, RegistryAction.Replace, "/endpoints/unrelated",
+            """{"usage":["producer"],"channel":"invoices"}""");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/endpoints/combined",
+            $$"""{"usage":["subscriber","consumer"],"protocol":"{{protocol}}","channel":"orders"}"""), "invalid_attribute");
+        var entries = (await Send(engine, RegistryAction.Read, "/endpoints")).Metadata!.RootElement;
+        var related = entries.EnumerateObject().Where(item => item.Value.GetProperty("channel").ValueEquals("orders")).ToArray();
+        await Assert.That(related.Select(item => item.Name).Order(StringComparer.Ordinal)
+            .SequenceEqual(roles.Split(',').Order(StringComparer.Ordinal))).IsTrue();
+        foreach (var item in related)
+        {
+            await Assert.That(item.Value.GetProperty("usage").EnumerateArray().Single().GetString()).IsEqualTo(item.Name);
+            await Assert.That(item.Value.GetProperty("protocol").GetString()).IsEqualTo(protocol);
+        }
+    }
+
+    [Test]
+    public async Task BreakingEventChangeUsesANewMessageIdAndDeprecatesTheOriginal()
+    {
+        var engine = CreateDomain(RegistryModelKind.Message);
+        const string path = "/messagegroups/orders/messages/";
+        foreach (var id in new[] { "created.v1", "created.v2" })
+        {
+            var body = new JsonObject
+            {
+                ["envelope"] = "CloudEvents/1.0",
+                ["envelopemetadata"] = new JsonObject { ["type"] = new JsonObject { ["value"] = id } }
+            };
+            await Send(engine, RegistryAction.Replace, path + id, body.ToJsonString());
+        }
+        const string replacement = "https://registry.example/catalog" + path + "created.v2";
+        await Send(engine, RegistryAction.Patch, path + "created.v1/meta",
+            new JsonObject { ["deprecated"] = new JsonObject { ["alternative"] = replacement } }.ToJsonString());
+        var oldMeta = (await Send(engine, RegistryAction.Read, path + "created.v1/meta")).Metadata!.RootElement;
+        await Assert.That(oldMeta.GetProperty("deprecated").GetProperty("alternative").GetString()).IsEqualTo(replacement);
+        foreach (var id in new[] { "created.v1", "created.v2" })
+        {
+            var entry = (await Send(engine, RegistryAction.Read, path + id)).Metadata!.RootElement;
+            await Assert.That(entry.GetProperty("messageid").GetString()).IsEqualTo(id);
+            await Assert.That(entry.GetProperty("envelopemetadata").GetProperty("type").GetProperty("value").GetString())
+                .IsEqualTo(id);
+        }
+    }
+
     [Test]
     [Arguments(RegistryModelKind.Message)]
     [Arguments(RegistryModelKind.Endpoint)]

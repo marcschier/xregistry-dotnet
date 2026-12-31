@@ -6,11 +6,12 @@ namespace XRegistry.Models;
 /// <summary>A selected Message definition, not a materialized inheritance chain or a validated runtime message.</summary>
 public sealed class EndpointDefinitionMessage
 {
-    internal EndpointDefinitionMessage(string messageId, string groupReference, RegistryJson metadata)
+    internal EndpointDefinitionMessage(string messageId, string groupReference, RegistryJson metadata, RegistryJson? groupContract)
     {
         MessageId = messageId;
         GroupReference = groupReference;
         Metadata = metadata;
+        GroupContract = groupContract;
     }
 
     /// <summary>Gets the exact collection key, without inferring a runtime event discriminator.</summary>
@@ -21,4 +22,6 @@ public sealed class EndpointDefinitionMessage
 
     /// <summary>Gets independently owned metadata without Endpoint substitution inside Message definitions.</summary>
     public RegistryJson Metadata { get; }
+
+    internal RegistryJson? GroupContract { get; }
 }

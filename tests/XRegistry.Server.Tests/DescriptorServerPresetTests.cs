@@ -1083,4 +1083,263 @@ public class DescriptorServerPresetTests
             ProtectPublishedDescriptors = protect,
             DescriptorPublicationValidator = validate
         }, store, new PermitPolicy());
+
+    [Test]
+    [Arguments("""{"entityid":"urn:pump","entitytype":"https://types.example/Pump#motor"}""", null)]
+    [Arguments("""{"entityid":"urn:pump","entitytype":null}""", null)]
+    [Arguments("""{"entityid":"urn:pump","entitytype":"Pump#motor"}""", "/entitytype")]
+    [Arguments("""{"entityid":"urn:pump","entitytype":42}""", "/entitytype")]
+    [Arguments("""{"entitytype":"urn:machine"}""", "/entitytype")]
+    [Arguments("""{"entityid":null,"entitytype":"urn:machine"}""", "/entitytype")]
+    public async Task ValidatesDescriptorIdentityAndEntityType(string json, string? path)
+    {
+        var metadata = RegistryJson.Parse(json).RootElement;
+        if (path is null)
+        {
+            await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata, "urn:pump")).IsTrue();
+            await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata, "urn:Pump")).IsFalse();
+            return;
+        }
+        var failure = await Assert.That(() => RegistryDomainRules.MatchesDescriptorEventSource(metadata, "urn:pump"))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo(path);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CoreFieldsCannotReplaceDesignatedIdentity(bool explicitNull)
+    {
+        var metadata = RegistryJson.Parse("""
+            {"descriptorid":"pump","versionid":"1","name":"urn:pump","description":"urn:pump",
+             "documentation":"https://assets.example/pump","thingdescription":{"view":{"url":"https://assets.example/pump"}}
+            """ + (explicitNull ? ""","entityid":null}""" : "}"));
+        var failure = await Assert.That(() => RegistryDomainRules.MatchesDescriptorEventSource(metadata.RootElement, "urn:pump"))
+            .Throws<RegistryException>();
+        await Assert.That(failure!.Diagnostic.Path).IsEqualTo("/entityid");
+        await Assert.That(RegistryDomainRules.MatchesDescriptorEntity(metadata.RootElement, "urn:pump")).IsFalse();
+    }
+
+    private const string SelectedVersion = Descriptor + "/versions/selected";
+    private const string ViewVersion = "/thingdescriptiongroups/assets/thingdescriptions/pump/versions/1.0.0";
+    private const string ViewUrl = "https://registry.example" + ViewVersion;
+    private const string SelectedMetadata = """
+        {"entityid":"urn:pump","entitytype":"urn:machine#pump","thingdescription":{"view":{
+          "url":"https://registry.example/thingdescriptiongroups/assets/thingdescriptions/pump/versions/1.0.0",
+          "affordanceselector":"/events/reading"}},"entries":{"manual":{"class":"example","url":"https://assets.example/manual"}}}
+        """;
+    private const string ViewJson = """
+        {"@context":"https://www.w3.org/2022/wot/td/v1.1","id":"urn:pump","version":{"instance":"1.0.0"},
+         "title":"Pump","securityDefinitions":{"nosec_sc":{"scheme":"nosec"}},"security":["nosec_sc"],
+         "events":{"reading":{"forms":[{"href":"https://assets.example/readings"}]}}}
+        """;
+
+    private static RegistryEngine CompositeEngine(InMemoryRegistryPersistence store, StagedViews? views = null,
+        Func<RegistryDescriptorPublicationCheck, CancellationToken, ValueTask<bool>>? validate = null)
+    {
+        using var descriptors = BuiltInRegistryModels.LoadSource(RegistryModelKind.Descriptor);
+        using var wot = BuiltInRegistryModels.LoadSource(RegistryModelKind.Wot);
+        var model = System.Text.Json.Nodes.JsonObject.Create(wot.RootElement)!;
+        var groups = model["groups"]!;
+        groups["descriptorgroups"] = System.Text.Json.Nodes.JsonObject.Create(
+            descriptors.RootElement.GetProperty("groups").GetProperty("descriptorgroups"));
+        var resource = groups["descriptorgroups"]!["resources"]!["descriptors"]!;
+        resource["modelcompatiblewith"] = RegistryDomainRules.DescriptorModelUri;
+        resource["maxversions"] = 2;
+        return new(new()
+        {
+            RegistryId = "descriptor-composite",
+            PublicRoot = new Uri("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(model.ToJsonString())),
+            ProtectPublishedDescriptors = true,
+            ResourceValidator = views,
+            DescriptorPublicationValidator = validate
+        }, store, new PermitPolicy());
+    }
+
+    // One root operation per validator: only engine-supplied candidate bytes are visible to the check.
+    private sealed class StagedViews : IRegistryResourceValidator
+    {
+        internal Dictionary<string, RegistryJson> Documents { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyList<string> Formats => ["JSON-LD/1.1"];
+        public IReadOnlyDictionary<string, IReadOnlyList<string>> Compatibilities { get; } =
+            new Dictionary<string, IReadOnlyList<string>>();
+
+        public ValueTask<IReadOnlyDictionary<string, RegistryVersionValidation>> ValidateAsync(
+            RegistryResourceValidationContext context, CancellationToken cancellationToken = default)
+        {
+            var outcomes = new Dictionary<string, RegistryVersionValidation>(StringComparer.Ordinal);
+            foreach (var version in context.Versions)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var stream = version.Document.OpenRead();
+                using var json = JsonDocument.Parse(stream);
+                var document = json.RootElement;
+                var valid = document.GetProperty("@context").ValueEquals("https://www.w3.org/2022/wot/td/v1.1") &&
+                    document.GetProperty("version").GetProperty("instance").ValueEquals(version.VersionId) &&
+                    document.GetProperty("title").ValueKind == JsonValueKind.String;
+                if (valid)
+                {
+                    var group = context.GroupMetadata.RootElement.GetProperty("thingdescriptiongroupid").GetString();
+                    var id = version.Metadata.RootElement.GetProperty("thingdescriptionid").GetString();
+                    Documents.Add($"https://registry.example/thingdescriptiongroups/{group}/thingdescriptions/{id}/versions/{version.VersionId}",
+                        RegistryJson.FromElement(document));
+                }
+                outcomes.Add(version.VersionId, new(valid ? RegistryValidationStatus.Valid : RegistryValidationStatus.Invalid,
+                    RegistryValidationStatus.NotRequested));
+            }
+            return ValueTask.FromResult<IReadOnlyDictionary<string, RegistryVersionValidation>>(outcomes);
+        }
+    }
+
+    private static string Publication(string metadata, string view, string version = "selected") =>
+        $$$"""
+        {
+          "descriptorgroups":{"assets":{
+            "descriptors":{"pump":{
+              "versions":{"{{{version}}}":{{{metadata}}}}
+            }}
+          }},
+          "thingdescriptiongroups":{"assets":{
+            "thingdescriptions":{"pump":{
+              "versions":{"1.0.0":{
+                "wotid":"urn:pump","contenttype":"application/td+json","thingdescription":{{{view}}}
+              }}
+            }}
+          }}
+        }
+        """;
+
+    [Test]
+    [Arguments("extension", "/entries/manual/url")]
+    [Arguments("dependency", "/thingdescription/view/url")]
+    [Arguments("selector", "/affordanceselector")]
+    public async Task RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication(string fault, string path)
+    {
+        var store = new InMemoryRegistryPersistence();
+        using var initial = await store.ReadSnapshotAsync();
+        var trace = new List<string>();
+        string? diagnostic = null;
+        async ValueTask<RegistryResult> Publish(string metadata, string view)
+        {
+            var views = new StagedViews();
+            var engine = CompositeEngine(store, views, async (input, token) =>
+            {
+                using var snapshot = await store.ReadSnapshotAsync(token);
+                await Assert.That(snapshot.Generation).IsEqualTo(initial.Generation);
+                await Assert.That(snapshot.Find(SelectedVersion)).IsNull();
+                await Assert.That(snapshot.Find(ViewVersion)).IsNull();
+                await Assert.That(input.Version.ToXid()).IsEqualTo(SelectedVersion);
+                await Assert.That(views.Documents.Keys.Single()).IsEqualTo(ViewUrl);
+                try
+                {
+                    trace.Add("extension");
+                    RegistryDomainRules.ValidateDescriptorBundleMetadata(input.Metadata.RootElement, token);
+                    var entry = RegistryDomainRules.SelectDescriptorThingDescription(input.Metadata, "view", token).Entry;
+                    trace.Add("dependency");
+                    if (!views.Documents.TryGetValue(entry.GetProperty("url").GetString()!, out var td))
+                    {
+                        diagnostic = "/thingdescription/view/url";
+                        return false;
+                    }
+                    trace.Add("selector");
+                    RegistryDomainRules.ValidateDescriptorAffordance(entry, td.RootElement);
+                    return true;
+                }
+                catch (RegistryException error)
+                {
+                    diagnostic = error.Diagnostic.Path;
+                    return false;
+                }
+            });
+            return await Send(engine, RegistryAction.Post, "/", Publication(metadata, view));
+        }
+
+        var invalid = fault switch
+        {
+            "extension" => SelectedMetadata.Replace("https://assets.example/manual", "relative", StringComparison.Ordinal),
+            "dependency" => SelectedMetadata.Replace("1.0.0", "2.0.0", StringComparison.Ordinal),
+            _ => SelectedMetadata
+        };
+        var candidate = fault == "selector" ? ViewJson.Replace("reading\"", "other\"", StringComparison.Ordinal) : ViewJson;
+        await ExpectCode(() => Publish(invalid, candidate), "invalid_attribute");
+        await Assert.That(diagnostic).IsEqualTo(path);
+        await Assert.That(string.Join(',', trace)).IsEqualTo(fault switch
+        {
+            "extension" => "extension",
+            "dependency" => "extension,dependency",
+            _ => "extension,dependency,selector"
+        });
+        using var rejected = await store.ReadSnapshotAsync();
+        await Assert.That(rejected.Generation).IsEqualTo(initial.Generation);
+        var reader = CompositeEngine(store);
+        await ExpectCode(() => Send(reader, RegistryAction.Read, SelectedVersion), "not_found");
+        await ExpectCode(() => Send(reader, RegistryAction.Read, ViewVersion), "not_found");
+
+        trace.Clear();
+        await Publish(SelectedMetadata, ViewJson);
+        await Assert.That(trace.SequenceEqual(["extension", "dependency", "selector"])).IsTrue();
+        var published = (await Send(reader, RegistryAction.Read, SelectedVersion)).Metadata!;
+        var selected = RegistryDomainRules.SelectDescriptorThingDescription(published);
+        await Assert.That(selected.Entry.GetProperty("url").GetString()).IsEqualTo(ViewUrl);
+        using var bytes = (await Send(reader, RegistryAction.Read, ViewVersion)).Document!.OpenRead();
+        using var td = await JsonDocument.ParseAsync(bytes);
+        var reading = RegistryDomainRules.SelectDescriptorAffordance(selected.Entry, td.RootElement);
+        await Assert.That(reading!.Value.GetProperty("forms")[0].GetProperty("href").GetString())
+            .IsEqualTo("https://assets.example/readings");
+    }
+
+    [Test]
+    public async Task ReplayPreservesSelectedEvidenceAcrossLifecycle()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = CompositeEngine(store);
+        const string other = """{"entityid":"urn:pump","entitytype":"urn:machine#other"}""";
+        await Send(engine, RegistryAction.Post, "/", Publication(other, ViewJson, "old"));
+        await Send(engine, RegistryAction.Replace, SelectedVersion, SelectedMetadata);
+        var original = await Replay();
+        await Assert.That(original.Type).IsEqualTo("urn:machine#pump");
+        await Assert.That(original.Bytes.Length).IsGreaterThan(0);
+        await Send(engine, RegistryAction.Patch, Descriptor + "/meta", """{"defaultversionid":"old"}""");
+        var changed = (await Send(engine, RegistryAction.Read, Descriptor)).Metadata!.RootElement;
+        await Assert.That(changed.GetProperty("versionid").GetString()).IsEqualTo("old");
+        await CheckReplay();
+        await Send(engine, RegistryAction.Patch, Descriptor + "/meta", """{"defaultversionsticky":false}""");
+        await Send(engine, RegistryAction.Replace, Descriptor + "/versions/latest", other);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, Descriptor + "/versions/old"), "not_found");
+        var latest = (await Send(engine, RegistryAction.Read, Descriptor)).Metadata!.RootElement;
+        await Assert.That(latest.GetProperty("versionid").GetString()).IsEqualTo("latest");
+        await CheckReplay();
+        await Send(engine, RegistryAction.Delete, Descriptor + "/versions/latest");
+        await CheckReplay();
+        engine = CompositeEngine(store);
+        await CheckReplay();
+        await Send(engine, RegistryAction.Delete, Descriptor);
+        engine = CompositeEngine(store);
+        await ExpectCode(() => Send(engine, RegistryAction.Read, SelectedVersion), "not_found");
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, SelectedVersion, other), "invalid_attribute");
+
+        async Task CheckReplay()
+        {
+            var replay = await Replay();
+            await Assert.That(replay.Type).IsEqualTo(original.Type);
+            await Assert.That(replay.Entry).IsEqualTo(original.Entry);
+            await Assert.That(replay.Bytes.SequenceEqual(original.Bytes)).IsTrue();
+        }
+
+        async Task<(string Type, string Entry, byte[] Bytes)> Replay()
+        {
+            var metadata = (await Send(engine, RegistryAction.Read, SelectedVersion)).Metadata!;
+            await Assert.That(RegistryDomainRules.MatchesDescriptorEventSource(metadata.RootElement, "urn:pump")).IsTrue();
+            var entry = RegistryDomainRules.SelectDescriptorThingDescription(metadata, "view").Entry;
+            var url = entry.GetProperty("url").GetString()!;
+            await Assert.That(url).IsEqualTo(ViewUrl);
+            using var stream = (await Send(engine, RegistryAction.Read, new Uri(url).AbsolutePath)).Document!.OpenRead();
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes);
+            var document = RegistryJson.Parse(bytes.ToArray());
+            RegistryDomainRules.ValidateDescriptorAffordance(entry, document.RootElement);
+            return (metadata.RootElement.GetProperty("entitytype").GetString()!, entry.GetRawText(), bytes.ToArray());
+        }
+    }
 }

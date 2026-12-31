@@ -412,8 +412,34 @@ def request_dotnet_view():
         client.disconnect()
 
 
+def subscribe_to_endpoint(port, topic_filter):
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="endpoint-filter", protocol=mqtt.MQTTv5)
+    subscribed = False
+
+    def connect(peer, userdata, flags, reason, properties):
+        if reason.is_failure or peer.subscribe(topic_filter, qos=1)[0] != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError("Endpoint subscription failed.")
+
+    def acknowledge(peer, userdata, mid, reasons, properties):
+        nonlocal subscribed
+        subscribed = len(reasons) == 1 and reasons[0].value == 1
+
+    client.on_connect = connect
+    client.on_subscribe = acknowledge
+    client.connect("127.0.0.1", port, keepalive=15)
+    try:
+        deadline = time.monotonic() + 10
+        while not subscribed:
+            if time.monotonic() >= deadline or client.loop(timeout=0.25) != mqtt.MQTT_ERR_SUCCESS:
+                raise RuntimeError("The endpoint subscription was not acknowledged.")
+    finally:
+        client.disconnect()
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["request"]:
+    if sys.argv[1:2] == ["subscribe"]:
+        subscribe_to_endpoint(int(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:] == ["request"]:
         request_dotnet_view()
     else:
         main()

@@ -63593,11 +63593,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Explicit candidate selection rejects unavailable or absent candidates, but delegates definition binding, payload matching and schema evaluation. Selection is not validation of a producer's message. Open check: Exercise a producer against matching, undeclared and schema-invalid payloads or explicitly scope the producer role out."
+        "note": "Producer admission rejects unknown IDs, another definition, incompatible inherited constraints, missing evidence and an invalid integer payload. Schema validation remains host supplied. The Protobuf example selects Count but does not validate arbitrary payloads or authorize imports."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MessagePropertyBindingTests.EndpointPublicationRequiresTheSelectedDefinitionAndPositiveSchemaEvidence",
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
+          "MessagePropertyBindingTests.PublicationRechecksTheReferencedGroupAfterResolvingTheBase",
+          "MessagePropertyBindingTests.PublicationDoesNotAdmitAConsumerOrIgnoreCancellation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -63663,11 +63668,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): One scalar selector per definition distinguishes MQTT versions. A single record cannot establish whether a multiplexed service declared every supported protocol. Open check: Demonstrate two separately addressable Endpoint definitions for the same host and port with different MQTT versions."
+        "note": "MQTT 3.1.1 and 5.0 on one broker URI retain distinct Endpoint XIDs and selectors in the retrieved collection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.MultiplexedMqttVersionsRemainSeparatelyAddressableAtOneBroker"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64213,11 +64220,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): HTTP and Kafka cannot collapse distinct roles into one Endpoint. Channel text is preserved, but no individual record establishes the business relationship between records sharing it. Open check: Supply paired Kafka and three-role HTTP examples with a shared channel and demonstrate host correlation without treating the recommendation as mandatory."
+        "note": "The author publishes HTTP subscriber, producer and consumer or Kafka subscriber and consumer separately. The reader correlates only orders, excludes invoices and checks each usage. Combined subscriber and consumer is rejected for both protocols. The author, not the Registry, establishes the relationship."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.RelatedEndpointRolesUseDistinctEntriesAndOneChannel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64247,11 +64256,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): HTTP and Kafka cannot collapse distinct roles into one Endpoint. Channel text is preserved, but no individual record establishes the business relationship between records sharing it. Open check: Supply paired Kafka and three-role HTTP examples with a shared channel and demonstrate host correlation without treating the recommendation as mandatory."
+        "note": "The author publishes HTTP subscriber, producer and consumer or Kafka subscriber and consumer separately. The reader correlates only orders, excludes invoices and checks each usage. Combined subscriber and consumer is rejected for both protocols. The author, not the Registry, establishes the relationship."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.RelatedEndpointRolesUseDistinctEntriesAndOneChannel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64502,11 +64513,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Binary plus format fails. HTTP Content-Type declarations are checked against format; actual runtime content-type agreement remains an explicit deferred check. Open check: Compare a rendered message's outer media type with the Endpoint for all supported bindings, including when no HTTP header is declared."
+        "note": "Reject format in binary mode. For structured publication across the supported selectors require the declared outer type, reject missing and different types and keep event data independent."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.StructuredEndpointChecksOuterMediaWithoutInferringEventDataType",
+          "MessageEndpointRuntimeTests.EndpointEnvelopeOptionsRespectBinaryFormatConstraint",
+          "EndpointDefinitionAuthorizationTests.CloudEventsFormatsCheckDeclaredHttpContentTypesAndDeferRuntimeEvidence"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64872,11 +64887,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Empty alternatives fail. A nonempty provider object is sufficient for structural acceptance; selection and discovery sufficiency are explicitly left to the consumer. Open check: Provide a host evaluator that distinguishes usable vendor or discovery metadata from unrelated nonempty configuration."
+        "note": "The host checks every alternative, including entries after a usable choice. A local approved issuer document supplies OAuth metadata. An unrelated vendor entry fails and an unsupported set is distinct. This does not establish general provider discovery or configuration sufficiency."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative",
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -64980,14 +64998,15 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Empty alternatives fail. A nonempty provider object is sufficient for structural acceptance; selection and discovery sufficiency are explicitly left to the consumer. Open check: Provide a host evaluator that distinguishes usable vendor or discovery metadata from unrelated nonempty configuration."
+        "note": "The host checks every alternative, including entries after a usable choice. A local approved issuer document supplies OAuth metadata. An unrelated vendor entry fails and an unsupported set is distinct. This does not establish general provider discovery or configuration sufficiency."
       },
       "implementation": {
         "status": "pending",
         "testIds": [
           "EndpointDefinitionAuthorizationTests.AuthorizationAlternativesKeepOptionalSelectorsExtensionsAndPreferenceOrder",
           "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors",
-          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents"
+          "EndpointAuthoredStorageTests.CredentialBearingPatchesDoNotChangePublishedMetadataOrEvents",
+          "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative"
         ],
         "nativeEvidence": []
       }
@@ -65092,11 +65111,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): OAuth2 authority references survive as metadata. Neither URI syntax nor the type proves that the authority serves RFC 8414 metadata. Open check: Demonstrate authorized provider metadata discovery or document why this recommendation is left to the host."
+        "note": "The host checks every alternative, including entries after a usable choice. A local approved issuer document supplies OAuth metadata. An unrelated vendor entry fails and an unsupported set is distinct. This does not establish general provider discovery or configuration sufficiency."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "EndpointDefinitionAuthorizationTests.SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative",
+          "EndpointDefinitionAuthorizationTests.AuthoredConfigurationRejectsLiteralCredentialCarriersAndInvalidSelectors"
+        ],
         "nativeEvidence": []
       }
     },
@@ -65718,11 +65740,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Lookup uses message ID and checks collection key consistency. It does not derive or compare CloudEvents type; cross-group uniqueness is opt-in. Open check: Demonstrate type-to-ID lookup across inline and referenced definitions and explicit handling when authors elect a different ID."
+        "note": "The recommended CloudEvents profile selects an inline or referenced Message by exact type and checks the received type. Changed case fails. An explicitly mapped vendor type does not become an implicit alias. Separate event revisions retain matching IDs and types."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.CloudEventTypeSelectsAnExactMessageOrAnExplicitHostMapping",
+          "MessageEndpointRuntimeTests.BreakingEventChangeUsesANewMessageIdAndDeprecatesTheOriginal"
+        ],
         "nativeEvidence": []
       }
     },
@@ -66043,11 +66068,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): HTTP and Kafka cannot collapse distinct roles into one Endpoint. Channel text is preserved, but no individual record establishes the business relationship between records sharing it. Open check: Supply paired Kafka and three-role HTTP examples with a shared channel and demonstrate host correlation without treating the recommendation as mandatory."
+        "note": "The author publishes HTTP subscriber, producer and consumer or Kafka subscriber and consumer separately. The reader correlates only orders, excludes invoices and checks each usage. Combined subscriber and consumer is rejected for both protocols. The author, not the Registry, establishes the relationship."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.RelatedEndpointRolesUseDistinctEntriesAndOneChannel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -66481,11 +66508,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Materialization constructs the literal shared subscription filter once and exposes it. It does not send SUBSCRIBE. Open check: Pass the resulting filter to a subscribing client and assert the actual transmitted filter without a second expansion."
+        "note": "An independent MQTT 5 client receives the materialized filter. The loopback observer decodes the actual SUBSCRIBE and checks the literal shared group, escaped tenant, wildcards, QoS and absence of extra filters."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MqttShortReadSourceTests.IndependentSubscriberSendsTheExactResolvedSharedFilter"
+        ],
         "nativeEvidence": []
       }
     },
@@ -66625,11 +66654,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): HTTP and Kafka cannot collapse distinct roles into one Endpoint. Channel text is preserved, but no individual record establishes the business relationship between records sharing it. Open check: Supply paired Kafka and three-role HTTP examples with a shared channel and demonstrate host correlation without treating the recommendation as mandatory."
+        "note": "The author publishes HTTP subscriber, producer and consumer or Kafka subscriber and consumer separately. The reader correlates only orders, excludes invoices and checks each usage. Combined subscriber and consumer is rejected for both protocols. The author, not the Registry, establishes the relationship."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.RelatedEndpointRolesUseDistinctEntriesAndOneChannel"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108210,11 +108241,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): CloudEvents is a supported optional envelope, not an enforced or generated default. Availability alone does not demonstrate the recommended authoring choice. Open check: Show a recommended CloudEvents matching profile and document alternatives for non-CloudEvents messages."
+        "note": "The recommended CloudEvents profile selects an inline or referenced Message by exact type and checks the received type. Changed case fails. An explicitly mapped vendor type does not become an implicit alias. Separate event revisions retain matching IDs and types."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.CloudEventTypeSelectsAnExactMessageOrAnExplicitHostMapping",
+          "MessageEndpointRuntimeTests.BreakingEventChangeUsesANewMessageIdAndDeprecatesTheOriginal"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108243,11 +108277,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Lookup uses message ID and checks collection key consistency. It does not derive or compare CloudEvents type; cross-group uniqueness is opt-in. Open check: Demonstrate type-to-ID lookup across inline and referenced definitions and explicit handling when authors elect a different ID."
+        "note": "The recommended CloudEvents profile selects an inline or referenced Message by exact type and checks the received type. Changed case fails. An explicitly mapped vendor type does not become an implicit alias. Separate event revisions retain matching IDs and types."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.CloudEventTypeSelectsAnExactMessageOrAnExplicitHostMapping",
+          "MessageEndpointRuntimeTests.BreakingEventChangeUsesANewMessageIdAndDeprecatesTheOriginal"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108313,11 +108350,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The server rejects inconsistent declarations but permits a coherent revision. That is not a demonstration that a wire-breaking change receives a new ID, type and deprecation reference. Open check: Demonstrate migration from an old to a new definition using distinct identifiers and a deprecation link, or document the compatibility policy."
+        "note": "The author creates created.v2 with a distinct type and ID, then deprecates created.v1 with an alternative URL. Both original and replacement types remain independently readable."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.BreakingEventChangeUsesANewMessageIdAndDeprecatesTheOriginal"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108346,11 +108385,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Callers can select by ID and Group and receive ambiguity or incompleteness diagnostics. No mapping from an arbitrary incoming message to that unique candidate is supplied. Open check: Define and test the discriminator for profiles deviating from the ID, envelope or version recommendations."
+        "note": "For a differing event type the host maps vendor.temperature to the inline mapped ID and validates the actual type. Duplicate IDs fail unscoped selection; an explicit Group distinguishes the two definitions. No first-match fallback."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.CloudEventTypeSelectsAnExactMessageOrAnExplicitHostMapping",
+          "EndpointDefinitionMessageTests.DuplicateIdsAreLegalButAnAmbiguousSelectionNeverChoosesTheFirst"
+        ],
         "nativeEvidence": []
       }
     },
@@ -108792,11 +108834,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Lookup uses message ID and checks collection key consistency. It does not derive or compare CloudEvents type; cross-group uniqueness is opt-in. Open check: Demonstrate type-to-ID lookup across inline and referenced definitions and explicit handling when authors elect a different ID."
+        "note": "The recommended CloudEvents profile selects an inline or referenced Message by exact type and checks the received type. Changed case fails. An explicitly mapped vendor type does not become an implicit alias. Separate event revisions retain matching IDs and types."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.CloudEventTypeSelectsAnExactMessageOrAnExplicitHostMapping",
+          "MessageEndpointRuntimeTests.BreakingEventChangeUsesANewMessageIdAndDeprecatesTheOriginal"
+        ],
         "nativeEvidence": []
       }
     },
@@ -109415,11 +109460,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Admission checks the first separator and nonempty name and suffix. The independent schema selector recognizes supported formats case-insensitively. The syntax check does not verify a known language's version grammar or establish support. Open check: Exercise case variants through selection and check invalid known version spellings versus extensible vendor format names."
+        "note": "An empty dataschemaformat fails both domain checks and Registry writes. Mixed-case pRoToBuF/3 selects the same Count object as Protobuf/3. Version grammar is a separate requirement."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
+          "MessageEndpointRuntimeTests.DomainStringConstraintsRejectOnlyOwnedFields",
+          "MessageEndpointRuntimeRulesTests.MessageStringsEnforceOnlyDeclaredDomainConstraints"
+        ],
         "nativeEvidence": []
       }
     },
@@ -109449,11 +109498,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Admission checks the first separator and nonempty name and suffix. The independent schema selector recognizes supported formats case-insensitively. The syntax check does not verify a known language's version grammar or establish support. Open check: Exercise case variants through selection and check invalid known version spellings versus extensible vendor format names."
+        "note": "The host selects Protobuf Count from exact supplied bytes using the declaring base and fragment. Case variants agree; absent and missing selectors fail and unknown versions and families are unsupported. Check remaining formats, acquisition and import policy."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload"
+        ],
         "nativeEvidence": []
       }
     },
@@ -109556,11 +109607,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Message validation checks URI syntax; materialization resolves locators. A separate selector can require a concrete object, for example a Protobuf message suffix. The Message path does not establish that selection succeeded. Open check: Connect the declaring source, acquired bytes, format and full selector in a consumer test; reject document-only and missing-target cases before use."
+        "note": "The host selects Protobuf Count from exact supplied bytes using the declaring base and fragment. Case variants agree; absent and missing selectors fail and unknown versions and families are unsupported. Check remaining formats, acquisition and import policy."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload"
+        ],
         "nativeEvidence": []
       }
     },
@@ -109847,11 +109900,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The HTTP media-type parser rejects malformed tokens, wildcards and missing parameter values. It is not evidence for the complete MIME grammar or all media-specific RFC 2046 requirements. Open check: Verify MIME-specific valid and invalid parameters, including multipart boundary requirements, against the chosen RFC 2046 scope."
+        "note": "Check MIME syntax and duplicate parameters. Multipart requires exactly one valid boundary, including quoted colon and interior space, with the 70-character limit inclusive."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.MultipartDeclarationsRequireOneValidBoundary",
+          "MessagePropertyBindingTests.MultipartBoundaryLengthIsInclusive",
+          "MessageEndpointRuntimeTests.MessageContentTypesRespectSyntaxAndDuplicateSemantics"
+        ],
         "nativeEvidence": []
       }
     },
@@ -109955,11 +110012,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Required flags and literal values, including literal null, are exposed as constraints. No runtime matcher was found enforcing presence or comparing actual native values. Open check: Exercise missing versus present, literal mismatch and null versus absence against real message instances."
+        "note": "Validate decoded property occurrences by pointer. Required input, fixed literals and literal null cannot be omitted or replaced. An unconstrained optional property can be absent. Fixed protocol fields are checked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.LiteralNullAndMissingValuesRemainDistinctFromOptionalOmission",
+          "MessagePropertyBindingTests.NativeProtocolFieldsCannotBeOmittedOrOverridden"
+        ],
         "nativeEvidence": []
       }
     },
@@ -110288,11 +110348,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Required flags and literal values, including literal null, are exposed as constraints. No runtime matcher was found enforcing presence or comparing actual native values. Open check: Exercise missing versus present, literal mismatch and null versus absence against real message instances."
+        "note": "Validate decoded property occurrences by pointer. Required input, fixed literals and literal null cannot be omitted or replaced. An unconstrained optional property can be absent. Fixed protocol fields are checked separately."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.LiteralNullAndMissingValuesRemainDistinctFromOptionalOmission",
+          "MessagePropertyBindingTests.NativeProtocolFieldsCannotBeOmittedOrOverridden"
+        ],
         "nativeEvidence": []
       }
     },
@@ -110396,13 +110459,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Declaration grammar allows only nonempty ASCII letters, digits and underscores in placeholders. It does not bind repeated Message variables; Endpoint expansion is a different operation. Open check: Add a Message binding and matching test requiring one value for recurring variables across envelope and protocol fields."
+        "note": "Reject unsupported placeholder syntax. One device value supplies the repeated subject, header, query and encoded URI components; a changed received header fails at that occurrence."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageEndpointRuntimeRulesTests.MessageProtocolAndTemplateRulesReturnExactPaths",
-          "MessageEndpointRuntimeTests.MessageTemplatesRequireLevelOneWithoutRestrictingCore"
+          "MessageEndpointRuntimeTests.MessageTemplatesRequireLevelOneWithoutRestrictingCore",
+          "MessagePropertyBindingTests.SharedVariablesAndClockAreBoundOnceWithoutChangingAuthoredMetadata"
         ],
         "nativeEvidence": []
       }
@@ -110433,11 +110497,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Metadata processing deliberately preserves templates and the current-time sentinel. No application-message creator was found that substitutes valid values and replaces the sentinel from a clock. Open check: Provide or identify a creator, then verify bound values, missing-variable rejection and clock substitution without mutating definitions."
+        "note": "The creator renders text and URI substitutions from the same bindings, rejects missing variables and leaves the authored definition untouched."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.SharedVariablesAndClockAreBoundOnceWithoutChangingAuthoredMetadata",
+          "MessagePropertyBindingTests.IncompleteInheritanceAndUnboundVariablesCannotCreateRuntimeProperties",
+          "MessagePropertyBindingTests.DeclaredEventTemplatesMustResolveAndAgreeWithThePayloadAndExactSchemaObject"
+        ],
         "nativeEvidence": []
       }
     },
@@ -110467,11 +110535,13 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Metadata processing deliberately preserves templates and the current-time sentinel. No application-message creator was found that substitutes valid values and replaces the sentinel from a clock. Open check: Provide or identify a creator, then verify bound values, missing-variable rejection and clock substitution without mutating definitions."
+        "note": "The creator replaces both timestamp sentinels with the same UTC instant from one clock read. Received timestamps are validated without requiring equality to the creation instant."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.SharedVariablesAndClockAreBoundOnceWithoutChangingAuthoredMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -110871,14 +110941,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Ordered query name/value declarations retain repetitions and templates. Names require nonempty text without forbidden controls and valid placeholders; no query-name encoding or delimiter check follows. Open check: Define raw versus encoded parameter names and test spaces, ampersands, percent escapes and fragment delimiters through serialization."
+        "note": "HTTP query declarations require ordered name/value objects. Encode raw names and rendered values once, preserving duplicate occurrences and treating space, ampersand, percent and fragment characters as data."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageEndpointModelCorrectionTests.CompiledHttpQueryDeclarationsRejectMapsScalarsAndNullItems",
           "MessageEndpointRuntimeRulesTests.HttpQueryPreservesRepeatedNamesTemplatesAndCompletesRequiredFlags",
-          "MessageEndpointRuntimeRulesTests.HttpQueryParameterNamesCannotBypassTemplateValidation"
+          "MessageEndpointRuntimeRulesTests.HttpQueryParameterNamesCannotBypassTemplateValidation",
+          "MessagePropertyBindingTests.SharedVariablesAndClockAreBoundOnceWithoutChangingAuthoredMetadata",
+          "MessageEndpointRuntimeRulesTests.HttpSelectorsRejectInvalidOptionsAtExactPaths",
+          "MessageEndpointRuntimeRulesTests.HttpSelectorsPreserveRequestOptionsAndCompleteHeaderDeclarations"
         ],
         "nativeEvidence": []
       }
@@ -110946,14 +111019,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Method and status are mutually exclusive. Literal status must be three ASCII digits from 100 through 599, but a templated status skips the numeric check and no post-substitution validator was found. Open check: Exercise a resolved valid code, 600, non-digits and a reason phrase at the actual rendering boundary."
+        "note": "Method and status are exclusive. The rendered status must be three digits from 100 through 599 without a reason phrase."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageEndpointRuntimeRulesTests.HttpSelectorsPreserveResponseStatusBoundariesAndOptionalQuery",
           "MessageHttpDeclarationTests.InvalidResponseDeclarationsCannotPublishOrReplaceValidMessageMetadata",
-          "MessageHttpDeclarationTests.ValidResponseDeclarationsAndQueryDeclarationsRoundTrip"
+          "MessageHttpDeclarationTests.ValidResponseDeclarationsAndQueryDeclarationsRoundTrip",
+          "MessagePropertyBindingTests.RenderedHttpStatusMustBeAnActualResponseCode",
+          "MessageEndpointRuntimeRulesTests.HttpSelectorsRejectInvalidOptionsAtExactPaths"
         ],
         "nativeEvidence": []
       }
@@ -111129,11 +111204,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Message ID permits ulong, uuid, binary, string and stringtemplate. User ID defaults to binary and accepts text refinements. Validation is metadata-only; projection to native AMQP and the fixed-ID recommendation are not demonstrated. Open check: Test all ID type limits and invalid Base64, a generated rather than fixed message ID, and native binary user ID projection from strings and templates."
+        "note": "Use caller-assigned IDs rather than fixed literals. Verify UInt64 limits, Guid, bytes and strings, including a rendered string ID. Reject overflow, malformed GUID and noncanonical binary."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.AmqpUserIdIsAlwaysBinaryAndTemplatedMessageIdIsText",
+          "MessagePropertyBindingTests.CallerAssignedAmqpMessageIdRetainsItsNativeType",
+          "MessagePropertyBindingTests.RuntimeAmqpMessageIdsRejectOverflowAndNoncanonicalValues"
+        ],
         "nativeEvidence": []
       }
     },
@@ -111163,11 +111242,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Message ID permits ulong, uuid, binary, string and stringtemplate. User ID defaults to binary and accepts text refinements. Validation is metadata-only; projection to native AMQP and the fixed-ID recommendation are not demonstrated. Open check: Test all ID type limits and invalid Base64, a generated rather than fixed message ID, and native binary user ID projection from strings and templates."
+        "note": "Project user-id to bytes by decoding binary or encoding literal and rendered text in UTF-8. Verify exact octets and reject noncanonical Base64 IDs."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "MessagePropertyBindingTests.AmqpUserIdIsAlwaysBinaryAndTemplatedMessageIdIsText",
+          "MessagePropertyBindingTests.RuntimeAmqpMessageIdsRejectOverflowAndNoncanonicalValues"
+        ],
         "nativeEvidence": []
       }
     },
@@ -111494,14 +111576,17 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Explicit event data type takes precedence and binary top-level data type can supply an absent value. Neither structured format nor schema format supplies it. Tests stop at the effective constraints, not publisher output. Open check: Verify the emitted context field for explicit, binary fallback and no-inference cases, including a binding-selected mode."
+        "note": "The bound event uses the explicit substituted media type and rejects disagreement. Binary mode uses top-level data content type; structured mode and schema format do not infer it."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageMaterializationDefaultSourceTests.AnAuthoredContentTypeTakesPrecedenceOverTheSchemaFormat",
           "MessageMaterializationConstraintsTests.StructuredFormatAndSchemaFormatDoNotSupplyAnEventDataType",
-          "MessageMaterializationConstraintsTests.ARequiredEventDataTypeCannotBeSuppliedByTheSchemaFormat"
+          "MessageMaterializationConstraintsTests.ARequiredEventDataTypeCannotBeSuppliedByTheSchemaFormat",
+          "MessagePropertyBindingTests.BindingSelectedModeControlsEventDataInference",
+          "MessagePropertyBindingTests.StructuredEndpointChecksOuterMediaWithoutInferringEventDataType",
+          "MessagePropertyBindingTests.DeclaredEventTemplatesMustResolveAndAgreeWithThePayloadAndExactSchemaObject"
         ],
         "nativeEvidence": []
       }
@@ -111532,7 +111617,7 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Resolution retains declaring context and fragment, compares literal locators and avoids inventing a URI for inline schemas. Any resolved absolute locator can be inferred without validating its format-specific object selector. No publisher was traced. Open check: Before publication require successful concrete selection, compare substituted locators, and cover XID-only, unknown base and document-only Protobuf cases."
+        "note": "Preserve declaring base and selector, reject mismatched rendered fragments and never invent an absolute URI. The supplied validator selects one Protobuf object. Other format-specific selection and authorization remain host obligations."
       },
       "implementation": {
         "status": "pending",
@@ -111540,7 +111625,10 @@
           "MessageMaterializationConstraintsTests.UnknownRegistryBaseAndEmptyReferencesDoNotSupplySchemaUris",
           "MessageMaterializationConstraintsTests.SchemaAgreementIncludesTheObjectFragmentAfterResolution",
           "MessageMaterializationDefaultSourceTests.RelativeSchemaLocatorUsesTheDeclaringBaseAndRetainsTheFragment",
-          "MessageMaterializationConstraintsTests.InlineSchemaInferenceNeverInventsAnAcquisitionUri"
+          "MessageMaterializationConstraintsTests.InlineSchemaInferenceNeverInventsAnAcquisitionUri",
+          "MessageEndpointRuntimeTests.PublicationSelectsAConcreteSchemaFromTheDeclaringBaseBeforeAcceptingPayload",
+          "MessagePropertyBindingTests.DeclaredEventTemplatesMustResolveAndAgreeWithThePayloadAndExactSchemaObject",
+          "MessagePropertyBindingTests.RuntimeBindingNeverInventsAnAbsoluteSchemaUri"
         ],
         "nativeEvidence": []
       }
@@ -111571,13 +111659,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Unresolved templates and required missing data create local obligations rather than authorizing fallback. IsComplete only reports chain availability; it does not enforce binding-specific omission or prevent publication. Open check: Add a publishing gate that permits only allowed omissions and rejects undischarged required declarations."
+        "note": "Unresolved declared templates and required absent properties fail. Optional values can be omitted. Binding-specific format defaults and required transport context still need independent publication evidence."
       },
       "implementation": {
         "status": "pending",
         "testIds": [
           "MessageMaterializationConstraintsTests.UnresolvedTemplatesDoNotFallBackToOtherDeclarations",
-          "MessageMaterializationConstraintsTests.ARequiredEventDataTypeCannotBeSuppliedByTheSchemaFormat"
+          "MessageMaterializationConstraintsTests.ARequiredEventDataTypeCannotBeSuppliedByTheSchemaFormat",
+          "MessagePropertyBindingTests.DeclaredEventTemplatesMustResolveAndAgreeWithThePayloadAndExactSchemaObject",
+          "MessagePropertyBindingTests.BindingSelectedModeControlsEventDataInference",
+          "MessagePropertyBindingTests.MissingRequiredEventContentCannotBePublishedFromSchemaFormatAlone"
         ],
         "nativeEvidence": []
       }
@@ -112115,13 +112206,14 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): URI and URL literals use Core reference syntax, with a separate URN exclusion for URL. Negative tests cover a URN URL and braces in a URI. Positive literals across all maps and unchanged AMQP string encoding are unverified. Open check: Round-trip URI URNs and HTTPS URI and URL literals in all four sections, and verify native string encoding without expansion."
+        "note": "All four AMQP maps retain URN URI and HTTPS URI and URL strings with original case and escapes. Core syntax distinguishes URNs from URLs."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "MessageEndpointRuntimeRulesTests.MessageProtocolAndTemplateRulesReturnExactPaths",
-          "MessageEndpointRuntimeRulesTests.MessageProtocolAndTemplateRulesAcceptPermittedConstraints"
+          "MessageEndpointRuntimeRulesTests.MessageProtocolAndTemplateRulesAcceptPermittedConstraints",
+          "MessagePropertyBindingTests.CustomAmqpUriAndUrlLiteralsStayStringsInEveryMap"
         ],
         "nativeEvidence": []
       }
@@ -163743,11 +163835,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): TD selection requires an entry and source matching requires designated identity. Names do not supply either. These cases do not exercise every extension or authorization policy. Open check: Test misleading Group and Resource names and Core fields with required inputs missing; verify independent policy decisions."
+        "note": "Core IDs, name, description and shared documentation do not supply a missing or null designated identity or replace the required TD entry. /entityid and /entries failures stop before any linked read; disclosure remains a separate decision."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.CoreFieldsCannotReplaceDesignatedIdentity",
+          "DescriptorBundleHttpTests.MissingDescriptorFieldsStopLinkedReads",
+          "DescriptorRetainedVersionTests.CoreNamesDoNotSelectParticipantsOrGrantDisclosure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -163813,11 +163909,13 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): TD selection requires an entry and source matching requires designated identity. Names do not supply either. These cases do not exercise every extension or authorization policy. Open check: Test misleading Group and Resource names and Core fields with required inputs missing; verify independent policy decisions."
+        "note": "Changing Group or Resource name independently to Public: select flow leaves urn:pump matched and urn:flow unmatched. Denied disclosure returns 403 without entries or linked reads; explicit permission selects only the pressure URL and Pressure affordance."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorRetainedVersionTests.CoreNamesDoNotSelectParticipantsOrGrantDisclosure"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164151,11 +164249,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): The metadata check requires identity for a supplied type and permits a fragment. Bundle matching compares the decoded JSON value; no isolated type comparison assertion located. Open check: Compare equivalent JSON escapes and different URI case, percent escapes and fragments."
+        "note": "A fragment-bearing absolute type with identity succeeds. Missing/null identity, relative type and numeric type fail at /entitytype. Negotiation accepts JSON-escaped P but rejects host or path case changes, %50 for P, and changed or missing fragments with InvalidPackage and one request."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorServerPresetTests.ValidatesDescriptorIdentityAndEntityType",
+          "DescriptorBundleHttpTests.NegotiatedMetadataComparesDecodedEntityTypeOrdinally"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164372,11 +164473,13 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Exact retrieval and field comparison exist separately. No integrated retained-Version filter or event-selection isolation example located. Open check: Query versionsurl when advertised and verify the selected hit independently of describedby."
+        "note": "Advertised filter on the returned versionsurl selects only version 1. Its self URL independently confirms urn:types:pressure and urn:pump. After making 1 default, describedby still reads only version 2 and the flow URL, yielding Flow."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorRetainedVersionTests.RetainedVersionFilterDoesNotRetargetPinnedEvent"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164445,11 +164548,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Metadata history and some retained WoT views are protected. Publication-time validation does not maintain all required representations over the replay period. Open check: Define the lifetime and prove availability and byte stability across pruning, deletion and external link changes."
+        "note": "Identity, type, TD entry and exact linked bytes survive default changes, older-version pruning, sibling deletion and engine reopen. Deleting the Descriptor makes the selected version unavailable despite protection against conflicting republication. No processing or replay lifetime is guaranteed."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorServerPresetTests.ReplayPreservesSelectedEvidenceAcrossLifecycle",
+          "DescriptorBundleHttpTests.RequiredLinkAvailabilityAndByteStabilityAreIndependent"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164517,11 +164623,14 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Metadata history and some retained WoT views are protected. Publication-time validation does not maintain all required representations over the replay period. Open check: Define the lifetime and prove availability and byte stability across pruning, deletion and external link changes."
+        "note": "Local TD bytes remain identical across sibling lifecycle changes. The same external URL can return different exact bytes and then Unavailable, with no fallback. These checks detect drift but do not ensure continuing availability or stability."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorBundleHttpTests.RequiredLinkAvailabilityAndByteStabilityAreIndependent",
+          "DescriptorServerPresetTests.ReplayPreservesSelectedEvidenceAcrossLifecycle"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164590,11 +164699,13 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): The optional precommit callback sees completed metadata, not a staged dependency graph. Syntax checks and a selector helper do not prove whole-object extension schemas or the actual linked representations were checked. Open check: Exercise a root POST with a real staged linked TD, whole-Descriptor schema checks and an unresolved selector before visibility."
+        "note": "One engine POST / stages both Groups. Precommit validation sees the actual candidate TD while neither version is visible. Bad extension URL, missing target and unresolved selector leave generation unchanged and both reads not_found. Corrected retry exposes both. Checks are profile-specific, not complete extension-schema validation."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorServerPresetTests.RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164654,11 +164765,13 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): The optional precommit callback sees completed metadata, not a staged dependency graph. Syntax checks and a selector helper do not prove whole-object extension schemas or the actual linked representations were checked. Open check: Exercise a root POST with a real staged linked TD, whole-Descriptor schema checks and an unresolved selector before visibility."
+        "note": "The protected publisher checks completed metadata, then dependency URL, then selector. A relative manual URL stops at /entries/manual/url before dependency lookup with no commit. The trace covers domain rules and selected profile checks, not every applicable whole-object schema."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorServerPresetTests.RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164687,11 +164800,13 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): The optional precommit callback sees completed metadata, not a staged dependency graph. Syntax checks and a selector helper do not prove whole-object extension schemas or the actual linked representations were checked. Open check: Exercise a root POST with a real staged linked TD, whole-Descriptor schema checks and an unresolved selector before visibility."
+        "note": "The publisher resolves the exact staged TD URL. A missing version or a TD containing other instead of reading rejects both writes. After correction /events/reading yields the expected readings href. Candidate context, version, title and selector checks do not establish full TD validity for every required representation."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorServerPresetTests.RootPostChecksWholeDescriptorAndStagedAffordanceBeforeAtomicPublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164758,11 +164873,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Correlation orders retrieval, JSON media and shape, selection and linked reads. It checks the selected affordance, not complete TD validity; the reader supplies outbound authorization. Open check: Trace policy denial before each request and caller content validation before use, including invalid TDs with syntactically valid selectors."
+        "note": "Exact trace prefixes and diagnostics stop descriptor retrieval, media, shape and selection failures before linked reads. Unavailable TD, unresolved selector and invalid security references never reach use or retry. Success yields Pressure. These are observable stages, not complete ordered validation of all applicable schemas."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorBundleHttpTests.AcquisitionStopsAtFirstFailedStageWithoutRetry",
+          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164791,11 +164909,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Correlation orders retrieval, JSON media and shape, selection and linked reads. It checks the selected affordance, not complete TD validity; the reader supplies outbound authorization. Open check: Trace policy denial before each request and caller content validation before use, including invalid TDs with syntactically valid selectors."
+        "note": "Only the selected TD is requested. Unavailable, unresolved selector and undefined nosec_sc despite a resolving selector are distinguished with no alternate fetch. The caller checks security references, not complete TD validity or every required representation."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "DescriptorBundleHttpTests.AcquisitionStopsAtFirstFailedStageWithoutRetry",
+          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation"
+        ],
         "nativeEvidence": []
       }
     },
@@ -164954,11 +165075,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Correlation orders retrieval, JSON media and shape, selection and linked reads. It checks the selected affordance, not complete TD validity; the reader supplies outbound authorization. Open check: Trace policy denial before each request and caller content validation before use, including invalid TDs with syntactically valid selectors."
+        "note": "The caller-supplied reader enforces exact-URL authorization and outbound host policy before either fetch. Each independent denial terminates the trace before fetch. Wrong source or undefined TD security reference stops at content acceptance before handoff; only the allowed trace reaches use:Pressure. This is caller integration, not automatic SDK enforcement."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DescriptorBundleHttpTests.CallerPolicyGatesFetchAndCorrelation"
+        ],
         "nativeEvidence": []
       }
     },

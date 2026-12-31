@@ -49,6 +49,42 @@ public sealed class EndpointDefinition
     /// <summary>Gets immutable Message candidates from inline and explicitly supplied referenced collections.</summary>
     public IReadOnlyList<EndpointDefinitionMessage> Messages { get; }
 
+    /// <summary>Checks each declared alternative with host policy and returns the first supported one.</summary>
+    /// <remarks>The evaluator must verify configuration sufficiency, including provider-specific extensions,
+    /// independently of runtime credentials. Undefined means no alternatives were supplied, not permission
+    /// to send anonymously. No discovery request is made.</remarks>
+    public JsonElement SelectAuthorization(Func<JsonElement, EndpointAuthorizationDecision> evaluate,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(evaluate);
+        cancellationToken.ThrowIfCancellationRequested();
+        var alternatives = GetProtocolOption("authorization");
+        if (alternatives.ValueKind == JsonValueKind.Undefined || alternatives.GetArrayLength() == 0) { return default; }
+        JsonElement selected = default;
+        var index = 0;
+        foreach (var option in alternatives.EnumerateArray())
+        {
+            var decision = evaluate(option);
+            cancellationToken.ThrowIfCancellationRequested();
+            switch (decision)
+            {
+                case EndpointAuthorizationDecision.Supported:
+                    if (selected.ValueKind == JsonValueKind.Undefined) { selected = option; }
+                    break;
+                case EndpointAuthorizationDecision.Unsupported:
+                    break;
+                case EndpointAuthorizationDecision.Invalid:
+                    throw Error("invalid_attribute", "/protocoloptions/authorization/" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "The alternative must identify an authorization mechanism and provider without unrelated data.");
+                default:
+                    throw new InvalidOperationException("The authorization evaluator returned an unknown decision.");
+            }
+            index++;
+        }
+        return selected.ValueKind != JsonValueKind.Undefined ? selected :
+            throw Error("unsupported_operation", "/protocoloptions/authorization", "No authorization alternative is supported.");
+    }
+
     /// <summary>Selects an exact Message ID without fetching, inheritance, or runtime-message inference.</summary>
     /// <remarks>
     /// Null searches the complete combined set; an empty Group reference selects the inline collection.
@@ -82,6 +118,41 @@ public sealed class EndpointDefinition
         }
         cancellationToken.ThrowIfCancellationRequested();
         return selected ?? throw Error("message_not_found", "/messages", "The requested Message ID does not exist in the selected complete set.");
+    }
+
+    /// <summary>Checks a producer's selected Message, representation type and payload before the host sends it.</summary>
+    /// <remarks>Materialize the exact metadata returned by SelectMessage. Supply decoded payload bytes, not a
+    /// structured envelope. The validator must authorize and resolve the selected schema object and check the
+    /// payload against it. Keep the bytes stable through validation and delivery. No transport is invoked.</remarks>
+    public async ValueTask ValidatePublicationAsync(string messageId, MessagePropertyBinding binding,
+        ReadOnlyMemory<byte> payload, string? contentType,
+        Func<MessagePropertyBinding, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>? validatePayload = null,
+        string? groupReference = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        cancellationToken.ThrowIfCancellationRequested();
+        var endpoint = Resolved.RootElement;
+        if (!endpoint.GetProperty("usage").EnumerateArray().Any(static role => role.ValueEquals("producer")))
+        {
+            throw Error("invalid_attribute", "/usage", "Only a producer Endpoint accepts a Message for publication.");
+        }
+        var selected = SelectMessage(messageId, groupReference, cancellationToken);
+        EndpointDefinitionMessageSet.ValidatePublication(endpoint, selected, binding, contentType, cancellationToken);
+        var metadata = binding.Constraints.Metadata.RootElement;
+        if (validatePayload is null)
+        {
+            if (binding.Constraints.DataSchema.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) ||
+                binding.Constraints.DataSchemaUri is not null ||
+                metadata.TryGetProperty("dataschemaxid", out var xid) && xid.ValueKind != JsonValueKind.Null ||
+                binding.Values.RootElement.TryGetProperty("/envelopemetadata/dataschema", out _))
+            {
+                throw Error("invalid_attribute", "/dataschema", "A schema-bound Message requires a payload validator.");
+            }
+            return;
+        }
+        var valid = await validatePayload(binding, payload, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!valid) { throw Error("invalid_attribute", "/dataschema", "The payload does not satisfy the selected Message definition."); }
     }
 
     /// <summary>Gets a resolved option or its specified default; an unspecified option without a default is Undefined.</summary>

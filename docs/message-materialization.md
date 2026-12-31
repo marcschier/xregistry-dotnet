@@ -7,6 +7,12 @@ broker, fetch schemas, render application-context templates, or publish runtime
 messages. The timestamp sentinel remains a constraint, not a request to read a
 clock during definition materialization.
 
+Use `MessagePropertyBinding` after materialization to create or check concrete
+properties. Before sending through a producer Endpoint, call
+`EndpointDefinition.ValidatePublicationAsync` with the selected Message,
+the actual outer content type and the decoded payload. These operations do
+not send the message.
+
 ## Explicit source and Registry context
 
 A `MessageDefinition` contains owned `RegistryJson` metadata and the
@@ -212,6 +218,86 @@ schema validity, transport support, endpoint reachability or discharged
 `Obligations`. Inspect both the completeness result and outstanding obligations
 before constructing or matching runtime messages. No Group metadata or broker
 state is implicitly acquired.
+
+## Bind one runtime message
+
+Use a CloudEvent's `type` as the Message ID when possible. Select the exact
+ID and, if necessary, the supplying Group. If the two names differ, provide
+an explicit mapping from a trusted discriminator to an ID and Group, then
+check the actual `type` against the selected declaration. For non-CloudEvents
+messages, choose a protocol discriminator such as an AMQP subject, not the
+first definition in a collection. For a breaking wire change, publish a
+new ID and type. Set the old Resource's `meta.deprecated.alternative` to the
+replacement URL rather than changing the old wire contract.
+
+```csharp
+var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+    {"usage":["producer"],"protocol":"HTTP","messages":{"order.created":{
+      "envelope":"CloudEvents/1.0","envelopeoptions":{"mode":"binary"},
+      "envelopemetadata":{"type":{"value":"order.created"},
+        "source":{"value":"https://shop.example/sites/{site}"}},
+      "protocol":"HTTP","protocoloptions":{"method":"POST",
+        "headers":[{"name":"X-Site","value":"{site}"}]},
+      "datacontenttype":"application/json"}}}
+    """));
+var message = endpoint.SelectMessage("order.created");
+var definition = await MessageDefinitionMaterializer.MaterializeAsync(
+    new MessageDefinition(message.Metadata,
+        new Uri("https://registry.example/endpoints/orders/messages/order.created")));
+var properties = MessagePropertyBinding.Create(definition,
+    values: RegistryJson.Parse("""{"/envelopemetadata/id":"order-42"}"""),
+    variables: RegistryJson.Parse("""{"site":"west/1"}"""));
+var payload = """{"order":42}"""u8.ToArray();
+await endpoint.ValidatePublicationAsync(message.MessageId, properties,
+    payload, "application/json");
+```
+
+`Values` maps a JSON Pointer to each property's concrete value. The pointer
+names the declaration itself: `/envelopemetadata/id`, not
+`/envelopemetadata/id/value`. For a list, `/protocoloptions/headers/0` names
+the first occurrence. `Constraints` retains the associated names, types
+and order. Match incoming names and occurrences to their declarations in
+the transport adapter before calling `MessagePropertyBinding.Validate`.
+Pass only declared properties and the applicable variable bindings.
+Validation does not infer variables from the wire or fill missing values.
+Literal null in AMQP application properties is distinct from absence.
+
+`Create` uses the same variable for every occurrence, encodes URI variables
+once, and substitutes text variables literally. In the example, `source`
+ends in `west%2F1` and `X-Site` contains `west/1`. CloudEvents `string`
+values are literal. An unresolved placeholder, invalid rendered HTTP status,
+incomplete base chain or missing required value fails before publication.
+Use `timeProvider` to supply a clock. All current-time declarations in one
+message use the same UTC instant. Neither operation mutates the definition.
+
+Supply HTTP query names and values as unescaped strings. `GetHttpQuery()`
+percent-encodes each component, including literal `%`, `&` and `#`, preserves
+repeated names and omits the leading `?`. `GetAmqpMessageId()` returns the
+native `ulong`, `Guid`, bytes or string selected by the declaration. Supply
+a fresh ID when the definition leaves it open. `GetAmqpUserId()` returns
+bytes, decoding Base64 for `binary` and encoding text as UTF-8. Multipart
+media types require one MIME boundary of 1 to 70 characters.
+
+When the transport selects the CloudEvents mode, pass `cloudEventsMode:
+"binary"` or `cloudEventsMode: "structured"` to `Create` or `Validate`.
+In structured mode, the outer type does not determine the event data type.
+The publication check compares the actual outer type with the Endpoint and
+Message declarations even when no HTTP header was declared.
+
+Materialize the selected candidate's `Metadata` directly, not a reparsed
+copy. The publication check ties the result to that exact candidate and
+rechecks both Group and Endpoint selectors after inheritance. A schema
+reference or inline schema requires an explicit `validatePayload` callback.
+The callback receives the binding, decoded payload and cancellation token.
+Use `binding.Definition.PropertySources` to establish the declaring context.
+For a URI, authorize acquisition, select the concrete object with
+`SchemaObjectSelector.SelectAsync` from `XRegistry.Validation` using the
+full selector and the exact acquired document reference, then validate the
+payload against the selected object. For example, a Protobuf document URL
+alone is not a message selector. A missing validator, negative decision or
+exception prevents acceptance. Do not change the bytes between validation
+and delivery. The host still owns transport encoding, credentials, external
+trust and any format-specific obligations.
 
 ## Unavailable sources, bounds and failures
 

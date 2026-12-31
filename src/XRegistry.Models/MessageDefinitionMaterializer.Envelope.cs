@@ -76,23 +76,6 @@ public static partial class MessageDefinitionMaterializer
             return RegistryDomainRules.CompleteMessageMetadata(inferredMetadata, options.JsonLimits, cancellationToken);
         }
 
-        private static string? ResolveSchemaUri(string locator, MessageDefinition source)
-        {
-            if (locator.Length == 0 || !UriSyntax.IsReference(locator, out var absolute)) { return null; }
-            if (absolute) { return locator; }
-            var basis = source.Location;
-            var authored = locator.StartsWith("//", StringComparison.Ordinal) ? basis.Scheme + ":" + locator : basis.OriginalString;
-            if (locator.StartsWith('/') && !locator.StartsWith("//", StringComparison.Ordinal))
-            {
-                if (source.RegistryRoot is not { IsAbsoluteUri: true, Query.Length: 0, Fragment.Length: 0 } root) { return null; }
-                authored = root.OriginalString;
-                basis = root.AbsoluteUri.EndsWith('/') ? root : new Uri(root.AbsoluteUri + "/", UriKind.Absolute);
-                locator = locator[1..];
-            }
-            if (!DocumentUriReference.TryResolve(basis, locator, out var resolved) || !resolved.IsAbsoluteUri) { return null; }
-            return DocumentUriReference.SerializePreservingAuthoredHost(resolved, authored);
-        }
-
         private static bool HasValue(JsonObject envelope, string name) =>
             envelope[name] is JsonObject declaration && declaration.ContainsKey("value");
 
@@ -111,5 +94,22 @@ public static partial class MessageDefinitionMaterializer
             declaration["value"] = value;
             PropertySources[At(At("/envelopemetadata", name), "value")] = source;
         }
+    }
+
+    internal static string? ResolveSchemaUri(string locator, MessageDefinition source)
+    {
+        if (locator.Length == 0 || !UriSyntax.IsReference(locator, out var absolute)) { return null; }
+        if (absolute) { return locator; }
+        var basis = source.Location;
+        var authored = locator.StartsWith("//", StringComparison.Ordinal) ? basis.Scheme + ":" + locator : basis.OriginalString;
+        if (locator.StartsWith('/') && !locator.StartsWith("//", StringComparison.Ordinal))
+        {
+            if (source.RegistryRoot is not { IsAbsoluteUri: true, Query.Length: 0, Fragment.Length: 0 } root) { return null; }
+            authored = root.OriginalString;
+            basis = root.AbsoluteUri.EndsWith('/') ? root : new Uri(root.AbsoluteUri + "/", UriKind.Absolute);
+            locator = locator[1..];
+        }
+        if (!DocumentUriReference.TryResolve(basis, locator, out var resolved) || !resolved.IsAbsoluteUri) { return null; }
+        return DocumentUriReference.SerializePreservingAuthoredHost(resolved, authored);
     }
 }

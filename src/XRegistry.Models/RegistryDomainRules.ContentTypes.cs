@@ -94,7 +94,43 @@ public static partial class RegistryDomainRules
         {
             throw Invalid("The Message content type must be a valid media type with valid parameters.", path);
         }
+        if (mediaType.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase))
+        {
+            var boundaries = parsed.Parameters.Where(static p =>
+                string.Equals(p.Name, "boundary", StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (boundaries.Length != 1 || ParameterValue(boundaries[0].Value!) is not { Length: > 0 and <= 70 } boundary ||
+                boundary[^1] == ' ' || boundary.Any(static c =>
+                    !char.IsAsciiLetterOrDigit(c) && !"'()+_,-./:=? ".Contains(c, StringComparison.Ordinal)))
+            {
+                throw Invalid("A multipart media type requires one valid MIME boundary.", path);
+            }
+        }
         return parsed;
+    }
+
+    internal static void ValidateRepresentationContentType(MessageDefinitionConstraints constraints,
+        JsonElement endpoint, string? contentType)
+    {
+        var actual = contentType is null ? null : ParseContentType(contentType, "/contenttype");
+        Check(constraints.RepresentationContentType, "/datacontenttype");
+        if (SelectorIs(endpoint, "envelope", "CloudEvents/1.0") && TryObject(endpoint, "envelopeoptions", out var options))
+        {
+            if (OptionalText(options, "mode", "/envelopeoptions/mode") is { } mode &&
+                (!TryObject(constraints.Metadata.RootElement, "envelopeoptions", out var bound) ||
+                 OptionalText(bound, "mode", "/envelopeoptions/mode") != mode))
+            {
+                throw Invalid("Select the Endpoint's CloudEvents mode when binding the Message.", "/envelopeoptions/mode");
+            }
+            Check(OptionalText(options, "format", "/envelopeoptions/format"), "/envelopeoptions/format");
+        }
+
+        void Check(string? expected, string path)
+        {
+            if (expected is not null && (actual is null || !SameContentType(ParseContentType(expected, path), actual)))
+            {
+                throw Invalid("The runtime representation content type does not match the declared format.", path);
+            }
+        }
     }
 
     internal static bool SameContentType(MediaTypeHeaderValue left, MediaTypeHeaderValue right)

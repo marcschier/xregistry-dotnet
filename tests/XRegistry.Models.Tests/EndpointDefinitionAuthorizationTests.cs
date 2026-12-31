@@ -10,6 +10,56 @@ namespace XRegistry.Models.Tests;
 public class EndpointDefinitionAuthorizationTests
 {
     [Test]
+    public async Task SelectionUsesApprovedProviderMetadataAndValidatesEveryAlternative()
+    {
+        const string authority = "https://issuer.example/.well-known/oauth-authorization-server";
+        var approved = new Dictionary<string, RegistryJson>(StringComparer.Ordinal)
+        {
+            [authority] = RegistryJson.Parse("""
+                {"issuer":"https://issuer.example","authorization_endpoint":"https://issuer.example/authorize",
+                 "token_endpoint":"https://issuer.example/token","response_types_supported":["code"]}
+                """)
+        };
+        var calls = new List<string>();
+        EndpointAuthorizationDecision Evaluate(System.Text.Json.JsonElement option)
+        {
+            var type = option.GetProperty("type").GetString()!;
+            calls.Add(type);
+            if (type == "Vendor/1" && option.TryGetProperty("profile", out var profile))
+            {
+                return profile.ValueEquals("allowed") ? EndpointAuthorizationDecision.Supported : EndpointAuthorizationDecision.Unsupported;
+            }
+            if (type == "OAuth2" && option.TryGetProperty("authorityuri", out var location) &&
+                approved.TryGetValue(location.GetString()!, out var document) &&
+                document.RootElement.GetProperty("issuer").ValueEquals("https://issuer.example"))
+            {
+                return EndpointAuthorizationDecision.Supported;
+            }
+            return EndpointAuthorizationDecision.Invalid;
+        }
+        var endpoint = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{"authorization":[
+             {"type":"Vendor/1","profile":"unsupported"},
+             {"type":"OAuth2","authorityuri":"https://issuer.example/.well-known/oauth-authorization-server"},
+             {"type":"Vendor/1","profile":"allowed"}]}}
+            """));
+        var selected = endpoint.SelectAuthorization(Evaluate);
+        await Assert.That(selected.GetProperty("authorityuri").GetString()).IsEqualTo(authority);
+        await Assert.That(calls.SequenceEqual(["Vendor/1", "OAuth2", "Vendor/1"])).IsTrue();
+        var invalid = EndpointDefinition.Materialize(RegistryJson.Parse("""
+            {"usage":["producer"],"protocol":"HTTP","protocoloptions":{"authorization":[
+             {"type":"Vendor/1","profile":"allowed"},{"type":"Vendor/1","unrelated":"not a provider"}]}}
+            """));
+        var error = await Assert.That(() => invalid.SelectAuthorization(Evaluate)).Throws<RegistryException>();
+        await Assert.That(error!.Diagnostic.Path).IsEqualTo("/protocoloptions/authorization/1");
+        var unavailable = await Assert.That(() => endpoint.SelectAuthorization(_ => EndpointAuthorizationDecision.Unsupported))
+            .Throws<RegistryException>();
+        await Assert.That(unavailable!.Diagnostic.Code).IsEqualTo("unsupported_operation");
+        var absent = EndpointDefinition.Materialize(RegistryJson.Parse("""{"usage":["producer"]}"""));
+        await Assert.That(absent.SelectAuthorization(Evaluate).ValueKind).IsEqualTo(System.Text.Json.JsonValueKind.Undefined);
+    }
+
+    [Test]
     public async Task AuthorizationMembersRejectEveryInvalidNativeKindAndEmptyDeclaration()
     {
         foreach (var value in new[] { "null", "true", "42", "\"entry\"", "{}" })
