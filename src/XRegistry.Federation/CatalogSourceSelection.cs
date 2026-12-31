@@ -27,6 +27,99 @@ public sealed class FederationCatalogOrigin
 /// <summary>Opens one explicitly selected catalog-description Version through caller-authorized binding acquisition.</summary>
 public static class CatalogSourceSelection
 {
+    /// <summary>Selects one entry in a named Category by its default Version's labels before opening a target.</summary>
+    /// <remarks>The catalog source owns page traversal, authorization and visibility. Use its shared budget.
+    /// The explicit description Version, when supplied, changes the advertisement, not the label comparison.</remarks>
+    public static async ValueTask<FederationSourceLease> OpenByLabelAsync(IFederationReadSource catalog,
+        string collectionXid, FederationLabelSelector selector, AdvertisementSelectionOptions selection,
+        Func<CatalogAdvertisement, FederationReadBudget, CancellationToken, ValueTask<FederationSourceLease>> acquire,
+        string? descriptionVersion = null, FederationReadBudget? budget = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(selector);
+        ArgumentNullException.ThrowIfNull(selection);
+        ArgumentNullException.ThrowIfNull(acquire);
+        cancellationToken.ThrowIfCancellationRequested();
+        var request = new FederationReadRequest(FederationOperation.Collection, collectionXid, selector);
+        if (request.Parts is not ["categories", _, "registries"] ||
+            descriptionVersion is not null && (!FederationSyntax.Id(descriptionVersion) || descriptionVersion is "null" or "request"))
+        {
+            throw FederationJson.Invalid("Expected a Category's registries collection and a valid description Version ID.");
+        }
+        budget ??= new();
+        var context = catalog.Context;
+        if (catalog.Model is not { } model ||
+            DocumentTreeFormat.Group(model, request.Parts).Singular != "category" ||
+            DocumentTreeFormat.Resource(model, request.Parts) is not { Singular: "registry", HasDocument: false })
+        {
+            throw FederationJson.Invalid("Catalog selection requires a metadata-only registry Resource in the Category model.");
+        }
+        var selected = await ReadAsync(request).ConfigureAwait(false);
+        var parts = FederationSyntax.Xid(selected.SelectedXid);
+        if (parts.Length != 4 || !parts.AsSpan(0, 3).SequenceEqual(request.Parts))
+        {
+            throw FederationJson.Invalid("The selected entry is outside the requested Category.");
+        }
+        var resource = Entity(selected);
+        var meta = resource.TryGetProperty("meta", out var embeddedMeta) ? embeddedMeta :
+            Entity(await ReadAsync(new(FederationOperation.Entity, selected.SelectedXid + "/meta")).ConfigureAwait(false));
+        FederationJson.RequireObject(meta);
+        if (!FederationSyntax.SameXid(FederationJson.String(meta, "xid"), selected.SelectedXid + "/meta"))
+        {
+            throw FederationJson.Invalid("Catalog Meta does not belong to the selected entry.");
+        }
+        if (meta.TryGetProperty("xref", out _))
+        {
+            throw new FederationException(FederationErrorCode.UnsupportedOperation,
+                "A catalog alias does not expose Versions in document view.", "cannot_doc_xref");
+        }
+        var version = descriptionVersion ?? FederationJson.String(meta, "defaultversionid");
+        if (!FederationSyntax.Id(version) || version is "null" or "request")
+        {
+            throw FederationJson.Invalid("The catalog entry does not have a valid default Version.");
+        }
+        var versionXid = selected.SelectedXid + "/versions/" + Uri.EscapeDataString(version);
+        var metadata = resource.TryGetProperty("versions", out var versions) && versions.ValueKind == JsonValueKind.Object &&
+            versions.TryGetProperty(version, out var embeddedVersion) ? embeddedVersion :
+            Entity(await ReadAsync(new(FederationOperation.Entity, versionXid)).ConfigureAwait(false));
+        FederationJson.RequireObject(metadata);
+        if (descriptionVersion is null &&
+            !selector.Matches(metadata.TryGetProperty("labels", out var labels) ? labels : default, budget, cancellationToken))
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The default catalog description no longer matches the selector.");
+        }
+        var description = CatalogDescription.Parse(System.Text.Encoding.UTF8.GetBytes(metadata.GetRawText()), budget, cancellationToken);
+        return await OpenAsync(description, context, versionXid, selection, acquire, budget, cancellationToken).ConfigureAwait(false);
+
+        async ValueTask<FederationReadResult> ReadAsync(FederationReadRequest read)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            var result = await catalog.ReadAsync(read, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (result.Context != context || catalog.Context != context || !ReferenceEquals(catalog.Model, model) ||
+                read.Operation == FederationOperation.Entity && !FederationSyntax.SameXid(result.SelectedXid, read.Target))
+            {
+                throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                    "The catalog changed while selecting the description Version.");
+            }
+            return result;
+        }
+
+        static JsonElement Entity(FederationReadResult result)
+        {
+            FederationJson.RequireObject(result.Metadata);
+            var entity = FederationJson.Required(result.Metadata, "entity");
+            FederationJson.RequireObject(entity);
+            if (!FederationSyntax.SameXid(FederationJson.String(entity, "xid"), result.SelectedXid))
+            {
+                throw FederationJson.Invalid("Catalog metadata does not identify the selected entity.");
+            }
+            return entity;
+        }
+    }
+
     /// <summary>Selects once, opens once and retains catalog provenance on every detached result without rewriting Core metadata.</summary>
     /// <remarks>
     /// The description must already have been read under the supplied catalog context. This operation does not crawl a catalog,
@@ -47,7 +140,8 @@ public static class CatalogSourceSelection
         cancellationToken.ThrowIfCancellationRequested();
         budget ??= new();
         var parts = FederationSyntax.Xid(descriptionVersionXid);
-        if (parts.Length != 6 || FederationJson.String(description.Data, "versionid") != parts[5] ||
+        if (parts.Length != 6 || parts[0] != "categories" || parts[2] != "registries" ||
+            FederationJson.String(description.Data, "versionid") != parts[5] ||
             description.Data.TryGetProperty("xid", out var xid) &&
                 (xid.ValueKind != JsonValueKind.String || !FederationSyntax.SameXid(xid.GetString()!, descriptionVersionXid)))
         {
@@ -61,6 +155,8 @@ public static class CatalogSourceSelection
             budget.CheckHops(++hops);
         }
         budget.ChargeWork(description.Advertisements.Count + 1L);
+        var observedIdentity = CheckObservations(description, catalogContext, descriptionVersionXid, selection,
+            budget, cancellationToken);
         var advertisement = description.Select(selection, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         budget.ChargeSource();
@@ -100,7 +196,7 @@ public static class CatalogSourceSelection
                     "Catalog acquisition must establish the described Registry's effective model.");
             }
             var expected = description.RegistryUri ?? selection.ExpectedRegistryUri;
-            var reported = context.RegistryUri;
+            var reported = FederationSyntax.RegistryIdentity(context.RegistryUri);
             if (expected is not null && reported is null && !context.RootIdentityChecked)
             {
                 budget.ChargeRequest();
@@ -117,6 +213,11 @@ public static class CatalogSourceSelection
             }
             var verified = context with { RegistryUri = reported };
             verified.CheckIdentity(expected);
+            if (observedIdentity is not null && reported is not null && reported != observedIdentity)
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "The selected Registry conflicts with a previous observation for this description.");
+            }
             var origin = new FederationCatalogOrigin(catalogContext, descriptionVersionXid, advertisement);
             var wrapped = new SelectedSource(source, context, model, verified with { CatalogOrigin = origin });
             var result = new FederationSourceLease(wrapped, lease.DisposeAsync, lease.CredentialStamp);
@@ -130,6 +231,39 @@ public static class CatalogSourceSelection
                 await lease.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    private static string? CheckObservations(CatalogDescription description, NativeRegistryContext catalog,
+        string versionXid, AdvertisementSelectionOptions options, FederationReadBudget budget, CancellationToken token)
+    {
+        string? identity = null;
+        foreach (var target in options.ObservedTargets)
+        {
+            token.ThrowIfCancellationRequested();
+            budget.ChargeWork();
+            if (target.CatalogOrigin is not { } origin || origin.CatalogContext != catalog ||
+                !FederationSyntax.SameXid(origin.DescriptionVersionXid, versionXid) || target.RegistryUri is null)
+            {
+                continue;
+            }
+            var ad = origin.Advertisement;
+            if (ad.IsImplicit ? ad.Endpoint != description.XregUrl :
+                ad.OriginalIndex >= description.Advertisements.Count ||
+                !FederationJson.EqualBounded(ad.Data, description.Advertisements[ad.OriginalIndex].Data, budget, token))
+            {
+                continue;
+            }
+            var observed = FederationSyntax.RegistryIdentity(target.RegistryUri);
+            if (identity is not null && identity != observed ||
+                description.RegistryUri is { } declared && declared != observed ||
+                options.ExpectedRegistryUri is { } expected && expected != observed)
+            {
+                throw new FederationException(FederationErrorCode.IntegrityError,
+                    "Existing observations identify different Registries for the selected catalog description.");
+            }
+            identity = observed;
+        }
+        return identity;
     }
 
     private static bool MatchesGitSelection(JsonElement parameters, NativeRegistryContext context)

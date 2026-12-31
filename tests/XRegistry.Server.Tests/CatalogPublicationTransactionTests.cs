@@ -65,6 +65,41 @@ public class CatalogPublicationTransactionTests
     }
 
     [Test]
+    [Arguments("{}", """{"registryuri":"urn:first"}""")]
+    [Arguments("""{"registryuri":"urn:first"}""", """{"registryuri":null}""")]
+    [Arguments("""{"registryuri":"urn:first"}""", """{"registryuri":"urn:First"}""")]
+    public async Task PublishedEntryIdentityCannotBeRewrittenEvenAfterPruning(string initial, string changed)
+    {
+        var model = JsonNode.Parse(CatalogModelSource())!;
+        model["groups"]!["categories"]!["resources"]!["registries"]!["maxversions"] = 1;
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(model.ToJsonString(), store);
+        await Send(engine, RegistryAction.Replace, Entry, initial);
+        foreach (var version in new[] { "1", "2" })
+        {
+            if (version == "2")
+            {
+                await Send(engine, RegistryAction.Post, Entry, initial.Replace("first", @"\u0066irst", StringComparison.Ordinal));
+                await ExpectCode(() => Send(engine, RegistryAction.Read, Entry + "/versions/1"), "not_found");
+                engine = Create(model.ToJsonString(), store);
+            }
+            var before = await Capture(engine, store);
+            foreach (var action in new[] { RegistryAction.Patch, RegistryAction.Replace })
+            {
+                foreach (var path in new[] { Entry, Entry + "/versions/" + version })
+                {
+                    await ExpectCode(() => Send(engine, action, path, changed), "mismatched_version_attribute");
+                    await AssertUnchanged(engine, store, before);
+                }
+            }
+            await ExpectCode(() => Send(engine, RegistryAction.Post, Entry, changed), "mismatched_version_attribute");
+            await AssertUnchanged(engine, store, before);
+        }
+        await Send(engine, RegistryAction.Patch, Entry, """{"name":"same target"}""");
+        await Send(engine, RegistryAction.Replace, Entry + "-other", changed);
+    }
+
+    [Test]
     [Arguments("{}", """{"registryuri":"urn:target"}""")]
     [Arguments("""{"registryuri":"urn:target"}""", "{}")]
     [Arguments("""{"registryuri":"urn:target"}""", """{"registryuri":"urn:Target"}""")]

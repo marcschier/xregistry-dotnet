@@ -69276,11 +69276,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): HTTP opens a model before entity reads and a materialized description supplies Version metadata. Catalog opening itself is a caller prerequisite; the integration fixture starts with an already parsed description, not a catalog read. Open check: Exercise catalog bootstrap through categories, registries and selected metadata-only Version before opening a separate target; assert no document requests."
+        "note": "Named catalog selection checks the effective category and metadata-only registry definitions before reading entries. It resolves embedded or detached Meta and Version metadata. Missing and replaced models, document-bearing types and foreign results stop acquisition. Two independent HTTP hosts serve only the intended metadata routes."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.CatalogSelectionRequiresStableModelAndMatchingDetachedMetadata",
+          "CatalogSourceSelectionTests.NamedCatalogSelectionWaitsForTheLastPageBeforeOpeningATarget",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69309,14 +69313,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact caller versus description conflicts fail before acquisition. The selection inputs carry no prior per-advertisement identity observations, so that check does not cover previously established conflicting targets without an expectation. Open check: Bind existing observations to the same description Version; test integrity_error and zero opens for two known differing targets with no expected URI. Do not probe extra endpoints."
+        "note": "Caller and description identities must agree before opening. Conflicting prior observations bound to unchanged advertisements from this catalog and description Version fail before access policy or acquisition, even without an expected identity. Another Version or catalog does not inherit the conflict."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "CatalogSourceSelectionTests.UnauthorizedViaAndConflictingIdentityFailBeforeAcquisition",
           "CatalogSourceSelectionTests.SelectedRootMustReportExactIdentityAndRetainIntermediaryProvenance",
-          "DirectoryMappingTests.RegistryIdentityIsCheckedAtTheCapturedRootBeforeResolvingTargets"
+          "DirectoryMappingTests.RegistryIdentityIsCheckedAtTheCapturedRootBeforeResolvingTargets",
+          "CatalogSourceSelectionTests.ConflictingObservedIdentitiesStopBeforePolicyOrAcquisition",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels"
         ],
         "nativeEvidence": []
       }
@@ -69347,11 +69353,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Target bootstrap reads its own version, model and capabilities; root failures propagate. Caller-owned factories choose credentials. The HTTP integration uses a synthetic catalog context, not two independently credentialed origins. Open check: Verify distinct catalog and target credentials, incompatible flags and disjoint labels on two hosts, including failure before a target entity read."
+        "note": "Independent HTTP hosts receive disjoint credentials. The target bootstraps its own Core version, model and capabilities and returns a differently labelled Group. A mismatched target identity stops before the entity read. Root errors remain distinct and cannot trigger a fallback."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels",
+          "CatalogSourceSelectionTests.ActualHttpAcquisitionRetainsCatalogOriginAndUsesTheSharedWireBudget",
+          "CatalogSourceSelectionTests.RootIdentityReadFailureIsNotAMismatchOrPermissionToTryAnotherAdvertisement",
+          "CatalogSourceSelectionTests.SelectedRootMustReportExactIdentityAndRetainIntermediaryProvenance"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69417,11 +69428,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Response-relative references are resolved and anchored links ignored. Origin and userinfo checks run, but the caller link-policy callback used for continuations and redirects is not consulted for root assertions. Open check: Exercise an otherwise valid same-origin root denied by caller policy, including on a later response. Apply consistent locator checks before use."
+        "note": "The HTTP reader resolves applicable assertions against the response URI, ignores overridden contexts and invokes the caller link policy even for a matching root. A denial stops bootstrap or a subsequent model response. Numeric host substitutions are rejected through later pages."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationRootLinkIdentityTests.RootAssertionsNeedPolicyAndExactServingLocation",
+          "HttpFederationRootLinkIdentityTests.MatchingRootLinksAndUnrelatedRelationsRemainUsable",
+          "HttpFederationRootLinkIdentityTests.AnchoredRootLinksAreIgnoredRatherThanAppliedToTheResponse",
+          "HttpFederationRootLinkIdentityTests.ReinterpretedNumericRootLinkCannotCompleteALaterCollectionPage"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69488,11 +69504,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Cross-origin links are denied and different paths normally fail unsupported_operation rather than changing source. TrimEnd and URI normalization accept some distinct roots without a same-view check; no verified relocation path carries a pin. Open check: Reject unsupported changes consistently, including slash-only differences, or verify a trusted mapping, rebind subsequent reads and test pin and credential isolation."
+        "note": "The reader supports no Link-based relocation. The resolved assertion must identify the effective root response exactly, not the slash-appended base used for descendants. Changed spelling, including an encoded unreserved character, cannot establish the same Registry view. Same-mount redirects are a separate opt-in."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationRootLinkIdentityTests.RootAssertionsNeedPolicyAndExactServingLocation",
+          "HttpFederationRootLinkIdentityTests.ExistingRootLinkTrustBoundariesRemainEnforced",
+          "HttpFederationRootLinkIdentityTests.BootstrapRetainsTheAdvertisedPathAndUsesTheVerifiedResponseRoot",
+          "HttpFederationRootLinkIdentityTests.MultipleRootAssertionsMustResolveToExactlyOneString"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69522,11 +69543,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Cross-origin links are denied and different paths normally fail unsupported_operation rather than changing source. TrimEnd and URI normalization accept some distinct roots without a same-view check; no verified relocation path carries a pin. Open check: Reject unsupported changes consistently, including slash-only differences, or verify a trusted mapping, rebind subsequent reads and test pin and credential isolation."
+        "note": "A disallowed root returns policy_denied before a relocation decision. A permitted but different URL returns unsupported_operation before any request to it. The reader never moves pins or credentials to another root; a failed acquisition cannot select another advertisement."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationRootLinkIdentityTests.RootAssertionsNeedPolicyAndExactServingLocation",
+          "HttpFederationRootLinkIdentityTests.ExistingRootLinkTrustBoundariesRemainEnforced",
+          "CatalogSourceSelectionTests.ASelectedAcquisitionFailureNeverTriesTheNextAdvertisement"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69557,11 +69582,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Missing, empty and non-string fields fail the string reader. Every other nonempty string except rc4 becomes unsupported_version; the test covers a valid older revision, not malformed nonempty syntax. No query negotiation is assumed. Open check: Cover omitted, malformed and unsupported representations separately and apply the pinned validity rule before the support check."
+        "note": "Core specversion requires a nonempty string and specifies no further attribute grammar. Missing, null, numeric and empty values fail as invalid_package. Other nonempty values, including an older release candidate, fail as unsupported_version before any model request. No query negotiation is assumed."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationRootLinkIdentityTests.CoreVersionIsCheckedBeforeReadingTheModel",
+          "HttpFederationReadSourceTests.WrongCoreVersionStopsBootstrapBeforeInterpretingTheModel",
+          "HttpFederationRootLinkIdentityTests.MatchingRootLinksAndUnrelatedRelationsRemainUsable"
+        ],
         "nativeEvidence": []
       }
     },
@@ -69848,11 +69877,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Default and alias Meta are reread; redirect epochs are compared when supplied. A normal live byte read does not revalidate dependent representation bytes or validators when the Version ID stays fixed. It makes no snapshot claim. Open check: Add a same-ID content change with unchanged Meta and test the capture strategy, or document the deliberate limit on live revalidation."
+        "note": "Live observations do not claim snapshot consistency. Changing bytes under an unchanged Version and default Meta causes an explicit strong ETag recheck to fail. Retained Publication reads verify the supplied snapshot and recheck selection; immutable-only live access is refused."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationCompletionTests.SameVersionWithUnchangedMetaCanStillFailARepresentationRecheck",
+          "HttpPublicationReadBindingTests.VerifiedDefaultDocumentUsesRetainedVersionAndRechecksMeta",
+          "HttpFederationReadSourceTests.StrongSnapshotRequirementFailsWithoutContactingLiveHttp",
+          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70703,15 +70737,18 @@
         "roles": [
           "client"
         ],
-        "note": "Userinfo is rejected and conditional validators do not move; RegistryHttpConnectionPolicy disables cookies and automatic redirects. Need a cross-origin rejection oracle checking authorization and client credentials as well."
+        "note": "The isolated reader rejects userinfo and cross-origin redirects before another request or credential decision. A separate host receives no traffic even when the first response sets a cookie. Conditional reads do not move a validator. Catalog and target credentials are independently configured."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "CatalogDeclarationValidationTests.MalformedCommonDataFailsBeforeSelectionPolicy",
           "HttpFederationCompletionTests.MetadataRedirectsRequireOptInAndStayWithinTheSelectedRegistry",
           "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes",
-          "HttpFederationReadSourceTests.ExternalRedirectRetainsRawUrlAndTheActualBaseForRelativeReferences"
+          "HttpFederationReadSourceTests.ExternalRedirectRetainsRawUrlAndTheActualBaseForRelativeReferences",
+          "HttpFederationCompletionTests.CrossOriginReadRedirectStopsBeforeAnotherCredentialDecisionOrRequest",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels",
+          "HttpFederationRootLinkIdentityTests.ExistingRootLinkTrustBoundariesRemainEnforced"
         ],
         "nativeEvidence": []
       }
@@ -70891,11 +70928,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Root, rc4, request URIs, selected XIDs, times and validators exist. Observations form one session list; ordinary collection entries identify the collection rather than all selected Versions, and Publication pins are supplied separately. Open check: Verify a reconstructible per-capture scope, selected Versions and associated pin across multiple operations on one session."
+        "note": "LastCapture holds the root, Core version, operation, selected XID, requested snapshot digest and range of representation observations separately from Core data. Success and failure ranges are independent. Still pending: enumerate all selected Version IDs for compound collection and export captures."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "HttpFederationReadSourceTests.ValidatorsRemainSpecificToTheObservedHttpRepresentation",
+          "HttpPublicationReadBindingTests.VerifiedDefaultDocumentUsesRetainedVersionAndRechecksMeta",
+          "HttpFederationReadSourceTests.RelativeNextLinkUsesItsOwnPageUriWithoutReattachingTheInitialViewSuffix"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70960,11 +71001,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Immutable-only live requests fail early and incomplete reads throw specific failures without a success envelope. No operation-level incomplete marker is recorded with the observations; an interrupted body can leave only a successful status in that list. Open check: Retain failure and completeness per operation, independently of HTTP status; assert interrupted 200, denied continuation and unsupported guarantee records."
+        "note": "Immutable-only bootstrap refuses live HTTP without contact. For admitted reads LastCapture records completion independently of status. Interrupted HTTP 200 bodies, a denied continuation, changed defaults and insufficient budgets retain the actual error, including failures before any HTTP request."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpFederationReadSourceTests.InterruptedVersionBodyFailsWithoutReturningPartialDocumentBytes",
+          "HttpFederationReadSourceTests.RelativeNextLinkUsesItsOwnPageUriWithoutReattachingTheInitialViewSuffix",
+          "HttpFederationReadSourceTests.StrongSnapshotRequirementFailsWithoutContactingLiveHttp",
+          "HttpPublicationReadBindingTests.VerifiedDefaultDocumentUsesRetainedVersionAndRechecksMeta"
+        ],
         "nativeEvidence": []
       }
     },
@@ -70993,11 +71039,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Default and alias Meta are reread; redirect epochs are compared when supplied. A normal live byte read does not revalidate dependent representation bytes or validators when the Version ID stays fixed. It makes no snapshot claim. Open check: Add a same-ID content change with unchanged Meta and test the capture strategy, or document the deliberate limit on live revalidation."
+        "note": "The reader rechecks default Meta and offers explicit strong ETag rechecks. Tests distinguish changed bytes under the same selected ID from a changed default. The ordinary live path does not revalidate all dependent representations automatically; this recommendation remains partial."
       },
       "implementation": {
         "status": "pending",
-        "testIds": [],
+        "testIds": [
+          "HttpFederationCompletionTests.SameVersionWithUnchangedMetaCanStillFailARepresentationRecheck",
+          "HttpPublicationReadBindingTests.VerifiedDefaultDocumentUsesRetainedVersionAndRechecksMeta",
+          "HttpFederationCompletionTests.ConditionalRawVersionReadNeverMovesItsValidatorOrReturnsUnconfirmedBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -154259,11 +154309,14 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): The compiler retains modelversion and modelcompatiblewith; opening requires a model, and composition delegates compatibility. The catalog selection path does not itself inspect both target type declarations or demonstrate a caller doing so. Open check: Exercise Group and Resource declarations differing from unversioned catalog assertions and verify the target policy inspects both without implying runtime validation."
+        "note": "The consumer inspects modelversion and modelcompatiblewith on both actual target type definitions after bootstrap, independently of the unversioned catalog model. The declarations are not validation results. The operator guidance describes this distinction."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels",
+          "CatalogSelectionTests.DescriptiveMetadataDoesNotChangeBindingPriorityOrAuthorizeAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -154916,12 +154969,13 @@
           "server",
           "producer"
         ],
-        "note": "Baseline review (2d4289d): matchversions enforces exact decoded URI or all-absent equality among retained Versions. Conflicting POST fails atomically. The comparison returns early for fewer than two Versions; it does not establish the producer rule to create a new entry instead of rewriting a lone historical identity. Open check: Cover a sole-Version PATCH or replacement adding or changing identity and history-pruning scenarios; enforce the new-entry rule at the producer boundary."
+        "note": "The catalog server enforces exact decoded identity and uniform absence across Versions. PATCH, replacement and new Versions cannot repurpose even a sole remaining description after pruning and restart. Rejection retains data, generation and outbox; a separate entry can use the new identity."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
-          "CatalogPublicationTransactionTests.DescriptionIdentityMustMatchExactlyAcrossVersions"
+          "CatalogPublicationTransactionTests.DescriptionIdentityMustMatchExactlyAcrossVersions",
+          "CatalogPublicationTransactionTests.PublishedEntryIdentityCannotBeRewrittenEvenAfterPruning"
         ],
         "nativeEvidence": []
       }
@@ -155813,14 +155867,16 @@
         "roles": [
           "client"
         ],
-        "note": "Wrong scheme/query and future HTTP parameters fail and mounted root bootstrap succeeds; need explicit negative non-root and fragment vectors on selected HTTP advertisements."
+        "note": "Publication validates absolute HTTP roots without queries or fragments. Selected parameters cannot introduce extensions. A real mounted root bootstraps successfully; Group, Resource and Version representations fail before further requests."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
           "CatalogDeclarationValidationTests.InvalidBuiltInEndpointsFailBeforeFilteringOrCallingPolicy",
           "CatalogDeclarationValidationTests.UnknownSelectedParametersStillFailWithoutDroppingThemOrFallingBack",
-          "CatalogSourceSelectionTests.ActualHttpAcquisitionRetainsCatalogOriginAndUsesTheSharedWireBudget"
+          "CatalogSourceSelectionTests.ActualHttpAcquisitionRetainsCatalogOriginAndUsesTheSharedWireBudget",
+          "CatalogBindingPublicationTests.BuiltInEndpointsRequireTheirDeclaredTransport",
+          "CatalogSourceSelectionTests.SelectedHttpEndpointMustRepresentTheRegistryRoot"
         ],
         "nativeEvidence": []
       }
@@ -156040,11 +156096,15 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Git advertisements require credential-free HTTPS without query or fragment; acquisition speaks smart HTTP, not a command shell. Syntactic validation does not establish that an arbitrary HTTPS path is a repository rather than a host's file viewer. Open check: Exercise a file-view or HTML response and require explicit failure without repurposing it; document the producer's repository-locator assertion."
+        "note": "Publication requires an HTTPS repository without query or fragment. Producers must identify an actual repository, not a file viewer. The Smart HTTP client rejects HTML instead of following links or attempting a fetch; the transport fixture uses explicit loopback permission."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogBindingPublicationTests.BuiltInEndpointsRequireTheirDeclaredTransport",
+          "GitBindingCompletionTests.AnHtmlFileViewIsNotARepositoryAdvertisement",
+          "GitBindingCompletionTests.VersionOneServiceBannerKeepsExactSelectionAndOwnedPackBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -157316,11 +157376,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic collection selection is literal and waits for necessary pages. The catalog helper receives a preselected description and checks a six-part XID and Version, not that the collection is categories and registries in the supplied catalog. No integrated paged catalog selector fixture found. Open check: Start from a catalog context and named Category collection; test late ambiguity, missing and empty labels, a foreign collection XID and failure before target acquisition."
+        "note": "The caller names one Category registries collection in a catalog context. Default Version labels use the shared exact key and literal case-folded value comparison, including empty values and a literal asterisk, not NFC. Absent labels, foreign paths and changed contexts do not open a target. Explicit Version selection follows entry selection."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.NamedCatalogSelectionWaitsForTheLastPageBeforeOpeningATarget",
+          "CatalogSourceSelectionTests.CatalogSelectionRequiresStableModelAndMatchingDetachedMetadata",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels"
+        ],
         "nativeEvidence": []
       }
     },
@@ -157349,11 +157413,13 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Generic collection selection is literal and waits for necessary pages. The catalog helper receives a preselected description and checks a six-part XID and Version, not that the collection is categories and registries in the supplied catalog. No integrated paged catalog selector fixture found. Open check: Start from a catalog context and named Category collection; test late ambiguity, missing and empty labels, a foreign collection XID and failure before target acquisition."
+        "note": "The HTTP selector exhausts the continuation before returning a unique match or not_found. A second match on the last page returns ambiguous, without contacting either target."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.NamedCatalogSelectionWaitsForTheLastPageBeforeOpeningATarget"
+        ],
         "nativeEvidence": []
       }
     },
@@ -157682,11 +157748,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Exact caller versus description conflicts fail before acquisition. The selection inputs carry no prior per-advertisement identity observations, so that check does not cover previously established conflicting targets without an expectation. Open check: Bind existing observations to the same description Version; test integrity_error and zero opens for two known differing targets with no expected URI. Do not probe extra endpoints."
+        "note": "Distinct known logical identities for unchanged advertisements in the selected description fail with integrity_error before either endpoint opens. The selected root is checked independently against expected identity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSourceSelectionTests.ConflictingObservedIdentitiesStopBeforePolicyOrAcquisition",
+          "CatalogSourceSelectionTests.CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels",
+          "CatalogSourceSelectionTests.SelectedRootMustReportExactIdentityAndRetainIntermediaryProvenance"
+        ],
         "nativeEvidence": []
       }
     },
@@ -157828,11 +157898,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Base validity and per-operation eligibility are separated. Policy denial and a malformed winner remain terminal for that operation. No separate policy-independent classification was located for the existence of any valid supported advertisement. Open check: Demonstrate classification independently of policy and availability, including an invalid first choice and a valid later candidate, without automatic fallback."
+        "note": "After common description validation, classification requires an implicit HTTP root or a supported advertisement with usable binding parameters. Extension bindings need an explicit validator. Descriptive links alone do not resolve. HTTP agreement and intermediary identity are checked before filtering."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSelectionTests.ResolvableDoesNotImplyPermittedOrChangeTheSelectedWinner",
+          "CatalogSelectionTests.HttpConsistencyPrecedesExclusion",
+          "CatalogSourceSelectionTests.InvalidIdentityOrIntermediaryCannotBeFilteredOut",
+          "CatalogSelectionTests.CatalogAttributesAndRelationshipsAreValidated"
+        ],
         "nativeEvidence": []
       }
     },
@@ -157861,11 +157936,14 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Base validity and per-operation eligibility are separated. Policy denial and a malformed winner remain terminal for that operation. No separate policy-independent classification was located for the existence of any valid supported advertisement. Open check: Demonstrate classification independently of policy and availability, including an invalid first choice and a valid later candidate, without automatic fallback."
+        "note": "Classification does not invoke access policy or acquire a source. A later valid advertisement can establish resolvability but does not rescue the selected invalid Git revision. A separate explicit selection can choose the later entry."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "CatalogSelectionTests.ResolvableDoesNotImplyPermittedOrChangeTheSelectedWinner",
+          "CatalogSourceSelectionTests.ASelectedAcquisitionFailureNeverTriesTheNextAdvertisement"
+        ],
         "nativeEvidence": []
       }
     },

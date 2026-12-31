@@ -548,7 +548,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
 
     private static Dictionary<string, string> RootHeaders(Uri root) => new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Link"] = "<" + root.AbsoluteUri.TrimEnd('/') + ">;rel=xregistry-root"
+        ["Link"] = "<" + (root.AbsolutePath == "/" ? root.AbsoluteUri : root.AbsoluteUri.TrimEnd('/')) + ">;rel=xregistry-root"
     };
 
     private static byte[] Encode(string json, int maximum)

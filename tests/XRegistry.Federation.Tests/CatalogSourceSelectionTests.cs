@@ -4,6 +4,7 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using TUnit.Assertions;
 using TUnit.Core;
 
@@ -12,7 +13,176 @@ namespace XRegistry.Federation.Tests;
 public class CatalogSourceSelectionTests
 {
     private const string DescriptionXid = "/categories/public/registries/schemas/versions/catalog-v2";
+    private const string CatalogModel = """{"groups":{"categories":{"singular":"category","resources":{"registries":{"singular":"registry","hasdocument":false}}}}}""";
     private static readonly NativeRegistryContext Catalog = new("git", "https://catalog.example/repo", "catalog-commit", true);
+
+    [Test]
+    [Arguments("urn:test:first", "urn:test:First", true)]
+    [Arguments("urn:test:first", "urn:test:first", false)]
+    [Arguments("urn:test:first", null, false)]
+    public async Task ConflictingObservedIdentitiesStopBeforePolicyOrAcquisition(string first, string? second, bool conflict)
+    {
+        var description = Description();
+        async Task<NativeRegistryContext> Observe(int index, string? identity)
+        {
+            await using var lease = await CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+                new(["http"], originalIndex: index), (ad, _, _) => ValueTask.FromResult(new FederationSourceLease(
+                    new Source { Context = new("http", ad.Endpoint) { RegistryUri = identity } }, static () => ValueTask.CompletedTask)));
+            return lease.Source.Context;
+        }
+        var observations = new[] { await Observe(0, first), await Observe(1, second) };
+        var decisions = 0;
+        var opens = 0;
+        ValueTask<FederationSourceLease> Open(NativeRegistryContext catalog, CatalogDescription current, string xid) =>
+            CatalogSourceSelection.OpenAsync(current, catalog, xid, new(["http"], originalIndex: 0, accessPolicy: _ =>
+            {
+                decisions++;
+                return AdvertisementAccess.Allow;
+            }, observedTargets: observations), (ad, _, _) =>
+            {
+                opens++;
+                return ValueTask.FromResult(new FederationSourceLease(
+                    new Source { Context = new("http", ad.Endpoint) { RegistryUri = first } }, static () => ValueTask.CompletedTask));
+            });
+        if (conflict)
+        {
+            await Check.Error(() => Open(Catalog, description, DescriptionXid).AsTask(), FederationErrorCode.IntegrityError);
+            await Assert.That(decisions).IsZero();
+            await Assert.That(opens).IsZero();
+            var different = CatalogDescription.Parse(Encoding.UTF8.GetBytes(
+                description.Data.GetRawText().Replace("catalog-v2", "catalog-v3", StringComparison.Ordinal)));
+            await using var next = await Open(Catalog, different, DescriptionXid.Replace("catalog-v2", "catalog-v3", StringComparison.Ordinal));
+            await using var other = await Open(new("git", "https://other.example/repo", "catalog-commit", true), description, DescriptionXid);
+            await Assert.That(opens).IsEqualTo(2);
+        }
+        else
+        {
+            await using var lease = await Open(Catalog, description, DescriptionXid);
+            await Assert.That(opens).IsEqualTo(1);
+            await Assert.That(lease.Source.Context.RegistryUri).IsEqualTo(first);
+        }
+    }
+
+    [Test]
+    [Arguments("missing", FederationErrorCode.InvalidPackage, 0)]
+    [Arguments("document", FederationErrorCode.InvalidPackage, 0)]
+    [Arguments("changed", FederationErrorCode.InconsistentSnapshot, 1)]
+    [Arguments("foreign", FederationErrorCode.InconsistentSnapshot, 2)]
+    [Arguments("stale", FederationErrorCode.InconsistentSnapshot, 3)]
+    [Arguments("valid", null, 3)]
+    public async Task CatalogSelectionRequiresStableModelAndMatchingDetachedMetadata(
+        string scenario, FederationErrorCode? error, int reads)
+    {
+        const string entry = "/categories/public/registries/schemas";
+        var queue = new Queue<(string Xid, string Fields)>();
+        queue.Enqueue((entry, ""));
+        queue.Enqueue((scenario == "foreign" ? entry + "-other/meta" : entry + "/meta", ",\"defaultversionid\":\"catalog-v2\""));
+        var value = scenario == "stale" ? "west" : "east";
+        queue.Enqueue((DescriptionXid, $$""","versionid":"catalog-v2","labels":{"region":"{{value}}"},"xregurl":"https://target.example/registry" """));
+        var catalog = new Source
+        {
+            Context = Catalog,
+            Model = scenario == "missing" ? null : RegistryModel.Compile(RegistryJson.Parse(
+                scenario == "document" ? CatalogModel.Replace("false", "true", StringComparison.Ordinal) : CatalogModel)),
+            Result = context =>
+            {
+                var (xid, fields) = queue.Dequeue();
+                return FederationReadResult.FromMetadata(xid, context,
+                    RegistryJson.Parse("{\"entity\":{\"xid\":\"" + xid + "\"" + fields + "}}").RootElement);
+            }
+        };
+        if (scenario == "changed") { catalog.OnRead = () => catalog.Model = null; }
+        var opens = 0;
+        ValueTask<FederationSourceLease> Open() => CatalogSourceSelection.OpenByLabelAsync(catalog,
+            "/categories/public/registries", new("region", "east"), new(["http"]), (_, _, _) =>
+            {
+                opens++;
+                return ValueTask.FromResult(new FederationSourceLease(new Source(), static () => ValueTask.CompletedTask));
+            });
+        if (error is { } code)
+        {
+            await Check.Error(() => Open().AsTask(), code);
+            await Assert.That(opens).IsZero();
+        }
+        else
+        {
+            await using var lease = await Open();
+            await Assert.That(lease.Source.Context.CatalogOrigin!.DescriptionVersionXid).IsEqualTo(DescriptionXid);
+            await Assert.That(opens).IsEqualTo(1);
+        }
+        await Assert.That(catalog.Reads).IsEqualTo(reads);
+    }
+
+    [Test]
+    [Arguments("Stra\u00dfe", "STRASSE", null, null)]
+    [Arguments("", "", "old", null)]
+    [Arguments("*", "*", null, null)]
+    [Arguments("\u00e9", "e\u0301", null, FederationErrorCode.NotFound)]
+    [Arguments(null, "", null, FederationErrorCode.NotFound)]
+    [Arguments("second", "second", null, FederationErrorCode.Ambiguous)]
+    public async Task NamedCatalogSelectionWaitsForTheLastPageBeforeOpeningATarget(
+        string? label, string search, string? version, FederationErrorCode? expected)
+    {
+        const string collection = "/categories/public/registries";
+        var pages = new List<string>();
+        await using var app = await HttpFederationReadSourceTests.StartAsync(app =>
+        {
+            app.MapGet("/mount/", () => HttpFederationReadSourceTests.Json("""{"registryid":"catalog","specversion":"1.0-rc4","xid":"/","epoch":1}"""));
+            app.MapGet("/mount/model", () => HttpFederationReadSourceTests.Json(
+                RegistryModel.Compile(RegistryJson.Parse(CatalogModel)).EffectiveModel.RootElement.GetRawText()));
+            app.MapGet("/mount/modelsource", () => HttpFederationReadSourceTests.Json(CatalogModel));
+            app.MapGet("/mount/capabilities", () => HttpFederationReadSourceTests.Json("""
+                {"available":{"entities":{"mutable":false},"model":{"mutable":false},"modelsource":{"mutable":false}},"flags":[]}
+                """));
+            app.MapGet("/mount" + collection + "$doc", (HttpContext http) =>
+            {
+                pages.Add(http.Request.QueryString.Value ?? "");
+                var first = !http.Request.QueryString.HasValue;
+                var id = first ? "one" : "two";
+                var xid = collection + "/" + id;
+                var value = first ? label : "second";
+                http.Response.Headers.Link = first
+                    ? "<?initial>;rel=self;count=2;offset=0;limit=1, <?next>;rel=\"next last\";offset=1"
+                    : "<?next>;rel=self;offset=1;limit=1, <?initial>;rel=\"first prev\";offset=0";
+                var labels = value is null ? "{}" : new System.Text.Json.Nodes.JsonObject { ["region"] = value }.ToJsonString();
+                var resource = $$$"""
+                    {"xid":"{{{xid}}}","registryid":"{{{id}}}","self":"#/{{{id}}}",
+                     "meta":{"xid":"{{{xid}}}/meta","self":"#/{{{id}}}/meta","defaultversionid":"current"},
+                     "versions":{
+                       "current":{"xid":"{{{xid}}}/versions/current","self":"#/{{{id}}}/versions/current","versionid":"current",
+                         "labels":{{{labels}}},"xregurl":"https://current.example/"},
+                       "old":{"xid":"{{{xid}}}/versions/old","self":"#/{{{id}}}/versions/old","versionid":"old","xregurl":"https://old.example/"}
+                     }}
+                    """;
+                return HttpFederationReadSourceTests.Json("{\"" + id + "\":" + resource + "}");
+            });
+        });
+        using var catalog = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var opened = new List<string>();
+        ValueTask<FederationSourceLease> Open(string path) => CatalogSourceSelection.OpenByLabelAsync(catalog, path,
+            new("region", search), new(["http"]), (ad, _, _) =>
+            {
+                opened.Add(ad.Endpoint);
+                return ValueTask.FromResult(new FederationSourceLease(new Source { Context = new("http", ad.Endpoint) },
+                    static () => ValueTask.CompletedTask));
+            }, version);
+        await Check.Error(() => Open("/categories/public/other").AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(pages).IsEmpty();
+        if (expected is { } code)
+        {
+            await Check.Error(() => Open(collection).AsTask(), code);
+            await Assert.That(opened).IsEmpty();
+        }
+        else
+        {
+            await using var lease = await Open(collection);
+            await Assert.That(opened.Single()).IsEqualTo("https://" + (version ?? "current") + ".example/");
+            await Assert.That(lease.Source.Context.CatalogOrigin!.DescriptionVersionXid)
+                .IsEqualTo(collection + "/one/versions/" + (version ?? "current"));
+        }
+        await Assert.That(pages.SequenceEqual(["", "?next"])).IsTrue();
+    }
 
     [Test]
     [Arguments("""{"registryuri":null}""")]
@@ -541,6 +711,123 @@ public class CatalogSourceSelectionTests
             await Assert.That(error.Code).IsEqualTo(noModel ? FederationErrorCode.UnsupportedOperation : FederationErrorCode.InvalidPackage);
             await Assert.That(releases).IsEqualTo(1);
         }
+    }
+
+    [Test]
+    [Arguments("urn:target", null)]
+    [Arguments("urn:other", FederationErrorCode.IntegrityError)]
+    public async Task CatalogAndTargetBootstrapUseIndependentCredentialsModelsAndLabels(
+        string identity, FederationErrorCode? failure)
+    {
+        const string targetModel = """
+            {"groups":{"streams":{"singular":"stream","modelversion":"group-2","modelcompatiblewith":"urn:group",
+             "resources":{"items":{"singular":"item","modelversion":"item-3","modelcompatiblewith":"urn:item"}}}}}
+            """;
+        var catalogHeaders = new List<string>();
+        var targetHeaders = new List<string>();
+        var reads = 0;
+        static void Configure(WebApplication app, List<string> headers, string model, string uri, string flags)
+        {
+            app.Use(async (context, next) =>
+            {
+                headers.Add(context.Request.Headers.Authorization.ToString());
+                await next(context);
+            });
+            app.MapGet("/", () => HttpFederationReadSourceTests.Json(
+                $$"""{"registryid":"source","specversion":"1.0-rc4","xid":"/","epoch":1,"registryuri":"{{uri}}"}"""));
+            app.MapGet("/model", () => HttpFederationReadSourceTests.Json(
+                RegistryModel.Compile(RegistryJson.Parse(model)).EffectiveModel.RootElement.GetRawText()));
+            app.MapGet("/modelsource", () => HttpFederationReadSourceTests.Json(model));
+            app.MapGet("/capabilities", () => HttpFederationReadSourceTests.Json(
+                $$$"""{"available":{"entities":{"mutable":false},"model":{"mutable":false},"modelsource":{"mutable":false}},"flags":{{{flags}}}}"""));
+        }
+        await using var target = await HttpFederationReadSourceTests.StartAsync(app =>
+        {
+            Configure(app, targetHeaders, targetModel, identity, """["filter"]""");
+            app.MapGet("/streams/live", () =>
+            {
+                reads++;
+                return HttpFederationReadSourceTests.Json("""{"xid":"/streams/live","streamid":"live","self":"#","labels":{"region":"west"}}""");
+            });
+        });
+        var endpoint = new Uri(target.Urls.Single()).AbsoluteUri;
+        await using var host = await HttpFederationReadSourceTests.StartAsync(app =>
+        {
+            Configure(app, catalogHeaders, CatalogModel, "urn:catalog", "[]");
+            app.MapGet("/categories/public/registries$doc", () => HttpFederationReadSourceTests.Json($$$$$"""
+                {"one":{"xid":"/categories/public/registries/one","registryid":"one","self":"#/one",
+                  "meta":{"xid":"/categories/public/registries/one/meta","self":"#/one/meta","defaultversionid":"v1"},
+                  "versions":{"v1":{"xid":"/categories/public/registries/one/versions/v1","self":"#/one/versions/v1",
+                    "versionid":"v1","labels":{"region":"east"},"registryuri":"urn:target","xregurl":"{{{{{endpoint}}}}}"}}}}
+                """));
+        });
+        var budget = new FederationReadBudget();
+        using var catalog = await HttpFederationReadSource.OpenAsync(new Uri(host.Urls.Single()),
+            new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (_, _) => ValueTask.FromResult<System.Net.Http.Headers.AuthenticationHeaderValue?>(new("Bearer", "catalog-only"))
+            }, null, budget);
+        ValueTask<FederationSourceLease> Open() => CatalogSourceSelection.OpenByLabelAsync(catalog,
+            "/categories/public/registries", new("region", "east"), new(["http"]), async (ad, shared, token) =>
+            {
+                var source = await HttpFederationReadSource.OpenAsync(new Uri(ad.Endpoint),
+                    new()
+                    {
+                        AllowLoopbackHttp = true,
+                        AuthorizationProvider = (_, _) => ValueTask.FromResult<System.Net.Http.Headers.AuthenticationHeaderValue?>(new("Bearer", "target-only"))
+                    }, null, shared, token);
+                return new(source, () => { source.Dispose(); return ValueTask.CompletedTask; });
+            }, budget: budget);
+        if (failure is { } code)
+        {
+            await Check.Error(() => Open().AsTask(), code);
+            await Assert.That(reads).IsZero();
+        }
+        else
+        {
+            await using var lease = await Open();
+            var group = lease.Source.Model!.Groups["streams"];
+            var resource = group.Resources["items"];
+            await Assert.That(group.Annotations.ModelVersion).IsEqualTo("group-2");
+            await Assert.That(group.Annotations.ModelCompatibleWith).IsEqualTo("urn:group");
+            await Assert.That(resource.Annotations.ModelVersion).IsEqualTo("item-3");
+            await Assert.That(resource.Annotations.ModelCompatibleWith).IsEqualTo("urn:item");
+            await Assert.That(lease.Source.Capabilities.GetProperty("flags")[0].GetString()).IsEqualTo("filter");
+            var result = await lease.Source.ReadAsync(new(FederationOperation.Entity, "/streams/live",
+                representation: FederationRepresentation.ApiView));
+            await Assert.That(result.Metadata.GetProperty("entity").GetProperty("labels").GetProperty("region").GetString()).IsEqualTo("west");
+            await Assert.That(reads).IsEqualTo(1);
+        }
+        await Assert.That(catalogHeaders.Distinct().Single()).IsEqualTo("Bearer catalog-only");
+        await Assert.That(targetHeaders.Distinct().Single()).IsEqualTo("Bearer target-only");
+    }
+
+    [Test]
+    [Arguments("/categories/public/registries/one")]
+    [Arguments("/categories/public")]
+    [Arguments("/categories/public/registries/one/versions/1")]
+    public async Task SelectedHttpEndpointMustRepresentTheRegistryRoot(string xid)
+    {
+        var requests = new List<string>();
+        await using var app = await HttpFederationReadSourceTests.StartAsync(app =>
+        {
+            app.MapGet("/{**path}", (HttpContext context) =>
+            {
+                requests.Add(context.Request.Path);
+                return HttpFederationReadSourceTests.Json($$"""{"specversion":"1.0-rc4","xid":"{{xid}}"}""");
+            });
+        });
+        var endpoint = new Uri(new Uri(app.Urls.Single()), xid + "/").AbsoluteUri;
+        var description = DescriptionForEndpoint(endpoint);
+        await Check.Error(() => CatalogSourceSelection.OpenAsync(description, Catalog, DescriptionXid,
+            new(["http"]), async (ad, budget, token) =>
+            {
+                var source = await HttpFederationReadSource.OpenAsync(new Uri(ad.Endpoint),
+                    new() { AllowLoopbackHttp = true }, null, budget, token);
+                return new(source, () => { source.Dispose(); return ValueTask.CompletedTask; });
+            }).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(requests.Single()).IsEqualTo(xid + "/");
     }
 
     [Test]

@@ -7,6 +7,15 @@ catalog as permission to connect. The source owns an origin-isolated
 object, byte, result and traversal budgets. One session permits one active
 read rather than silently queueing unbounded work.
 
+Retain `LastCapture` after each read. It identifies the request, selected
+root, Core version, result XID and any requested Publication digest. Use
+`ObservationStart` and `ObservationCount` to find that read's responses
+in `Observations`, separate from bootstrap. A `200` followed by an
+interrupted body is incomplete. Check `IsComplete` before using the result
+and `Failure` for a translated error. Cancellation does not fabricate a
+Federation error. Keep these records private: request URLs and selectors
+can contain protected data.
+
 The overload accepting `FederationReadBudget` shares its counters with a larger
 composition or catalog-selection operation, including bootstrap. Supply no
 source options or use the exact `budget.Limits` instance in those options;
@@ -44,6 +53,14 @@ apply labels locally without that API. A serving `xregistry-root` Link
 cannot change the selected origin or include user information, even an
 empty user-information field. The same restriction applies to configured
 origins and continuation links, before credentials are requested.
+`CanFollowRegistryLink` also applies to root assertions, including those
+on later pages. The resolved root must match the effective root response
+URL exactly. A different trailing slash or percent encoding does not prove
+that the same view is served. Policy denial returns `policy_denied`;
+an unverified relocation returns `unsupported_operation` without a retry.
+Core requires `specversion` to be a nonempty string. Missing, empty and
+non-string values return `invalid_package`; unrecognized nonempty strings
+return `unsupported_version` before any model request.
 When enabled `flags` are supplied, they must be `null` or an array of
 strings. Unknown flag names are retained without enabling operations the
 reader does not support.
@@ -112,6 +129,11 @@ type and follows at most one hop. A `303` external-Document response must have
 an empty body and a Location matching the selected Version's domain URL.
 It becomes an **unfetched external descriptor**, never an implicit outbound
 request or a successful empty Document.
+Unchanged Meta does not establish unchanged Version bytes. Ordinary live
+reads do not download each representation twice. To recheck raw bytes,
+call `ReadDocumentIfMatchAsync` with the selected Version XID and its
+strong raw-response ETag under the same authorization and negotiation.
+Even a successful recheck does not establish a Registry-wide snapshot.
 When both the redirect and the Version details report an epoch, those epochs
 must agree even if the external URL has not changed.
 If the Version details reports `isdefault`, it must be a Boolean consistent

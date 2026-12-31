@@ -58,6 +58,9 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
     public bool HasCapabilitiesEvidence => Capabilities.ValueKind == JsonValueKind.Object;
     /// <summary>Gets bounded retrieval evidence without authorizing shared caches or granting an immutable pin.</summary>
     public IReadOnlyList<HttpFederationObservation> Observations => _observationView;
+    /// <summary>Outcome of the most recently finished read. Retain this value before initiating another read.
+    /// Cancellation leaves an incomplete capture without a Federation failure code.</summary>
+    public HttpFederationCapture? LastCapture { get; private set; }
 
     /// <summary>Verifies the Registry version before acquiring model and enabled-capability context.</summary>
     public static ValueTask<HttpFederationReadSource> OpenAsync(
@@ -355,7 +358,39 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
             throw new InvalidOperationException("A live HTTP source session permits only one active read.");
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _deadline.Token);
+        var start = _observations.Count;
+        FederationReadResult? result = null;
+        FederationErrorCode? failure = null;
         try
+        {
+            result = await ReadSelectedAsync().ConfigureAwait(false);
+            return result;
+        }
+        catch (FederationException exception)
+        {
+            failure = exception.Code;
+            throw;
+        }
+        catch (RegistryException exception)
+        {
+            var translated = FederationJson.FromCore(exception);
+            failure = translated.Code;
+            throw translated;
+        }
+        catch (HttpRequestException exception)
+        {
+            var translated = TransportFailure(exception);
+            failure = translated.Code;
+            throw translated;
+        }
+        finally
+        {
+            LastCapture = new(Context.Source, SpecVersion, request, export, publication?.OpenRecord.Snapshot.Digest,
+                start, _observations.Count - start, result?.SelectedXid, failure);
+            Volatile.Write(ref _reading, 0);
+        }
+
+        async ValueTask<FederationReadResult> ReadSelectedAsync()
         {
             linked.Token.ThrowIfCancellationRequested();
             Context.CheckIdentity(request.ExpectedRegistryUri);
@@ -396,18 +431,6 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 return await CollectionAsync(request, linked.Token).ConfigureAwait(false);
             }
             return await EntityAsync(request, linked.Token).ConfigureAwait(false);
-        }
-        catch (RegistryException exception)
-        {
-            throw FederationJson.FromCore(exception);
-        }
-        catch (HttpRequestException exception)
-        {
-            throw TransportFailure(exception);
-        }
-        finally
-        {
-            Volatile.Write(ref _reading, 0);
         }
     }
 
@@ -1573,7 +1596,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                     allowSeeOther ? null : xid, token)
                     .ConfigureAwait(false);
                 redirect.Dispose();
-                Observe(response, xid);
+                Observe(response, xid, token);
             }
             return response;
         }
@@ -1690,7 +1713,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
         try
         {
-            Observe(response, xid);
+            Observe(response, xid, token);
             return response;
         }
         catch
@@ -1700,7 +1723,7 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
         }
     }
 
-    private void Observe(XRegistryHttpResponse response, string? xid)
+    private void Observe(XRegistryHttpResponse response, string? xid, CancellationToken token)
     {
         var uri = response.RequestUri;
         var (transaction, invalidTransaction) = ReadResponseTransactionId(response);
@@ -1753,14 +1776,19 @@ public sealed partial class HttpFederationReadSource : IFederationReadSource, ID
                 { HttpStatusCode = (int)response.StatusCode };
             }
         }
-        if (servingRoot is not null && servingRoot.AbsoluteUri != _client.Root.AbsoluteUri &&
-            (servingRoot.AbsolutePath.EndsWith('/') || servingRoot.AbsoluteUri + "/" != _client.Root.AbsoluteUri))
+        var bootstrap = xid == "/" && _bootstrapRoot.ValueKind == JsonValueKind.Undefined && response.StatusCode == HttpStatusCode.OK;
+        if (servingRoot is not null)
         {
-            throw new FederationException(FederationErrorCode.UnsupportedOperation, "A relocated Registry root requires a new explicit source selection.");
+            RequireRegistryLinkPolicy(uri, servingRoot, (int)response.StatusCode, token);
+            // The descendant base appends a slash; it is not evidence of an equivalent Registry view.
+            if (assertedRoot != (bootstrap ? uri : _client.ReadRoot).OriginalString)
+            {
+                throw new FederationException(FederationErrorCode.UnsupportedOperation, "A relocated Registry root requires a new explicit source selection.");
+            }
         }
-        if (xid == "/" && _bootstrapRoot.ValueKind == JsonValueKind.Undefined && response.StatusCode == HttpStatusCode.OK)
+        if (bootstrap)
         {
-            _effectiveRoot = servingRoot ?? uri;
+            _effectiveRoot = uri;
         }
     }
 

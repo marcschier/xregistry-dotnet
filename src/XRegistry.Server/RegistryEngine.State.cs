@@ -739,6 +739,11 @@ public sealed partial class RegistryEngine
                         RegistryDomainRules.CatalogModelUri, StringComparison.Ordinal))
                 {
                     RegistryDomainRules.ValidateCatalogMetadata(result.Metadata.RootElement, _ct);
+                    if (entity.Stored && !ServerJson.Equal(entity.Original["registryuri"], attributes["registryuri"]))
+                    {
+                        throw ServerErrors.With("mismatched_version_attribute", ResourceKey(path),
+                            "A different Registry identity requires a new catalog entry.", ("name", "registryuri"));
+                    }
                 }
                 else if (path.Kind == RegistryPathKind.Version &&
                     string.Equals(resource!.Annotations.ModelCompatibleWith,

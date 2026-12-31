@@ -12,6 +12,69 @@ namespace XRegistry.Federation.Tests;
 public class HttpFederationRootLinkIdentityTests
 {
     [Test]
+    [Arguments("/mount/", "/mount/", false, FederationErrorCode.PolicyDenied)]
+    [Arguments("/mount/model", "./", false, FederationErrorCode.PolicyDenied)]
+    [Arguments("/mount/", "/mount", true, FederationErrorCode.UnsupportedOperation)]
+    [Arguments("/mount/model", "/%6Dount/", true, FederationErrorCode.UnsupportedOperation)]
+    [Arguments("/mount/model", "/elsewhere/", false, FederationErrorCode.PolicyDenied)]
+    public async Task RootAssertionsNeedPolicyAndExactServingLocation(
+        string responsePath, string reference, bool allow, FederationErrorCode expected)
+    {
+        var paths = new List<string>();
+        var decisions = new List<(Uri Response, Uri Target)>();
+        await using var app = await StartAsync(app =>
+        {
+            app.Use(async (context, next) =>
+            {
+                if (context.Request.Path == responsePath)
+                {
+                    context.Response.Headers.Link = $"<{reference}>;rel=xregistry-root";
+                }
+                await next(context);
+            });
+            Bootstrap(app, paths);
+        });
+        var root = new Uri(new Uri(app.Urls.Single()), "/mount/");
+        await Check.Error(() => HttpFederationReadSource.OpenAsync(root, new() { AllowLoopbackHttp = true },
+            new()
+            {
+                CanFollowRegistryLink = (response, target) =>
+                {
+                    decisions.Add((response, target));
+                    return allow;
+                }
+            }).AsTask(), expected);
+        await Assert.That(decisions.Single().Response.AbsolutePath).IsEqualTo(responsePath);
+        await Assert.That(decisions.Single().Target).IsEqualTo(new Uri(new Uri(root, responsePath), reference));
+        await Assert.That(string.Join(",", paths)).IsEqualTo(responsePath == "/mount/" ? "/mount/" : "/mount/,/mount/model");
+    }
+
+    [Test]
+    [Arguments("{}", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"specversion":null}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"specversion":42}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"specversion":""}""", FederationErrorCode.InvalidPackage)]
+    [Arguments("""{"specversion":"1.0-rc3"}""", FederationErrorCode.UnsupportedVersion)]
+    [Arguments("""{"specversion":"future"}""", FederationErrorCode.UnsupportedVersion)]
+    public async Task CoreVersionIsCheckedBeforeReadingTheModel(string fields, FederationErrorCode expected)
+    {
+        var paths = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            app.MapGet("/{**path}", (HttpContext context) =>
+            {
+                paths.Add(context.Request.Path + context.Request.QueryString);
+                var root = System.Text.Json.Nodes.JsonNode.Parse(fields)!.AsObject();
+                root["xid"] = "/";
+                return Json(root.ToJsonString());
+            });
+        });
+        await Check.Error(() => HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true }).AsTask(), expected);
+        await Assert.That(paths.Single()).IsEqualTo("/mount/");
+    }
+
+    [Test]
     [Arguments("/mount", "/mount")]
     [Arguments("/mount//", "/mount//")]
     [Arguments("/mount", "/mount/new//")]

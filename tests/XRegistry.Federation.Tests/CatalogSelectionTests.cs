@@ -161,6 +161,35 @@ public class CatalogSelectionTests
     }
 
     [Test]
+    public async Task ResolvableDoesNotImplyPermittedOrChangeTheSelectedWinner()
+    {
+        var description = Parse("""
+            {"federationprofiles":[
+              {"binding":"git","endpoint":"https://git.example/repo","parameters":{"revision":"HEAD"}},
+              {"binding":"http","endpoint":"https://registry.example/","priority":2}]}
+            """);
+        var calls = 0;
+        var denied = new AdvertisementSelectionOptions(["git", "http"], originalIndex: 0, accessPolicy: _ =>
+        {
+            calls++;
+            return AdvertisementAccess.Deny;
+        });
+        await Assert.That(description.IsFederationResolvable(denied)).IsTrue();
+        await Assert.That(calls).IsZero();
+        await Check.Error(() => description.Select(denied), FederationErrorCode.PolicyDenied);
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(description.IsFederationResolvable(new(["git"]))).IsFalse();
+        await Check.Error(() => description.Select(new(["git", "http"])), FederationErrorCode.InvalidPackage);
+        await Assert.That(description.Select(new(["git", "http"], originalIndex: 1)).OriginalIndex).IsEqualTo(1);
+        await Assert.That(Parse("""{"weburl":"https://example.test"}""").IsFederationResolvable(denied)).IsFalse();
+        await Assert.That(Parse("""{"xregurl":"https://example.test"}""").IsFederationResolvable(denied)).IsTrue();
+        var custom = Parse("""{"federationprofiles":[{"binding":"vendor","endpoint":"urn:test","parameters":{"id":7}}]}""");
+        var vendor = new AdvertisementSelectionOptions(["vendor"]);
+        await Assert.That(custom.IsFederationResolvable(vendor)).IsFalse();
+        await Assert.That(custom.IsFederationResolvable(vendor, ad => ad.Parameters.GetProperty("id").GetInt32() == 7)).IsTrue();
+    }
+
+    [Test]
     public async Task UnsupportedParametersFailOnlyWhenSelected()
     {
         var description = Parse("""

@@ -643,7 +643,14 @@ public class HttpPublicationReadBindingTests
         {
             var document = await source.ReadVerifiedPublicationDefaultDocumentAsync(snapshot, resource);
             await Assert.That(document.ExactBytes.SequenceEqual(fixture.Document)).IsTrue();
+            await Assert.That(source.LastCapture!.SelectedXid).IsEqualTo(ViewVersion);
         }
+        var outcome = source.LastCapture!;
+        await Assert.That(outcome.Request.Target).IsEqualTo(resource);
+        await Assert.That(outcome.RequestedSnapshotDigest).IsEqualTo(snapshot.OpenRecord.Snapshot.Digest);
+        await Assert.That(outcome.IsComplete).IsEqualTo(error is null);
+        await Assert.That(outcome.Failure).IsEqualTo(error);
+        await Assert.That(outcome.ObservationCount).IsEqualTo(expectedRequests);
         var paths = fixture.Paths.Where(path => path.StartsWith("/mount/sets/", StringComparison.Ordinal)).ToArray();
         await Assert.That(paths.Length).IsEqualTo(expectedRequests);
         if (scenario == "insufficient-after-meta")

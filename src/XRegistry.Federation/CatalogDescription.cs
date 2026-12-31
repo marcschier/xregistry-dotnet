@@ -25,7 +25,7 @@ public sealed class AdvertisementSelectionOptions
     /// <summary>Snapshots supported names and optional caller choices. Names are case-sensitive.</summary>
     public AdvertisementSelectionOptions(IEnumerable<string> supportedProfiles, string? profileName = null,
         int? originalIndex = null, Func<CatalogAdvertisement, AdvertisementAccess>? accessPolicy = null,
-        string? expectedRegistryUri = null)
+        string? expectedRegistryUri = null, IReadOnlyList<NativeRegistryContext>? observedTargets = null)
     {
         ArgumentNullException.ThrowIfNull(supportedProfiles);
         ArgumentOutOfRangeException.ThrowIfNegative(originalIndex ?? 0);
@@ -34,6 +34,7 @@ public sealed class AdvertisementSelectionOptions
         OriginalIndex = originalIndex;
         AccessPolicy = accessPolicy;
         ExpectedRegistryUri = FederationSyntax.RegistryIdentity(expectedRegistryUri);
+        ObservedTargets = observedTargets is null ? [] : Array.AsReadOnly(observedTargets.ToArray());
     }
 
     /// <summary>The exact implemented profile names, not names inferred from URI schemes.</summary>
@@ -46,6 +47,9 @@ public sealed class AdvertisementSelectionOptions
     public Func<CatalogAdvertisement, AdvertisementAccess>? AccessPolicy { get; }
     /// <summary>Optional logical Registry identity to reconcile with the selected description before acquisition.</summary>
     public string? ExpectedRegistryUri { get; }
+    /// <summary>Prior target observations for catalog acquisition. Only the same catalog context, description
+    /// Version and unchanged advertisement participate. These observations do not confer access.</summary>
+    public IReadOnlyList<NativeRegistryContext> ObservedTargets { get; }
 }
 
 /// <summary>A detached access advertisement, preserving spelling, order, and explicit parameters.</summary>
@@ -192,6 +196,35 @@ public sealed class CatalogDescription
             throw FederationJson.Invalid("Catalog-description Version identity mismatch.");
         }
         return new CatalogDescription(selected.Clone());
+    }
+
+    /// <summary>Classifies the description using supported bindings, independently of caller choice, policy and reachability.</summary>
+    /// <remarks>For nonstandard bindings, supply a validator for the parameters required by that implementation.
+    /// Classification never changes which candidate an operation selects.</remarks>
+    public bool IsFederationResolvable(AdvertisementSelectionOptions options,
+        Func<CatalogAdvertisement, bool>? validateExtension = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (XregUrl is not null && options.SupportedProfiles.Contains("http")) { return true; }
+        foreach (var candidate in Advertisements)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!options.SupportedProfiles.Contains(candidate.Name)) { continue; }
+            if (candidate.Name is not ("http" or "git" or "oci" or "file" or "opcua" or "mqtt"))
+            {
+                if (validateExtension?.Invoke(candidate) == true) { return true; }
+                continue;
+            }
+            try { candidate.ValidateBinding(); }
+            catch (FederationException failure) when (failure.Code is FederationErrorCode.InvalidPackage or
+                FederationErrorCode.UnsupportedOperation or FederationErrorCode.PolicyDenied)
+            {
+                continue;
+            }
+            return true;
+        }
+        return false;
     }
 
     /// <summary>Selects one candidate. A selected error never retries another candidate.</summary>

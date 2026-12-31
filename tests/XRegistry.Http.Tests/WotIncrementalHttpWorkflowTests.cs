@@ -69,7 +69,7 @@ public class WotIncrementalHttpWorkflowTests
             await Assert.That(read.ReadHeaderMetadata(Definition(description)).RootElement
                 .TryGetProperty("notices", out _)).IsFalse();
         }
-        using var source = await HttpFederationReadSource.OpenAsync(client.Root, new() { AllowLoopbackHttp = true });
+        using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
         var pinned = await WotRegistryResolver.ResolveAsync(source, Collection(description),
             Request(description) with { VersionIdPin = "1" });
         await Assert.That(pinned.Version.VersionId).IsEqualTo("1");
@@ -123,7 +123,7 @@ public class WotIncrementalHttpWorkflowTests
             await using var app = await StartAsync(new(), persistence);
             using var client = Client(app);
             await PublishAsync(client, description, Authored(description, authoredId), Line, authoredId, HttpMethod.Put);
-            using var source = await HttpFederationReadSource.OpenAsync(client.Root, new() { AllowLoopbackHttp = true });
+            using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
             var original = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description));
             await Assert.That(original.Version.VersionId).IsEqualTo(authoredId);
             await Assert.That(original.Version.ContentDigest).IsEqualTo(Digest(Authored(description, authoredId)));
@@ -141,7 +141,7 @@ public class WotIncrementalHttpWorkflowTests
             await using var app = await StartAsync(new(), persistence);
             using var client = Client(app);
             await PublishAsync(client, description, Generated, Line, firstGenerated, HttpMethod.Post);
-            using var source = await HttpFederationReadSource.OpenAsync(client.Root, new() { AllowLoopbackHttp = true });
+            using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
             var selected = await WotRegistryResolver.ResolveAsync(source, Collection(description),
                 Request(description) with { MinimumVersion = firstGenerated });
             await Assert.That(selected.Version.VersionId).IsEqualTo(firstGenerated);
@@ -169,7 +169,7 @@ public class WotIncrementalHttpWorkflowTests
             await using var app = await StartAsync(new(), persistence);
             using var client = Client(app);
             await PublishAsync(client, description, Generated, Line, secondGenerated, HttpMethod.Post);
-            using var source = await HttpFederationReadSource.OpenAsync(client.Root, new() { AllowLoopbackHttp = true });
+            using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
             var repeated = await WotRegistryResolver.ResolveAsync(source, Collection(description), Request(description));
             await Assert.That(repeated.Version.VersionId).IsEqualTo(secondGenerated);
             await Assert.That(repeated.Version.CompatibilityLine).IsEqualTo(Line);
@@ -188,7 +188,7 @@ public class WotIncrementalHttpWorkflowTests
         var path = Resource(description);
         await SeedAsync(client, description);
         var budget = new FederationReadBudget();
-        using var source = await HttpFederationReadSource.OpenAsync(client.Root,
+        using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app),
             new() { AllowLoopbackHttp = true }, null, budget);
         await Assert.That(WotRegistryProfiles.Read(source.Model)).IsEqualTo(WotVersionProfile.Incremental);
         var selected = await WotRegistryResolver.ResolveAsync(source, Collection(description),
@@ -234,7 +234,7 @@ public class WotIncrementalHttpWorkflowTests
         {
             await Assert.That(update.StatusCode).IsEqualTo(HttpStatusCode.OK);
         }
-        using var source = await HttpFederationReadSource.OpenAsync(client.Root, new() { AllowLoopbackHttp = true });
+        using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
         var failure = await Assert.That(async () => await WotRegistryResolver.ResolveAsync(source,
             Collection(description), Request(description) with { MinimumVersion = "10" })).Throws<RegistryException>()
             ?? throw new InvalidOperationException("Expected a sticky constraint failure.");
@@ -293,7 +293,7 @@ public class WotIncrementalHttpWorkflowTests
             await Assert.That(invalid.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         }
         await PublishAsync(client, description, Generated, Line, "10", HttpMethod.Post);
-        using var source = await HttpFederationReadSource.OpenAsync(client.Root, new() { AllowLoopbackHttp = true });
+        using var source = await HttpFederationReadSource.OpenAsync(PublicRoot(app), new() { AllowLoopbackHttp = true });
         var original = await WotRegistryResolver.ResolveAsync(source, Collection(description),
             Request(description) with { VersionIdPin = "9" });
         await Assert.That(original.Version.ContentDigest).IsEqualTo(Digest(Authored(description)));
@@ -447,7 +447,7 @@ public class WotIncrementalHttpWorkflowTests
             var engine = new RegistryEngine(new()
             {
                 RegistryId = "wot-workflow",
-                PublicRoot = new Uri(new Uri(app.Urls.Single()), "/registry"),
+                PublicRoot = PublicRoot(app),
                 Model = Model,
                 AllowAnonymousReads = true
             }, persistence ?? new InMemoryRegistryPersistence(), new PermitPolicy());
@@ -475,8 +475,9 @@ public class WotIncrementalHttpWorkflowTests
         description ? WotReferenceTargetKind.ThingDescription : WotReferenceTargetKind.ThingModel,
         description ? WotReferenceOperator.ThingDescription : WotReferenceOperator.ThingModel)
     { CompatibilityLine = Line };
+    private static Uri PublicRoot(WebApplication app) => new(new Uri(app.Urls.Single()), "/registry");
     private static XRegistryHttpClient Client(WebApplication app) =>
-        new(new Uri(new Uri(app.Urls.Single()), "/registry/"), new() { AllowLoopbackHttp = true });
+        new(PublicRoot(app), new() { AllowLoopbackHttp = true });
     private static string Digest(string document) =>
         "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(document))).ToLowerInvariant();
 

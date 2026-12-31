@@ -127,8 +127,23 @@ public class HttpFederationReadSourceTests
             new Uri(new Uri(app.Urls.Single()), "/mount/"),
             new() { AllowLoopbackHttp = true, EnableContentDecoding = true });
         await source.ReadAsync(new(FederationOperation.Entity, xid, representation: FederationRepresentation.ApiView));
+        var api = source.LastCapture!;
         await source.ReadAsync(new(FederationOperation.Entity, xid, representation: FederationRepresentation.DocumentView));
+        var view = source.LastCapture!;
         var result = await source.ReadAsync(new(FederationOperation.Document, xid));
+        var raw = source.LastCapture!;
+        await Assert.That(api.RegistryRoot).IsEqualTo(new Uri(new Uri(app.Urls.Single()), "/mount/").AbsoluteUri);
+        await Assert.That(api.SpecVersion).IsEqualTo("1.0-rc4");
+        await Assert.That(api.Request.Representation).IsEqualTo(FederationRepresentation.ApiView);
+        await Assert.That(view.Request.Representation).IsEqualTo(FederationRepresentation.DocumentView);
+        await Assert.That(raw.Request.Operation).IsEqualTo(FederationOperation.Document);
+        await Assert.That(raw.RequestedSnapshotDigest).IsNull();
+        await Assert.That(raw.SelectedXid).IsEqualTo(xid);
+        await Assert.That(raw.IsComplete).IsTrue();
+        await Assert.That(api.ObservationStart + api.ObservationCount).IsEqualTo(view.ObservationStart);
+        await Assert.That(view.ObservationStart + view.ObservationCount).IsEqualTo(raw.ObservationStart);
+        await Assert.That(source.Observations[api.ObservationStart].ETag).IsEqualTo("\"api\"");
+        await Assert.That(source.Observations[view.ObservationStart].ETag).IsEqualTo("W/\"view\"");
         using var body = result.Document!.OpenRead();
         using var reader = new StreamReader(body);
         await Assert.That(await reader.ReadToEndAsync()).IsEqualTo("raw bytes");
@@ -179,6 +194,9 @@ public class HttpFederationReadSourceTests
         var failure = await Check.Error(() => source.ReadAsync(new(FederationOperation.Document,
             "/documents/main/assets/item/versions/v1")).AsTask(), FederationErrorCode.InconsistentSnapshot);
         await Assert.That(failure.HttpStatusCode).IsEqualTo(200);
+        await Assert.That(source.LastCapture!.IsComplete).IsFalse();
+        await Assert.That(source.LastCapture.Failure).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(source.Observations[^1].StatusCode).IsEqualTo(200);
         await Assert.That(paths.Count(path => path == "/mount/documents/main/assets/item/versions/v1")).IsEqualTo(1);
     }
 
@@ -1373,6 +1391,9 @@ public class HttpFederationReadSourceTests
         {
             var failure = await FailureAsync(() => source.ReadAsync(request));
             await Assert.That(failure.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+            await Assert.That(source.LastCapture!.IsComplete).IsFalse();
+            await Assert.That(source.LastCapture.Failure).IsEqualTo(FederationErrorCode.PolicyDenied);
+            await Assert.That(source.LastCapture.ObservationCount).IsEqualTo(1);
             await Assert.That(requests.Single()).IsEqualTo(collection);
             return;
         }

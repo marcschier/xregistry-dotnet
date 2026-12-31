@@ -641,7 +641,7 @@ internal static class EmbeddingRuntimeCases
             }
             var start = host.HttpRequests;
             var budget = ReadBudget();
-            var endpoint = new Uri(host.Origin, "/registry/");
+            var endpoint = new Uri(host.Origin, "/registry");
             var description = CatalogDescription.Parse(System.Text.Encoding.UTF8.GetBytes(RegistryJson.Create(json =>
             {
                 json.WriteStartObject();
@@ -695,7 +695,7 @@ internal static class EmbeddingRuntimeCases
             report.RuntimeEvidence["federationHttpRequests"] = host.HttpRequests - start;
             report.RuntimeEvidence["federationDocumentBytes"] = result.Document.Length;
             var beforeRejected = host.HttpRequests;
-            await ExpectFederationAsync(() => HttpFederationReadSource.OpenAsync(new Uri(host.Origin, "/registry/"),
+            await ExpectFederationAsync(() => HttpFederationReadSource.OpenAsync(endpoint,
                 host.TransportOptions("reader"), new HttpFederationReadOptions { RequireImmutableSnapshot = true }).AsTask(),
                 FederationErrorCode.UnsupportedOperation).ConfigureAwait(false);
             Program.Require(host.HttpRequests == beforeRejected, "immutable live-HTTP requirements fail before dispatch");
@@ -735,7 +735,7 @@ internal static class EmbeddingRuntimeCases
                 Program.Require(version.StatusCode == HttpStatusCode.Created && input.CanRead, "escaped explicit Version creation");
             }
             var before = host.HttpRequests;
-            using var source = await HttpFederationReadSource.OpenAsync(new Uri(host.Origin, "/registry/"),
+            using var source = await HttpFederationReadSource.OpenAsync(new Uri(host.Origin, "/registry"),
                 host.TransportOptions("reader"), new HttpFederationReadOptions
                 {
                     Limits = ReadBudget().Limits, Timeout = TimeSpan.FromSeconds(30)

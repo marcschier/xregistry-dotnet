@@ -2750,7 +2750,9 @@ valid.
 URI syntax cannot prove that a remote location really is a Registry root, Git
 repository, directory, or another catalog's entry. Those producer assertions
 and consumer checks are not replaced with path-name heuristics or reachability
-probes. Opaque extension values are not a secret-detection mechanism; producers
+probes. Advertise an HTTPS Git repository, not its HTML file viewer. The
+Git client requires a Git service advertisement and never follows HTML links.
+Opaque extension values are not a secret-detection mechanism; producers
 must still keep credentials out of all catalog metadata. Acceptance never
 grants filesystem, network, transport, or publisher trust.
 
@@ -2772,6 +2774,32 @@ These rules address bounded catalog publication behavior, not complete
 working-draft clause coverage, native qualification, or a release claim.
 
 ## Explicit source acquisition and retained origin
+
+`CatalogSourceSelection.OpenByLabelAsync` reads a named
+`/categories/{id}/registries` collection under the catalog's effective model.
+It requires metadata-only Registry descriptions. The source compares the
+exact label key and literal value on each entry's default Version and finishes
+pagination before returning a unique match. An explicit description Version
+changes which advertisement is used, not which entry matches. Pass the
+catalog's read budget to share limits with target acquisition.
+
+`CatalogDescription.IsFederationResolvable` checks whether the description
+offers a usable binding the caller supports. Supply a parameter validator
+for extension bindings. Classification neither invokes the access policy
+nor contacts the target. A positive result does not override denial or
+allow fallback from a malformed selected advertisement.
+
+The server rejects changes to a stored description's `registryuri`, including
+adding or removing it when only one Version remains. Use a new entry for a
+different identity. Pass previous target contexts in `ObservedTargets` to
+detect conflicting identities for unchanged advertisements in the same
+catalog and description Version. Observations grant no access and do not
+replace the selected root's identity check.
+
+Configure credentials independently for the catalog and target. Inspect
+`Annotations.ModelVersion` and `Annotations.ModelCompatibleWith` on both
+the selected source's Group and Resource definitions before applying
+domain-specific rules. These declarations do not prove runtime validation.
 
 `CatalogSourceSelection.OpenAsync` composes a previously acquired, selected
 description Version with one explicitly authorized binding factory. Selection

@@ -15,9 +15,9 @@ public sealed record HttpFederationReadOptions
     /// <summary>Allows HTTP read redirects within the selected origin and Registry mount.</summary>
     /// <remarks>Each hop is checked independently. A Document 303 remains an unfetched external reference.</remarks>
     public bool FollowSameRegistryRedirects { get; init; }
-    /// <summary>Gets an optional additional policy for following a Registry redirect or collection next link.</summary>
-    /// <remarks>The callback receives the actual response URI and the resolved target, after origin and
-    /// mount checks and before credential lookup or dispatch. It cannot broaden the allowed origin or mount.</remarks>
+    /// <summary>Gets an optional additional policy for Registry root assertions, redirects and collection next links.</summary>
+    /// <remarks>The callback receives the actual response URI and the resolved target after origin checks.
+    /// It cannot authorize relocation or broaden the allowed origin or mount.</remarks>
     public Func<Uri, Uri, bool>? CanFollowRegistryLink { get; init; }
     /// <summary>Trusted mapping from an exact supplying Version XID to a relocated document URL.
     /// Permission to follow a same-Registry redirect alone is not supplier evidence.</summary>

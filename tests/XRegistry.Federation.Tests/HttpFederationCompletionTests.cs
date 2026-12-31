@@ -861,6 +861,83 @@ public class HttpFederationCompletionTests
     }
 
     [Test]
+    public async Task SameVersionWithUnchangedMetaCanStillFailARepresentationRecheck()
+    {
+        const string resource = "/documents/g/assets/a";
+        const string version = resource + "/versions/v1";
+        var changed = false;
+        var conditions = new List<string>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount" + version, (HttpContext http) =>
+            {
+                var tag = changed ? "\"second\"" : "\"first\"";
+                var condition = http.Request.Headers.IfMatch.ToString();
+                conditions.Add(condition);
+                http.Response.Headers.ETag = tag;
+                if (condition.Length != 0 && condition != tag) { return Results.StatusCode(412); }
+                return Results.Bytes(changed ? [2] : [1], "application/octet-stream");
+            });
+        });
+        using var source = await HttpFederationReadSource.OpenAsync(new Uri(new Uri(app.Urls.Single()), "/mount/"),
+            new() { AllowLoopbackHttp = true });
+        var first = await source.ReadAsync(new(FederationOperation.Document, resource));
+        var tag = source.Observations.Single(item => item.SelectedXid == version).ETag!;
+        changed = true;
+        var error = await FailureAsync(() => source.ReadDocumentIfMatchAsync(first.SelectedXid, tag));
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(error.HttpStatusCode).IsEqualTo(412);
+        await Assert.That(source.LastCapture!.IsComplete).IsFalse();
+        var second = await source.ReadAsync(new(FederationOperation.Document, resource));
+        await Assert.That(second.SelectedXid).IsEqualTo(first.SelectedXid);
+        await Assert.That(await DirectoryMappingTests.ReadHex(first.Document!)).IsEqualTo("01");
+        await Assert.That(await DirectoryMappingTests.ReadHex(second.Document!)).IsEqualTo("02");
+        await Assert.That(conditions.SequenceEqual(["", "\"first\"", ""])).IsTrue();
+        await Assert.That(source.Context.IsImmutable).IsFalse();
+    }
+
+    [Test]
+    public async Task CrossOriginReadRedirectStopsBeforeAnotherCredentialDecisionOrRequest()
+    {
+        var contacts = 0;
+        await using var other = await StartAsync(app => app.Run(context =>
+        {
+            Interlocked.Increment(ref contacts);
+            return Task.CompletedTask;
+        }));
+        var credentials = new List<Uri>();
+        await using var app = await StartAsync(app =>
+        {
+            Bootstrap(app, []);
+            app.MapGet("/mount/documents/g", (HttpContext http) =>
+            {
+                http.Response.Headers.SetCookie = "scope=local; Path=/";
+                http.Response.Headers.Location = new Uri(new Uri(other.Urls.Single()), "/mount/documents/g").AbsoluteUri;
+                return Results.StatusCode(307);
+            });
+        });
+        var root = new Uri(new Uri(app.Urls.Single()), "/mount/");
+        using var source = await HttpFederationReadSource.OpenAsync(root,
+            new()
+            {
+                AllowLoopbackHttp = true,
+                AuthorizationProvider = (uri, _) =>
+                {
+                    credentials.Add(uri);
+                    return ValueTask.FromResult<System.Net.Http.Headers.AuthenticationHeaderValue?>(new("Bearer", "local-only"));
+                }
+            }, new() { FollowSameRegistryRedirects = true });
+        var before = credentials.Count;
+        var error = await FailureAsync(() => source.ReadAsync(new(FederationOperation.Entity, "/documents/g",
+            representation: FederationRepresentation.ApiView)));
+        await Assert.That(error.Code).IsEqualTo(FederationErrorCode.PolicyDenied);
+        await Assert.That(credentials.Count).IsEqualTo(before + 1);
+        await Assert.That(credentials.All(uri => uri.Authority == root.Authority)).IsTrue();
+        await Assert.That(contacts).IsZero();
+    }
+
+    [Test]
     [Arguments(200, "\"pinned\"", true)]
     [Arguments(200, null, false)]
     [Arguments(200, "\"changed\"", false)]

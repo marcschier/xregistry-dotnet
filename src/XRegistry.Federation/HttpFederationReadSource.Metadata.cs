@@ -229,7 +229,7 @@ public sealed partial class HttpFederationReadSource
                             target => ValidatePageTarget(response.RequestUri, target), token)
                             .ConfigureAwait(false);
                         pending = continuation.Response;
-                        Observe(pending, request.Target);
+                        Observe(pending, request.Target, token);
                     }
                     catch (InvalidDataException exception)
                     {
