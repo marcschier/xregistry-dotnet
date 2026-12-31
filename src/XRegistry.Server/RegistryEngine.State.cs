@@ -674,6 +674,7 @@ public sealed partial class RegistryEngine
                     Group = path.Kind == RegistryPathKind.Version ? group : null,
                     Resource = path.Kind == RegistryPathKind.Version ? resource : null,
                     GroupMetadata = owningGroupMetadata,
+                    IsExtensionDisabled = _engine.ExtensionPolicy(entityKey),
                     PreserveStoredValues = preserveAttributes,
                     Limits = _engine.Limits.Json
                 }, entityKey, entity.IsNew ? null : entity.Original);

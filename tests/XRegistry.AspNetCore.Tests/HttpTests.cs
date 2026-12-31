@@ -76,6 +76,44 @@ public class HttpTests
     }
 
     [Test]
+    [Arguments("""{"feature":"blocked"}""")]
+    [Arguments("""{"future":"blocked"}""")]
+    [Arguments("""{"settings":{"feature":"blocked"}}""")]
+    public async Task DisabledExtensionsFailAtomicallyWhileUnknownValuesRoundTrip(string update)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "extensions",
+            PublicRoot = new("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"gs":{"singular":"g","attributes":{"feature":"string","opaque":"any",
+                  "settings":{"type":"object","attributes":{"feature":"string"}},"*":"any"}}}}
+                """)),
+            IsExtensionDisabled = static (path, pointer) => path.ToXid() == "/gs/g" &&
+                pointer is "/feature" or "/future" or "/settings/feature"
+        }, store, new PermitPolicy());
+        await using var host = await TestHost.StartAsync(hostBackend: engine);
+        using var created = await host.Client.PutAsync("/gs/g",
+            Json("""{"opaque":{"feature":"kept"},"unrecognized":[1,2]}"""));
+        await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        using var before = await store.ReadSnapshotAsync();
+        using var rejected = await host.Client.PatchAsync("/gs/g", Json(update));
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var error = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(error.GetProperty("code").GetString()).IsEqualTo("invalid_attribute");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        using var read = await host.Client.GetAsync("/gs/g");
+        var entity = RegistryJson.Parse(await read.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(entity.GetProperty("opaque").GetProperty("feature").GetString()).IsEqualTo("kept");
+        await Assert.That(entity.GetProperty("unrecognized").GetRawText()).IsEqualTo("[1,2]");
+        await Assert.That(entity.GetProperty("epoch").GetInt32()).IsZero();
+        using var enabled = await host.Client.PutAsync("/gs/other", Json(update));
+        await Assert.That(enabled.StatusCode).IsEqualTo(HttpStatusCode.Created);
+    }
+
+    [Test]
     public async Task PublisherRefusalDoesNotDiscloseOrCommitRejectedCatalogData()
     {
         var store = new InMemoryRegistryPersistence();

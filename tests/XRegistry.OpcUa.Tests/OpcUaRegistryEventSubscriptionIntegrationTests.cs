@@ -1950,6 +1950,43 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SubsequentPublishAcknowledgesTheDeliveredEventOnTheSelectedChannel(bool encrypted)
+    {
+        await using var server = await InProcessRegistryServer.StartAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var client = await OpenEventClientAsync(server, deadline.Token, requireEncryption: encrypted);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        server.RequestFastKeepAliveForNextSubscription();
+        await using var subscription = await OpcUaRegistryEventSubscription.CreateAsync(
+            connection, connection.RegistryRoot, deadline.Token);
+        var id = connection.Session.Subscriptions.Single().Id;
+        var monitored = server.EventMonitor;
+        await Assert.That(monitored.SubscriptionId).IsEqualTo(id);
+        await Assert.That(monitored.Node).IsEqualTo(connection.RegistryRoot);
+        await Assert.That(monitored.Attribute).IsEqualTo(Attributes.EventNotifier);
+        await Assert.That(monitored.Mode).IsEqualTo(MonitoringMode.Reporting);
+        await Assert.That(monitored.HasEventFilter).IsTrue();
+        var received = new TaskCompletionSource<OpcUaRegistryEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscription.EventReceived += (_, args) => received.TrySetResult(args.Value);
+        var resolver = new TestEventRouteResolver(server.RegistryRootState, createRoute: _ =>
+            new(server.GroupCreatedEventType, server.GroupNode, "Group", server.RegistryRootState));
+        await server.CaptureEventsAsync(
+            Batch(Event("io.xregistry.group.created", "acknowledge", "/teams/g", Data(epoch: 1u))),
+            resolver, cancellationToken: deadline.Token);
+        var notification = await received.Task.WaitAsync(deadline.Token);
+        await Assert.That(notification.Id).IsEqualTo(EncodedEventId("acknowledge"));
+        var (acknowledgement, status) = await server.EventAcknowledged.WaitAsync(deadline.Token);
+        await Assert.That(acknowledgement.SubscriptionId).IsEqualTo(id);
+        await Assert.That(acknowledgement.SequenceNumber).IsGreaterThan(0u);
+        await Assert.That(status).IsEqualTo(StatusCodes.Good);
+        await Assert.That(connection.Session.Endpoint.SecurityMode)
+            .IsEqualTo(encrypted ? MessageSecurityMode.SignAndEncrypt : MessageSecurityMode.None);
+    }
+
+    [Test]
     public async Task LatePublishResponseDoesNotDeleteAStoppedSubscriptionAgain()
     {
         await using var server = await InProcessRegistryServer.StartAsync();
@@ -3239,6 +3276,9 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             CancellationToken cancellationToken = default) =>
             server.DeliverEventBatchesAsync(engine, context, resolver, onReport, cancellationToken);
         public Task SubscriptionDeletionEntered => server.SubscriptionDeletionEntered.Task;
+        public Task<(SubscriptionAcknowledgement, StatusCode)> EventAcknowledged => server.EventAcknowledged.Task;
+        public (uint SubscriptionId, NodeId Node, uint Attribute, MonitoringMode Mode, bool HasEventFilter) EventMonitor =>
+            server.EventMonitor;
         public int SubscriptionDeletionRequests => server.SubscriptionDeletionRequests;
         public int SubscriptionCreationRequests => server.SubscriptionCreationRequests;
         public int PublishingModeRequests => server.PublishingModeRequests;
@@ -3533,6 +3573,11 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource SubscriptionDeletionEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<(uint SubscriptionId, uint Sequence)> firstEvent =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<(SubscriptionAcknowledgement, StatusCode)> EventAcknowledged { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public (uint SubscriptionId, NodeId Node, uint Attribute, MonitoringMode Mode, bool HasEventFilter) EventMonitor { get; private set; }
         public TaskCompletionSource ContinueSubscriptionDeletion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int subscriptionDeletionRequests;
@@ -3590,12 +3635,25 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             var response = await base.PublishAsync(
                 secureChannelContext, requestHeader, subscriptionAcknowledgements, requestLifetime);
+            if (firstEvent.Task.IsCompletedSuccessfully && !EventAcknowledged.Task.IsCompleted)
+            {
+                var sent = await firstEvent.Task;
+                for (var index = 0; index < subscriptionAcknowledgements.Count; index++)
+                {
+                    var acknowledgement = subscriptionAcknowledgements[index];
+                    if (acknowledgement.SubscriptionId == sent.SubscriptionId && acknowledgement.SequenceNumber == sent.Sequence)
+                    {
+                        EventAcknowledged.TrySetResult((acknowledgement, response.Results[index]));
+                    }
+                }
+            }
             foreach (var notification in response.NotificationMessage.NotificationData)
             {
                 if (!notification.TryGetValue<EventNotificationList>(out var eventList))
                 {
                     continue;
                 }
+                firstEvent.TrySetResult((response.SubscriptionId, response.NotificationMessage.SequenceNumber));
                 var overrideId = Interlocked.Exchange(ref nextEventSubscriptionId, 0);
                 if (overrideId != 0)
                 {
@@ -3682,6 +3740,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         {
             var response = await base.CreateMonitoredItemsAsync(secureChannelContext, requestHeader, subscriptionId,
                 timestampsToReturn, itemsToCreate, requestLifetime);
+            if (itemsToCreate.Count == 1)
+            {
+                var item = itemsToCreate[0];
+                EventMonitor = (subscriptionId, item.ItemToMonitor.NodeId, item.ItemToMonitor.AttributeId,
+                    item.MonitoringMode, item.RequestedParameters.Filter.TryGetValue<EventFilter>(out _));
+            }
             if (NextMonitoredItemStatus is { } status)
             {
                 NextMonitoredItemStatus = null;

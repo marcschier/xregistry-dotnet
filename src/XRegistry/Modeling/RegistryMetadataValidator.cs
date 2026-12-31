@@ -42,6 +42,7 @@ public sealed record RegistryMetadataValidationOptions
     public Action<long>? ChargeWork { get; init; }
     internal bool PreserveStoredValues { get; init; }
     internal bool RequireKnownReadonlyConditionals { get; init; }
+    internal Func<string, bool>? IsExtensionDisabled { get; init; }
 }
 
 /// <summary>Normalized, owned metadata with explicit cross-entity obligations still belonging to the host.</summary>
@@ -421,6 +422,10 @@ public static class RegistryMetadataValidator
                     continue;
                 }
 
+                if (!definition.IsSystemDefined && options.IsExtensionDisabled?.Invoke(at) == true)
+                {
+                    throw Diagnostics.Error("invalid_attribute", at, "The corresponding extension feature is disabled.");
+                }
                 output[property.Key] = Value(property.Value, definition, at, depth + 1, property.Key);
             }
 

@@ -17,6 +17,74 @@ public class RegistryModelMutationSemanticsTests
         """;
 
     [Test]
+    [Arguments("""{"attributes":{"name":{"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"name":{"readonly":true,"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"createdat":{"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"epoch":{"immutable":true}}}""")]
+    [Arguments("""{"attributes":{"custom":{"type":"string","readonly":true,"immutable":true}}}""")]
+    [Arguments("""{"constraints":{"rs.color":{"enum":["blue","red"]}}}""")]
+    public async Task InvalidOverlaysCannotReplaceEitherModelView(string overlay)
+    {
+        var store = new InMemoryRegistryPersistence();
+        var engine = Create(ModelSource, store);
+        await Send(engine, RegistryAction.Replace, "/gs/g", """{"name":"original"}""");
+        var source = (await Send(engine, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText();
+        var effective = (await Send(engine, RegistryAction.Read, "/model")).Metadata!.RootElement.GetRawText();
+        var proposed = JsonNode.Parse(ModelSource)!;
+        foreach (var field in JsonNode.Parse(overlay)!.AsObject())
+        {
+            proposed["groups"]!["gs"]![field.Key] = field.Value!.DeepClone();
+        }
+        using var before = await store.ReadSnapshotAsync();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", proposed.ToJsonString()), "model_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        var reopened = Create(ModelSource, store);
+        await Assert.That((await reopened.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/modelsource")).Metadata!.RootElement.GetRawText()).IsEqualTo(source);
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/model")).Metadata!.RootElement.GetRawText()).IsEqualTo(effective);
+        await Assert.That((await Send(reopened, RegistryAction.Read, "/gs/g")).Metadata!.RootElement.GetProperty("name").GetString())
+            .IsEqualTo("original");
+    }
+
+    [Test]
+    public async Task DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement()
+    {
+        var store = new InMemoryRegistryPersistence();
+        var options = new RegistryEngineOptions
+        {
+            RegistryId = "test",
+            PublicRoot = new("https://registry.example"),
+            Model = RegistryModel.Compile(RegistryJson.Parse(ModelSource)),
+            IsExtensionDisabled = static (_, pointer) => pointer == "/feature"
+        };
+        var startup = await Assert.That(() => new RegistryEngine(options with
+        {
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"attributes":{"feature":{"type":"string","required":true,"default":"enabled"}}}
+                """))
+        }, store, new PermitPolicy())).Throws<RegistryException>();
+        await Assert.That(startup!.Diagnostic.Code).IsEqualTo("invalid_attribute");
+        await Assert.That(startup.Diagnostic.Path).IsEqualTo("/feature");
+
+        var engine = new RegistryEngine(options, store, new PermitPolicy());
+        await Send(engine, RegistryAction.Replace, "/gs/g", "{}");
+        var proposed = JsonNode.Parse(ModelSource)!;
+        proposed["groups"]!["gs"]!["attributes"] = JsonNode.Parse("""
+            {"feature":{"type":"string","required":true,"default":"enabled"}}
+            """);
+        using var before = await store.ReadSnapshotAsync();
+        var events = (await engine.ReadEventBatchesAsync(Writer())).Count;
+        await ExpectCode(() => Send(engine, RegistryAction.Replace, "/modelsource", proposed.ToJsonString()), "model_compliance_error");
+        using var after = await store.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+        await Assert.That((await engine.ReadEventBatchesAsync(Writer())).Count).IsEqualTo(events);
+        var group = (await Send(engine, RegistryAction.Read, "/gs/g")).Metadata!.RootElement;
+        await Assert.That(group.TryGetProperty("feature", out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("registry")]
     [Arguments("group")]
     [Arguments("meta")]

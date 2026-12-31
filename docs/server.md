@@ -1837,6 +1837,23 @@ Prefer backward-compatible additions when replacing a model. The engine
 does not guarantee compatibility with every previous client: after all
 instances are deleted, an unused collection can be removed and replaced.
 Review those changes before authorizing a model update.
+
+An overlay can declare `immutable: true` for `specversion` or an attribute
+that Core already fixes, such as an entity ID or `xid`. Marking a field
+`readonly` does not make it immutable. The compiler rejects immutable
+extensions, writable fields such as `name` and `createdat`, and changing
+server values such as `epoch`. A rejected update changes neither `/model`
+nor `/modelsource`.
+
+Use `RegistryEngineOptions.IsExtensionDisabled` for extension features the
+host recognizes but cannot serve. Return `true` only for disabled features
+at the given entity path and JSON Pointer. The engine rejects a completed
+value, including a default, with `invalid_attribute` before commit. Removing
+an optional value is allowed. Named and wildcard extensions with unknown
+semantics remain ordinary metadata. An `any` value is opaque: keys inside
+it are not separate extension attributes. Core feature checks and rules
+for ignoring read-only input still apply independently.
+
 Before the first WoT publication, replacing the composite model removes its
 fixed `wotversionprofile` value if the new model does not declare it. Once a
 WoT Version has been published, the profile cannot change, even after deleting

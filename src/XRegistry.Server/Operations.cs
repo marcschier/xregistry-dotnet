@@ -339,6 +339,11 @@ public sealed record RegistryEngineOptions
     public bool AllowAnonymousReads { get; init; }
     /// <summary>Gets whether authenticated, authorized clients may edit capabilities. Defaults to false and cannot be enabled by capability data.</summary>
     public bool AllowCapabilityUpdates { get; init; }
+    /// <summary>Identifies known extension features that the host does not support or has disabled.</summary>
+    /// <remarks>Receives the entity path and an entity-relative JSON Pointer to a model-admitted
+    /// extension. Return false for unknown extensions. Use a stable, side-effect-free local decision
+    /// across restarts. This checks completed values, including defaults, not opaque payload contents.</remarks>
+    public Func<RegistryPath, string, bool>? IsExtensionDisabled { get; init; }
     /// <summary>Identifies Endpoint Groups that must satisfy the Media Endpoint contract, including HTTP.</summary>
     /// <remarks>Use a stable, local decision by Group path across restarts. Media-only protocols always
     /// receive these checks. An unselected HTTP Endpoint retains its messaging semantics.</remarks>

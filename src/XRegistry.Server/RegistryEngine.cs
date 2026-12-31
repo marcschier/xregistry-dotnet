@@ -59,13 +59,20 @@ public sealed partial class RegistryEngine : IReadOnlyRegistryHostBackend, IDocu
         root["modifiedat"] ??= now;
         AddCollectionLinks(root, options.Model.Groups.Keys, "");
         var initial = RegistryMetadataValidator.Validate(ServerJson.Own(root, options.Limits.Json), options.Model.Attributes,
-            new() { Model = options.Model, Limits = options.Limits.Json });
+            new() { Model = options.Model, Limits = options.Limits.Json, IsExtensionDisabled = ExtensionPolicy("/") });
         if (initial.Obligations.Count != 0)
         {
             throw new ArgumentException("InitialMetadata has external validation obligations; submit it through an authorized engine operation instead.", nameof(options));
         }
 
         _initialRoot = initial.Metadata;
+    }
+
+    private Func<string, bool>? ExtensionPolicy(string subject)
+    {
+        if (_options.IsExtensionDisabled is not { } disabled) { return null; }
+        var path = RegistryPath.Parse(subject);
+        return pointer => disabled(path, pointer);
     }
 
     internal static Uri[] SnapshotDiscoveryRegistries(IReadOnlyList<Uri> registries, string parameterName)

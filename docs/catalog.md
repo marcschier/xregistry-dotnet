@@ -1443,6 +1443,20 @@ deleting that ID, because the response may identify an existing Subscription.
 The newly created remote Subscription, if any, may remain until it expires or
 the Server removes it.
 
+The client acknowledges a delivered event's sequence number and Subscription
+ID in a subsequent `Publish` request. This acknowledges receipt, not durable
+processing or the authenticity of an event received over `None`. Use
+`SignAndEncrypt` unless the deployment explicitly permits an unsecured
+channel. The live client does not offer Event History or promise replay
+through `Republish`. Historical access requires separate discovery and
+authorization; a live Subscription is not evidence of that capability.
+
+The wrapper deletes its dedicated Subscription and its monitored item in
+one `DeleteSubscriptions` request. It deliberately does not issue a separate
+`DeleteMonitoredItems` first: a subsequent failure to delete the Subscription
+would leave it active but unable to deliver events during retry. Cleanup does
+not depend on `CloseSession` or its `deleteSubscriptions` option.
+
 Pre-cancelled Subscription removal leaves the Subscription and its notification
 handler intact. Each deletion request issued by the wrapper carries the retained
 Subscription ID and original Session authentication token. A Good result confirms deletion.

@@ -315,9 +315,9 @@ internal static partial class ModelCompiler
             throw Diagnostics.Error("model_error", path, "A specification-defined type or constraint cannot be weakened.");
         }
 
-        if (definition.Immutable && baseline is null)
+        if (definition.Immutable && baseline is not ({ Immutable: true } or { Name: "specversion", ReadOnly: true }))
         {
-            throw Diagnostics.Error("model_error", path + "/immutable", "The immutable aspect is reserved for system-controlled attributes.");
+            throw Diagnostics.Error("model_error", path + "/immutable", "Only fixed server-controlled attributes can be immutable.");
         }
 
         if (name == "*" && (definition.Required || definition.ReadOnly || HasValue(Member(node, "ifvalues"))))

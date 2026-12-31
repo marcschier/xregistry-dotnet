@@ -98032,11 +98032,17 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Extensions cannot set immutable true, but the compiler accepts it on any baseline field, including ordinary writable name. It checks for a system definition, not separate server control. Open check: Specify which overlays make fields server-controlled and test rejection of ineligible immutable declarations."
+        "note": "Only fixed Core identities and links or the server-controlled Registry specversion may declare immutable. A readonly overlay does not confer server control. Writable attributes, changing counters and extensions cannot assert immutability."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryModelMutationSemanticsTests.InvalidOverlaysCannotReplaceEitherModelView",
+          "RegistryModelTests.RejectsInvalidModelAspectsWithExactPointers",
+          "RegistryModelCompilerRegressionTests.ImportedSystemOverlaysRetainImmutableAndSharedTypeIdentity",
+          "RegistryConditionalPatchTests.ImmutableServerValuesAreIgnoredWhileTimestampsRemainWritable",
+          "RegistryModelTests.CoreEntityIdsUseRequiredImmutableAttributeNames"
+        ],
         "nativeEvidence": []
       }
     },
@@ -98062,7 +98068,7 @@
       "text": "Once set, any attempt to update the value MUST be silently ignored by the server.",
       "review": {
         "status": "reviewed",
-        "note": "Ignore replacement of an already-set immutable value before validating its type or applying timestamps. Initial values are validated and ID guards still apply.",
+        "note": "Ignore attempts to replace fixed server values such as specversion and xid. Timestamp inputs remain writable and subject to validation. Entity ID guards still apply.",
         "roles": [
           "server"
         ]
@@ -98070,7 +98076,7 @@
       "implementation": {
         "status": "implemented",
         "testIds": [
-          "RegistryConditionalPatchTests.ImmutableAssignmentsAreIgnoredBeforeTypeAndTimestampValidation",
+          "RegistryConditionalPatchTests.ImmutableServerValuesAreIgnoredWhileTimestampsRemainWritable",
           "RegistryConditionalPatchTests.ImmutableValuesIgnorePatchAndReplaceChangesAfterTheyAreSet"
         ],
         "nativeEvidence": []
@@ -104361,11 +104367,16 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Updates compile before activation, but compilation does not fully enforce all selected restrictions, notably the Group proper-subset requirement in 200. Open check: Resolve the identified compiler discrepancies and verify invalid updates leave both model views unchanged."
+        "note": "The engine compiles the proposed model before activation. Equal strict Group enums and invalid immutable overlays leave both model views, existing metadata, generation and events unchanged after reopening. Activation rechecks stored entity planes and imported alias identity."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "RegistryModelMutationSemanticsTests.InvalidOverlaysCannotReplaceEitherModelView",
+          "RegistryConstraintTests.StrictResourceEnumRequiresAProperSubsetEvenWithRepeatedValues",
+          "RegistryModelMutationSemanticsTests.ReplacementRejectsIncompatibleStoredPlanesBeforePublishingEitherModel",
+          "RegistryCrossReferenceConstraintTests.ReplacementModelCannotSplitAnImportedAliasType"
+        ],
         "nativeEvidence": []
       }
     },
@@ -112834,11 +112845,18 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Named and wildcard unknown semantics survive storage. Read-only capability input is ignored and disabled validation can yield a negative status rather than a rejected write. Those specific policies do not prove general rejection of disabled known extensions. Open check: Map each recognized optional attribute to its feature gate and specific exception. Assert rejection and unchanged state for disabled features without an exception."
+        "note": "Unknown named and wildcard values are retained. IsExtensionDisabled rejects known disabled extensions by entity and pointer, including completed defaults. External locators require host policy; unavailable modelsource access fails. Specific read-only and validation-status rules still govern those features."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.DisabledExtensionsFailAtomicallyWhileUnknownValuesRoundTrip",
+          "RegistryModelMutationSemanticsTests.DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement",
+          "ValidationIntegrationTests.ExternalReferencesRequireExplicitPolicyAndNeverFetchAutomatically",
+          "RegistryCapabilityTests.DisabledFlagsAreIgnoredAndUnavailableMetadataRejectsAllRetrievalForms",
+          "RegistryCapabilityTests.DisabledFormatsAndCompatibilityModesDoNotBecomeSuccessfulValidation",
+          "ModelAndVersionTests.ModelNullResetAndReadonlyCapabilitiesInputFollowRootProcessing"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135766,11 +135784,15 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Wildcard-admitted opaque values survive a reread. Closed models reject undeclared names as unknown_attribute. Feature availability is checked separately; this does not establish treatment of every model-admitted server-known but disabled extension. Open check: Exercise one model-admitted extension without server semantics and one known disabled extension against the same model; verify persistence versus rejection."
+        "note": "The same hosted model accepts opaque named and wildcard data but rejects known disabled named, wildcard and nested extension features as invalid_attribute. The failed PATCH leaves generation and epoch unchanged. A different enabled Group accepts the same input."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "HttpTests.DisabledExtensionsFailAtomicallyWhileUnknownValuesRoundTrip",
+          "RegistryModelMutationSemanticsTests.DisabledExtensionDefaultsCannotEnterThroughStartupOrModelReplacement",
+          "RegistryDocumentlessExtensionHttpTests.HttpCoreAdmittedAnyDocumentFormNamesRemainStructuredMetadata"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150855,11 +150877,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Reporting EventNotifier item is created after its Subscription and publication enabled. Real notification is asserted; acknowledgments are delegated to the SDK. Open check: Capture subsequent Publish acknowledgment and policy-selected channel. Record any optional replay support independently."
+        "note": "A live Server observes a Reporting EventNotifier item with EventFilter on the selected Registry and returns Good for the matching Subscription ID and event sequence in a later Publish. The caller chooses SignAndEncrypt or explicitly permits None. The managed SDK fallback requires the client to queue these receipts separately. No optional Republish guarantee."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SubsequentPublishAcknowledgesTheDeliveredEventOnTheSelectedChannel",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SubscriptionCreatesAndRemovesAnEventMonitoredItemOnARealServer",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RejectedRequiredEventFieldReportsDiagnosticsAndCleanup"
+        ],
         "nativeEvidence": []
       }
     },
@@ -150888,11 +150914,15 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Explicit DeleteSubscriptions is verified, idempotent and owner-scoped. No separate DeleteMonitoredItems Call found on shutdown. Open check: Implement or justify omission of the recommended separate monitored-item delete; retain retry and teardown traces."
+        "note": "The wrapper explicitly deletes its dedicated Subscription, which removes its monitored item. It deliberately omits a separate prior DeleteMonitoredItems request so that a failed Subscription deletion leaves delivery working during retry. The real Server confirms the original Session token, resumed delivery, retries, cancellation, concurrent Stop and Dispose, and absence after successful deletion. No reliance on CloseSession."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SubscriptionCreatesAndRemovesAnEventMonitoredItemOnARealServer",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LatePublishResponseDoesNotDeleteAStoppedSubscriptionAgain",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.RecreatedSubscriptionDoesNotHideAnUnconfirmedOriginal"
+        ],
         "nativeEvidence": []
       }
     },

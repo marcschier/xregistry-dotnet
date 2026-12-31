@@ -54,6 +54,7 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
         };
 
     private readonly ManagedSession session;
+    private readonly OpcUaEventSubscriptionEngineFactory eventEngine;
     private readonly Subscription subscription;
     private readonly EventMonitoredItem monitoredItem;
     private readonly OpcUaRegistryEventDecoder decoder;
@@ -74,10 +75,11 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
             SetCreateResult(request, result, 0, diagnostics, responseHeader);
     }
 
-    private OpcUaRegistryEventSubscription(ManagedSession session, Subscription subscription,
+    private OpcUaRegistryEventSubscription(OpcUaSessionConnection connection, Subscription subscription,
         EventMonitoredItem monitoredItem, OpcUaRegistryEventDecoder decoder)
     {
-        this.session = session;
+        session = connection.Session;
+        eventEngine = connection.EventSubscriptionEngine;
         this.subscription = subscription;
         this.monitoredItem = monitoredItem;
         this.decoder = decoder;
@@ -387,7 +389,7 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
             MonitoringMode = MonitoringMode.Reporting,
             Filter = CreateEventFilter(eventNamespace[0]),
         });
-        var result = new OpcUaRegistryEventSubscription(connection.Session, subscription, monitoredItem, decoder);
+        var result = new OpcUaRegistryEventSubscription(connection, subscription, monitoredItem, decoder);
         try
         {
             var owner = CaptureSessionOwner(connection.Session);
@@ -424,6 +426,7 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
             subscription.AddItem(monitoredItem);
             await result.CreateMonitoredItemAsync(cancellationToken).ConfigureAwait(false);
             result.RequireNotificationIdentity();
+            result.eventEngine.Track(result.remoteSubscriptionId, expectedSession, subscription);
             _ = await OpcUaSessionAdapter.InvokeAsync(async () =>
             {
                 await subscription.SetPublishingModeAsync(true, cancellationToken).ConfigureAwait(false);
@@ -724,6 +727,7 @@ public sealed class OpcUaRegistryEventSubscription : IAsyncDisposable
 
     private void DetachSubscription()
     {
+        eventEngine.Untrack(remoteSubscriptionId, subscription);
         // Avoid an SDK deletion under a potentially different Session.
         if (!session.RemoveTransferredSubscription(subscription))
         {
