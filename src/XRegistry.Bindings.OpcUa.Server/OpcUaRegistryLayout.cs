@@ -1,6 +1,8 @@
 // Copyright (c) 2026 xregistry-dotnet contributors.
 // SPDX-License-Identifier: MIT
 
+using System.Text;
+using System.Text.Json;
 using Opc.Ua;
 
 namespace XRegistry.Bindings.OpcUa.Server;
@@ -10,11 +12,13 @@ public sealed record OpcUaEntityRevision(uint Epoch, DateTime CreatedAt, DateTim
 
 /// <summary>Builds a detached, collection-qualified AddressSpace from one effective Registry model.</summary>
 /// <remarks>Supply registered concrete subtypes of the corresponding companion types. The host binds
-/// FileType services, domain Properties, access policy and optional notifiers before registering the
+/// domain Properties, access policy and optional notifiers before registering the
 /// completed subtree. Build a new layout for a new snapshot; this is not a mutation service.</remarks>
 public sealed class OpcUaRegistryLayout
 {
     private readonly RegistryModel _model;
+    private readonly ISystemContext _context;
+    private readonly List<OpcUaSnapshotFile> _files = [];
     private readonly ushort _domain;
     private readonly ushort _companion;
     private readonly string _prefix;
@@ -27,11 +31,19 @@ public sealed class OpcUaRegistryLayout
     /// <summary>Creates the Registry and a folder for every Group collection, including empty ones.</summary>
     public OpcUaRegistryLayout(ISystemContext context, RegistryModel model, NodeId rootId, RegistryId registryId,
         string specVersion, OpcUaEntityRevision revision, BaseObjectTypeState registryType,
-        BaseObjectTypeState groupCollectionType, BaseObjectTypeState resourceCollectionType)
+        BaseObjectTypeState groupCollectionType, BaseObjectTypeState resourceCollectionType,
+        RegistryJson enabledCapabilities, Func<ISystemContext, string?> authorizeModel,
+        Func<ISystemContext, string?> authorizeCapabilities)
     {
         ArgumentNullException.ThrowIfNull(context);
+        _context = context;
         ArgumentNullException.ThrowIfNull(registryId);
         ArgumentException.ThrowIfNullOrEmpty(specVersion);
+        ArgumentNullException.ThrowIfNull(enabledCapabilities);
+        if (enabledCapabilities.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new ArgumentException("Enabled capabilities must be a JSON object.", nameof(enabledCapabilities));
+        }
         _model = model ?? throw new ArgumentNullException(nameof(model));
         var namespaces = context.NamespaceUris ?? throw new ArgumentException("A NamespaceArray is required.", nameof(context));
         var index = namespaces.GetIndex("http://opcfoundation.org/UA/xRegistry/");
@@ -59,11 +71,20 @@ public sealed class OpcUaRegistryLayout
         Entity(Root, "/", registryId.Value, revision);
         Text(Root, "RegistryId", registryId.Value);
         Text(Root, "SpecVersion", specVersion);
+        Snapshot(Root, "Model", Encoding.UTF8.GetBytes(model.EffectiveModel.RootElement.GetRawText()), authorizeModel);
+        Snapshot(Root, "Capabilities", Encoding.UTF8.GetBytes(enabledCapabilities.RootElement.GetRawText()),
+            authorizeCapabilities);
         foreach (var key in model.Groups.Keys) { Folder(Root, "", key, groupFolderType); }
     }
 
     /// <summary>Gets the root to register after binding the host's services and domain data.</summary>
     public BaseObjectState Root { get; }
+
+    /// <summary>Forward Session closure to all files in this snapshot.</summary>
+    public void CloseSession(NodeId sessionId)
+    {
+        foreach (var file in _files) { file.CloseSession(_context, sessionId); }
+    }
 
     /// <summary>Adds a Group and every Resource collection declared for its type.</summary>
     public BaseObjectState AddGroup(string collection, RegistryId id, BaseObjectTypeState type, OpcUaEntityRevision revision)
@@ -84,12 +105,15 @@ public sealed class OpcUaRegistryLayout
     }
 
     /// <summary>Adds a local document Resource, its Versions component and the first default Version.</summary>
-    /// <remarks>Bind both files to the default Version's bytes. The logical file delegates; it is not
-    /// a second document. The supplied path identifies the exact Version, not a Resource selector.</remarks>
+    /// <remarks>The logical file and the default exact Version share one committed byte sequence.
+    /// Each authorization callback returns a stable view identifier or null to deny whole-file access.</remarks>
     public (FileState Resource, BaseObjectState Versions, FileState Version) AddDocumentResource(
         RegistryPath version, BaseObjectTypeState resourceType, BaseObjectTypeState versionsType,
-        OpcUaEntityRevision revision, OpcUaEntityRevision meta, bool readOnly)
+        OpcUaEntityRevision revision, OpcUaEntityRevision meta, bool readOnly, ReadOnlyMemory<byte> document,
+        Func<ISystemContext, string?> authorizeLogical, Func<ISystemContext, string?> authorizeVersion)
     {
+        ArgumentNullException.ThrowIfNull(authorizeLogical);
+        ArgumentNullException.ThrowIfNull(authorizeVersion);
         var (folder, definition, owner) = ResourceParent(version);
         CheckDuplicate(owner);
         if (!definition.HasDocument) { throw new ArgumentException("The Resource has no domain document.", nameof(version)); }
@@ -101,7 +125,9 @@ public sealed class OpcUaRegistryLayout
         Property(resource, "MetaReadonly", new Variant(readOnly), DataTypeIds.Boolean);
         var versions = Child(resource, owner + "/versions", new QualifiedName("Versions", _companion),
             Concrete(versionsType), ReferenceTypeIds.HasComponent);
-        var exact = AddVersion(versions, owner, version.VersionId, type, revision);
+        var bytes = document.ToArray();
+        var exact = AddVersion(versions, owner, version.VersionId, type, revision, bytes, authorizeVersion);
+        _files.Add(new OpcUaSnapshotFile(_context, resource, bytes, authorizeLogical));
         folder.AddChild(resource);
         _entries.Add(owner);
         _documents.Add(owner, (versions, type, 1));
@@ -109,7 +135,8 @@ public sealed class OpcUaRegistryLayout
     }
 
     /// <summary>Adds a retained non-default Version without changing the logical file or selected VersionId.</summary>
-    public FileState AddRetainedVersion(RegistryPath version, OpcUaEntityRevision revision)
+    public FileState AddRetainedVersion(RegistryPath version, OpcUaEntityRevision revision,
+        ReadOnlyMemory<byte> documentBytes, Func<ISystemContext, string?> authorize)
     {
         var (_, definition, owner) = ResourceParent(version);
         if (!_documents.TryGetValue(owner, out var document))
@@ -120,26 +147,30 @@ public sealed class OpcUaRegistryLayout
         {
             throw new ArgumentException("The snapshot exceeds the model's Version limit.", nameof(version));
         }
-        var exact = AddVersion(document.Versions, owner, version.VersionId!, document.Type, revision);
+        var exact = AddVersion(document.Versions, owner, version.VersionId!, document.Type, revision,
+            documentBytes.ToArray(), authorize);
         _documents[owner] = (document.Versions, document.Type, document.Count + 1);
         return exact;
     }
 
     private FileState AddVersion(BaseObjectState versions, string owner, RegistryId id, NodeId type,
-        OpcUaEntityRevision revision)
+        OpcUaEntityRevision revision, byte[] bytes, Func<ISystemContext, string?> authorize)
     {
         var xid = owner + "/versions/" + Uri.EscapeDataString(id.Value);
         CheckDuplicate(xid);
         var exact = new FileState(versions);
         Entry(exact, xid, id.Value, type, revision);
+        _files.Add(new OpcUaSnapshotFile(_context, exact, bytes, authorize));
         versions.AddChild(exact);
         _entries.Add(xid);
         return exact;
     }
 
-    /// <summary>Adds a sole-Version metadata-only Resource. Bind its Metadata file read-only.</summary>
-    public (BaseObjectState Resource, FileState Metadata) AddMetadataResource(RegistryPath version,
-        BaseObjectTypeState type, OpcUaEntityRevision revision)
+    /// <summary>Adds a sole-Version metadata-only Resource from admitted raw metadata. The host
+    /// supplies whole-document authorization and forwards Session closures to the layout.</summary>
+    public (BaseObjectState Resource, FileState Metadata) AddMetadataResource(
+        RegistryPath version, BaseObjectTypeState type, OpcUaEntityRevision revision, ReadOnlyMemory<byte> metadata,
+        Func<ISystemContext, string?> authorize)
     {
         var (folder, definition, owner) = ResourceParent(version);
         CheckDuplicate(owner);
@@ -147,23 +178,42 @@ public sealed class OpcUaRegistryLayout
         {
             throw new ArgumentException("MetadataResourceType requires hasdocument=false and maxversions=1.", nameof(version));
         }
+        var bytes = metadata.ToArray();
+        var document = RegistryJson.Parse(bytes).RootElement;
+        if (document.ValueKind != JsonValueKind.Object ||
+            document.TryGetProperty("xid", out var xid) &&
+                (xid.ValueKind != JsonValueKind.String || xid.GetString() != owner) ||
+            document.TryGetProperty(definition.Singular + "id", out var id) &&
+                (id.ValueKind != JsonValueKind.String || id.GetString() != version.ResourceId!.Value) ||
+            document.TryGetProperty("versionid", out var vid) &&
+                (vid.ValueKind != JsonValueKind.String || vid.GetString() != version.VersionId!.Value))
+        {
+            throw new ArgumentException("The metadata must be an object matching the assigned identity.", nameof(metadata));
+        }
         var resource = new BaseObjectState(folder);
         Entry(resource, owner, version.ResourceId!.Value, Concrete(type), revision);
         Text(resource, "ResourceId", version.ResourceId.Value);
         Text(resource, "VersionId", version.VersionId!.Value);
-        var file = new FileState(resource)
+        var file = Snapshot(resource, "Metadata", bytes, authorize);
+        folder.AddChild(resource);
+        _entries.Add(owner);
+        return (resource, file);
+    }
+
+    private FileState Snapshot(BaseObjectState owner, string name, byte[] bytes, Func<ISystemContext, string?> authorize)
+    {
+        var file = new FileState(owner)
         {
-            NodeId = Id(owner + "#Metadata"),
-            BrowseName = new QualifiedName("Metadata", _companion),
-            DisplayName = new LocalizedText("Metadata"),
+            NodeId = new NodeId(owner.NodeId.IdentifierAsString + "#" + name, _domain),
+            BrowseName = new QualifiedName(name, _companion),
+            DisplayName = new LocalizedText(name),
             ReferenceTypeId = ReferenceTypeIds.HasComponent,
             TypeDefinitionId = ObjectTypeIds.FileType
         };
         file.AddReference(ReferenceTypeIds.HasTypeDefinition, false, ObjectTypeIds.FileType);
-        resource.AddChild(file);
-        folder.AddChild(resource);
-        _entries.Add(owner);
-        return (resource, file);
+        _files.Add(new OpcUaSnapshotFile(_context, file, bytes, authorize));
+        owner.AddChild(file);
+        return file;
     }
 
     private (BaseObjectState Folder, RegistryResourceDefinition Definition, string Owner) ResourceParent(RegistryPath version)

@@ -1265,7 +1265,6 @@ public sealed class OpcUaRegistryReader
                 ["Name", "Description", "Documentation"]);
         }, cancellationToken).ConfigureAwait(false);
         var entity = JsonNode.Parse(projected.GetRawText())!.AsObject();
-        entity["xid"] = selectedXid;
         if (observedVersionId is not null)
         {
             entity["versionid"] = observedVersionId;
@@ -1320,6 +1319,8 @@ public sealed class OpcUaRegistryReader
             }
             meta["xid"] = metaXid;
         }
+        // The raw Metadata file describes the Resource even when selecting its sole Version.
+        entity["xid"] = selectedXid;
         return (RegistryJson.Parse(entity.ToJsonString()).RootElement, observedVersionId);
     }
 

@@ -260,6 +260,138 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         await Assert.That(resource.GetProperty("xid").GetString()).IsEqualTo("/teams/team-a/schemas/schema-a");
     }
 
+    private const string LayoutMetadata = """{ "xid":"/teams/A%3AB/metadata/same", "vendor": [null, false, 12345678901234567890.123456789] }""";
+
+    [Test]
+    public async Task EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = deadline.Token;
+        var client = await OpenEventClientAsync(server, token);
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var reader = connection.Reader;
+        var root = new NodeId("EmptyLayout", server.GroupType.NamespaceIndex);
+        using var model = await reader.ReadModelAsync(root, token);
+        using var capabilities = await reader.ReadCapabilitiesAsync(root, token);
+        await Assert.That(model.RootElement.GetRawText()).IsEqualTo(
+            RegistryModel.Compile(RegistryJson.Parse("{}")).EffectiveModel.RootElement.GetRawText());
+        await Assert.That(capabilities.RootElement.GetProperty("flags")[0].GetString()).IsEqualTo("inline");
+        var children = await reader.BrowseAllAsync(root, token);
+        foreach (var name in new[] { "Model", "Capabilities" })
+        {
+            var file = children.Single(child => child.BrowseName.Name == name);
+            await Assert.That(file.TypeDefinition).IsEqualTo(ObjectTypeIds.FileType);
+            await Assert.That(file.ReferenceType).IsEqualTo(ReferenceTypeIds.HasComponent);
+            var members = await reader.BrowseAllAsync(file.Target, token);
+            foreach (var method in new[] { "Open", "Close", "Read", "Write", "GetPosition", "SetPosition" })
+            {
+                var member = members.Single(child => child.BrowseName == new QualifiedName(method));
+                await Assert.That(member.NodeClass).IsEqualTo(NodeClass.Method);
+                await Assert.That(member.ReferenceType).IsEqualTo(ReferenceTypeIds.HasComponent);
+            }
+            foreach (var property in new[] { "Size", "OpenCount", "UserWritable", "Writable" })
+            {
+                var member = members.Single(child => child.BrowseName == new QualifiedName(property));
+                await Assert.That(member.ReferenceType).IsEqualTo(ReferenceTypeIds.HasProperty);
+                var value = await connection.Adapter.ReadJsonValueAsync(member.Target, token);
+                if (property == "Size") { await Assert.That(value.Value.GetUInt64()).IsGreaterThan(0UL); }
+                else if (property == "OpenCount") { await Assert.That(value.Value.GetInt32()).IsZero(); }
+                else { await Assert.That(value.Value.GetBoolean()).IsFalse(); }
+            }
+        }
+    }
+
+    [Test]
+    public async Task SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess()
+    {
+        await using var server = await InProcessRegistryServer.StartAsync(useNamedGroupCollection: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = deadline.Token;
+        var owner = await OpenEventClientAsync(server, token);
+        await using var application = owner.Application;
+        await using var connection = owner.Connection;
+        var other = await OpenEventClientAsync(server, token);
+        await using var otherApplication = other.Application;
+        await using var otherConnection = other.Connection;
+        var ns = server.GroupType.NamespaceIndex;
+        var file = new NodeId("Layout/teams/A%3AB/metadata/same#Metadata", ns);
+        var reader = connection.Reader;
+        async Task<CallMethodResult> Call(string method, params Variant[] inputs)
+        {
+            var response = await connection.Session.CallAsync(new RequestHeader(),
+                [new CallMethodRequest
+                {
+                    ObjectId = file, MethodId = new NodeId(file.IdentifierAsString + "#" + method, ns),
+                    InputArguments = [.. inputs]
+                }], token);
+            await Assert.That(response.Results.Count).IsEqualTo(1);
+            return response.Results[0];
+        }
+        async Task<int> Count() => (await connection.Adapter.ReadJsonValueAsync(
+            new NodeId(file.IdentifierAsString + "#OpenCount", ns), token)).Value.GetInt32();
+        var references = await reader.BrowseAllAsync(file, token);
+        foreach (var name in new[] { "Size", "Writable", "UserWritable", "OpenCount", "Open", "Close", "Read",
+            "Write", "GetPosition", "SetPosition" })
+        {
+            await Assert.That(references.Count(r => r.BrowseName == new QualifiedName(name))).IsEqualTo(1);
+        }
+        await Assert.That(Encoding.UTF8.GetString(await reader.ReadFileAsync(file, token))).IsEqualTo(LayoutMetadata);
+        await Assert.That(await Count()).IsZero();
+        server.SetMetadataView(null);
+        var denied = await Call("Open", new Variant((byte)1));
+        await Assert.That(denied.StatusCode).IsEqualTo(StatusCodes.BadUserAccessDenied);
+        await Assert.That(denied.OutputArguments.Count).IsZero();
+        await Assert.That(await Count()).IsZero();
+        _ = await reader.ReadModelDefinitionAsync(new NodeId("Layout", ns), cancellationToken: token);
+        var folder = new NodeId("Layout/teams/A%3AB/metadata", ns);
+        var typed = await reader.ReadMetadataResourceCollectionAsync(folder, "/teams/A%3AB", "metadata",
+            server.MetadataResourceType, token);
+        await Assert.That(typed[0].GetProperty("metadataid").GetString()).IsEqualTo("same");
+        var resource = (await reader.BrowseAllAsync(folder, token)).Single(child => child.BrowseName.Name == "same");
+        await Assert.That(resource.TypeDefinition).IsEqualTo(server.MetadataResourceType);
+        var fields = await reader.BrowseAllAsync(resource.Target, token);
+        await Assert.That(fields.Any(child => child.BrowseName.Name is "HasDocument" or "MaxVersions" or
+            "Versions" or "Open" or "Read" or "Write")).IsFalse();
+        await Assert.That(fields.Single(child => child.BrowseName.Name == "Metadata").Target).IsEqualTo(file);
+        server.SetMetadataView("full");
+        var projected = await reader.ReadMetadataResourceAsync(folder, "/teams/A%3AB", "metadata", "same",
+            server.MetadataResourceType, "only", token);
+        await Assert.That(projected.GetProperty("xid").GetString()).IsEqualTo("/teams/A%3AB/metadata/same/versions/only");
+        await Assert.That(projected.GetProperty("vendor")[2].GetRawText()).IsEqualTo("12345678901234567890.123456789");
+        await Assert.That(projected.TryGetProperty("hasdocument", out _)).IsFalse();
+        await Assert.That(projected.TryGetProperty("maxversions", out _)).IsFalse();
+        await Assert.That((await Call("Open", new Variant((byte)2))).StatusCode).IsEqualTo(StatusCodes.BadNotWritable);
+        var handle = await connection.Adapter.OpenAsync(file, 1, token);
+        await Assert.That(await Count()).IsEqualTo(1);
+        await Assert.That(Encoding.UTF8.GetString(await connection.Adapter.ReadAsync(file, handle, 3, token)))
+            .IsEqualTo(LayoutMetadata[..3]);
+        var position = await Call("GetPosition", new Variant(handle));
+        await Assert.That(position.OutputArguments.Count).IsEqualTo(1);
+        await Assert.That(position.OutputArguments[0]).IsEqualTo(new Variant(3UL));
+        await Assert.That(async () => await otherConnection.Adapter.ReadAsync(file, handle, 1, token))
+            .Throws<FederationException>();
+        foreach (var view in new[] { "different", null })
+        {
+            server.SetMetadataView(view);
+            var read = await Call("Read", new Variant(handle), new Variant(4));
+            await Assert.That(read.StatusCode).IsEqualTo(StatusCodes.BadUserAccessDenied);
+            await Assert.That(read.OutputArguments.Count).IsZero();
+        }
+        await connection.Adapter.CloseAsync(file, handle, token);
+        await Assert.That(await Count()).IsZero();
+        server.SetMetadataView("full");
+        var next = await connection.Adapter.OpenAsync(file, 1, token);
+        await connection.Adapter.SetPositionAsync(file, next, ulong.MaxValue, token);
+        await Assert.That((await connection.Adapter.ReadAsync(file, next, 3, token)).Length).IsZero();
+        await connection.Adapter.CloseAsync(file, next, token);
+        _ = await otherConnection.Adapter.OpenAsync(file, 1, token);
+        await Assert.That(await Count()).IsEqualTo(1);
+        await otherConnection.Session.CloseAsync(token);
+        await Assert.That(await Count()).IsZero();
+    }
+
     [Test]
     public async Task ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions()
     {
@@ -289,6 +421,12 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var logical = await reader.ReadResourcePropertiesAsync(schemas, "/teams/A%3AB", "schemas", "same",
             server.VersionedResourceType, cancellationToken: token);
         await Assert.That(logical.GetProperty("versionid").GetString()).IsEqualTo("current");
+        foreach (var version in new[] { null, "current", "old" })
+        {
+            var bytes = await reader.ReadResourceDocumentAsync(schemas, "/teams/A%3AB", "schemas", "same",
+                server.VersionedResourceType, version, server.ResourceVersionsType, token);
+            await Assert.That(Encoding.UTF8.GetString(bytes)).IsEqualTo(version == "old" ? "original" : "latest");
+        }
         var metadata = await reader.ResolveResourceCollectionNodeAsync(group, "/teams/A%3AB", "metadata", folders, token);
         var entries = await reader.ReadMetadataResourceCollectionAsync(metadata, "/teams/A%3AB", "metadata",
             server.MetadataResourceType, token);
@@ -315,7 +453,8 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var revision = new OpcUaEntityRevision(1, now, now);
         static BaseObjectTypeState Type(string name) => new() { NodeId = new NodeId(name, 2), IsAbstract = false };
         var layout = new OpcUaRegistryLayout(context, model, new NodeId("root", 1), RegistryId.Parse("catalog"),
-            "1.0", revision, Type("Registry"), Type("Groups"), Type("Resources"));
+            "1.0", revision, Type("Registry"), Type("Groups"), Type("Resources"),
+            RegistryJson.Parse("{}"), _ => null, _ => null);
         var type = Type("Team");
         type.IsAbstract = true;
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("a"), type, revision)).Throws<ArgumentException>();
@@ -323,21 +462,32 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         var group = layout.AddGroup("teams", RegistryId.Parse("a"), type, revision);
         await Assert.That(() => layout.AddGroup("teams", RegistryId.Parse("A"), type, revision)).Throws<ArgumentException>();
         var path = RegistryPath.Parse("/teams/a/docs/b/versions/v1");
-        await Assert.That(() => layout.AddMetadataResource(path, type, revision)).Throws<ArgumentException>();
-        var doc = layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision, revision, false);
+        await Assert.That(() => layout.AddMetadataResource(path, type, revision, "{}"u8.ToArray(), _ => null))
+            .Throws<ArgumentException>();
+        var doc = layout.AddDocumentResource(path, Type("Doc"), Type("Versions"), revision, revision, false,
+            ReadOnlyMemory<byte>.Empty, _ => null, _ => null);
         await Assert.That(() => layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/V1"),
-            revision)).Throws<ArgumentException>();
-        var old = layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/v0"), revision with { Name = "Old" });
+            revision, ReadOnlyMemory<byte>.Empty, _ => null)).Throws<ArgumentException>();
+        var old = layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/v0"), revision with { Name = "Old" },
+            ReadOnlyMemory<byte>.Empty, _ => null);
         await Assert.That(() => layout.AddRetainedVersion(RegistryPath.Parse("/teams/a/docs/b/versions/v2"),
-            revision)).Throws<ArgumentException>();
-        var note = layout.AddMetadataResource(RegistryPath.Parse("/teams/a/notes/b/versions/v1"), Type("Note"), revision);
+            revision, ReadOnlyMemory<byte>.Empty, _ => null)).Throws<ArgumentException>();
+        var notePath = RegistryPath.Parse("/teams/a/notes/b/versions/v1");
+        foreach (var invalid in new[] { "[]", """{"xid":"/teams/a/docs/b"}""", """{"noteid":"wrong"}""",
+            """{"versionid":"v2"}""" })
+        {
+            await Assert.That(() => layout.AddMetadataResource(notePath, Type("Note"), revision,
+                Encoding.UTF8.GetBytes(invalid), _ => null)).Throws<ArgumentException>();
+        }
+        var note = layout.AddMetadataResource(notePath, Type("Note"), revision, "{}"u8.ToArray(), _ => null);
         List<BaseInstanceState> Children(NodeState node)
         {
             var result = new List<BaseInstanceState>();
             node.GetChildren(context, result);
             return result;
         }
-        var folders = Children(layout.Root).Concat(Children(group)).OfType<BaseObjectState>().ToArray();
+        var folders = Children(layout.Root).Concat(Children(group)).OfType<BaseObjectState>()
+            .Where(child => child is not FileState).ToArray();
         await Assert.That(folders.Length).IsEqualTo(4);
         foreach (var folder in folders)
         {
@@ -3626,6 +3776,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public bool HasSubscription(uint subscriptionId) => server.HasSubscription(subscriptionId);
         public IReadOnlyList<uint> SubscriptionIds => server.SubscriptionIds;
         public BaseObjectState RegistryRootState => server.RegistryRootState;
+        public void SetMetadataView(string? view) => server.SetMetadataView(view);
         public NodeId GroupType => server.GroupType;
         public NodeId GroupCollectionType => server.GroupCollectionType;
         public NodeId ResourceCollectionType => new("ResourceCollectionType", GroupType.NamespaceIndex);
@@ -3883,6 +4034,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public Action<ISystemContext, BaseObjectState, ushort>? ConfigureEvents { get; init; }
         private NodeId writeProbe = NodeId.Null;
         private IntegrationNodeManager? nodeManager;
+        public void SetMetadataView(string? view) => nodeManager!.MetadataView = view;
         public NodeId RegistryType => registryType.IsNull
             ? throw new InvalidOperationException("The RegistryType was not initialized.")
             : registryType;
@@ -4294,6 +4446,14 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
 
     private sealed class IntegrationNodeManager : CustomNodeManager2, ICallAsyncNodeManager
     {
+        public volatile string? MetadataView = "full";
+        private readonly List<OpcUaRegistryLayout> _layouts = [];
+
+        public override void SessionClosing(OperationContext context, NodeId sessionId, bool deleteSubscriptions)
+        {
+            foreach (var layout in _layouts) { layout.CloseSession(sessionId); }
+            base.SessionClosing(context, sessionId, deleteSubscriptions);
+        }
         public Action<ISystemContext, BaseObjectState, ushort>? ConfigureEvents { get; init; }
         private const string SpecVersion = "1.0";
         private const string ModelJson =
@@ -4961,19 +5121,28 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 }
                 var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
                 var revision = new OpcUaEntityRevision(1, now, now);
-                var layout = new OpcUaRegistryLayout(SystemContext, RegistryModel.Compile(RegistryJson.Parse(ModelJson)),
-                    new NodeId("Layout", NamespaceIndex), RegistryId.Parse("catalog"), "1.0", revision, registryType,
-                    CollectionType("GroupCollectionType"), CollectionType("ResourceCollectionType"));
-                AddReadOnlyFile(layout.Root, new NodeId("Layout.Model", NamespaceIndex), "Model",
-                    Encoding.UTF8.GetBytes(ModelJson));
+                var groupsType = CollectionType("GroupCollectionType");
+                var resourcesType = CollectionType("ResourceCollectionType");
+                OpcUaRegistryLayout Layout(string id, string model) => new(SystemContext,
+                    RegistryModel.Compile(RegistryJson.Parse(model)), new NodeId(id, NamespaceIndex),
+                    RegistryId.Parse("catalog"), "1.0", revision, registryType, groupsType, resourcesType,
+                    RegistryJson.Parse("""{"flags":["inline"]}"""), _ => "model", _ => "capabilities");
+                var empty = Layout("EmptyLayout", "{}");
+                _layouts.Add(empty);
+                AddPredefinedNode(SystemContext, empty.Root);
+                var layout = Layout("Layout", ModelJson);
+                _layouts.Add(layout);
                 var team = layout.AddGroup("teams", RegistryId.Parse("A:B"), groupType, revision);
                 AddGroupProperty(team, "Region", "west", DataTypeIds.String);
                 layout.AddDocumentResource(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/current"),
-                    versionedResourceType, resourceVersionsType, revision, revision, false);
+                    versionedResourceType, resourceVersionsType, revision, revision, false,
+                    "latest"u8.ToArray(), _ => "logical", _ => "current");
                 layout.AddRetainedVersion(RegistryPath.Parse("/teams/A%3AB/schemas/same/versions/old"),
-                    revision with { Name = "Original" });
+                    revision with { Name = "Original" }, "original"u8.ToArray(), _ => "old");
+                var raw = Encoding.UTF8.GetBytes(LayoutMetadata);
                 layout.AddMetadataResource(RegistryPath.Parse("/teams/A%3AB/metadata/same/versions/only"),
-                    metadataResourceType, revision);
+                    metadataResourceType, revision, raw, _ => MetadataView);
+                Array.Clear(raw);
                 AddPredefinedNode(SystemContext, layout.Root);
             }
             AddPredefinedNode(SystemContext, registryEventType);

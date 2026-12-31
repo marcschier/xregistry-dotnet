@@ -1309,15 +1309,25 @@ mappings or a document/metadata-only mapping that contradicts the Model report
 `unsupported_operation`; the source does not defer these checks until an entity
 is requested. An empty Model requires no collection mappings.
 For a Server snapshot, construct `OpcUaRegistryLayout` with the compiled
-Model, registered concrete ObjectTypes and a server-owned String NodeId.
+Model, enabled capabilities, registered concrete ObjectTypes and a server-owned
+String NodeId. The root exposes the effective `Model` and enabled `Capabilities`
+as read-only files even when there are no Groups.
 Reserve the root's `/` and `#` suffixes for the generated hierarchy and
 Properties. `AddGroup` creates all declared Resource folders, even empty
 ones. Pass the default Version's exact path to `AddDocumentResource` and
-use `AddRetainedVersion` for other retained Versions. Bind the logical file
-to the default Version's bytes. For `AddMetadataResource`, bind the returned
-`Metadata` file read-only. Before registering the root, the host supplies
-FileType services, Model and capability files, domain Properties, access
-rules and any event links. The layout checks that supplied types are concrete;
+use `AddRetainedVersion` for other retained Versions. The logical file shares
+the default Version's bytes. `AddMetadataResource` takes admitted raw JSON,
+checks the assigned identity and preserves the original bytes in `Metadata`.
+An exact read checks the raw Resource XID before projecting the Version XID.
+
+Each file's authorization callback returns a stable, nonempty view identifier
+only when the Session can read that entire revision. Return `null` to deny.
+`Open` pins the Session and view. A changed or revoked view denies `Read`
+without returning substitute bytes. Typed Properties have separate access
+rules. Call `layout.CloseSession(sessionId)` from the node manager's
+`SessionClosing` callback to release abandoned handles. Before registering
+the root, the host supplies domain Properties, access rules and any event
+links. The layout checks that supplied types are concrete;
 the host verifies their companion ancestry. Rebuild for a new snapshot.
 
 For `XREG-Collections`, supply the Session-local `GroupCollectionType` NodeId

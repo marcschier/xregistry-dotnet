@@ -145669,11 +145669,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): The explicit metadata mapping requires no domain document and one Version. It reads Metadata, never opens the Resource as a domain file, and rejects mismatched model contracts. Open check: Verify read-only Metadata, no synthesized constants and any alternative domain mapping on an actual serving AddressSpace."
+        "note": "The local snapshot exposes document files on the logical and exact Version Objects. A metadata-only Resource instead has a Metadata child and no domain file or Versions component. The live client reads each representation independently."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutPreservesQualifiedOwnershipAndRetainedVersions",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess"
+        ],
         "nativeEvidence": []
       }
     },
@@ -146111,11 +146114,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): The explicit metadata mapping requires no domain document and one Version. It reads Metadata, never opens the Resource as a domain file, and rejects mismatched model contracts. Open check: Verify read-only Metadata, no synthesized constants and any alternative domain mapping on an actual serving AddressSpace."
+        "note": "The metadata mapping uses a host-registered concrete MetadataResourceType under the selected Group's collection. The Metadata FileType serves only the committed JSON and rejects write opens. Exact RC2 declarations remain a separate qualification dependency."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147441,11 +147447,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Required base metadata and raw Model and Capabilities are read even with empty model. CapabilitiesInfo and Snapshot are not treated as ordinary projected attributes. Typed pairing and writable capability Server behavior are not demonstrated. Open check: Verify mandatory file children, canonical typed view, pinned revision and authorization, typed oversize failure with readable raw file, staging and pre-request settings."
+        "note": "Both effective Model and enabled Capabilities are readable FileType components in an empty Registry. The client verifies the live files; tests check all four mandatory Properties and six Methods. This does not claim the separate typed CapabilitiesSnapshot profile."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.EmptySnapshotExposesEffectiveModelAndEnabledCapabilitiesWithCompleteFileServices",
+          "OpcUaRegistryReaderTests.ModelAndCapabilitiesAreParsedFromTheirNamedFileObjects"
+        ],
         "nativeEvidence": []
       }
     },
@@ -147999,11 +148008,14 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): The explicit metadata mapping requires no domain document and one Version. It reads Metadata, never opens the Resource as a domain file, and rejects mismatched model contracts. Open check: Verify read-only Metadata, no synthesized constants and any alternative domain mapping on an actual serving AddressSpace."
+        "note": "The snapshot requires hasdocument=false and maxversions=1 without projecting either constant. The client opens only the read-only Metadata component. A denied raw view leaves typed reads available, and a changed view denies further bytes on an open handle."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.SnapshotMetadataPinsRawBytesSessionAndWholeDocumentAccess",
+          "OpcUaRegistryEventSubscriptionIntegrationTests.ModelLayoutUsesEntityNamesAndRejectsInvalidPlacementsBeforePublication"
+        ],
         "nativeEvidence": []
       }
     },
