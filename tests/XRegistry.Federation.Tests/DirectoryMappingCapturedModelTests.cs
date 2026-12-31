@@ -14,6 +14,54 @@ namespace XRegistry.Federation.Tests;
 public class DirectoryMappingCapturedModelTests
 {
     [Test]
+    public async Task PreparedTreeKeepsTheOriginalModelExpansionAcrossIncludeChanges()
+    {
+        var tree = MemoryTreeReader.Load();
+        var root = JsonNode.Parse(tree.Files["registry.json"])!.AsObject();
+        var entity = root["entity"]!;
+        var resolver = new MutableInclude(RegistryJson.Parse(entity["modelsource"]!.ToJsonString()));
+        var origin = new Uri("https://capture.example/model.json");
+        var model = RegistryModel.Compile(RegistryJson.Parse("""{"$include":"parts/model.json"}"""),
+            new() { SourceUri = origin, Resolver = resolver });
+        resolver.Current = RegistryJson.Parse("{}");
+        entity["modelsource"] = JsonNode.Parse(model.Source.RootElement.GetRawText());
+        entity["model"] = JsonNode.Parse(model.EffectiveModel.RootElement.GetRawText());
+        root["modelbase"] = origin.AbsoluteUri;
+        root["resolvedmodelsource"] = JsonNode.Parse(model.ResolvedSource.RootElement.GetRawText());
+        tree.Files["registry.json"] = Encoding.UTF8.GetBytes(root.ToJsonString());
+        var prepared = await DirectoryMapping.PreparePublicationAsync(tree);
+        await using var mapping = await DirectoryMapping.OpenAsync(prepared);
+        var captured = (await mapping.ReadAsync(new(FederationOperation.Model, "/"))).Metadata;
+        await Assert.That(captured.GetProperty("modelsource").GetProperty("$include").GetString())
+            .IsEqualTo("parts/model.json");
+        await Assert.That(captured.GetProperty("modelbase").GetString()).IsEqualTo(origin.AbsoluteUri);
+        await Assert.That(captured.GetProperty("resolvedmodelsource").GetProperty("groups")
+            .GetProperty("mirrors").GetProperty("ximportresources")[0].GetString()).IsEqualTo("/documents/assets");
+        await Assert.That(ReferenceEquals(mapping.Model.Groups["documents"].Resources["assets"],
+            mapping.Model.Groups["mirrors"].Resources["assets"])).IsTrue();
+        root.Remove("resolvedmodelsource");
+        tree.Files["registry.json"] = Encoding.UTF8.GetBytes(root.ToJsonString());
+        await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        root["resolvedmodelsource"] = JsonNode.Parse(resolver.Current.RootElement.GetRawText());
+        tree.Files["registry.json"] = Encoding.UTF8.GetBytes(root.ToJsonString());
+        await Check.Error(() => DirectoryMapping.PreparePublicationAsync(tree).AsTask(), FederationErrorCode.InvalidPackage);
+        await Assert.That(resolver.Calls).IsEqualTo(1);
+    }
+
+    private sealed class MutableInclude(RegistryJson initial) : IRegistryModelResolver
+    {
+        public RegistryJson Current { get; set; } = initial;
+        public int Calls { get; private set; }
+
+        public RegistryJson Resolve(Uri documentUri)
+        {
+            if (documentUri.AbsoluteUri != "https://capture.example/parts/model.json") { throw new UnauthorizedAccessException(); }
+            Calls++;
+            return Current;
+        }
+    }
+
+    [Test]
     [Arguments(1, false)]
     [Arguments(2, true)]
     public async Task CapturedLocalModelIncludesHonorSessionDepth(int depth, bool complete)

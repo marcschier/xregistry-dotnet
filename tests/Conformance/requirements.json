@@ -72217,11 +72217,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Preparation retains original and resolved source and rejects locally demonstrable contradictions. It cannot prove the caller supplied the historic expansion of mutable external includes. Open check: Exercise a producer retaining the model-update expansion across an upstream change and refusing capture when that expansion is unavailable."
+        "note": "The producer retains RegistryModel.ResolvedSource at compilation, before implicit attributes and Resource imports. After the resolver's input changes, preparation retains the original include, its base and the earlier shared Resource import. Missing history rejects preparation without a second acquisition."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingCapturedModelTests.PreparedTreeKeepsTheOriginalModelExpansionAcrossIncludeChanges",
+          "ModelAndVersionTests.PersistedModelFreezesResolvedIncludesWithoutRefetchingOnRestart"
+        ],
         "nativeEvidence": []
       }
     },
@@ -72289,11 +72292,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Preparation retains original and resolved source and rejects locally demonstrable contradictions. It cannot prove the caller supplied the historic expansion of mutable external includes. Open check: Exercise a producer retaining the model-update expansion across an upstream change and refusing capture when that expansion is unavailable."
+        "note": "The producer supplies the original, resolved and effective forms from the same compilation. Reopening preserves shared definitions. Substituting the current include for the captured expansion conflicts with the full model and fails. Original explicit members cannot be overwritten by a resolved copy. Historical provenance is a producer responsibility."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingCapturedModelTests.PreparedTreeKeepsTheOriginalModelExpansionAcrossIncludeChanges",
+          "DirectoryMappingCapturedModelTests.IncludedModelMaterialCannotOverrideExplicitOriginalMembers",
+          "DirectoryMappingCapturedModelTests.OriginalAndResolvedSourcesRemainSeparateWithoutAnyIncludeAcquisition"
+        ],
         "nativeEvidence": []
       }
     },
@@ -72576,11 +72583,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Prepared files preserve existing reference context and integrity bytes. They cannot establish that an upstream producer included every known value. Open check: Test an upstream capture with known base, origin, length and digest through prepared output, plus genuinely unavailable values."
+        "note": "Prepared output retains local base, origin and exact bytes after the source is discarded. The linked producer retains the external reference and base plus size and SHA-256 when known; unavailable integrity evidence remains absent. The reader rejects contradictory evidence."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingDocumentViewTests.LocalDocumentRetainsExplicitBaseAndOriginWithoutAnExternalVersionUrl",
+          "DirectoryMappingApiIntegrityTests.PreparedExternalVersionRetainsOnlyAvailableIntegrityEvidence",
+          "DirectoryMappingApiIntegrityTests.AcquirerChecksIntegrityFromAnActualMappingDescriptor"
+        ],
         "nativeEvidence": []
       }
     },
@@ -73656,11 +73667,18 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): File, byte and traversal budgets apply to inline and external objects. External acquisition requires an explicit callback; destination authorization and credential selection ultimately belong to the caller. Open check: Verify a concrete authorized retrieval adapter with an off-origin destination and separate credential scopes."
+        "note": "Mapping enforces file, byte, cumulative object and per-file inline depth limits. External descriptors do not grant access. A host resolver checks the resolved destination before sending the document credential. A separate HTTP fixture rejects unapproved redirects and proves the first origin's authorization is absent at the second."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "DirectoryMappingTests.ShortReadsCompleteAtTheExactOrMaximumObjectLimit",
+          "DirectoryMappingInlineTests.PreparedPublicationRejectsAnInvalidOrOverBudgetClosure",
+          "DirectoryMappingInlineTests.InlineObjectsCountAgainstTheCumulativeObjectLimit",
+          "DirectoryMappingInlineTests.InlineDepthIsBoundedAndResetsAtAnExternalFile",
+          "DirectoryMappingApiIntegrityTests.ExternalMappingChecksDestinationBeforeSendingDocumentCredentials",
+          "HttpTests.HttpExternalApiAcquisitionRetainsTheAuthorizedEffectiveUrlForRelativeDependencies"
+        ],
         "nativeEvidence": []
       }
     },
@@ -75878,11 +75896,15 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Producer and resolver handle nested indexes. A separate ORAS experiment is documented; the .NET fixture emulates the returned layout rather than implementing the third-party copier. Open check: Scope roles separately and retain a source-matched nested-index copy inventory for any copier declaration."
+        "note": "The declared producer and native resolver build and traverse nested indexes, including 257 and 999 members. Distribution publishes child manifests before the final tag. The package does not claim the separate compatible artifact copier role."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciProducerBoundaryTests.WriterPartitionsLargeCollectionsWithoutA256EntityCap",
+          "OciPublicationTests.DistributionPublishesOrdinaryBlobsAndNestedManifestsBeforeTheSelectedTag",
+          "OciWriterTests.IndependentPythonOracleAcceptsProducedLayouts"
+        ],
         "nativeEvidence": []
       }
     },
@@ -75950,11 +75972,14 @@
           "producer",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Documentation identifies a native resolver and a separate producer, and describes external ORAS copying. Its profile reference still names the earlier SPEC-005 correction, not the selected successor. Open check: Bind role declarations to the selected draft and identify external copier scope."
+        "note": "docs/oci.md identifies the selected draft by commit and digest, declares producer and native resolver roles and distinguishes the external ORAS peer from a package copier. Tests exercise construction, native resolution and digest-only selection of a copied entry lacking artifactType."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciWriterTests.WriterPreservesIndependentFixtureRecordsAndExactDocuments",
+          "OciBootstrapTests.CopierEntriesWithoutRegistryArtifactTypeRequireDigestSelection"
+        ],
         "nativeEvidence": []
       }
     },
@@ -77886,11 +77911,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Input requires previously captured source material; the writer does not re-fetch. It cannot attest to the historical external expansion supplied by its caller. Open check: Verify source capture retains the expansion at model update and refuses publication when historic resolved data is unavailable."
+        "note": "The producer stores original, include-resolved and full model material from one compilation. Changing the external model leaves the captured OCI definition intact. Omitting modelresolved prevents publication rather than re-fetching. Server restart independently preserves the update-time expansion."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciCapturedModelTests.PublicationUsesTheModelUpdateExpansionAndRejectsMissingHistory",
+          "OciModelSemanticsTests.OriginalIncludesRemainProvenanceAndResolvedImportsNeverFetchNetworkModels",
+          "ModelAndVersionTests.PersistedModelFreezesResolvedIncludesWithoutRefetchingOnRestart"
+        ],
         "nativeEvidence": []
       }
     },
@@ -77957,11 +77986,16 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Already-resolved external URLs are checked and retained. The writer takes prebuilt configs and rejects relative locators; conversion from a relative source against its original retrieval base is not demonstrated. Open check: Verify the source-to-config producer resolves a relative reference against its original base, independently of repository and document-internal base."
+        "note": "OciSnapshotInput.ResolveExternalLocator uses the caller's original retrieval base for relative paths, authority references and queries. The published config preserves the resulting absolute spelling. Missing bases, embedded credentials and unresolved portable locators fail. No repository location or internal document base is used for resolution."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciWriterTests.ExternalLocatorUsesOriginalRetrievalBaseBeforePublication",
+          "OciWriterTests.ExternalLocatorRejectsMissingBaseAndCredentials",
+          "OciWriterTests.WriterPreservesExternalDocumentUrlsWithoutRuntimeUriRepresentation",
+          "OciContextTests.ExternalDocumentUrlsRequireAbsoluteCredentialFreeCoreUriSyntax"
+        ],
         "nativeEvidence": []
       }
     },
@@ -78755,11 +78789,15 @@
         "roles": [
           "producer"
         ],
-        "note": "Baseline review (2d4289d): Input copies immutable values, detects contradictory document context and protects subsequent publication. The caller must already have captured a coherent source; mutation during upstream record enumeration is not covered by collection ownership. Open check: Exercise concurrent source changes during capture, require inconsistent_snapshot and verify no reference is committed."
+        "note": "CaptureAsync requires a source-wide, never-reused generation before and after acquiring immutable input. A change between metadata and byte reads reports inconsistent_snapshot before any publisher call. Missing generation also fails. The direct constructor requires a coherent source snapshot and does not infer isolation from an entity epoch."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciWriterTests.GenerationGuardRejectsTornCaptureBeforeAnyPublication",
+          "OciWriterTests.EquivalentInputsProduceIdenticalRootsAndInputOwnershipPreventsTornCaptures",
+          "OciWriterTests.PublisherCommitsReferenceOnlyAfterEveryBlobAndChildManifest"
+        ],
         "nativeEvidence": []
       }
     },

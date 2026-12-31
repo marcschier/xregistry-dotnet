@@ -36,13 +36,44 @@ public class OciWriterTests
     }
 
     [Test]
+    [Arguments("../schemas/%61.json?rev=1", "https://source.example/apis/schemas/%61.json?rev=1")]
+    [Arguments("//cdn.example/schema", "https://cdn.example/schema")]
+    [Arguments("?version=2", "https://source.example/apis/versions/entry?version=2")]
+    public async Task ExternalLocatorUsesOriginalRetrievalBaseBeforePublication(string reference, string expected)
+    {
+        const string version = OciDocumentTests.Sample + "/versions/v2";
+        var tree = MemoryLayout.Load();
+        var locator = OciSnapshotInput.ResolveExternalLocator(reference,
+            new Uri("https://source.example/apis/versions/entry?version=1"));
+        GraphFixture.LinkedExternalDocumentUrl(tree, version, locator);
+        var capture = GraphFixture.Capture(tree, "linked");
+        var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
+        await using var snapshot = await OciSnapshot.OpenAsync(package.CreateReader(), package.RootDigest);
+        var result = await snapshot.ReadExternalDocumentDescriptorAsync(version);
+        await Assert.That(result.ExternalDocument.GetProperty("url").GetString()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("schema.json", null, FederationErrorCode.InvalidPackage)]
+    [Arguments("//user@cdn.example/schema", "https://source.example/", FederationErrorCode.PolicyDenied)]
+    [Arguments("schema.json", "https://user@source.example/", FederationErrorCode.PolicyDenied)]
+    public async Task ExternalLocatorRejectsMissingBaseAndCredentials(
+        string reference, string? retrievalBase, FederationErrorCode expected)
+    {
+        var failure = await Assert.That(() =>
+            OciSnapshotInput.ResolveExternalLocator(reference, retrievalBase is null ? null : new Uri(retrievalBase)))
+            .Throws<FederationException>();
+        await Assert.That(failure!.Code).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("https://[v1.a:~]/documents/api.json")]
     [Arguments("https://documents.example:65536/api.json")]
     public async Task WriterPreservesExternalDocumentUrlsWithoutRuntimeUriRepresentation(string uri)
     {
         var tree = MemoryLayout.Load();
         const string version = OciDocumentTests.Sample + "/versions/v2";
-        GraphFixture.LinkedExternalDocumentUrl(tree, version, uri);
+        GraphFixture.LinkedExternalDocumentUrl(tree, version, OciSnapshotInput.ResolveExternalLocator(uri, null));
         var capture = GraphFixture.Capture(tree, "linked");
         var package = await OciSnapshotWriter.CreateAsync(new(capture.Records, capture.Documents));
         await using var snapshot = await OciSnapshot.OpenAsync(package.CreateReader(), package.RootDigest);
@@ -51,6 +82,53 @@ public class OciWriterTests
         await Assert.That(result.Document).IsNull();
         await Assert.That(result.ExternalDocument.GetProperty("uri").GetString()).IsEqualTo(uri);
         await Assert.That(package.Validation.Documents).IsEqualTo(3);
+    }
+
+    [Test]
+    [Arguments("stable")]
+    [Arguments("changed")]
+    [Arguments("missing")]
+    public async Task GenerationGuardRejectsTornCaptureBeforeAnyPublication(string scenario)
+    {
+        var source = GraphFixture.Capture(MemoryLayout.Load());
+        var sink = new RecordingPublisher();
+        var generation = scenario == "missing" ? "" : "generation-A";
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        async Task Publish()
+        {
+            var input = await OciSnapshotInput.CaptureAsync(_ => new(generation), async token =>
+            {
+                var records = source.Records.ToArray();
+                started.SetResult();
+                await resume.Task.WaitAsync(token);
+                return new OciSnapshotInput(records, source.Documents);
+            }, deadline.Token);
+            var package = await OciSnapshotWriter.CreateAsync(input, cancellationToken: deadline.Token);
+            await package.PublishAsync(sink, "release");
+        }
+        var publication = Publish();
+        if (scenario != "missing")
+        {
+            await started.Task.WaitAsync(deadline.Token);
+            if (scenario == "changed")
+            {
+                source.Documents[OciDocumentTests.Sample + "/versions/v1"] = new FederationDocument("changed"u8);
+                generation = "generation-a";
+            }
+            resume.SetResult();
+        }
+        if (scenario == "stable")
+        {
+            await publication;
+            await Assert.That(sink.Reference).IsEqualTo("release");
+            return;
+        }
+        await Check.Error(() => publication, FederationErrorCode.InconsistentSnapshot);
+        await Assert.That(started.Task.IsCompleted).IsEqualTo(scenario == "changed");
+        await Assert.That(sink.Calls.Count).IsZero();
+        await Assert.That(sink.Reference).IsNull();
     }
 
     [Test]

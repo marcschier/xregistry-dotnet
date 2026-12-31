@@ -270,7 +270,9 @@ public class DirectoryMappingDocumentViewTests
     }
 
     [Test]
-    public async Task LocalDocumentRetainsExplicitBaseAndOriginWithoutAnExternalVersionUrl()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LocalDocumentRetainsExplicitBaseAndOriginWithoutAnExternalVersionUrl(bool publish)
     {
         const string documentBase = "https://documents.example/base/?version=1#section";
         const string origin = "https://origin.example/document?version=1";
@@ -280,7 +282,9 @@ public class DirectoryMappingDocumentViewTests
             record["document"]!["base"] = documentBase;
             record["document"]!["origin"] = origin;
         });
-        await using var mapping = await DirectoryMapping.OpenAsync(tree);
+        var prepared = publish ? await DirectoryMapping.PreparePublicationAsync(tree) : null;
+        if (publish) { tree.Files.Clear(); }
+        await using var mapping = await DirectoryMapping.OpenAsync(prepared is null ? tree : prepared);
         var metadata = await mapping.ReadAsync(new(FederationOperation.Entity, Item + "/versions/v1"));
         var result = await mapping.ReadAsync(new(FederationOperation.Document, Item + "/versions/v1"));
 
@@ -289,7 +293,8 @@ public class DirectoryMappingDocumentViewTests
         await Assert.That(result.Document.Origin).IsEqualTo(origin);
         await Assert.That(result.Document.ContentType).IsEqualTo("application/json");
         await Assert.That(await DirectoryMappingTests.ReadHex(result.Document)).IsEqualTo("7B2268656C6C6F223A22776F726C64227D0A");
-        await Assert.That(tree.Reads.Count(path => path.StartsWith("documents/", StringComparison.Ordinal))).IsEqualTo(1);
+        await Assert.That(tree.Reads.Count(path => path.StartsWith("documents/", StringComparison.Ordinal)))
+            .IsEqualTo(prepared?.Validation.Documents ?? 1);
         await Assert.That(tree.DisposedStreams).IsEqualTo(tree.Reads.Count);
     }
 

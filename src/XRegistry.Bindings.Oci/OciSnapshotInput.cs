@@ -16,6 +16,60 @@ namespace XRegistry.Bindings.Oci;
 /// </remarks>
 public sealed class OciSnapshotInput
 {
+    /// <summary>Resolves a source Version's external locator before writing its portable config.</summary>
+    /// <remarks>Use the original retrieval base of the locator, not the document's internal base or
+    /// the destination repository. An already absolute locator retains its original spelling.</remarks>
+    public static string ResolveExternalLocator(string reference, Uri? retrievalBase)
+    {
+        ArgumentNullException.ThrowIfNull(reference);
+        var budget = new FederationReadBudget(OciWriteOptions.DefaultLimits);
+        if (FederationJson.DocumentUrlReference(reference, budget, default)) { return reference; }
+        if (retrievalBase is not { IsAbsoluteUri: true })
+        {
+            throw OciJson.Invalid("A relative external locator requires its original absolute retrieval base.");
+        }
+        FederationJson.DocumentAbsoluteReference(retrievalBase.OriginalString, budget, default);
+        if (!DocumentUriReference.TryResolve(retrievalBase, reference, out var resolved))
+        {
+            throw OciJson.Invalid("The external locator cannot be resolved against its retrieval base.");
+        }
+        var locator = DocumentUriReference.ResolveSpelling(retrievalBase, reference, resolved);
+        FederationJson.DocumentAbsoluteReference(locator, budget, default);
+        return locator;
+    }
+
+    /// <summary>Captures input between two observations of the same source-wide generation.</summary>
+    /// <remarks>The source must issue a new, never reused token for every visible change, including
+    /// configuration and document changes. A Registry epoch, tag or per-entity validator is insufficient.
+    /// The capture callback must acquire and copy all records and bytes before returning.</remarks>
+    public static async ValueTask<OciSnapshotInput> CaptureAsync(
+        Func<CancellationToken, ValueTask<string>> readGeneration,
+        Func<CancellationToken, ValueTask<OciSnapshotInput>> capture,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(readGeneration);
+        ArgumentNullException.ThrowIfNull(capture);
+        cancellationToken.ThrowIfCancellationRequested();
+        var initial = await readGeneration(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrEmpty(initial))
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The source supplied no generation for the OCI capture.");
+        }
+        var input = await capture(cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The OCI capture returned no input.");
+        cancellationToken.ThrowIfCancellationRequested();
+        var final = await readGeneration(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(initial, final, StringComparison.Ordinal))
+        {
+            throw new FederationException(FederationErrorCode.InconsistentSnapshot,
+                "The source generation changed during OCI capture.");
+        }
+        return input;
+    }
+
     /// <summary>Captures immutable records and exact documents under finite input bounds.</summary>
     public OciSnapshotInput(IReadOnlyList<RegistryJson> records,
         IReadOnlyDictionary<string, FederationDocument>? documents = null, FederationReadLimits? limits = null)

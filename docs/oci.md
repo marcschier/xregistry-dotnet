@@ -8,18 +8,19 @@ isolated writable test directories. This receipt predates the current escaped-XI
 source and is not source-matched Linux qualification for those changes. ARM64
 and live remote-registry qualification are not covered.
 
-`XRegistry.Bindings.Oci` implements the **unreleased version-1 native OCI
-snapshot profile** in the active SPEC-005 successor,
-`tests\Conformance\Corrections\SPEC-005\workingdrafts\bindings\oci.md`
-(SHA-256 `6743373b66bff3402fb5f8cd735d35a77da17d7acc18eb3f0b954ed7b80ec0ad`).
+`XRegistry.Bindings.Oci` targets the [version-1 native OCI snapshot draft](https://github.com/xregistry/spec/blob/351e3fb1d5860c2c8c10ec0ec178958f9130d7bb/workingdrafts/bindings/oci.md)
+in `tests\Conformance\Successors\pr571-351e3fb1\workingdrafts\bindings\oci.md`
+(SHA-256 `248203f0e3d0a5e6b40bac708b0a43645ac5bb46c2e6133bd19cafe572077c05`).
 The original source remains immutable under `tests\Conformance\Sources`.
-It targets `net8.0`
-and `net10.0`, with trimming/AOT analysis enabled. It does not run Docker,
+It targets `net8.0`, `net10.0` and `net11.0`, with trimming/AOT analysis
+enabled. It does not run Docker,
 ORAS, Git, Python, containers, archive extraction, or domain-document code.
 Python is an independent **test oracle only**.
 
-The package provides a native read-only resolver and a separate snapshot
-producer/publication path. It is not an xRegistry HTTP server. It does not
+The package implements two roles: **native resolver** and **producer**.
+Both support nested indexes. It does not implement the **compatible artifact
+copier** role. ORAS is an independent peer, not a package component or a
+prerequisite for reading or publishing. The package is not an xRegistry HTTP server. It does not
 reinterpret directory-mapping records as OCI metadata or manufacture URLs for
 an HTTP facade.
 
@@ -303,12 +304,24 @@ document map has exactly the embedded Version XIDs. Missing parents, Meta,
 defaults, documents, extra document mappings, contradictory types/constraints,
 aliases with Versions, and false offline-complete claims are rejected.
 
-The caller must capture coherent source state before constructing the input.
+Use the constructor directly for a source snapshot held under a read lease.
+For a mutable source with a never-reused generation covering every record,
+configuration change and document, use `OciSnapshotInput.CaptureAsync`.
+It reads the generation before and after the capture callback copies the
+input. A missing or changed generation fails with `inconsistent_snapshot`
+before the writer receives an input. Neither callback should publish data.
+If the source offers neither guarantee, do not publish a complete snapshot.
 The writer does not turn a Registry epoch or a sequence of mutable API reads
 into snapshot isolation. Input collections are copied and their values are
 immutable. Contradictory document context produces `inconsistent_snapshot`.
 Producer capabilities must already describe the read-only view; mutation flags
 are rejected rather than silently retained or rewritten.
+
+For an uncaptured document, set the Version's URL field to the result of
+`OciSnapshotInput.ResolveExternalLocator(reference, retrievalBase)`. Supply
+the original retrieval base for relative references, not `document.base`
+or the OCI repository URL. The writer still rejects relative config values.
+Resolving the locator does not fetch it or grant permission to do so.
 
 Producer validation resolves Group metadata before Version constraints, so
 input enumeration order cannot hide a Group default or change `equals`
