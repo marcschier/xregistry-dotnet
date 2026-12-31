@@ -147,7 +147,7 @@ public static class RegistryEndpointRouteBuilderExtensions
             using var timeout = new CancellationTokenSource(options.RequestTimeout, options.RequestTimeProvider);
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, timeout.Token);
             var cancellationToken = lifetime.Token;
-            string? interactionId = options.ReserveResponseTransactionIds ? null : Guid.NewGuid().ToString("N");
+            string? interactionId = null;
             var reservationAttempted = false;
             RegistryRouteDescription? route = null;
             RegistryPath? path = null;
@@ -261,7 +261,7 @@ public static class RegistryEndpointRouteBuilderExtensions
                         var publicationContext = requestPath == "/" && action is (RegistryAction.Read or RegistryAction.Head)
                             ? options.PublicationContextUri : null;
                         var candidate = await PreparedResponse.CreateAsync(result, backend, publicRoot, action, ct,
-                            publicationContext, documentView, restrictDocumentWrites, descriptor, interactionId,
+                            publicationContext, documentView, restrictDocumentWrites, descriptor,
                             descriptorAliasRead: action is (RegistryAction.Read or RegistryAction.Head) &&
                                 result.Path.Kind == RegistryPathKind.Resource && DescriptorBundle.AppliesTo(result),
                             documentValidatorRequest: options.EnableDocumentIfMatch &&
@@ -601,9 +601,10 @@ public static class RegistryEndpointRouteBuilderExtensions
                 }
 
                 http.Response.Headers["xRegistry-commit-outcome"] = "unknown";
-                await WriteProblemAsync(http, new("commit_outcome_unknown", path?.EscapedPath ?? "/",
+                // The prepared ID may not be reserved, and a new ID could disagree with committed events.
+                await WriteInteractionProblemAsync(http, new("commit_outcome_unknown", path?.EscapedPath ?? "/",
                     "The commit outcome is unknown. Do not automatically retry this mutation."), route,
-                    transactionId: prepared?.TransactionId).ConfigureAwait(false);
+                    arguments: null, transactionId: null, interactionId: null, extensionAllow).ConfigureAwait(false);
             }
             catch (RegistryCommittedCleanupException exception)
             {

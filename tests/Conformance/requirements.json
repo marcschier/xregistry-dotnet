@@ -134867,7 +134867,7 @@
         "roles": [
           "server"
         ],
-        "note": "A mutation exposes its transaction ID in the response header and committed event context and data. A failed GET repeats the header ID in the JSON problem."
+        "note": "A mutation exposes its transaction ID in the response header and committed event context and data. With response reservations enabled a failed GET repeats the header ID in the JSON problem."
       },
       "implementation": {
         "status": "implemented",
@@ -134903,7 +134903,7 @@
         "roles": [
           "server"
         ],
-        "note": "Read, HEAD and missing-target interactions have distinct N-format GUID strings. The mutation response ID links to its own stored correlation and both emitted events."
+        "note": "Read, HEAD and missing-target interactions have distinct reserved counter IDs when enabled. The mutation response ID links to its own stored correlation and both emitted events."
       },
       "implementation": {
         "status": "implemented",
@@ -134939,7 +134939,7 @@
         "roles": [
           "server"
         ],
-        "note": "Each observed xRegistry-txid parses as an N-format GUID, enforcing nonempty text, and the missing-target problem returns the matching JSON string."
+        "note": "The reserved response IDs are the nonempty strings r1, r2 and r3. The missing-target problem returns the matching JSON string."
       },
       "implementation": {
         "status": "implemented",
@@ -134974,11 +134974,18 @@
         "roles": [
           "server"
         ],
-        "note": "Baseline review (2d4289d): Mutation GUIDs check retained keys and optional response reservations use a disjoint persisted counter. Default read and error GUIDs are not checked against lifetime history; restore also depends on advancing the watermark. Open check: State the selected deployment policy. For deterministic lifetime uniqueness require reservation or omit unreserved IDs, and demonstrate restart and restore handling."
+        "note": "The engine checks compact lowercase mutation GUIDs against retained reservations and the outbox. HTTP omits unreserved IDs, including on unknown commit outcomes. Optional response reservations use a disjoint persisted r-prefixed counter. The host must preserve mutation reservations and advance the response watermark from independent records before resuming issuance after a rollback restore."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "EventTests.CorrelationReservationsSurviveOutboxAcknowledgementAndEngineRestart",
+          "RegistryEventHttpTests.DefaultResponsesOmitUnreservedTransactionIds",
+          "RegistryEventHttpTests.ReservesHttpReadAndProblemIdsAcrossHostReopenWithoutReplacingMutationIds",
+          "RegistryEventHttpTests.OmitsAnUnreservableResponseIdWithoutReplacingTheOriginalResponse",
+          "RegistryMutationCleanupHttpTests.HttpPreservesPersistenceCommitOutcomeWhenCleanupAlsoFails",
+          "RegistryPersistenceTests.RestoredBackupSkipsResponseIdsIssuedAfterTheBackupWhenGivenAnIndependentWatermark"
+        ],
         "nativeEvidence": []
       }
     },
@@ -135375,7 +135382,7 @@
         "roles": [
           "server"
         ],
-        "note": "The 404 JSON problem includes a txid equal to its response header. A committed cleanup problem likewise identifies the associated event batch."
+        "note": "With reservations enabled the 404 JSON problem includes a txid equal to its response header. A committed cleanup problem identifies the associated event batch."
       },
       "implementation": {
         "status": "implemented",
@@ -138335,7 +138342,7 @@
       "text": "All API responses, including errors, SHOULD include an `xRegistry-txid` HTTP header of the form:",
       "review": {
         "status": "reviewed",
-        "note": "Read, error and mutation responses carry a transaction ID. A committed write uses the ID in its event batch.",
+        "note": "With response reservations enabled, reads and errors carry reserved IDs. A committed write uses the ID in its event batch. Without durable reservation, or on an unknown commit outcome, the adapter omits an optional ID rather than risking reuse or disagreement with events.",
         "roles": [
           "server"
         ]

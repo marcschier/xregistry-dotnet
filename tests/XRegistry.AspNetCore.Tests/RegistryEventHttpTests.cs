@@ -121,10 +121,34 @@ public class RegistryEventHttpTests
     }
 
     [Test]
-    public async Task ReadHeadAndNotFoundCarryDistinctIdsWithoutCreatingOutboxRecords()
+    public async Task DefaultResponsesOmitUnreservedTransactionIds()
     {
         var persistence = new InMemoryRegistryPersistence();
         await using var host = await HttpTests.TestHost.StartAsync(persistence: persistence);
+        using var before = await persistence.ReadSnapshotAsync();
+        using var read = await host.Client.GetAsync("/");
+        using var head = await host.Client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/"));
+        using var rejected = await host.Client.PutAsync("/teams/rejected",
+            new StringContent("""{"undeclared":true}""", Encoding.UTF8, "application/json"));
+        await Assert.That(read.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(head.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        await Assert.That(rejected.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        foreach (var response in new[] { read, head, rejected })
+        {
+            await Assert.That(response.Headers.Contains("xRegistry-txid")).IsFalse();
+        }
+        var problem = RegistryJson.Parse(await rejected.Content.ReadAsByteArrayAsync()).RootElement;
+        await Assert.That(problem.TryGetProperty("txid", out _)).IsFalse();
+        using var after = await persistence.ReadSnapshotAsync();
+        await Assert.That(after.Generation).IsEqualTo(before.Generation);
+    }
+
+    [Test]
+    public async Task ReadHeadAndNotFoundCarryDistinctIdsWithoutCreatingOutboxRecords()
+    {
+        var persistence = new InMemoryRegistryPersistence();
+        await using var host = await HttpTests.TestHost.StartAsync(persistence: persistence,
+            httpOptions: new() { ReserveResponseTransactionIds = true });
         using var read = await host.Client.GetAsync("/");
         using var head = await host.Client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/"));
         using var missing = await host.Client.GetAsync("/teams/absent");
@@ -132,7 +156,7 @@ public class RegistryEventHttpTests
         await Assert.That(head.StatusCode).IsEqualTo(HttpStatusCode.OK);
         await Assert.That(missing.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
         var ids = new[] { read, head, missing }.Select(response => response.Headers.GetValues("xRegistry-txid").Single()).ToArray();
-        await Assert.That(ids.All(id => Guid.TryParseExact(id, "N", out _))).IsTrue();
+        await Assert.That(ids).IsEquivalentTo(["r1", "r2", "r3"], StringComparer.Ordinal);
         await Assert.That(ids.Distinct(StringComparer.OrdinalIgnoreCase).Count()).IsEqualTo(3);
         var problem = RegistryJson.Parse(await missing.Content.ReadAsStringAsync()).RootElement;
         await Assert.That(problem.GetProperty("txid").GetString()).IsEqualTo(ids[2]);

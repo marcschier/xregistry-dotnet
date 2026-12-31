@@ -529,14 +529,20 @@ and `thingdescriptions` for Thing Descriptions.
 
 All mapped responses include the trusted
 `xregistry-root` Link. `xRegistry-txid` identifies the HTTP interaction.
-Writes use the same ID as their atomic event batch. Ordinary reads and
-rejected requests use a generated HTTP ID without creating an outbox record.
+Writes use the same ID as their atomic event batch. By default, reads and
+rejected requests omit the optional ID. This avoids writing on a read or
+issuing an ID that the Registry cannot check against its lifetime history.
 Hosts can use `RegistryEngine.ReserveResponseInteractionIdAsync` to reserve
 an ID in writable persistence without changing entity epochs or creating
 outbox records. Set `RegistryHttpOptions.ReserveResponseTransactionIds` to
 use that allocator for HTTP responses without a committed mutation ID.
+This fulfills the HTTP recommendation to include IDs on reads and errors
+when the host has writable storage and can maintain the restore watermark.
 If reservation fails, the adapter logs the failure and leaves the original
 response unchanged apart from omitting the ID.
+An unknown commit outcome never exposes a transaction ID. The prepared ID
+may not have been reserved, and a new ID could contradict committed events.
+Confirmed commits retain their mutation ID even if cleanup fails.
 Reservation and watermark advancement reject malformed counter records without
 replacing them or issuing an ID.
 After restoring an older backup, keep response-ID issuers stopped until

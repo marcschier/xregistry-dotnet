@@ -2853,7 +2853,7 @@ public class HttpTests
     public async Task FederationConditionalReadRejectsAnExactVersionChangedByTheRealHttpHost()
     {
         await using var host = await TestHost.StartAsync(useBoundPublicRoot: true,
-            httpOptions: new() { EnableDocumentIfMatch = true });
+            httpOptions: new() { EnableDocumentIfMatch = true, ReserveResponseTransactionIds = true });
         const string resource = "/teams/g/files/f";
         const string version = resource + "/versions/1";
         using var created = await host.Client.PutAsync(resource, new ByteArrayContent([1, 2, 3]));

@@ -35,7 +35,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
 
     internal static async ValueTask<PreparedResponse> CreateAsync(RegistryResult result, IRegistryHostBackend engine,
         Uri publicRoot, RegistryAction action, CancellationToken cancellationToken, Uri? publicationContextUri = null, bool documentView = false,
-        bool restrictDocumentWrites = false, DescriptorBundleNegotiation? descriptor = null, string? interactionId = null,
+        bool restrictDocumentWrites = false, DescriptorBundleNegotiation? descriptor = null,
         bool descriptorAliasRead = false, HttpRequest? documentValidatorRequest = null)
     {
         var headers = RootHeaders(publicRoot);
@@ -284,12 +284,7 @@ internal sealed class PreparedResponse(int statusCode, Dictionary<string, string
             }
         }
 
-        var headerBytes = ValidateHeaders(headers, engine.Limits.MaxHeaderBytes);
-        if (result.CorrelationId is null && interactionId is not null &&
-            headerBytes + TransactionHeader.Length + interactionId.Length + 4 <= engine.Limits.MaxHeaderBytes)
-        {
-            headers[TransactionHeader] = interactionId;
-        }
+        ValidateHeaders(headers, engine.Limits.MaxHeaderBytes);
         cancellationToken.ThrowIfCancellationRequested();
         return new(status, headers, body)
         {

@@ -301,7 +301,8 @@ public class RegistryErrorContractHttpTests
         await Assert.That(body.GetProperty("code").GetString()).IsEqualTo("not_found");
         await Assert.That(body.TryGetProperty("args", out _)).IsFalse();
         await Assert.That(response.Headers.GetValues("Link").Single()).IsEqualTo("<https://public.example/registry>;rel=xregistry-root");
-        await Assert.That(Guid.TryParseExact(response.Headers.GetValues("xRegistry-txid").Single(), "N", out _)).IsTrue();
+        await Assert.That(response.Headers.Contains("xRegistry-txid")).IsFalse();
+        await Assert.That(body.TryGetProperty("txid", out _)).IsFalse();
         await Assert.That(body.GetRawText().Contains("attacker.invalid", StringComparison.Ordinal)).IsFalse();
     }
 

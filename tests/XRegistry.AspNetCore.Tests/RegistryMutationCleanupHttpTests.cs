@@ -244,13 +244,14 @@ public class RegistryMutationCleanupHttpTests
             "unknown" => "commit_outcome_unknown",
             _ => "commit_cleanup_failed"
         });
-        if (kind == "conflict")
+        if (kind is "conflict" or "unknown")
         {
-            await Assert.That(response.Headers.GetValues("xRegistry-commit-outcome").Single()).IsEqualTo("not-committed");
-            var interactionId = response.Headers.GetValues("xRegistry-txid").Single();
-            await Assert.That(Guid.TryParseExact(interactionId, "N", out _)).IsTrue();
+            await Assert.That(response.Headers.GetValues("xRegistry-commit-outcome").Single())
+                .IsEqualTo(kind == "conflict" ? "not-committed" : "unknown");
+            await Assert.That(response.Headers.Contains("xRegistry-txid")).IsFalse();
+            await Assert.That(problem.TryGetProperty("txid", out _)).IsFalse();
             using var snapshot = await persistence.ReadSnapshotAsync();
-            await Assert.That(snapshot.Find("$events/" + interactionId) is null).IsTrue();
+            await Assert.That(snapshot.GetChildren("$events").Count()).IsEqualTo(commitFirst ? 1 : 0);
         }
         else
         {
