@@ -387,6 +387,198 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     }
 
     [Test]
+    [Arguments("replace")]
+    [Arguments("switch")]
+    [Arguments("recreate")]
+    [Arguments("abandon")]
+    [Arguments("receipt")]
+    [Arguments("derived")]
+    [Arguments("stale")]
+    [Arguments("unusable")]
+    [Arguments("truncate")]
+    [Arguments("read-switch")]
+    public async Task LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit(string scenario)
+    {
+        const string owner = "/teams/g/docs/a";
+        const string first = owner + "/versions/v1";
+        const string second = owner + "/versions/v2";
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = deadline.Token;
+        var store = new OpcUaDeploymentMethodHandlerTests.ReceiptLossPersistence();
+        var caller = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "deployer")], "test"));
+        var context = new RegistryOperationContext(caller);
+        var engine = new RegistryEngine(new()
+        {
+            RegistryId = "catalog",
+            PublicRoot = new Uri(EventSourceUrl),
+            Model = RegistryModel.Compile(RegistryJson.Parse("""
+                {"groups":{"teams":{"singular":"team","resources":{"docs":{"singular":"doc"}}}}}
+                """))
+        }, store, new PermitAllPolicy());
+        async Task Put(string path, string content)
+        {
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
+            await engine.ExecuteAsync(new(RegistryAction.Replace, RegistryPath.Parse(path))
+            {
+                Document = stream, ContentType = "text/plain", Metadata = RegistryJson.Parse("""{"name":"keep"}""")
+            }, context, token);
+        }
+        async Task<JsonElement> Read(string path) =>
+            (await engine.ExecuteAsync(new(RegistryAction.Read, RegistryPath.Parse(path)), context, token)).Metadata!.RootElement;
+        async Task<long> Generation()
+        {
+            using var snapshot = await store.ReadSnapshotAsync(token);
+            return snapshot.Generation;
+        }
+        await Put(first, "original");
+        var files = new OpcUaDocumentFiles(engine, (user, _, _) => user.DisplayName == "deployer" ? new(caller, "full") : null,
+            (_, document) => scenario == "derived" ? RegistryJson.Parse("""{"name":false}""") :
+                RegistryJson.Parse($$"""{"description":"{{document.Length}} bytes"}"""),
+            selected => scenario != "unusable" || selected.ToXid() != first);
+        var password = RandomNumberGenerator.GetBytes(24);
+        await using var server = await InProcessRegistryServer.StartAsync(deployment:
+            new(null, password, RandomNumberGenerator.GetBytes(24), new(false), Documents: files));
+        var client = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+        await using var application = client.Application;
+        await using var connection = client.Connection;
+        var adapter = connection.Adapter;
+        var ns = server.GroupType.NamespaceIndex;
+        var logical = new NodeId(owner, ns);
+        var exact = new NodeId(first, ns);
+        async Task<string> Bytes(NodeId node) => Encoding.UTF8.GetString(await connection.Reader.ReadFileAsync(node, token));
+        async Task Expect(Func<Task> invoke, StatusCode code)
+        {
+            var error = await Assert.ThrowsAsync<FederationException>(invoke);
+            await Assert.That(((ServiceResultException)error!.InnerException!).StatusCode).IsEqualTo(code);
+        }
+        var before = await Generation();
+        var idle = await adapter.OpenAsync(exact, 2, token);
+        await adapter.CloseAsync(exact, idle, token);
+        await Assert.That(await Generation()).IsEqualTo(before);
+        if (scenario == "unusable")
+        {
+            await Expect(async () => { await adapter.OpenAsync(logical, 1, token); }, StatusCodes.BadNotFound);
+            await Expect(async () => { await adapter.OpenAsync(logical, 6, token); }, StatusCodes.BadNotFound);
+            await Assert.That(await Bytes(exact)).IsEqualTo("original");
+            await Assert.That(await Generation()).IsEqualTo(before);
+            return;
+        }
+        if (scenario == "truncate")
+        {
+            var edit = await adapter.OpenAsync(exact, 2, token);
+            await adapter.WriteAsync(exact, edit, "new"u8.ToArray(), token);
+            await adapter.CloseAsync(exact, edit, token);
+            await Assert.That(await Bytes(logical)).IsEqualTo("newginal");
+            var erase = await adapter.OpenAsync(logical, 6, token);
+            await adapter.CloseAsync(logical, erase, token);
+            await Assert.That(await Bytes(exact)).IsEqualTo("");
+            await Assert.That(await Generation()).IsEqualTo(before + 2);
+            return;
+        }
+        if (scenario == "read-switch")
+        {
+            var pinned = await adapter.OpenAsync(logical, 1, token);
+            await Expect(async () => { await adapter.OpenAsync(exact, 6, token); }, StatusCodes.BadNotWritable);
+            await Put(second, "different");
+            await Assert.That(await Bytes(logical)).IsEqualTo("different");
+            await Assert.That(Encoding.UTF8.GetString(await adapter.ReadAsync(logical, pinned, 32, token))).IsEqualTo("original");
+            await adapter.CloseAsync(logical, pinned, token);
+            var writer = new OpcUaMetadataWriter(engine, (_, _) => ValueTask.FromResult<ClaimsPrincipal?>(caller));
+            var result = await writer.ExecuteAsync(new(RegistryPath.Parse(owner + "/meta"), null, 0,
+                Changes: [new([new("defaultversionid")], false, RegistryJson.Parse("\"v1\""))]), caller,
+                response => new Variant(response.StatusCode), token);
+            await Assert.That(result).IsEqualTo(new Variant(StatusCodes.Good));
+            await Assert.That(await Bytes(logical)).IsEqualTo("original");
+            await Assert.That(await Bytes(exact)).IsEqualTo("original");
+            await Assert.That(await Bytes(new NodeId(second, ns))).IsEqualTo("different");
+            return;
+        }
+        if (scenario == "abandon")
+        {
+            var other = await OpenEventClientAsync(server, token, deploymentIdentity: new UserIdentity("deployer", password));
+            await using (other.Application)
+            await using (other.Connection)
+            {
+                var abandoned = await other.Connection.Adapter.OpenAsync(logical, 6, token);
+                await other.Connection.Adapter.WriteAsync(logical, abandoned, "partial"u8.ToArray(), token);
+            }
+            await Assert.That(await Bytes(exact)).IsEqualTo("original");
+            await Assert.That(await Generation()).IsEqualTo(before);
+            return;
+        }
+        var handle = await adapter.OpenAsync(logical, 6, token);
+        await Expect(async () => { await adapter.OpenAsync(exact, 1, token); }, StatusCodes.BadNotReadable);
+        await Expect(async () => { await adapter.OpenAsync(exact, 2, token); }, StatusCodes.BadNotWritable);
+        await adapter.WriteAsync(logical, handle, "new"u8.ToArray(), token);
+        await Assert.That(await Generation()).IsEqualTo(before);
+        if (scenario == "derived")
+        {
+            await Expect(async () => await adapter.CloseAsync(logical, handle, token), StatusCodes.BadInvalidArgument);
+            await Assert.That(await Bytes(exact)).IsEqualTo("original");
+            await Assert.That(await Generation()).IsEqualTo(before);
+            return;
+        }
+        if (scenario == "stale")
+        {
+            await Put(first, "concurrent");
+            await Expect(async () => await adapter.CloseAsync(logical, handle, token), StatusCodes.BadInvalidState);
+            await Assert.That(await Bytes(exact)).IsEqualTo("concurrent");
+            await Assert.That(await Generation()).IsEqualTo(before + 1);
+            return;
+        }
+        if (scenario == "recreate")
+        {
+            await engine.ExecuteAsync(new(RegistryAction.Delete, RegistryPath.Parse(owner)), context, token);
+            await Put(first, "reborn");
+            var recreated = await Generation();
+            await Expect(async () => await adapter.CloseAsync(logical, handle, token), StatusCodes.BadInvalidState);
+            await Assert.That(await Bytes(exact)).IsEqualTo("reborn");
+            await Assert.That(await Generation()).IsEqualTo(recreated);
+            return;
+        }
+        if (scenario == "switch")
+        {
+            await Put(second, "different");
+            await Assert.That(await Bytes(logical)).IsEqualTo("different");
+        }
+        var meta = await Read(owner + "/meta");
+        var atClose = await Generation();
+        if (scenario == "receipt")
+        {
+            store.LoseNextReceipt = true;
+            await Assert.ThrowsAsync<FederationException>(async () => await adapter.CloseAsync(logical, handle, token));
+        }
+        else { await adapter.CloseAsync(logical, handle, token); }
+        await Assert.That(await Generation()).IsEqualTo(atClose + 1);
+        await Assert.That(await Bytes(exact)).IsEqualTo("new");
+        await Assert.That(await Bytes(logical)).IsEqualTo(scenario == "switch" ? "different" : "new");
+        var updated = await Read(first + "$details");
+        await Assert.That(updated.GetProperty("epoch").GetUInt32()).IsEqualTo(1u);
+        await Assert.That(updated.GetProperty("name").GetString()).IsEqualTo("keep");
+        await Assert.That(updated.GetProperty("description").GetString()).IsEqualTo("3 bytes");
+        await Assert.That(updated.GetProperty("contenttype").GetString()).IsEqualTo("text/plain");
+        await Assert.That((await Read(owner + "/meta")).GetProperty("epoch").GetUInt32())
+            .IsEqualTo(meta.GetProperty("epoch").GetUInt32());
+        var same = await adapter.OpenAsync(exact, 2, token);
+        await adapter.WriteAsync(exact, same, "old"u8.ToArray(), token);
+        await adapter.SetPositionAsync(exact, same, 0, token);
+        await adapter.WriteAsync(exact, same, "new"u8.ToArray(), token);
+        await adapter.CloseAsync(exact, same, token);
+        await Assert.That(await Bytes(exact)).IsEqualTo("new");
+        var repeated = await Read(first + "$details");
+        await Assert.That(repeated.GetProperty("epoch").GetUInt32()).IsEqualTo(2u);
+        await Assert.That(repeated.GetProperty("modifiedat").GetDateTimeOffset())
+            .IsGreaterThan(updated.GetProperty("modifiedat").GetDateTimeOffset());
+        var batches = await engine.ReadEventBatchesAsync(context, cancellationToken: token);
+        var events = batches.Single(batch => batch.Events.RootElement.EnumerateArray().Any(item =>
+            item.GetProperty("subject").ValueEquals(first) && item.GetProperty("data").GetProperty("epoch").GetUInt32() == 2));
+        var subjects = events.Events.RootElement.EnumerateArray().Select(item => item.GetProperty("subject").GetString()!).ToArray();
+        await Assert.That(subjects).IsEquivalentTo(scenario == "switch" ? new[] { first } : new[] { owner, first }, StringComparer.Ordinal);
+        await Assert.That(events.Events.RootElement.EnumerateArray().All(item =>
+            item.GetProperty("type").GetString()!.EndsWith(".updated", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CapabilityCloseCommitsOnlyCompleteAuthorizedReplacementsAndRefreshesBothViews(bool loseReceipt)
@@ -4405,7 +4597,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
     private sealed record DeploymentFixture(OpcUaDeploymentMethodHandler? Handler, byte[] Password, byte[] OtherPassword,
         DeploymentCommitReplyGate CommitReply, OpcUaEntityMethodHandler? Entities = null, OpcUaMetadataWriter? Metadata = null,
         (RegistryJson Initial, OpcUaCapabilitiesWriter Writer)? Capabilities = null,
-        Action<IEventMonitoredItem>? ObserveItem = null);
+        Action<IEventMonitoredItem>? ObserveItem = null, OpcUaDocumentFiles? Documents = null);
 
     private sealed class DeploymentCommitReplyGate(bool holdReply)
     {
@@ -5162,6 +5354,7 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
         public override void SessionClosing(OperationContext context, NodeId sessionId, bool deleteSubscriptions)
         {
             foreach (var layout in _layouts) { layout.CloseSession(sessionId); }
+            deployment?.Documents?.CloseSession(SystemContext, sessionId);
             base.SessionClosing(context, sessionId, deleteSubscriptions);
         }
         public Action<ISystemContext, BaseObjectState, ushort>? ConfigureEvents { get; init; }
@@ -6001,6 +6194,20 @@ public class OpcUaRegistryEventSubscriptionIntegrationTests
                 var deploymentType = OpcUaDeploymentAddressSpace.CreateType(SystemContext, "FederationDeploymentType");
                 _ = OpcUaDeploymentAddressSpace.Attach(SystemContext, root, deploymentType, "Registry.Deployment", deployment.Handler);
                 AddPredefinedNode(SystemContext, deploymentType);
+            }
+            if (deployment?.Documents is { } documents)
+            {
+                foreach (var path in new[] { "/teams/g/docs/a", "/teams/g/docs/a/versions/v1", "/teams/g/docs/a/versions/v2" })
+                {
+                    var file = new FileState(null)
+                    {
+                        NodeId = new NodeId(path, NamespaceIndex),
+                        BrowseName = new QualifiedName(path.Split('/')[^1], EventNamespaceIndex),
+                        TypeDefinitionId = ObjectTypeIds.FileType
+                    };
+                    documents.Bind(SystemContext, file, RegistryPath.Parse(path), writable: true);
+                    AddPredefinedNode(SystemContext, file);
+                }
             }
             ConfigureEvents?.Invoke(SystemContext, root, EventNamespaceIndex);
             AddPredefinedNode(SystemContext, root);

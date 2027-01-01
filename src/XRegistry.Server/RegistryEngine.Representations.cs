@@ -179,12 +179,37 @@ public sealed partial class RegistryEngine
 
             RegistryDocument? document = null;
             RegistryPath? documentVersion = null;
+            RegistryDocumentPin? documentPin = null;
             Uri? redirect = null;
             string? authoredRedirect = null;
             if (isDocument)
             {
-                var version = _context.SeparateDocumentResponse ? _separateResponseVersion :
-                    await VersionForReadAsync(path).ConfigureAwait(false);
+                Entity? version;
+                if (_operation.CaptureLocalDocument)
+                {
+                    var owner = Require(ResourceKey(path));
+                    if (owner.Attributes["xref"] is not null)
+                    {
+                        throw ServerErrors.Create("unsupported_operation", owner.Key, "A local file cannot follow a cross-reference.");
+                    }
+                    var exact = RetainedVersion(path) ??
+                        throw ServerErrors.Create("not_found", owner.Key, "No usable Version is selected.");
+                    await _engine.AuthorizeAsync(_context, RegistryPath.Parse(exact.Key), RegistryAccess.Read, _ct).ConfigureAwait(false);
+                    if (exact.VersionIncarnation is null || !exact.HadDocument ||
+                        exact.Attributes[resource!.Singular + "url"] is not null)
+                    {
+                        throw ServerErrors.Create("unsupported_operation", exact.Key, "A retained local document is required.");
+                    }
+                    var epoch = ServerJson.Unsigned(exact.Attributes["epoch"]!, exact.Key);
+                    if (epoch > uint.MaxValue) { throw ServerErrors.Create("epoch_overflow", exact.Key, "The epoch exceeds UInt32."); }
+                    documentPin = new(exact.VersionIncarnation, (uint)epoch, ServerJson.Boolean(owner.Attributes, "readonly"));
+                    version = exact;
+                }
+                else
+                {
+                    version = _context.SeparateDocumentResponse ? _separateResponseVersion :
+                        await VersionForReadAsync(path).ConfigureAwait(false);
+                }
                 if (version is not null) { documentVersion = RegistryPath.Parse(version.Key); }
                 var reference = version is null ? null : ServerJson.Text(version.Attributes, resource!.Singular + "url");
                 if (reference is not null && _operation.Action is RegistryAction.Read or RegistryAction.Head)
@@ -237,6 +262,7 @@ public sealed partial class RegistryEngine
                 AuthoredDocumentRedirect = authoredRedirect,
                 Document = document,
                 DocumentVersion = documentVersion,
+                DocumentPin = documentPin,
                 PrunedMetadata = _prunedMetadata,
                 ContentLocation = isDocument && path.Kind == RegistryPathKind.Resource &&
                     _operation.Action is RegistryAction.Read or RegistryAction.Head &&

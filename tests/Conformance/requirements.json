@@ -147117,11 +147117,12 @@
           "client",
           "server"
         ],
-        "note": "The client never retries an uncertain Close or claims an atomic epoch comparison for FileType. A failed transfer abandons the handle. The host must reconcile before retry. Full server commit, identical-byte epoch advance and independent reconciliation still require evidence."
+        "note": "The client does not retry an uncertain Close. The live server loses the persistence receipt after a successful commit. The consumer independently reads back the pinned exact Version, bytes and advanced epoch before another write. Only one generation is published by the uncertain operation."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit",
           "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
           "OpcUaRegistryReaderTests.ResourceDocumentWriteCloseFailureAfterSuccessIsReported",
           "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",
@@ -147233,11 +147234,12 @@
           "client",
           "server"
         ],
-        "note": "The client never retries an uncertain Close or claims an atomic epoch comparison for FileType. A failed transfer abandons the handle. The host must reconcile before retry. Full server commit, identical-byte epoch advance and independent reconciliation still require evidence."
+        "note": "A logical or exact Open binds the exact Version lifetime and epoch. Write and EraseExisting stage changes. Close validates derived attributes and bytes in one Core mutation. Equal final bytes advance the Version counter and time once. Rejected, stale, recreated, untouched and abandoned transfers do not commit. A lost receipt is reconciled by reading the exact Version."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit",
           "OpcUaRegistryReaderTests.ResourceDocumentWriteFailureDoesNotTriggerACommittingClose",
           "OpcUaRegistryReaderTests.ResourceDocumentWriteCloseFailureAfterSuccessIsReported",
           "OpcUaRegistryReaderTests.CreationFileCanOnlyBeConsumedOnceEvenWhenCloseFails",
@@ -148806,11 +148808,13 @@
           "client",
           "server"
         ],
-        "note": "Baseline review (2d4289d): Empty Version argument and native Bad_NotFound mapping are available; missing default metadata fails resolver selection. Neither proves Server GetOrCreate or Open behavior. Open check: Assert Bad_NotFound without handle, alternate Version, or state change for no usable default, separate from inaccessible files."
+        "note": "Logical Open rejects a domain-ineligible default with Bad_NotFound for read and write without changing generation. The independently addressable exact file remains readable. Conflicting access to a usable Version reports Bad_NotReadable or Bad_NotWritable across logical and exact handles."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit"
+        ],
         "nativeEvidence": []
       }
     },
@@ -149148,11 +149152,12 @@
           "client",
           "server"
         ],
-        "note": "The domain Meta change targets defaultversionid and checks MetaEpoch. The new default drives delegated reads while the Resource XID and both Version counters remain unchanged. Verify stable native NodeIds and future logical file Opens after a switch."
+        "note": "The domain Meta change targets defaultversionid and checks MetaEpoch. The new default drives delegated reads while the Resource XID and both Version counters remain unchanged. Live logical and exact NodeIds remain stable. Outstanding read and write handles stay on the former default and subsequent logical Opens select the new one."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit",
           "OpcUaMetadataWriterTests.VersionsCollectionAndExactUpdatesMaintainIndependentCounters"
         ],
         "nativeEvidence": []
@@ -149258,11 +149263,12 @@
           "client",
           "server"
         ],
-        "note": "The client closes handle 42 before reopening with mode 6. Shorter readback uses the in-process fixture; verify truncation at commit on a shipped Registry FileType server, not just that fixture."
+        "note": "The client closes the unchanged creation handle before reopening in mode 6. The Core-backed FileType service verifies shorter replacements and an empty truncated document without stale suffix bytes. Mode 2 retains the previous suffix after a partial overwrite."
       },
       "implementation": {
-        "status": "pending",
+        "status": "implemented",
         "testIds": [
+          "OpcUaRegistryEventSubscriptionIntegrationTests.LocalDocumentHandlesStayBoundToTheOpenedVersionUntilCommit",
           "OpcUaRegistryReaderTests.WriterCompletedCreatedDocumentClosesOriginalHandleAndReopensWithTruncation",
           "OpcUaRegistryEventSubscriptionIntegrationTests.WriterWritesPropertiesDeleteAndFileDocumentsOnARealServer"
         ],

@@ -223,6 +223,15 @@ public sealed partial class RegistryEngine
             {
                 CheckOpcUaWrite(_operation.Path, expected);
             }
+            if (_operation.ExpectedDocument is { } pin)
+            {
+                var exact = Require(ServerJson.Key(_operation.Path));
+                if (exact.VersionIncarnation != pin.Incarnation || !exact.HadDocument ||
+                    ServerJson.Unsigned(exact.Original["epoch"]!, exact.Key) != pin.Epoch)
+                {
+                    throw ServerErrors.Create("invalid_state", exact.Key, "The opened Version changed or was replaced.");
+                }
+            }
             CheckReadonlyTarget();
             var path = _operation.Path;
             var key = ServerJson.Key(path);
@@ -700,6 +709,10 @@ public sealed partial class RegistryEngine
                 ? new[] { documentName, documentName + "base64", documentName + "url" }.Where(input.ContainsKey).ToArray()
                 : [];
 
+            if (_operation.ExpectedDocument is not null && submittedDocuments.Length != 0)
+            {
+                throw ServerErrors.Create("bad_request", key, "Derived metadata cannot replace the staged file or supply a locator.");
+            }
             if (submittedDocuments.Length > 1)
             {
                 throw ServerErrors.With("one_resource", key, "Only one Document representation may be supplied.",

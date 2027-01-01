@@ -1351,6 +1351,27 @@ FileType has no `ExpectedEpoch` argument. If a caller requires an atomic
 epoch comparison, this writer does not support that replacement. Do not
 substitute a preceding Read or assume a domain lock covers metadata changes.
 
+On the Server, `OpcUaDocumentFiles.Bind` attaches live FileType services
+to an unregistered local Resource or exact Version file. Share one instance
+per Registry, and forward Session closure to `CloseSession`. Bind only
+local document-backed Objects, not aliases or mirrors. The host authorizes
+the complete view and explicitly enables delegated writes. The host also
+refreshes projected Properties and notifiers after Core mutations.
+
+Mode 1 reads a pinned copy through EOF (`Size` reports `Bad_NotSupported`).
+Mode 2 stages edits without truncation; mode 6 starts with an empty stage.
+Logical and exact Opens contend for the same Version. Later default changes
+affect new logical Opens, not outstanding handles. If `isUsableDefault`
+rejects the selected Version, a logical Open returns `Bad_NotFound` without
+trying an alternative. This check is not an access policy. The server checks the
+persisted Version lifetime and opening epoch inside the committing transaction.
+This internal stale-handle check is not a client-supplied epoch precondition.
+Deleting and recreating the same XID cannot redirect an old write. A
+successful writing Close commits staged bytes and any domain-derived
+attributes together, even if the final bytes match the original. A failed
+Write, abandoned handle or unmodified mode-2 Close publishes nothing.
+Reconcile an uncertain Close against the exact Version before retrying.
+
 The production adapter requires `SignAndEncrypt` before Property Writes,
 named registry/domain Calls, writable file Opens, file Writes and committing
 Closes. A denied operation reports `policy_denied` before its native request.

@@ -114,6 +114,8 @@ public sealed record RegistryOperation
     internal uint? OpcUaDeleteEpoch { get; init; }
     internal uint? OpcUaWriteEpoch { get; init; }
     internal bool OpcUaLabelUpdate { get; init; }
+    internal bool CaptureLocalDocument { get; init; }
+    internal RegistryDocumentPin? ExpectedDocument { get; init; }
     internal Func<string, bool>? IsProjectedLabelKey { get; init; }
     internal Func<RegistryJson, RegistryJson>? ApplyNativeChanges { get; init; }
     internal Action<string>? ValidateNativeTimestamp { get; init; }
@@ -178,6 +180,8 @@ public enum RegistryResultKind
     /// <summary>The Document is externally located; no server-side fetching occurred.</summary>
     SeeOther
 }
+
+internal sealed record RegistryDocumentPin(string Incarnation, uint Epoch, bool ReadOnly);
 
 /// <summary>An independently owned, bounded, immutable exact Document.</summary>
 public sealed class RegistryDocument
@@ -263,6 +267,7 @@ public sealed class RegistryResult
     public RegistryDocument? Document { get; internal init; }
     /// <summary>Gets the exact Version that supplied the Document bytes or redirect, including through an alias.</summary>
     public RegistryPath? DocumentVersion { get; init; }
+    internal RegistryDocumentPin? DocumentPin { get; init; }
     internal IReadOnlyList<InlinedRegistryDocument> InlinedDocuments { get; init; } = [];
     internal IReadOnlyList<NestedDescriptorMetadata> NestedDescriptors { get; init; } = [];
     /// <summary>Gets whether metadata belongs in headers rather than in the response body.</summary>

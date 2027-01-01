@@ -38,6 +38,20 @@ internal sealed class OpcUaSnapshotFile
     internal OpcUaSnapshotFile(ISystemContext context, FileState file, byte[] contents,
         Func<ISystemContext, string?> authorize, string? contentType = null)
     {
+        _authorize = authorize ?? throw new ArgumentNullException(nameof(authorize));
+        _file = file;
+        _bytes = contents;
+        CreateMembers(context, file, (ulong)contents.Length, contentType);
+        file.Open!.OnCall = Open;
+        file.Close!.OnCall = Close;
+        file.Read!.OnCall = Read;
+        file.Write!.OnCall = static (_, _, _, _, _) => StatusCodes.BadNotWritable;
+        file.GetPosition!.OnCall = GetPosition;
+        file.SetPosition!.OnCall = SetPosition;
+    }
+
+    internal static void CreateMembers(ISystemContext context, FileState file, ulong size, string? contentType)
+    {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(file);
         if (!file.NodeId.TryGetValue(out string? prefix) || string.IsNullOrEmpty(prefix) ||
@@ -48,9 +62,6 @@ internal sealed class OpcUaSnapshotFile
         {
             throw new ArgumentException("An unbound file with a server-owned String NodeId is required.", nameof(file));
         }
-        _authorize = authorize ?? throw new ArgumentNullException(nameof(authorize));
-        _file = file;
-        _bytes = contents;
         NodeId Id(string name) => new(prefix + "#" + name, file.NodeId.NamespaceIndex);
         void Property(BaseVariableState property, string name, NodeId type)
         {
@@ -69,7 +80,7 @@ internal sealed class OpcUaSnapshotFile
             method.MethodDeclarationId = declaration;
             method.Executable = method.UserExecutable = true;
         }
-        file.Size = PropertyState<ulong>.With<VariantBuilder>(file, (ulong)_bytes.Length);
+        file.Size = PropertyState<ulong>.With<VariantBuilder>(file, size);
         file.OpenCount = PropertyState<ushort>.With<VariantBuilder>(file, 0);
         file.Writable = PropertyState<bool>.With<VariantBuilder>(file, false);
         file.UserWritable = PropertyState<bool>.With<VariantBuilder>(file, false);
@@ -82,12 +93,12 @@ internal sealed class OpcUaSnapshotFile
             file.MimeType = PropertyState<string>.With<VariantBuilder>(file, contentType);
             Property(file.MimeType, BrowseNames.MimeType, DataTypeIds.String);
         }
-        file.Open = new OpenMethodState(file) { OnCall = Open };
-        file.Close = new CloseMethodState(file) { OnCall = Close };
-        file.Read = new ReadMethodState(file) { OnCall = Read };
-        file.Write = new WriteMethodState(file) { OnCall = static (_, _, _, _, _) => StatusCodes.BadNotWritable };
-        file.GetPosition = new GetPositionMethodState(file) { OnCall = GetPosition };
-        file.SetPosition = new SetPositionMethodState(file) { OnCall = SetPosition };
+        file.Open = new OpenMethodState(file);
+        file.Close = new CloseMethodState(file);
+        file.Read = new ReadMethodState(file);
+        file.Write = new WriteMethodState(file);
+        file.GetPosition = new GetPositionMethodState(file);
+        file.SetPosition = new SetPositionMethodState(file);
         Method(file.Open, BrowseNames.Open, MethodIds.FileType_Open);
         Method(file.Close, BrowseNames.Close, MethodIds.FileType_Close);
         Method(file.Read, BrowseNames.Read, MethodIds.FileType_Read);

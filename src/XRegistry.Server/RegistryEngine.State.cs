@@ -23,6 +23,7 @@ public sealed partial class RegistryEngine
         internal string? ShortId { get; set; }
         internal RegistryDeploymentOwnership? DeploymentOwnership { get; init; }
         internal string? GroupIncarnation { get; init; }
+        internal string? VersionIncarnation { get; init; }
         internal bool HadDocument { get; set; }
         internal BigInteger NextVersion { get; set; }
         internal RegistryDocumentAction DocumentAction { get; set; }
@@ -326,6 +327,7 @@ public sealed partial class RegistryEngine
                 ShortId = envelope?["shortid"]?.GetValue<string>(),
                 DeploymentOwnership = record is null ? null : RegistryDeploymentOwnership.Read(record.Metadata.RootElement),
                 GroupIncarnation = envelope?["groupincarnation"]?.GetValue<string>(),
+                VersionIncarnation = envelope?["versionincarnation"]?.GetValue<string>(),
                 HadDocument = record?.HasDocument == true,
                 NextVersion = envelope?["nextversion"] is { } counter ? ServerJson.Unsigned(counter, key) : BigInteger.Zero
             };
@@ -942,6 +944,10 @@ public sealed partial class RegistryEngine
                     if (kind == RegistryPathKind.Group && (entity.GroupIncarnation is not null || entity.IsNew))
                     {
                         envelope["groupincarnation"] = entity.GroupIncarnation ?? Guid.NewGuid().ToString("N");
+                    }
+                    if (kind == RegistryPathKind.Version && (entity.VersionIncarnation is not null || entity.IsNew))
+                    {
+                        envelope["versionincarnation"] = entity.VersionIncarnation ?? Guid.NewGuid().ToString("N");
                     }
                     var ownership = entity.DeploymentOwnership;
                     if (deployment is not null && entity.IsNew && kind is RegistryPathKind.Resource or RegistryPathKind.Version)
