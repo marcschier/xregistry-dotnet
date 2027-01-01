@@ -75719,11 +75719,16 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): The selected profile enforces HTTPS; the transport additionally permits explicitly opted-in loopback HTTP. Default TLS validation, origin checks, credential callback and disabled redirects are traced. Loopback rejection tests do not exercise certificate validation. Open check: Verify accepted and rejected server certificates and credential scoping on a permitted HTTPS Git origin. Keep loopback tests separate."
+        "note": "The owned managed transport checks the selected origin and resolved addresses and uses platform certificate validation. It does not execute repository code or lazily acquire absent objects. Run eng/test-repository-https.py for the authenticated private-origin advertisement, pack and rejected certificate; ordinary loopback rejection alone is not TLS evidence."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "GitSmartHttpTests.OwnedGitHttpsEnforcesAddressCertificateAndRepositoryPolicy",
+          "GitBindingCompletionTests.AuthenticationAndRedirectRejectionsNeverForwardCredentialsOrRetry",
+          "GitSmartHttpTests.MissingSelectionAndPinnedTreeHaveDifferentFailures",
+          "GitMappingCompletionTests.SelectedGitIndirectionsFailButUnrelatedIndirectionsDoNotInvalidateOrdinaryBytes"
+        ],
         "nativeEvidence": []
       }
     },
@@ -79262,11 +79267,19 @@
         "roles": [
           "client"
         ],
-        "note": "Baseline review (2d4289d): Owned transport uses HTTPS and explicit credentials, rejects ambient headers and redirects and does not fetch external content. Caller-supplied handlers and external acquisition remain independent policy boundaries. Test handlers do not prove authenticated repository-scoped TLS in deployment. Open check: Verify a real authorized HTTPS repository, certificate failure, repository-scoped grants, and separate external destination authorization without credential reuse."
+        "note": "The owned Distribution client uses origin-constrained HTTPS with repository-scoped caller credentials and no automatic redirects. Run eng/test-repository-https.py to verify the private TLS peer, untrusted certificate, manifest and blob grant, refused cross-repository redirect and separate linked URL read without that grant. Layout reads do not authorize network access; custom transports and external destinations require independent host policy."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "OciTransportBoundaryTests.OwnedDistributionHttpsSeparatesRepositoryAndExternalAuthority",
+          "OciTransportBoundaryTests.UnsafeOrNonDistributionRepositoryLocatorsAreRejectedBeforeRequests",
+          "OciTransportBoundaryTests.AmbientCredentialsAddedAfterConstructionAreNotSent",
+          "OciDistributionTests.UnauthorizedRedirectAndTokenFlowNeverForwardCredentials",
+          "OciPublicationTests.UploadSessionDestinationsRequireIndependentRepositoryScopedAuthorization",
+          "OciContextTests.ExternalDocumentUrlsRequireAbsoluteCredentialFreeCoreUriSyntax",
+          "OciDocumentTests.LinkedExternalContentIsNeverReplacedByTheUnusedLayer"
+        ],
         "nativeEvidence": []
       }
     },

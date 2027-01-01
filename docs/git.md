@@ -78,12 +78,25 @@ network transfer, blob filtering or implicit lazy fetching; those are different
 acquisition features. The source-boundary clarification is recorded in the
 current implementation scope and is not silently imposed on the specification.
 
-Current evidence includes managed public tests on Windows and a .NET 10 Windows
-x64 Native AOT development run. Source-bound native gates, Linux and ARM
-execution, mapped-share coherency and permitted-origin TLS certificate
-experiments remain separate. No loopback TLS, certificate, network-address or
-credential policy was weakened to manufacture a platform/transport
-qualification result.
+### Repository HTTPS fixture
+
+On Linux with unprivileged user and network namespaces, `ip`, OpenSSL and
+Python 3, build the test projects first. Then run each built project inside
+the isolated network, for example:
+
+```sh
+python3 eng/test-repository-https.py -- dotnet test --no-build -c Release \
+  --project tests/XRegistry.Git.Tests/XRegistry.Git.Tests.csproj --max-parallel-test-modules 1
+```
+
+The fixture assigns a private address to the namespace's only interface,
+creates two short-lived certificates and trusts only one in the child
+process. It never changes system trust. The Git test requires a successful
+authenticated advertisement and pack fetch, an anonymous denial and a TLS
+failure before HTTP on the untrusted peer. The launcher rejects missing or
+unexpected routes. Outside the launcher, the address-policy check still
+runs but does not establish the positive TLS result. This is managed
+transport evidence, not native or mapped-share qualification.
 
 ## Single-commit publication
 

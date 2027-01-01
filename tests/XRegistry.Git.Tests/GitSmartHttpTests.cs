@@ -3,6 +3,7 @@
 
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
@@ -18,6 +19,43 @@ namespace XRegistry.Git.Tests;
 
 public class GitSmartHttpTests
 {
+    [Test]
+    public async Task OwnedGitHttpsEnforcesAddressCertificateAndRepositoryPolicy()
+    {
+        var revision = Fixtures.Id(GitHashAlgorithm.Sha256, "commit");
+        var denied = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(
+            new Uri("https://127.0.0.1/repo.git"), revision, new() { AllowPrivateOrigin = true }))
+            .Throws<HttpRequestException>();
+        await Assert.That(denied!.Message).Contains("unauthorized destination");
+
+        if (Environment.GetEnvironmentVariable("XREGISTRY_TEST_REPOSITORY_PORT") is not { } port) { return; }
+        var repository = new Uri($"https://10.47.83.1:{port}/repo.git");
+        var other = new Uri($"https://10.47.83.1:{Environment.GetEnvironmentVariable("XREGISTRY_TEST_UNTRUSTED_PORT")}/repo.git");
+        var options = new GitFetchOptions { AllowPrivateOrigin = true, RootPath = "" };
+        var tls = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(other, revision, options))
+            .Throws<HttpRequestException>();
+        await Assert.That(tls!.HttpRequestError).IsEqualTo(HttpRequestError.SecureConnectionError);
+        var anonymous = await Assert.That(async () => await GitSmartHttpClient.FetchAsync(repository, revision, options))
+            .Throws<GitDataException>();
+        await Assert.That(anonymous!.Failure).IsEqualTo(GitFailure.PolicyDenied);
+        var destinations = new List<string>();
+        var snapshot = await GitSmartHttpClient.FetchAsync(repository, revision, options with
+        {
+            AuthorizationProvider = (uri, _) =>
+            {
+                if (uri.Authority != repository.Authority || !uri.AbsolutePath.StartsWith("/repo.git/", StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException("Git credentials requested outside the selected repository.");
+                }
+                destinations.Add(uri.PathAndQuery);
+                return ValueTask.FromResult<AuthenticationHeaderValue?>(new("Bearer", "git-fixture"));
+            }
+        });
+        await Assert.That(snapshot.CommitId.ToString()).IsEqualTo(revision);
+        await Assert.That(destinations.SequenceEqual(
+            ["/repo.git/info/refs?service=git-upload-pack", "/repo.git/git-upload-pack"], StringComparer.Ordinal)).IsTrue();
+    }
+
     [Test]
     public async Task V2NegotiationSelectsExactRefAndVerifiesTheIndependentSnapshotPack()
     {

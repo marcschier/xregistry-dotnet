@@ -420,6 +420,15 @@ the copied root descriptor did not advertise the xRegistry artifact type.
 This tests the copier against one registry, not authenticated HTTPS or
 arbitrary Distribution deployments.
 
+The [isolated repository HTTPS fixture](git.md#repository-https-fixture)
+also runs with `--project tests/XRegistry.Oci.Tests/XRegistry.Oci.Tests.csproj`.
+The full OCI suite needs `python` on `PATH` for the independent oracles.
+The owned client reads a manifest and blob with a repository-scoped grant.
+The fixture rejects anonymous access, verifies that the client refuses an
+untrusted certificate and checks that a redirect to another repository is
+not followed. A separate authorized client reads a linked URL on the same
+origin without sending the repository grant.
+
 In a separate loopback test, the .NET writer built a snapshot from the frozen
 records and documents and published it using `OciDistributionClient` over
 certificate-pinned HTTPS to Distribution 3.1.2. The client reopened the tag
