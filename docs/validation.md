@@ -1010,6 +1010,18 @@ interface field rules as the SDL validator. The resolver applies these checks
 before selecting an exact root field. Custom scalar defaults that need
 application-defined coercion report `Unsupported`. Neither entry point fetches
 URLs or checks schema details that introspection does not represent.
+
+A standalone response cannot reveal a producer that filtered out an entire
+deprecated field, argument, input field, enum value or unreferenced type.
+Supply the authoritative UTF-8 SDL for the same revision in
+`DocumentValidationOptions.GraphQlInventorySdl` or call
+`ApiOperationDocumentResolver.ResolveGraphQlIntrospectionAsync` to compare
+application inventories before accepting the export or selecting a field.
+Both documents share the same limits. The comparison checks roots, type
+kinds, interfaces, unions, member names, field and argument types, member
+deprecation and OneOf status. It does not compare descriptions, defaults,
+directive definitions or applications, or deprecation reasons.
+
 When an introspection type declaration or reference includes a field that does
 not apply to its kind, that field must be `null`. Only custom scalars can declare a non-null
 `specifiedByURL`.

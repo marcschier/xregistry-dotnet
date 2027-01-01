@@ -345,6 +345,14 @@ public static partial class ApiOperationDocumentResolver
             new() { ResolveProtobufDescriptorSet = resolveDescriptorSet }, cancellationToken);
     }
 
+    /// <summary>Checks the application inventory against authoritative UTF-8 SDL before selecting
+    /// a field in a September 2025 GraphQL introspection response.</summary>
+    public static ValueTask<ApiOperationResolutionResult> ResolveGraphQlIntrospectionAsync(string contentType,
+        ReadOnlyMemory<byte> document, ApiOperationReference reference, ReadOnlyMemory<byte> inventorySdl,
+        CancellationToken cancellationToken = default) =>
+        ResolveRequestAsync("GraphQLIntrospection/September2025", contentType, document, reference, null,
+            null, null, false, false, false, new() { GraphQlInventorySdl = inventorySdl }, cancellationToken);
+
     /// <summary>Resolves a Thrift operation using the caller's include search policy.</summary>
     /// <remarks>The callback receives the containing document's effective URI and the authored include path.</remarks>
     public static ValueTask<ApiOperationResolutionResult> ResolveThriftSourceAsync(string contentType,
@@ -504,6 +512,7 @@ public static partial class ApiOperationDocumentResolver
             DocumentUri = grpc || avroIdl ? documentUri : null,
             ResolveReference = grpc || avroIdl || thrift ? ResolveSourceDependencyAsync : null,
             ProtobufSourceTree = dependencyOptions?.ProtobufSourceTree,
+            GraphQlInventorySdl = dependencyOptions?.GraphQlInventorySdl,
             ResolveProtobufDescriptorSet = dependencyOptions?.ResolveProtobufDescriptorSet,
             ResolveThriftInclude = dependencyOptions?.ResolveThriftInclude
         }, cancellationToken);

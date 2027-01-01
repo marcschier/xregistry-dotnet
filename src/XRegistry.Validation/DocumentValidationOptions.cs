@@ -68,6 +68,10 @@ public sealed record DocumentValidationOptions
     /// source use UTF-8 text; gRPC descriptor sets use binary Protobuf; other supported representations default to UTF-8 JSON.</remarks>
     public string? DocumentContentType { get; init; }
 
+    /// <summary>Optional authoritative UTF-8 SDL for checking the application inventory of a
+    /// GraphQL September 2025 introspection export. Both inputs share the validation budgets.</summary>
+    public ReadOnlyMemory<byte>? GraphQlInventorySdl { get; init; }
+
     /// <summary>Gets a content-aware resolver for OpenAPI, Swagger, OpenRPC, and WSDL validation.</summary>
     /// <remarks>When configured, it replaces the byte-only resolver for these formats and supplies
     /// each dependency's media type and optional effective URI.</remarks>

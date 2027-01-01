@@ -61427,11 +61427,16 @@
           "server",
           "client"
         ],
-        "note": "Baseline review (2d4289d): Introspection rejects errors, missing inventory, truncated type chains and omitted deprecation data even if the target exists. These checks and the bounded SDL parser cannot prove that the producer included every deprecated application member. Open check: Compare a complete September 2025 schema and introspection export, including removal of an entire deprecated field or value; document the producer completeness boundary."
+        "note": "The supported September 2025 SDL and introspection parsers check the whole schema before selection. A producer or resolver with authoritative SDL can compare root, type and member inventories under shared limits. Removing an entire deprecated field, argument, enum value, input field or unreferenced type rejects an otherwise self-consistent export. Without that independent source a consumer cannot infer filtered members or arbitrary directive applications (W59)."
       },
       "implementation": {
-        "status": "pending",
-        "testIds": [],
+        "status": "implemented",
+        "testIds": [
+          "BuiltInValidationCapabilityIsolationTests.AdapterValidatesGraphQlFormatsWithoutAdvertisingCompatibility",
+          "GraphQlIntrospectionOperationTests.AuthoritativeSdlDetectsFilteredApplicationInventoryBeforeSelection",
+          "GraphQlIntrospectionOperationTests.IntrospectionRejectsIncompleteSchemaEvenWhenTheRequestedFieldExists",
+          "GraphQlOperationResolutionTests.GraphQlSdlRejectsInvalidSchemasBeforeSelection"
+        ],
         "nativeEvidence": []
       }
     },

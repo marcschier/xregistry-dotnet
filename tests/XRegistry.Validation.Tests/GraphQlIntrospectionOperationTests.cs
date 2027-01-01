@@ -584,6 +584,81 @@ public sealed class GraphQlIntrospectionOperationTests
         await Assert.That(result.GraphQlOperation).IsNull();
     }
 
+    [Test]
+    [Arguments("complete")]
+    [Arguments("field")]
+    [Arguments("enum")]
+    [Arguments("argument")]
+    [Arguments("input")]
+    [Arguments("type")]
+    [Arguments("signature")]
+    [Arguments("deprecation")]
+    public async Task AuthoritativeSdlDetectsFilteredApplicationInventoryBeforeSelection(string scenario)
+    {
+        var sdl = """
+            schema { query: Root subscription: Events }
+            type Root { legacy: String @deprecated reading(filter: Filter @deprecated): String! }
+            type Events { reading: [String] @deprecated }
+            input Filter { source: String legacy: String @deprecated }
+            enum Mode { HISTORIC @deprecated LIVE }
+            """u8.ToArray();
+        var response = JsonNode.Parse(Response)!;
+        var types = response["data"]!["__schema"]!["types"]!.AsArray();
+        var fields = types[1]!["fields"]!.AsArray();
+        if (scenario != "field")
+        {
+            fields.Add(JsonNode.Parse("""
+                {"name":"legacy","args":[],"type":{"kind":"SCALAR","name":"String","ofType":null},
+                 "isDeprecated":true,"deprecationReason":"No longer supported"}
+                """));
+        }
+        if (scenario != "enum")
+        {
+            types[4]!["enumValues"]!.AsArray().Add(JsonNode.Parse("""
+                {"name":"HISTORIC","isDeprecated":true,"deprecationReason":"No longer supported"}
+                """));
+        }
+        if (scenario != "input")
+        {
+            types[3]!["inputFields"]!.AsArray().Add(JsonNode.Parse("""
+                {"name":"legacy","type":{"kind":"SCALAR","name":"String","ofType":null},
+                 "defaultValue":null,"isDeprecated":true,"deprecationReason":"No longer supported"}
+                """));
+        }
+        if (scenario == "argument") { fields[0]!["args"]!.AsArray().Clear(); }
+        if (scenario == "type") { types.RemoveAt(4); }
+        if (scenario == "signature") { fields[0]!["type"] = fields[0]!["type"]!["ofType"]!.DeepClone(); }
+        if (scenario == "deprecation")
+        {
+            fields[0]!["args"]![0]!["isDeprecated"] = false;
+            fields[0]!["args"]![0]!["deprecationReason"] = null;
+        }
+
+        var json = response.ToJsonString();
+        await Assert.That(Resolve(json, "query", "reading").GraphQlOperation).IsNotNull();
+        var bytes = Encoding.UTF8.GetBytes(json);
+        var options = new DocumentValidationOptions { GraphQlInventorySdl = sdl, MaxTotalBytes = bytes.Length + sdl.Length };
+        var validator = new BuiltInDocumentValidator();
+        var result = await validator.ValidateAsync("GraphQLIntrospection/September2025", bytes, options);
+        var selection = await ApiOperationDocumentResolver.ResolveGraphQlIntrospectionAsync("application/json", bytes,
+            ApiOperationReference.Parse("/apigroups/g/apis/a#operations/query/reading"), sdl);
+        if (scenario == "complete")
+        {
+            await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Valid);
+            await Assert.That(selection.GraphQlOperation).IsNotNull();
+            var limited = await validator.ValidateAsync("GraphQLIntrospection/September2025", bytes,
+                options with { MaxTotalBytes = options.MaxTotalBytes - 1 });
+            await Assert.That(limited.Diagnostics.Single().Code).IsEqualTo("limit.total_bytes");
+        }
+        else
+        {
+            await Assert.That(result.Status).IsEqualTo(DocumentValidationStatus.Invalid);
+            await Assert.That(result.Diagnostics.Single().Code).IsEqualTo("graphql.inventory");
+            await Assert.That(selection.Status).IsEqualTo(ApiOperationResolutionStatus.Invalid);
+            await Assert.That(selection.GraphQlOperation).IsNull();
+        }
+    }
+
     private static ApiOperationResolutionResult Resolve(string json, string operation, string field) =>
         ApiOperationDocumentResolver.Resolve("graphqlintrospection/september2025", "application/json",
             Encoding.UTF8.GetBytes(json), ApiOperationReference.Parse($"/apigroups/g/apis/a#operations/{operation}/{field}"));
